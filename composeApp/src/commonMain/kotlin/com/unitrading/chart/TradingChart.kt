@@ -1834,7 +1834,8 @@ fun TradingChart(
                 val bar = displayVisible.getOrNull(readoutIndex)
                 val previous = if (bar == null) null else displayCandles.getOrNull(range.first + readoutIndex - 1)
                 chrome.historyNotice?.let { message ->
-                    Surface(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp).testTag("older-history-notice"),
+                    Surface((if (chrome.phoneContextMenu) Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp, start = 8.dp, end = 8.dp)
+                        else Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp)).testTag("older-history-notice"),
                         shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Text(message, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
                     }

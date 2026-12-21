@@ -143,7 +143,9 @@ private fun TemplateSheet(
     LaunchedEffect(templates,tool) { load() }
     Surface(Modifier.widthIn(max = 408.dp).fillMaxWidth().testTag("drawing-template-list"),
         color = colors.Surface, shape = MaterialTheme.shapes.large) {
-        Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val scroll = rememberScrollState()
+        LaunchedEffect(pending) { if (pending != null) scroll.scrollTo(0) }
+        Column(Modifier.padding(16.dp).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(t("绘图模板","Drawing templates"),Modifier.weight(1f),style = MaterialTheme.typography.titleMedium,color = colors.Ink)
                 IconButton(close,Modifier.size(36.dp).testTag("template-close"),enabled = !writing) {
@@ -187,7 +189,8 @@ private fun TemplateSheet(
                 } else {
                     val (target,delete) = action
                     Text(if (delete && account) t("从账号及同步设备删除「$target」？","Delete “$target” across devices?")
-                            else if (delete) t("删除本机模板「$target」？","Delete local template “$target”?") else t("覆盖模板「$target」？","Replace “$target”?"),color = colors.Ink)
+                            else if (delete) t("删除本机模板「$target」？","Delete local template “$target”?") else if (account) t("覆盖账号模板「$target」？","Replace account template “$target”?")
+                            else t("覆盖本机模板「$target」？","Replace local template “$target”?"),color = colors.Ink)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
                         TextButton({ pending = null },Modifier.testTag("template-cancel")) { Text(t("取消","Cancel")) }
                         TextButton({ edit(target,delete) },Modifier.testTag("template-confirm")) {
@@ -205,6 +208,10 @@ private fun TemplateSheet(
                         },Modifier.weight(1f).testTag("template-apply-$index"),enabled = !busy && action == null) {
                             Text(entry.key,Modifier.weight(1f),color = colors.Ink,maxLines = 1,overflow = TextOverflow.Ellipsis)
                             Text(t("应用","Apply"))
+                        }
+                        TextButton({ pending = entry.key to false },Modifier.width(46.dp).testTag("template-overwrite-$index"),
+                            contentPadding = PaddingValues(0.dp),enabled = valid && !busy && action == null) {
+                            Text(t("覆盖","Save"),maxLines = 1)
                         }
                         if (!account && epoch != null) TextButton({ edit(entry.key,false,upload = true) },
                             Modifier.testTag("template-upload-$index"),enabled = !busy && action == null) {

@@ -14,6 +14,14 @@ public final class LayoutTabs {
     public static boolean signedIn(){return Community.token!=null;}
 
     public static long activeSession(){return signedIn()?generation:-1;}
+    public static String owner(){return signedIn()?Community.account:"";}
+    public static byte[] aliases(long expected,byte[] body)throws Exception{
+        String key=Community.token;
+        if(key==null || expected!=generation)throw new IOException("登录已过期");
+        byte[] response=Layouts.send("subaccount-aliases",key,body);
+        if(expected!=generation || !key.equals(Community.token))throw new IOException("登录已过期");
+        return response;
+    }
     public static final class TemplateError extends IOException {
         public final int status;
         TemplateError(int status){this.status=status;}

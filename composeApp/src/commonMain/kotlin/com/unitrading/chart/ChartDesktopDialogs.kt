@@ -90,7 +90,8 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
             val colors = TradingColors
             val type = MaterialTheme.typography
             val plain = ButtonDefaults.textButtonColors(contentColor = colors.Ink)
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+            val scroll = rememberScrollState()
+            Column(Modifier.weight(1f, fill = false).verticalScroll(scroll)
                 .padding(horizontal = side, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IndicatorValueField(name, { name = it.take(48); replacing = false; deleting = null }, "模板名称",
@@ -175,6 +176,13 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                                     TextButton({ delete(template) }, Modifier.testTag("chart-template-confirm-delete"), enabled = !busy,
                                         contentPadding = PaddingValues(horizontal = 6.dp)) { Text("删除", color = colors.Loss) }
                                 } else {
+                                    TextButton({
+                                        name = template.name
+                                        deleting = null
+                                        replacing = true
+                                        scope.launch { scroll.scrollTo(0) }
+                                    },Modifier.testTag("chart-template-overwrite-" + template.name),
+                                        enabled = !busy,contentPadding = PaddingValues(horizontal = 4.dp)) { Text("覆盖") }
                                     if (files != null) ActionIcon(AppIcons.Download, "导出模板", "chart-template-export-" + template.name,
                                         Modifier.size(if (phone) 40.dp else 34.dp), enabled = !busy, iconSize = 18.dp, tint = colors.Muted) { export(template) }
                                     TextButton({ onApply(template); onDismiss() }, Modifier.testTag("chart-template-apply-" + template.name),

@@ -42,6 +42,27 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         private set
     var notice by mutableStateOf<String?>(null)
         private set
+    // Only a passive page (viewport restoration or first-week alignment) may
+    // recover on its own. A user drag still arms exactly one page.
+    private var passive = false
+    private var alignment = false
+    private var recovered = false
+    var recoveryEdge by mutableStateOf<Long?>(null)
+        private set
+
+    fun recover(edge: Long) {
+        if (disposed || recoveryEdge != edge || retryBefore != edge || job?.isActive == true) return
+        recoveryEdge = null
+        val left = older.firstOrNull()?.timeMs ?: previous.firstOrNull()?.timeMs
+        if (left != edge) return
+        recovered = true
+        begin(edge, initial = alignment)
+    }
+
+    fun expireFailure(edge: Long) {
+        if (retryBefore == edge) notice = null
+    }
+
     private var previous = emptyList<Candle>()
     private var job: Job? = null
     private var attempted: Long? = null
@@ -82,6 +103,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
     private fun failed(before: Long, message: String, reason: HistoryStep) {
         attempted = null
         retryBefore = before
+        if (passive && !recovered && reason != HistoryStep.EMPTY_WINDOWS) recoveryEdge = before
         notice = message
         trace(reason, end = before)
     }
@@ -119,6 +141,13 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
             if (displaced.isNotEmpty()) older = mergeCandleHistory(older, displaced)
         }
         previous = current
+        // A late initial download may have filled the requested left edge already.
+        if (retryBefore?.let { first < it } == true) {
+            retryBefore = null
+            recoveryEdge = null
+            notice = null
+            if (passive) requireGesture = false
+        }
     }
 
     fun displayed(recent: List<Candle>): List<Candle> {
@@ -153,6 +182,9 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
             // The next page needs a new pan, not just a re-composition of the changed history.
             if (!initial) requireGesture = true
         }
+        recoveryEdge = null
+        passive = initial || automatic
+        alignment = initial
         // Install the owner before launch, even with an immediate dispatcher or a synchronous cache hit.
         val task = scope.launch(start = CoroutineStart.LAZY) {
             val owner = currentCoroutineContext()[Job]
@@ -301,6 +333,7 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
 
     fun dispose() {
         disposed = true
+        recoveryEdge = null
         job?.cancel()
         job = null
         attempted = null

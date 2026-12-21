@@ -80,6 +80,7 @@ import com.unitrading.chart.pine.PineInputAnchor
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
 import com.unitrading.tradovate.TradovateBroker
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1895,6 +1896,23 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         olderHistory?.retainDisplaced(sessionResult.candles)
                         if (sourceMarket.connected && sessionResult.notice == null) olderHistory?.alignInitialWeek()
                     }
+                    if (phoneScreen && olderHistory != null && chartFeed is TradovateBroker) {
+                        val failure = olderHistory.retryBefore
+                        LaunchedEffect(olderHistory, failure) {
+                            if (failure != null) {
+                                kotlinx.coroutines.delay(4200)
+                                olderHistory.expireFailure(failure)
+                            }
+                        }
+                        val edge = olderHistory.recoveryEdge
+                        LaunchedEffect(olderHistory, edge, sourceMarket.connected, sessionResult.notice, active) {
+                            if (active && edge != null && sourceMarket.connected && sessionResult.notice == null) {
+                                kotlinx.coroutines.delay(5000)
+                                chartFeed.apiUsage.first { it.cooldownMs <= 0 && (it.routeWaitMs["md/getChart"] ?: 0L) <= 0 }
+                                if (chartFeed.market.value.connected) olderHistory.recover(edge)
+                            }
+                        }
+                    }
                     val shownCandles = remember(sessionResult.candles, olderHistory, olderHistory?.older) {
                         olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
                     }
@@ -1904,8 +1922,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else chartFeed.observedHistory(shownInstrument.symbol, frame, from, until, ApiSource.INDICATOR)
                     }
                     val pineTape = if (active && pineFootprintCharts[chartId] == true) chartFeed.orderFlow?.collectAsState()?.value else null
-                    val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice) {
-                        if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange, automatic = true) }
+                    val requestOlder = remember(olderHistory, olderRange, recentRange, sessionResult.notice, phoneScreen, sourceMarket.connected) {
+                        if (phoneScreen && chartFeed is TradovateBroker && !sourceMarket.connected) null
+                        else if (olderRange != null && rangeIssue == null) { _: Long -> olderRange.request(recentRange, automatic = true) }
                         else olderHistory?.takeIf { !regularSession || sessionResult.notice == null }?.let { loader -> { before: Long -> loader.request(before, automatic = true) } }
                     }
                     /** A step that belongs to the active chart. On any other chart it only makes that chart the active one, and the user repeats the step. */

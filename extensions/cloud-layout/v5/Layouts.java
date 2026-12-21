@@ -80,7 +80,8 @@ public final class Layouts extends JDialog {
                 case 404 -> "分享码无效、布局已删除或服务端未升级";
                 case 409 -> "名称已存在或云端布局已更新";
                 case 413,422 -> "超过云端限额，单份 8 MB，共 20 份 / 32 MB";
-                case 429 -> "请求较多，请稍后再试";
+                case 429 -> route.startsWith("layout-save-now?") && c.getHeaderFieldInt("Retry-After",0)>0
+                    ? "保存已达上限，"+c.getHeaderFieldInt("Retry-After",60)+" 秒后再试" : "请求较多，请稍后再试";
                 default -> "请检查服务端升级和模板名称（HTTP "+code+"）";
             });
             try(var in=c.getInputStream()){
@@ -113,7 +114,7 @@ public final class Layouts extends JDialog {
     static final Timer timer=new Timer(1800000,e->automatic());
     static volatile boolean busy;
     static final java.util.Map<String,String> hashes=new java.util.concurrent.ConcurrentHashMap<>();
-    static void reset(){timer.stop();bound.clear();hashes.clear();LayoutTabs.reset();}
+    static void reset(){cachedText=null;timer.stop();bound.clear();hashes.clear();LayoutTabs.reset();}
     static void schedule(){
         if(Community.token!=null && Community.account!=null && bound.values().stream().anyMatch(Binding::auto)){
             if(!timer.isRunning())timer.start();
@@ -173,6 +174,9 @@ public final class Layouts extends JDialog {
         }.execute();
     }
     static Item sendPacked(Item item,String token,byte[] data,java.util.function.BooleanSupplier authorized)throws Exception{
+        return sendPacked(item,token,data,authorized,false);
+    }
+    static Item sendPacked(Item item,String token,byte[] data,java.util.function.BooleanSupplier authorized,boolean immediate)throws Exception{
         if(data.length>Snapshot.CLOUD)throw new IOException("单份布局超过 8 MB");
         if(!java.util.Objects.equals(token,Community.token))throw new IOException("已退出");
         var prefs=Tab.prefs(Snapshot.decode(data).files());
@@ -180,8 +184,9 @@ public final class Layouts extends JDialog {
         int seconds=Integer.parseInt(Tab.str(prefs.get("lastTimeframeSeconds"),"0"));
         String caption=sym.isEmpty()?"":sym+", "+(seconds%60==0?Integer.toString(seconds/60):seconds+"s");
         if(token==null||!authorized.getAsBoolean())throw new IOException("自动保存已关闭或标签页已改变");
-        String rev=new String(call("save"+item.query()+"&v=3&caption="+URLEncoder.encode(caption,UTF_8),token,data),UTF_8);
+        String rev=new String(call((immediate?"save-now":"save")+item.query()+"&v=3&caption="+URLEncoder.encode(caption,UTF_8),token,data),UTF_8);
         if(!rev.matches("[0-9a-f]{24}"))throw new IOException("请升级到 v3 服务端");
+        if(authorized.getAsBoolean())try{Live.localHost().uploaded(rev,data);}catch(RuntimeException ignored){}
         return new Item(item.title,rev,"",data.length);
     }
 
@@ -202,12 +207,26 @@ public final class Layouts extends JDialog {
 
         sync();
     }
+    static volatile long cachedSession=-1;
+    static volatile String cachedText;
+    int menuHeight;
     boolean indexed;
     void reload(String message){
         if(token==null){status.setText("本机布局");return;}
         if(busy)return;
         String selected=list.getSelectedValue()==null?"":list.getSelectedValue().title;
-        work(()->fetchIndex(token,stars()),text->{
+        long epoch=LayoutTabs.activeSession();
+        var starting=bound.get(tab);
+        new SwingWorker<String,Void>(){
+            protected String doInBackground()throws Exception{return fetchIndex(token,stars());}
+            protected void done(){
+                if(!isDisplayable()||editing||busy||starting!=bound.get(tab)||epoch!=LayoutTabs.activeSession()||!token.equals(Community.token))return;
+                try{populate(get(),selected,message);}
+                catch(Exception ex){status.setText("操作未完成  ·  云端列表读取失败");}
+            }
+        }.execute();
+    }
+    void populate(String text,String selected,String message){
             model.clear();
             if(!text.startsWith("UT4\n")){status.setText("请先升级社区服务端");return;}
             captions.clear();codes.clear();favorites.clear();archived.clear();String typed=name.getText();
@@ -225,9 +244,8 @@ public final class Layouts extends JDialog {
                 if(f[0].equals(selected))list.setSelectedIndex(model.size()-1);
                 if(b!=null&&f[1].equals(b.item.revision))changed=false;
             }
-            indexed=true;name.setText(typed);this.message=changed?"云端已更新，请重新打开或另存":"";renderMenu();
+            cachedText=text;cachedSession=LayoutTabs.activeSession();indexed=true;name.setText(typed);this.message=changed?"云端已更新，请重新打开或另存":"";renderMenu();
             status.setText(changed?"云端布局已更新或删除，本地图表未改变。请重新加载或另存。":full?" ":message+"    ·    "+model.size()+" / 20");
-        });
     }
     // Anchor prompts to the chart window even when the menu is under the cursor.
     Window promptOwner() {
@@ -235,6 +253,53 @@ public final class Layouts extends JDialog {
         return w!=null && w.isShowing() ? w : null;
     }
     boolean confirm(String text){return LayoutSheet.ask(promptOwner(),"布局设置",text,null,true,"确认");}
+    // The server enforces one shared rolling window across all devices. Local debouncing
+    // suppresses rapid repeat clicks without charging unrelated, automatic uploads.
+    static final java.util.Map<String,java.util.ArrayDeque<Long>> attempts=new java.util.HashMap<>();
+    static synchronized long reserve(String owner,long now){
+        var times=attempts.computeIfAbsent(owner,ignored->new java.util.ArrayDeque<>());
+        while(!times.isEmpty() && now-times.peekFirst()>=60000L)times.removeFirst();
+        if(times.size()>=2)return 60000L-(now-times.peekFirst());
+        times.addLast(now);return 0;
+    }
+    void saveNow(){
+        Binding b=bound.get(tab);
+        if(token==null||b==null||busy||editing||!token.equals(Community.token))return;
+        var epoch=LayoutTabs.activeSession();
+        if(indexed&&(selectedItem()==null||!selectedItem().revision.equals(b.item.revision))){
+            message="云端已更新，请重新打开或另存";renderMenu();return;
+        }
+        busy=true;message="正在保存…";renderMenu();
+        new SwingWorker<java.util.Map.Entry<Item,String>,Void>(){
+            boolean valid(){return epoch==LayoutTabs.activeSession()&&token.equals(Community.token)&&bound.get(tab)==b&&Live.id().equals(tab);}
+            protected java.util.Map.Entry<Item,String> doInBackground()throws Exception{
+                Live.flush();
+                if(!valid())throw new IOException("请重新选择标签页");
+                var data=Tab.pack(b.flags,tab);
+                long wait=reserve(account,System.nanoTime()/1000000L);
+                if(wait>0)throw new IOException("保存已达上限，"+((wait+999)/1000)+" 秒后再试");
+                Item next=sendPacked(b.item,token,data,this::valid,true);
+                return java.util.Map.entry(next,digest(data));
+            }
+            protected void done(){
+                busy=false;
+                if(epoch!=LayoutTabs.activeSession()||!token.equals(Community.token))return;
+                try{
+                    var result=get();Item saved=result.getKey();
+                    if(!bound.replace(tab,b,new Binding(saved,b.flags,b.auto)))return;
+                    hashes.put(tab,result.getValue());
+                    Live.linksChanged();
+                    codes.remove(saved.title);archived.add(saved.title);
+                    for(int i=0;i<model.size();i++)if(model.get(i).title.equals(saved.title))model.set(i,saved);
+                    cachedText=null;message="已保存到云端";
+                }catch(Exception ex){
+                    var cause=ex.getCause();
+                    message=cause instanceof IOException?cause.getMessage():"保存失败，请重试";
+                }
+                if(isDisplayable())renderMenu();
+            }
+        }.execute();
+    }
     void save(){
         if(!editing || busy || !consent.isSelected())return;
         String title=name.getText().strip();
@@ -349,7 +414,9 @@ public final class Layouts extends JDialog {
             if(on){setAutomatic(tab,linked,false);renderMenu();}
             else saveMenu(false);
         });
-        if(on)entry(menu,"立即同步","save","Ctrl + S",null,()->saveMenu(false));
+        if(token!=null&&linked!=null)entry(menu,"立即保存","save","Ctrl + S",null,this::saveNow);
+        String localTitle=Live.localHost().localTitle(tab);
+        if(localTitle!=null&&!localTitle.isBlank())entry(menu,"覆盖本地 · "+localTitle,"save","",null,()->localAction(localTitle,"replace"));
         if(now!=null){
         entry(menu,"分享布局","link","",now!=null&&codes.containsKey(now.title),()->share(now));
         if(now!=null&&codes.containsKey(now.title))entry(menu,"查看分享码","link","",null,()->showCode(codes.get(now.title)));
@@ -377,13 +444,16 @@ public final class Layouts extends JDialog {
             });
             ui.add(menu,button,49);
         }
-        if(token!=null&&recent.isEmpty())ui.label(menu,"  "+(busy?"正在同步…":"暂无云端布局"),12,ui.muted,30);
+        if(token!=null&&recent.isEmpty())ui.label(menu,"  "+(!indexed?"正在同步…":"暂无云端布局"),12,ui.muted,30);
         divider(menu);entry(menu,"打开布局…","open","",null,this::all);
         if(!message.isEmpty()){var line=ui.label(menu," "+message,12,ui.muted,25);line.setToolTipText(message);}
         var gc=getOwner()==null?getGraphicsConfiguration():getOwner().getGraphicsConfiguration();Rectangle area=gc.getBounds();Insets in=Toolkit.getDefaultToolkit().getScreenInsets(gc);
         area.x+=in.left;area.y+=in.top;area.width-=in.left+in.right;area.height-=in.top+in.bottom;
         var frame=ui.menuFrame(menu);
-        int height=Math.min(area.height,frame.getPreferredSize().height);
+        // Allocate the final menu once. Later network results only update its scrollable body.
+        if(menuHeight==0)menuHeight=Math.min(area.height,frame.getPreferredSize().height+
+            (!indexed&&token!=null?(linked==null?78:205):0));
+        int height=menuHeight;
         if(frame.getPreferredSize().height>height){
             var scroll=new JScrollPane(menu,ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
                     ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
@@ -392,7 +462,7 @@ public final class Layouts extends JDialog {
             frame=ui.menuFrame(scroll);
         }
         setContentPane(frame);
-        setSize(Math.min(274,area.width),height);
+        if(getHeight()!=height || getWidth()!=Math.min(274,area.width))setSize(Math.min(274,area.width),height);
         roundWindow(Look.MENU_ARC);
         setLocation(menuOrigin(anchor,area,getWidth(),height));
         revalidate();repaint();
@@ -425,12 +495,13 @@ public final class Layouts extends JDialog {
             }
             return;
         }
-        boolean saving=op.equals("save");
-        String input=saving?LayoutSheet.input(promptOwner(),"保存到本地","布局名称",local.localTitle(tab)):selected;
+        boolean saving=op.equals("save")||op.equals("replace");
+        String input=op.equals("save")?LayoutSheet.input(promptOwner(),"保存到本地","布局名称",local.localTitle(tab)):selected;
         if(input==null)return;
         String title=input.strip();
         if(!title.matches("[\\p{L}\\p{N} _+.()（）-]{1,48}")){LayoutSheet.notice(promptOwner(),"请输入有效的布局名称");return;}
         var duplicate=local.localTitles().stream().filter(t->t.equalsIgnoreCase(title)).findFirst();
+        if(op.equals("replace")&&duplicate.isEmpty())return;
         boolean replace=saving&&duplicate.isPresent();
         String name=replace?duplicate.get():title;
         if(replace&&!confirm("覆盖本地布局「"+name+"」？云端副本不受影响。"))return;
@@ -438,7 +509,7 @@ public final class Layouts extends JDialog {
         work(()->{Live.flush();return local.prepareLocal(tab,name,saving,replace);},apply->{
             if(Live.localHost()!=local||!tab.equals(Live.id())){dispose();return;}
             apply.run();
-            if(saving){refreshPicker();status.setText("已保存到本地");}else dispose();
+            if(saving){if(full)refreshPicker();else{message="已保存到本地";renderMenu();}status.setText("已保存到本地");}else dispose();
         });
     }
     void all(){
@@ -604,8 +675,10 @@ public final class Layouts extends JDialog {
             }
         });
         tab=selected;
-        getRootPane().registerKeyboardAction(e->{if(!busy&&!full&&(editing||(bound.get(tab)!=null&&bound.get(tab).auto)))dialog(()->saveMenu(false));},KeyStroke.getKeyStroke("control S"),JComponent.WHEN_IN_FOCUSED_WINDOW);
-        sync();renderMenu();if(token!=null)poll.start();
+        getRootPane().registerKeyboardAction(e->{if(!busy&&!full){if(editing)dialog(this::save);else if(bound.get(tab)!=null)saveNow();else if(!Live.localHost().localTitle(tab).isBlank())localAction(Live.localHost().localTitle(tab),"replace");}},KeyStroke.getKeyStroke("control S"),JComponent.WHEN_IN_FOCUSED_WINDOW);
+        if(token!=null && cachedSession==LayoutTabs.activeSession() && cachedText!=null)
+            populate(cachedText,"","");else renderMenu();
+        if(token!=null)poll.start();
         Toolkit.getDefaultToolkit().addAWTEventListener(outsidePress, AWTEvent.MOUSE_EVENT_MASK);
     }
 }

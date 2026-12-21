@@ -39,6 +39,7 @@ internal class CloudAutoSave(private val store: MobileLayoutStore, private val c
                 if (sent[id]?.let { it.first==b && it.second.contentEquals(hash) } == true || !valid()) continue
                 val revision = withContext(Dispatchers.IO) { client.save(b.title,b.revision,archive,epoch) { valid() } }
                 val next = b.copy(revision=revision)
+                withContext(Dispatchers.IO) { store.marks.saved(revision,archive) }
                 if (client.sessionId()==epoch && links.replace(owner,id,b,next)) sent[id]=next to hash
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {

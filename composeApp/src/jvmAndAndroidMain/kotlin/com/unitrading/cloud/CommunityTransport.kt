@@ -16,7 +16,7 @@ internal object CommunityHttp : CommunityTransport {
     override fun post(op: String, session: String?, data: ByteArray): ByteArray {
         val con = URL("https://unitrading.online/ut/v1/$op").openConnection() as HttpURLConnection
         try {
-            val layout = op == "drawing-templates" || op.startsWith("layout-") || op.startsWith("pine-")
+            val layout = op == "subaccount-aliases" || op == "drawing-templates" || op.startsWith("layout-") || op.startsWith("pine-")
             con.instanceFollowRedirects = false
             con.requestMethod = "POST"
             con.connectTimeout = 9000
@@ -96,6 +96,7 @@ internal class CommunityClient(private val transport: CommunityTransport) {
         require(response.matches(Regex("[A-Za-z0-9_-]{43}")))
         epoch++
         session = response
+        synchronized(this) { attempts.clear(); cached = null }
         user = name
     }
     fun logout() {
@@ -103,7 +104,12 @@ internal class CommunityClient(private val transport: CommunityTransport) {
         clear()
         if (token != null) transport.post("logout", token, byteArrayOf())
     }
-    fun clear() { user = ""; session = null; epoch++ }
+    fun clear() { user = ""; session = null; epoch++; cached = null }
+    fun aliases(generation: Long, body: ByteArray): ByteArray {
+        val token = checkNotNull(session)
+        check(generation == epoch)
+        return transport.post("subaccount-aliases",token,body).also { check(generation == epoch && token == session) }
+    }
     private fun call(op: String, body: ByteArray = byteArrayOf()): ByteArray =
         transport.post("layout-$op", checkNotNull(session), body)
     fun devices(): List<CommunityDevice> {
@@ -166,8 +172,28 @@ internal class CommunityClient(private val transport: CommunityTransport) {
                 f.getOrNull(6) == "1", f.getOrNull(7)?.toInt() ?: 0)
         }.take(21).toList().also { require(it.size <= 20 && it.distinctBy { r -> r.title }.size == it.size) }
     }
-    fun download(item: RemoteLayout) = CloudArchive.decode(call("get" + item.query))
-    fun save(title: String, expected: String, archive: CloudArchive, generation: Long = epoch,
+    private data class Cached(val epoch: Long, val title: String, val rev: String, val archive: CloudArchive)
+    @Volatile private var cached: Cached? = null
+    fun download(item: RemoteLayout): CloudArchive {
+        val generation = checkNotNull(sessionId())
+        val token = checkNotNull(session)
+        val hit = cached?.takeIf { it.epoch == generation && it.title == item.title && it.rev == item.rev }
+        val data = transport.post("layout-get" + item.query + (if (hit != null) "&cached=" + item.rev else ""),token,byteArrayOf())
+        check(generation == epoch && token == session)
+        if (hit != null && data.contentEquals("UNCHANGED".encodeToByteArray())) return hit.archive
+        val archive = CloudArchive.decode(data)
+        check(generation == epoch && token == session)
+        if (archive.files.values.sumOf { it.length.toLong() } <= 1_000_000L)
+            cached = Cached(generation,item.title,item.rev,archive)
+        return archive
+    }
+    private val attempts = ArrayDeque<Long>()
+    @Synchronized private fun reserve(now: Long = System.nanoTime()) {
+        while (attempts.isNotEmpty() && now - attempts.first() >= 60_000_000_000L) attempts.removeFirst()
+        if (attempts.size >= 2) throw CloudFailure(429)
+        attempts.addLast(now)
+    }
+    fun save(title: String, expected: String, archive: CloudArchive, generation: Long = epoch, immediate: Boolean = false,
              authorized: () -> Boolean = { true }): String {
         val token = checkNotNull(session)
         check(generation == epoch)
@@ -180,7 +206,9 @@ internal class CommunityClient(private val transport: CommunityTransport) {
             it + ", " + (if (seconds % 60 == 0) (seconds / 60).toString() else "${seconds}s")
         }.orEmpty()
         check(authorized() && generation == epoch && token == session)
-        return transport.post("layout-save" + item.query + "&v=3&caption=" + escape(caption),token,bytes)
+        if (immediate) { require(expected.isNotEmpty()); reserve() }
+        val route = if (immediate) "layout-save-now" else "layout-save"
+        return transport.post(route + item.query + "&v=3&caption=" + escape(caption),token,bytes)
             .decodeToString().also { check(generation == epoch && token == session); require(revision.matches(it)) }
     }
 }

@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- 手机恢复图表时，若后台补历史失败，将在行情连接与接口恢复后自动重试一次。过期提示自动收起，仍可拖动重试。
+- 云布局支持单次立即保存和未保存圆点。Windows 和手机按同一社区账号共享每滚动 60 秒两次立即保存额度。自动保存周期不变。
+- 布局选择后立即进入加载页。支持更新已命名本地布局、图表模板和本机或社区账号绘图模板。社区账号可单独保存、加载子账户别名。请先升级社区服务。
+
 - Windows 和 Android 直接进入「布局设置」。「打开布局」分组显示云端与本地布局，未登录也能使用本地布局。手机读取云端列表时仍可浏览本地布局。标签页隐藏布局名称，重启、重连和切换券商仍保留原关联。
 - 桌面价格轴设置按原尺寸的 90% 显示，手机和平板尺寸不变。
 - 绘图模板支持 Windows 和 Android 同一社区账号独立同步。旧模板保留在本机，可以逐个上传。命名模板不随布局分享。请先升级社区服务。
@@ -105,6 +109,10 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- On phones, failed background history reads get one retry after the feed and route recover. Stale notices dismiss automatically and dragging still retries.
+- A dot indicates unsaved changes. Manual cloud saves share two attempts per rolling minute across devices per account. Autosave timing is unchanged.
+- Layout selection opens the loading screen immediately. Update existing local layouts, chart templates and private drawing presets. Save and load subaccount aliases separately. Upgrade the community service first.
 
 - Windows and Android open Layout settings directly. Open layout groups cloud and local layouts. Local layouts remain available when signed out or while the phone loads the cloud list. Tabs hide layout names and keep their associations across restarts, reconnects and broker changes.
 - The desktop price scale menu uses 90% of its previous size. Phone and tablet sizes are unchanged.

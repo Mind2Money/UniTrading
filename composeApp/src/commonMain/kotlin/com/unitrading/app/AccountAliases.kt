@@ -51,6 +51,17 @@ class AccountAliasesController(private val store: SnapshotStore) {
         it.copy(accounts = if (named.isEmpty()) it.accounts - brokerId else it.accounts + (brokerId to named))
     }
 
+    internal suspend fun mergeAccounts(expected: AccountAliases, changes: Map<Pair<String,String>,String>,
+                                       valid: () -> Boolean): Boolean = update { old ->
+        check(old == expected && valid())
+        val merged = old.accounts.toMutableMap()
+        for ((key, value) in changes) {
+            require(value.isNotBlank() && value == value.trim() && value.none { it.isISOControl() })
+            merged[key.first] = merged[key.first].orEmpty() + (key.second to value)
+        }
+        old.copy(accounts = merged)
+    }
+
     private fun Map<String, String>.with(key: String, alias: String): Map<String, String> =
         alias.trim().let { name -> if (name.isEmpty()) this - key else this + (key to name) }
 

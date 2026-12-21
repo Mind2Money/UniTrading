@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 
 /** One AtomicFile journal for a whole tab. Broker files and credentials never enter it. */
 internal class MobileLayoutStore(private val disk: SnapshotStore) : SnapshotStore by disk, ChartStoreProvider {
+    val marks = LayoutMarks(this)
     private val journal = "pending-cloud-tab-v1"
     private var epoch = Any()
 
@@ -22,16 +23,16 @@ internal class MobileLayoutStore(private val disk: SnapshotStore) : SnapshotStor
         val generation = epoch
         return object : SnapshotStore by parent {
             override fun write(key: String, value: String) = synchronized(parent) {
-                if (epoch === generation) disk.write(key, value)
+                if (epoch === generation) parent.write(key, value)
             }
             override fun delete(key: String) = synchronized(parent) {
-                if (epoch === generation) disk.delete(key)
+                if (epoch === generation) parent.delete(key)
             }
         }
     }
 
-    @Synchronized override fun write(key: String, value: String) = disk.write(key, value)
-    @Synchronized override fun delete(key: String) = disk.delete(key)
+    @Synchronized override fun write(key: String, value: String) = disk.write(key, value).also { marks.changed(key) }
+    @Synchronized override fun delete(key: String) = disk.delete(key).also { marks.changed(key) }
     @Synchronized override fun read(key: String) = disk.read(key)
 
     private fun restore(values: Map<String,String?>) {
@@ -58,6 +59,7 @@ internal class MobileLayoutStore(private val disk: SnapshotStore) : SnapshotStor
             }
             epoch = Any()
             reload()
+            marks.changed("chart-v1")
         } catch (failure: Throwable) {
             epoch = old
             restore(originals)

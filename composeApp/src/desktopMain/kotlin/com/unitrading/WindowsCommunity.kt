@@ -19,6 +19,14 @@ internal class WindowsCommunity(
 ) : Live.Host {
     private val device = com.unitrading.cloud.DeviceLayouts(session)
     private val links = com.unitrading.cloud.LocalLayoutLinks(session)
+    override fun uploaded(revision: String, archive: ByteArray) {
+        session.marks.saved(revision,com.unitrading.cloud.CloudArchive.decode(archive))
+    }
+    override fun aliases(save: Boolean, session: Long): Int = runBlocking {
+        com.unitrading.cloud.syncAliases(runtime,LayoutTabs.owner(),save,{ LayoutTabs.activeSession() == session }) {
+            LayoutTabs.aliases(session,it)
+        }
+    }
     override fun readLinks(user: String) = links.load(user).mapValues { (_, b) ->
         Live.Link(b.title,b.revision,b.flags,b.automatic)
     }
@@ -32,6 +40,7 @@ internal class WindowsCommunity(
         runCatching { links.forget(tab) }.onFailure { actions.linkWarning = true }
     }
     val actions = CommunityActions(Live::openCommunity, Live::openLayouts).apply {
+        observe = { tab, notify -> session.marks.observe(tab, { LayoutTabs.owner() }, notify) }
         localNames = device.links()
         pine = com.unitrading.ui.CommunityPine({ LayoutTabs.activeSession().takeIf { it >= 0 } }) { epoch, op, bytes ->
             try { LayoutTabs.pine(epoch,op,bytes) }

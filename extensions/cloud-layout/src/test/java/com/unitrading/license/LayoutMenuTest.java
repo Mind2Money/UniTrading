@@ -6,6 +6,18 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class LayoutMenuTest {
+    @Test public void immediateSaveUsesRollingWindowPerOwner() {
+        String owner="test-owner-a";
+        Layouts.attempts.remove(owner);
+        Layouts.attempts.remove("test-owner-b");
+        assertEquals(0,Layouts.reserve(owner,1000));
+        assertEquals(0,Layouts.reserve(owner,4000));
+        assertEquals(1,Layouts.reserve(owner,60999));
+        assertEquals(0,Layouts.reserve("test-owner-b",60999));
+        assertEquals(0,Layouts.reserve(owner,61000));
+        assertEquals(3000,Layouts.reserve(owner,61000));
+    }
+
     @Test public void roundedFrameIncludesFixedInsetsInBothThemes() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             for(boolean dark: new boolean[]{false,true}) {

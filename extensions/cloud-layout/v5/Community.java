@@ -86,6 +86,14 @@ public final class Community {
             var devices=ui.button("管理登录设备",false);
             devices.addActionListener(e->showDevices());
             ui.add(panel,devices,36);
+            panel.add(Box.createVerticalStrut(6));
+            var aliases=new JPanel(new GridLayout(1,2,8,0));aliases.setOpaque(false);
+            for(boolean save:new boolean[]{true,false}){
+                var button=ui.button(save?"保存子账户别名":"加载子账户别名",false);
+                button.addActionListener(e->syncAliases(save,aliases));
+                aliases.add(button);
+            }
+            ui.add(panel,aliases,36);
         }
         notice=ui.label(panel," ",13,ui.muted,34);
         primary=ui.button(logged?"刷新授权":changing?"改密并登录":"登录",true);
@@ -132,6 +140,23 @@ public final class Community {
             }
         });
         return panel;
+    }
+    static void syncAliases(boolean save,JPanel buttons){
+        long epoch=LayoutTabs.activeSession();
+        if(epoch<0 || !LayoutSheet.ask(window,"子账户别名",save?
+                "将已连接 TDV、Rithmic 和 TL 的非空子账户别名保存到本社区账号。覆盖同一子账户的云端别名。":
+                "用云端别名更新当前已连接的匹配子账户，其他别名保持不变。",null,false,save?"保存":"加载"))return;
+        for(var b:buttons.getComponents())b.setEnabled(false);
+        var label=notice;
+        new SwingWorker<Integer,Void>(){
+            protected Integer doInBackground()throws Exception{return Live.localHost().aliases(save,epoch);}
+            protected void done(){
+                for(var b:buttons.getComponents())b.setEnabled(true);
+                if(epoch!=LayoutTabs.activeSession())return;
+                try{int n=get();label.setText(n==0?"没有可同步的子账户别名":(save?"已保存 ":"已加载 ")+n+" 个子账户别名");}
+                catch(Exception ex){label.setText("别名同步失败，请检查登录和服务版本");}
+            }
+        }.execute();
     }
     record Device(String id,String label,boolean current){
         public String toString(){return label;}

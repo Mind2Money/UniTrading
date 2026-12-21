@@ -30,6 +30,10 @@ def init():
         CREATE TABLE IF NOT EXISTS layouts(owner TEXT,title TEXT,rev TEXT,updated INTEGER,data BLOB,PRIMARY KEY(owner,title));
         CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, pw TEXT NOT NULL, until INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, name TEXT, expiry INTEGER);
+        CREATE TABLE IF NOT EXISTS manual_saves(owner TEXT NOT NULL, stamp INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS manual_saves_owner ON manual_saves(owner,stamp);
+        CREATE TABLE IF NOT EXISTS account_labels(owner TEXT NOT NULL, label_id TEXT NOT NULL,
+            alias TEXT NOT NULL, PRIMARY KEY(owner,label_id));
         CREATE TABLE IF NOT EXISTS limits(ip TEXT PRIMARY KEY, reset INTEGER, n INTEGER);
         CREATE TABLE IF NOT EXISTS access_state(name TEXT PRIMARY KEY, pending INTEGER, disabled INTEGER);
         CREATE TABLE IF NOT EXISTS devices(sid TEXT PRIMARY KEY, public_id TEXT UNIQUE, platform TEXT,
@@ -149,6 +153,19 @@ def keep_previous(db, owner, title):
         (owner,title,owner,title))
 
 def layouts(db,action,now,owner):
+    # The authenticated transaction already holds BEGIN IMMEDIATE. Reserve an attempt
+    # before revision checking so a conflict also counts across devices and workers.
+    if action=='layout-save-now':
+        stamp=time.time_ns()//1_000_000
+        db.execute('DELETE FROM manual_saves WHERE owner=? AND stamp<=?',(owner,stamp-60000))
+        times=db.execute('SELECT stamp FROM manual_saves WHERE owner=? ORDER BY stamp',(owner,)).fetchall()
+        if len(times)>=2:
+            result=reply('MANUAL_RATE',429)
+            result.headers['Retry-After']=str(max(1,(times[0][0]+60000-stamp+999)//1000))
+            return result
+        db.execute('INSERT INTO manual_saves VALUES(?,?)',(owner,stamp))
+        if not request.args.get('rev'):return reply('STALE',409)
+        action='layout-save'
     if action=='layout-migrate-stars':
         # Merge this installation's old local-only stars once, without clearing another device's choices.
         lines=request.get_data().decode('utf-8').splitlines()
@@ -235,6 +252,9 @@ def layouts(db,action,now,owner):
           ON CONFLICT(owner,title) DO UPDATE SET rev=excluded.rev, code=excluded.code""",(owner,title,old[0],code))
         return reply(code or 'OFF')
     if action=='layout-get':
+        # A client holding this exact revision still has to pass owner and revision checks.
+        if request.args.get('cached')==old[0]:
+            return reply('UNCHANGED')
         data=db.execute('SELECT data FROM layouts WHERE owner=? AND title=?',(owner,title)).fetchone()[0]
         return Response(data,mimetype='application/octet-stream',headers={'Cache-Control':'no-store'})
     if action=='layout-delete':
@@ -294,6 +314,31 @@ def pine(db, action, now, owner):
         row = db.execute("SELECT source FROM community_pine WHERE id=? AND access='open'",(ident,)).fetchone()
         return reply(row[0]) if row else reply('NOT_FOUND',404)
     return reply('UNKNOWN',404)
+
+def account_labels(db, owner):
+    # IDs are scoped digests. Clients request only their currently connected accounts.
+    try:
+        data=json.loads(request.get_data())
+        if not isinstance(data,dict) or set(data)!={'op','items'}:return reply('FORMAT',400)
+        op,items=data['op'],data['items']
+        if op not in ('save','load') or not isinstance(items,dict) or not 1<=len(items)<=500:
+            return reply('FORMAT',400)
+        for key,value in items.items():
+            if not re.fullmatch('[0-9a-f]{64}',key) or not isinstance(value,str):return reply('FORMAT',400)
+            if op=='load':
+                if value:return reply('FORMAT',400)
+            elif not value or value!=value.strip() or len(value.encode('utf-16-le'))>60 or any(ord(c)<32 for c in value):
+                return reply('FORMAT',400)
+    except (ValueError,UnicodeError,RecursionError):
+        return reply('FORMAT',400)
+    if op=='save':
+        existing={r[0] for r in db.execute('SELECT label_id FROM account_labels WHERE owner=?',(owner,))}
+        if len(existing|set(items))>2000:return reply('QUOTA',422)
+        db.executemany('INSERT OR REPLACE INTO account_labels VALUES(?,?,?)',
+                       [(owner,k,v) for k,v in items.items()])
+        return reply('OK')
+    query='SELECT label_id,alias FROM account_labels WHERE owner=? AND label_id IN ('+','.join('?' for _ in items)+')'
+    return reply(json.dumps(dict(db.execute(query,(owner,*items))),ensure_ascii=False))
 
 def drawing_templates(db, owner):
     """Private, per-tool versioned presets. Already inside the session's writer transaction."""
@@ -359,7 +404,7 @@ def handle(action):
             return reply('RATE',429)
         db.execute('DELETE FROM sessions WHERE expiry<=?',(now,))
         db.commit()
-        if action=='drawing-templates':
+        if action in ('drawing-templates','subaccount-aliases'):
             if len(request.get_data())>128*1024: return reply('SIZE',413)
         elif action in PINE_OPS:
             if len(request.get_data()) > (2*1024*1024 if action=='pine-publish' else 4096):
@@ -385,6 +430,8 @@ def handle(action):
             return reply('OK')
         if action=='check':
             return reply(str(end)) if end>now else reply('DENIED',403)
+        if action=='subaccount-aliases':
+            return account_labels(db,owner)
         if action=='drawing-templates':
             return drawing_templates(db,owner)
         if action in PINE_OPS:

@@ -5,7 +5,7 @@ test "$(id -u)" = 0
 umask 077
 test -f /var/lib/utauth/accounts.db
 test -f /opt/utauth/service.py
-/usr/bin/python3 -c 'import service; assert hasattr(service,"layouts") and hasattr(service,"pine") and hasattr(service,"drawing_templates")'
+/usr/bin/python3 -c 'import service; assert hasattr(service,"layouts") and hasattr(service,"pine") and hasattr(service,"drawing_templates") and hasattr(service,"account_labels")'
 backup=$(mktemp -d /root/ut-backup.XXXXXXXX)
 echo "Backup: $backup"
 cp /opt/utauth/service.py "$backup/"
@@ -39,7 +39,9 @@ for i in {1..15}; do
     closed=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/register || true)
     catalog=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -d '{}' -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/pine-index || true)
     templates=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -d '{}' -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/drawing-templates || true)
-    if [[ "$closed" = 403 && "$catalog" = 401 && "$templates" = 401 ]]; then echo "UniTrading community ready"; exit 0; fi
+    aliases=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -d '{}' -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/subaccount-aliases || true)
+    immediate=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -d '{}' -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/layout-save-now || true)
+    if [[ "$closed" = 403 && "$catalog" = 401 && "$templates" = 401 && "$aliases" = 401 && "$immediate" = 401 ]]; then echo "UniTrading community ready"; exit 0; fi
     break
   fi
   sleep 1

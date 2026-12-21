@@ -43,6 +43,7 @@ fun AndroidLayoutHost(runtime: TradingRuntime, layouts: AndroidLayouts, content:
     val actions = remember(runtime) {
         CommunityActions({ fromChart=false;tab = runtime.desktopLayoutTarget?.invoke() ?: "main" }, { fromChart=true;tab = it }).apply {
             mobile = true
+            observe = { id,notify -> layouts.storage.marks.observe(id,{ layouts.client.user },notify) }
             pine = layouts.client.pine
             drawingTemplates = layouts.client.drawingTemplates
             val device = DeviceLayouts(layouts.storage)
@@ -82,7 +83,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
     var working by remember { mutableStateOf(false) }
     var indexing by remember { mutableStateOf(false) }
     var indexFailed by remember { mutableStateOf(false) }
-    val busy = working || indexing
+    var fetching by remember { mutableStateOf(false) }
+    val busy = working || indexing || fetching
     var note by remember { mutableStateOf("") }
     var account by remember { mutableStateOf("") }
     var initial by remember { mutableStateOf("") }
@@ -115,8 +117,11 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
         bindings=changed
         actions?.names=changed.mapValues { it.value.title }
     }
-    fun restoreLinks() {
-        bindings=links.load(client.user)
+    suspend fun restoreLinks() {
+        val owner = client.user
+        val loaded = withContext(Dispatchers.IO) { links.load(owner) }
+        if (owner != client.user) return
+        bindings=loaded
         revisions.clear()
         revisions.putAll(bindings.mapValues { (_, v) -> v.title to v.revision })
         actions?.names=bindings.mapValues { it.value.title }
@@ -174,7 +179,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
         indexFailed = false
     }
     LaunchedEffect(client) {
-        locals = withContext(Dispatchers.IO) { device.names() }
+        launch { locals = withContext(Dispatchers.IO) { device.names() } }
         if (client.user.isNotEmpty()) {
             restoreLinks()
             work(readingIndex = true) { index() }
@@ -191,6 +196,21 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
     val changing = page == Page.CHANGE
     val compact = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let {
         with(androidx.compose.ui.platform.LocalDensity.current) { minOf(it.width,it.height).toDp() < 600.dp }
+    }
+    // Display the confirmation immediately. Navigating back cancels this effect,
+    // and a late reply can never apply to a subsequent selection.
+    LaunchedEffect(page,selected) {
+        val item = selected
+        if (page != Page.OPEN || item == null || pending != null) return@LaunchedEffect
+        fetching = true
+        try {
+            pending = withContext(Dispatchers.IO) { client.download(item) }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (e is CloudFailure && e.status == 401) { client.clear(); reset() }
+            else { page = Page.LIST; selected = null }
+            note = t("布局未下载，请刷新列表后重试。","Could not download layout. Refresh and try again.")
+        } finally { fetching = false }
     }
     fun dismiss() {
         if (working) return
@@ -231,7 +251,9 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                         ActionIcon(if (auth || page == Page.SETTINGS || page == Page.LIST) AppIcons.Close else AppIcons.ArrowBack,t("返回","Back"),"cloud-close",enabled = !working,onClick = ::dismiss)
                     }
                     HorizontalDivider(color = palette.Border)
-                    if (working || indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Box(Modifier.fillMaxWidth().height(4.dp)) {
+                        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
                     Column(Modifier.weight(1f, fill = false).verticalScroll(key(page) { rememberScrollState() }).padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (note.isNotEmpty()) Text(note, color = palette.Accent, style = type.bodySmall, modifier = Modifier.testTag("cloud-notice"))
@@ -263,8 +285,43 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                 }
                                 CompactSwitch(auto,null,enabled=!busy)
                             }
-                            if(auto) menuRow("立即同步","Sync now","sync-now") { start() }
-                            if(target!=null) menuRow("分享与管理布局","Share and manage","manage-linked") { selected=target;page=Page.OPTIONS }
+                            if (linked != null || actions?.names?.get(tab) != null) {
+                                menuRow("立即保存到云端","Save to cloud now","sync-now",!busy && linked != null) {
+                                    work {
+                                        val link = checkNotNull(linked)
+                                        val epoch = checkNotNull(client.sessionId())
+                                        val owner = client.user
+                                        check(current() && storeView?.invoke() == true && current())
+                                        val flags = link.flags
+                                        val rev = withContext(Dispatchers.IO) {
+                                            val data = CloudArchive(flags,store.capture(flags))
+                                            val archive = CloudArchive(flags,data.transplant(tab,"main",emptyMap(),compact))
+                                            val saved = client.save(link.title,link.revision,archive,epoch,immediate=true) {
+                                                current() && links.load(owner)[tab] == link
+                                            }
+                                            check(client.sessionId()==epoch && links.replace(owner,tab,link,link.copy(revision=saved)))
+                                            store.marks.saved(saved,archive)
+                                            saved
+                                        }
+                                        check(client.sessionId() == epoch)
+                                        restoreLinks()
+                                        target?.let { replace(it.copy(rev=rev,code="",date=System.currentTimeMillis()/1000,history=it.history+1)) }
+                                        note=t("已保存到云端","Saved to cloud")
+                                    }
+                                }
+                                menuRow("分享与管理布局","Share and manage","manage-linked",!busy && target != null) { selected=target;page=Page.OPTIONS }
+                            }
+                            actions?.localNames?.get(tab)?.let { local ->
+                                menuRow("覆盖本地 · $local","Overwrite local · $local","overwrite-local") {
+                                    confirm=t("覆盖本地布局「$local」？","Replace local layout $local?") to {
+                                        work {
+                                            check(current() && storeView?.invoke()==true && current())
+                                            withContext(Dispatchers.IO) { device.save(tab,local,compact,true) }
+                                            note=t("已保存到本地","Saved locally")
+                                        }
+                                    }
+                                }
+                            }
                             if(client.user.isNotBlank()) menuRow("新建并开启自动保存…","New and sync…","sync-new") { enable(null) }
                             HorizontalDivider(color=palette.Border)
                             menuRow("打开布局…","Open layout…","open-layouts", enabled = !working) { page=Page.LIST }
@@ -336,6 +393,22 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     withContext(Dispatchers.IO) { client.logout() }
                                 } },enabled = !busy) { Text(t("退出","Sign out")) }
                             }
+                            Row(Modifier.fillMaxWidth()) {
+                                for (save in listOf(true,false)) {
+                                    val label = if (save) t("保存子账户别名","Save aliases") else t("加载子账户别名","Load aliases")
+                                    TextButton({
+                                        val epoch=client.sessionId()
+                                        confirm = (if (save) t("将已命名的子账户别名保存到此社区账号？","Save named aliases to this account?")
+                                            else t("用云端别名覆盖匹配的子账户？","Replace matching local aliases?")) to {
+                                            work {
+                                                check(epoch != null && epoch == client.sessionId())
+                                                val count = syncAliases(runtime,client.user,save,{ client.sessionId()==epoch }) { client.aliases(epoch,it) }
+                                                note=t("已处理 $count 个子账户别名","$count aliases processed")
+                                            }
+                                        }
+                                    },Modifier.weight(1f).testTag("aliases-$save"),enabled=!busy) { Text(label) }
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button({
                                     enable(null)
@@ -405,11 +478,11 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         enabled = !busy, iconSize = 20.dp, tint = if (item.favorite) palette.Accent else palette.Muted) {
                                         work { replace(withContext(Dispatchers.IO) { client.favorite(item) }) }
                                     }
-                                    TextButton({ work {
-                                        check(current())
-                                        pending = withContext(Dispatchers.IO) { client.download(item) }
-                                        selected = item; page = Page.OPEN
-                                    } },Modifier.weight(1f).testTag("cloud-open-$index"), enabled = !busy,
+                                    TextButton({
+                                        if (!current()) note = ready else {
+                                            note = ""; pending = null; selected = item; page = Page.OPEN
+                                        }
+                                    },Modifier.weight(1f).testTag("cloud-open-$index"), enabled = !busy,
                                         contentPadding = PaddingValues(vertical = 4.dp)) {
                                         Column(Modifier.fillMaxWidth()) {
                                             Text(item.title,style = type.titleSmall,color = palette.Ink,maxLines = 1,overflow = TextOverflow.Ellipsis)
@@ -567,7 +640,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         before to incoming.transplant("main",tab,before,compact)
                                     }
                                     check(current())
-                                    store.install(incoming.flags,before,after) { runtime.reloadChartWorkspace("theme-v1.json" in after) }
+                                    if (before != after) store.install(incoming.flags,before,after) { runtime.reloadChartWorkspace("theme-v1.json" in after) }
                                     revisions.entries.removeAll { it.value.first == item?.title }
                                     if (item == null) revisions.remove(tab) else revisions[tab] = item.title to item.rev
                                     persistLinks(item?.let { LocalLink(it.title,it.rev,incoming.flags,false) })
@@ -591,11 +664,12 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     revisions.entries.removeAll { it.value.first == name }
                                     revisions[tab] = name to rev
                                     persistLinks(LocalLink(name,rev,flags,true))
+                                    withContext(Dispatchers.IO) { store.marks.saved(rev,archive) }
                                     filter = ""; onlyStars = false; page = Page.LIST; note = t("布局已保存。","Layout saved.")
                                     index()
                                 }
                             } },Modifier.fillMaxWidth().testTag("cloud-confirm"),
-                                enabled = !busy && (opening || consent && title.trim().matches(CloudArchive.name))) {
+                                enabled = !busy && (if (opening) pending != null else consent && title.trim().matches(CloudArchive.name))) {
                                 Text(if (opening) t("确认应用","Apply layout") else if (item == null) t("开启并上传","Enable and upload") else t("开启并覆盖","Enable and replace"))
                             }
                         }

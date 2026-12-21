@@ -9,6 +9,7 @@ internal class DesktopWorkspaceSessionStore(
     private val delegate: SnapshotStore,
     private val deleteOriginal: (String) -> Unit,
 ) : SnapshotStore, ChartStoreProvider {
+    val marks = com.unitrading.cloud.LayoutMarks(this)
     private var generation = Any()
 
     // Old chart effects may finish after an import. Never let them overwrite the new layout.
@@ -72,7 +73,7 @@ internal class DesktopWorkspaceSessionStore(
     @Synchronized override fun read(key: String): String? = delegate.read(key)
     @Synchronized override fun sizeBytes(key: String): Long? = delegate.sizeBytes(key)
     @Synchronized override fun keys(): List<String> = delegate.keys()
-    @Synchronized override fun delete(key: String) { delegate.delete(key) }
+    @Synchronized override fun delete(key: String) { delegate.delete(key); marks.changed(key) }
 
     @Synchronized override fun write(key: String, value: String) {
         if (isWorkspace(key)) {
@@ -80,6 +81,7 @@ internal class DesktopWorkspaceSessionStore(
             if (key !in originals) originals[key] = delegate.read(key)
         }
         delegate.write(key, value)
+        marks.changed(key)
     }
 
     @Synchronized fun hasChanges(): Boolean = originals.any { (key, original) -> delegate.read(key) != original }
