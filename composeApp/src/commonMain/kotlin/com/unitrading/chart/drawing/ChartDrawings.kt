@@ -544,6 +544,7 @@ class ChartDrawings internal constructor(
     fun clearDefault(tool: DrawingTool) = defaultsLibrary.updatePrefs { it.copy(toolDefaults = it.toolDefaults - tool, defaults = it.defaults - tool) }
     fun hasDefault(tool: DrawingTool): Boolean = tool in defaultsLibrary.prefs.toolDefaults || tool in defaultsLibrary.prefs.defaults
     /** [value] with the built-in settings of its tool, its own content kept. */
+    fun applyDefault(value: Drawing): Drawing = defaultsFor(value.tool,builtInSettings(value))
     fun builtInSettings(value: Drawing): Drawing =
         DrawingDefaults.of(newDrawing(value.tool, value.id, value.points, value.glyph)).applyTo(value)
 

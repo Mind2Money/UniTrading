@@ -1,6 +1,12 @@
 package com.unitrading.chart
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -50,6 +56,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.error as fieldError
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
@@ -667,9 +674,15 @@ fun TradingChart(
     val alertActions by rememberUpdatedState(chrome.alertActions)
     val editAlert by rememberUpdatedState(chrome.onEditAlert)
     val currentTags by rememberUpdatedState(orderTags)
-    val hoveredButton = hoverPoint?.let { orderTags.buttonAt(it) }
+    val toggleUnit by rememberUpdatedState(LocalToggleFloatingUnit.current)
+    val unitHint = if (floatingUnit == com.unitrading.app.FloatingUnit.MONEY) "切换为 Ticks" else "切换为金额"
+    // Only the exact P&L cell switches units. It stays draggable and is never a broker action.
+    fun List<PlacedTag>.resultAt(point: Offset) = asReversed().firstNotNullOfOrNull { tag ->
+        tag.cells.firstOrNull { it.cell.kind == CellKind.RESULT && it.bounds.contains(point) }
+    }
+    val hoveredButton = hoverPoint?.let { orderTags.buttonAt(it) ?: if (toggleUnit != null) orderTags.resultAt(it) else null }
     val chartCursor = when {
-        hoveredButton?.cell?.action != null -> PointerIcon.Hand
+        hoveredButton?.cell?.action != null || hoveredButton?.cell?.kind == CellKind.RESULT -> PointerIcon.Hand
         drag != null || hoverPoint?.let { it.x in left..right && it.y in top..plotBottom && grabAt(it, orderTags, lines, scale, 22 * density.density) != null } == true -> panelResizeCursor(false)
         else -> PointerIcon.Default
     }
@@ -814,8 +827,11 @@ fun TradingChart(
             additionalControls = {
                 if (phoneCloud != null) {
                     DeviceMenuAnchor(phoneCloud,"main",{ phoneCloud.layouts("main") }) { open ->
-                    ActionIcon(AppIcons.Folder, "布局设置", "chart-layout-settings", Modifier.size(40.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant, iconSize = 20.dp) { open() }
+                        val label = LocalLanguage.current.render("布局设置")
+                        androidx.compose.material3.IconButton(open, Modifier.size(44.dp).testTag("chart-layout-settings")
+                            .semantics { contentDescription = label }) {
+                            com.unitrading.ui.LayoutIndicator(phone = true)
+                        }
                     }
                 }
             })
@@ -992,8 +1008,18 @@ fun TradingChart(
                                 } ?: "暂无 Bid/Ask 报价。") + (watermark?.let { "水印 $it。" } ?: "") +
                                 (if (canMaximizePane) "双击主图或副图放大，再次双击还原。" else ""))
                             stateDescription = "style:${chrome.chartStyle};bars:${viewport.count};offset:${viewport.offset};low:${scale.low};high:${scale.high};auto:${manualScale == null};locked:$locked;panes:${panes.size};overlays:${if (showPricePane) overlays.size else 0};pricePane:$showPricePane;cross:$crosshairState;plotBottom:$plotBottom;lockedTime:${chrome.lockedCrosshairTime ?: "none"};barStep:$step;barBody:${candleWidth.body};plotTop:$top;countdown:${countdown ?: "none"};history:${if (showPricePane && showHistory) trades.size + executions.size else 0};priceColumn:$priceColumn;timeColumn:$bottomMargin;windowStart:${plotViewport.start(candles.size)};priceLine:${chartPrice?.takeIf { showPricePane }?.let { if (it.rthClose) "close/${it.bid}" else "quote/${it.bid}/${it.ask}" } ?: "none"}"
-                            customActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(language.render(cell.hint)) { currentActions.onLineAction(action); true } } }
-                            set(OrderTagButtons, orderTags.flatMap { it.cells }.filter { it.cell.action != null || it.cell.drag != null }.associate { language.render(it.cell.hint) to it.bounds })
+                            val lineActions = lines.flatMap { it.cells }.mapNotNull { cell -> cell.action?.let { action -> CustomAccessibilityAction(language.render(cell.hint)) { currentActions.onLineAction(action); true } } }
+                            val buttons = mutableMapOf<String, Rect>()
+                            for (tag in orderTags) for (placed in tag.cells) {
+                                val cell = placed.cell
+                                if (cell.action != null || cell.drag != null) buttons[language.render(cell.hint)] = placed.bounds
+                                if (cell.kind == CellKind.RESULT && toggleUnit != null)
+                                    buttons[tag.line.cells.first().text + " · " + language.render(unitHint)] = placed.bounds
+                            }
+                            customActions = if (toggleUnit != null && orderTags.any { tag -> tag.cells.any { it.cell.kind == CellKind.RESULT } })
+                                lineActions + CustomAccessibilityAction(language.render(unitHint)) { toggleUnit?.invoke(); true }
+                            else lineActions
+                            set(OrderTagButtons, buttons)
                         }
                         .pointerHoverIcon(chartCursor)
                         .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
@@ -1138,6 +1164,11 @@ fun TradingChart(
                                         if (candle != null) choose(candle.timeMs, currentScale.price(point.y, instrument.tickSize) / priceFactor)
                                     }
                                     chartTaps.reset()
+                                    return@detectTapGestures
+                                }
+                                if (toggleUnit != null && currentTags.resultAt(point) != null) {
+                                    chartTaps.reset()
+                                    toggleUnit?.invoke()
                                     return@detectTapGestures
                                 }
                                 val button = currentTags.buttonAt(point, if (compact) 8 * density.density else 0f)
@@ -1656,7 +1687,7 @@ fun TradingChart(
                     pineClick?.finish()
                     pineTableTooltip?.draw(this, textMeasurer, colors.Ink, colors.Surface)
                     hoveredButton?.let { button ->
-                        val tip = textMeasurer.measure(language.render(button.cell.hint), labelStyle.copy(color = colors.Surface))
+                        val tip = textMeasurer.measure(language.render(if (button.cell.kind == CellKind.RESULT) unitHint else button.cell.hint), labelStyle.copy(color = colors.Surface))
                         val box = Size(tip.size.width + labelPadding * 2, tip.size.height + labelPadding * 2)
                         val tipLeft = (button.bounds.center.x - box.width / 2).coerceIn(left, maxOf(left, right - box.width))
                         val above = button.bounds.top - box.height - labelPadding
@@ -1676,7 +1707,9 @@ fun TradingChart(
                 if (actions.inlineDraftQuantity) orderTags.firstOrNull { it.line.preview && it.cells.any { cell -> cell.cell.action == LineAction.EditDraftQuantity } }
                     ?.cells?.firstOrNull { it.cell.action == LineAction.EditDraftQuantity }?.let { placed ->
                         Box(Modifier.offset(x = with(density) { placed.bounds.left.toDp() }, y = with(density) { placed.bounds.bottom.toDp() })) {
-                            DropdownMenu(expanded = quantityMenu, onDismissRequest = { quantityMenu = false }) {
+                            DropdownMenu(expanded = quantityMenu, onDismissRequest = { quantityMenu = false },
+                                shape = RoundedCornerShape(12.dp), containerColor = colors.Surface,
+                                border = BorderStroke(1.dp, colors.Border), shadowElevation = 6.dp) {
                                 var value by remember(accountKey, instrument.symbol, quantityMenu) { mutableStateOf(actions.draftQuantity) }
                                 fun valid(text: String): Boolean {
                                     val n = instrument.parseQuantity(text) ?: return false
@@ -1690,7 +1723,7 @@ fun TradingChart(
                                     update(instrument.formatQuantity(next))
                                 }
                                 val stepQuantity by rememberUpdatedState<(Boolean) -> Unit>(::step)
-                                Column(Modifier.width(220.dp).padding(12.dp).pointerInput(Unit) {
+                                Column(Modifier.width(232.dp).padding(horizontal = 12.dp).pointerInput(Unit) {
                                     awaitPointerEventScope {
                                         while (true) {
                                             val event = awaitPointerEvent()
@@ -1699,24 +1732,15 @@ fun TradingChart(
                                             if (delta != 0f) { stepQuantity(delta < 0f); event.changes.forEach { it.consume() } }
                                         }
                                     }
-                                }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Text("订单大小", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                                        IconButton(onClick = { quantityMenu = false }, modifier = Modifier.size(28.dp)) {
-                                            Icon(AppIcons.Close, contentDescription = "关闭数量编辑", modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        OutlinedTextField(value = value, onValueChange = { text ->
+                                }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    DraftQuantityEditor(
+                                        value = value, unit = instrument.quantityUnit, integer = instrument.quantityDecimals == 0,
+                                        invalid = !valid(value), onStep = ::step, onClose = { quantityMenu = false },
+                                        onValueChange = { text ->
                                             val allowed = text.length <= 12 && text.all { it in '0'..'9' || (instrument.quantityDecimals > 0 && it == '.') }
                                             if (allowed) update(text)
-                                        }, label = { Text("数量（${instrument.quantityUnit}）") }, singleLine = true, isError = !valid(value),
-                                            keyboardOptions = KeyboardOptions(keyboardType = if (instrument.quantityDecimals == 0) KeyboardType.Number else KeyboardType.Decimal),
-                                            textStyle = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).testTag("chart-draft-quantity"))
-                                        Column { TextButton(onClick = { step(true) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(30.dp).testTag("chart-quantity-up")) { Text("+") }
-                                            TextButton(onClick = { step(false) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(30.dp).testTag("chart-quantity-down")) { Text("−") } }
-                                    }
-                                    if (!valid(value)) Text("请输入大于零且符合合约步长的数量", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -2158,4 +2182,62 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.paintBars(
             }
         }
     }
+}
+
+@Composable
+private fun DraftQuantityEditor(
+    value: String, unit: String, integer: Boolean, invalid: Boolean,
+    onStep: (Boolean) -> Unit, onClose: () -> Unit, onValueChange: (String) -> Unit,
+) {
+    val colors = TradingColors
+    val shape = RoundedCornerShape(8.dp)
+    val language = LocalLanguage.current
+    val label = language.render("数量（$unit）")
+    val message = if (invalid) language.render("请输入大于零且符合合约步长的数量") else null
+    var focused by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("下单手数", color = colors.Ink, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(4.dp))
+        Text("（$unit）", Modifier.weight(1f), color = colors.Muted, style = MaterialTheme.typography.bodySmall)
+        IconButton(onClose, Modifier.size(32.dp)) {
+            Icon(AppIcons.Close, "关闭数量编辑", Modifier.size(17.dp), tint = colors.Muted)
+        }
+    }
+    @Composable fun stepButton(up: Boolean) {
+        FilledIconButton(
+            onClick = { onStep(up) },
+            modifier = Modifier.size(44.dp).testTag(if (up) "chart-quantity-up" else "chart-quantity-down"),
+            shape = shape, colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.Raised, contentColor = colors.Accent),
+        ) {
+            Icon(if (up) AppIcons.Add else AppIcons.Remove, if (up) "增加数量" else "减少数量", Modifier.size(22.dp))
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        stepButton(false)
+        val outline = when {
+            invalid -> colors.Loss
+            focused -> colors.Accent
+            else -> colors.Border
+        }
+        BasicTextField(
+            value, onValueChange, Modifier.weight(1f).heightIn(min = 44.dp).testTag("chart-draft-quantity")
+                .semantics {
+                    contentDescription = label
+                    if (message != null) fieldError(message)
+                }
+                .onFocusChanged { focused = it.isFocused }
+                .border(if (focused) 2.dp else 1.dp, outline, shape),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal),
+            textStyle = MaterialTheme.typography.titleMedium.copy(
+                color = colors.Ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+            ),
+            cursorBrush = SolidColor(colors.Accent),
+            decorationBox = { input ->
+                Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp), contentAlignment = Alignment.Center) { input() }
+            },
+        )
+        stepButton(true)
+    }
+    if (message != null) Text(message, color = colors.Loss, style = MaterialTheme.typography.labelSmall)
 }

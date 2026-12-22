@@ -44,6 +44,17 @@ class AppearanceUiTest {
     private val uiTimeoutMs = 60_000L
     private fun idle() { instrumentation.waitForIdleSync(); automation.waitForIdle(300, 5000) }
 
+    @Test fun firstLaunchStaysOnActivationScreen() {
+        check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitText("输入授权码")
+            SystemClock.sleep(5000)
+            idle()
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            assertNotNull(node("验证并进入"))
+        }
+    }
+
     // Exercise the real gate and verifier with a test-only entitlement in the instrumentation APK.
     @Test fun freshActivationEntersLoginAndRestoresOnRelaunch() {
         val context = instrumentation.targetContext
@@ -71,10 +82,12 @@ class AppearanceUiTest {
                         idle()
                         assertNull(node("登录交易账户"))
                         setTestQuantity("android-ui-fixture")
+                        SystemClock.sleep(1500)
+                        assertEquals(Lifecycle.State.RESUMED, scenario.state)
                         tap("验证并进入")
                     }
                     awaitText("登录交易账户")
-                    SystemClock.sleep(2500)
+                    SystemClock.sleep(5000)
                     idle()
                     assertNull(node("输入授权码"))
                     assertEquals(Lifecycle.State.RESUMED, scenario.state)

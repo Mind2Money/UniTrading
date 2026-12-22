@@ -1,6 +1,12 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -32,45 +38,71 @@ internal fun HyperpropConnectionDialog(runtime: TradingRuntime, onDismiss: () ->
         savedKey = runtime.savedLogins.hyperpropKey()
         loading = false
     }
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("连接 Hyperprop") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("在 Hyperprop 创建个人 API 密钥。需要下单时请选择“读写”权限；行情来自另行选择的 Tradovate 或 Rithmic。")
-            OutlinedTextField(entered, { entered = it; message = null }, Modifier.fillMaxWidth().testTag("hyperprop-key"),
-                label = { Text(if (savedKey != null) "更换密钥（留空使用已保存密钥）" else "个人 API 密钥") },
-                singleLine = true, visualTransformation = PasswordVisualTransformation(), enabled = !busy)
-            if (runtime.savedLogins.available) Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(keep, { keep = it }, enabled = !busy, modifier = Modifier.testTag("hyperprop-save-key"))
-                Text("加密保存在本机")
-            } else Text("本设备的安全存储不可用，密钥本次不会保存。", color = MaterialTheme.colorScheme.error)
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        } },
-        confirmButton = { Button(onClick = {
-            val key = entered.trim().ifEmpty { savedKey.orEmpty() }
-            busy = true; message = null
-            scope.launch {
-                var session: HyperpropPersonalSession? = null
-                try {
-                    session = HyperpropPersonalSession.connect(key)
-                    if (runtime.savedLogins.available && !runtime.savedLogins.saveHyperpropKey(if (keep) key else null)) {
-                        message = "密钥保存失败，请检查设备安全存储后重试。"
-                    } else {
-                        (runtime.registry.plugins.firstOrNull { it.descriptor.id == HYPERPROP_BROKER_ID } as? HyperpropChartBroker)
-                            ?.takeSession()?.close()
-                        runtime.registry.register(HyperpropUnboundBroker(session))
-                        session = null
-                        onDismiss()
+    val colors = TradingColors
+    val type = MaterialTheme.typography
+    val fieldShape = RoundedCornerShape(9.dp)
+    fun connect() {
+        val key = entered.trim().ifEmpty { savedKey.orEmpty() }
+        busy = true; message = null
+        scope.launch {
+            var session: HyperpropPersonalSession? = null
+            try {
+                session = HyperpropPersonalSession.connect(key)
+                if (runtime.savedLogins.available && !runtime.savedLogins.saveHyperpropKey(if (keep) key else null)) {
+                    message = "密钥保存失败，请检查设备安全存储后重试。"
+                } else {
+                    (runtime.registry.plugins.firstOrNull { it.descriptor.id == HYPERPROP_BROKER_ID } as? HyperpropChartBroker)
+                        ?.takeSession()?.close()
+                    runtime.registry.register(HyperpropUnboundBroker(session))
+                    session = null
+                    onDismiss()
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: HyperpropConnectionException) { message = error.message }
+            catch (_: Exception) { message = "连接失败，请检查网络或账户权限后重试。" }
+            finally { session?.close(); busy = false }
+        }
+    }
+    Dialog({ if (!busy) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.padding(12.dp).widthIn(max = 470.dp).fillMaxWidth().testTag("hyperprop-dialog"),
+            shape = RoundedCornerShape(16.dp), color = colors.Surface, border = BorderStroke(1.dp, colors.Border),
+            shadowElevation = 8.dp) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = colors.Selection) {
+                        Icon(AppIcons.Key, null, Modifier.padding(9.dp).size(21.dp), tint = colors.Accent)
                     }
-                } catch (cancel: CancellationException) { throw cancel }
-                catch (error: HyperpropConnectionException) { message = error.message }
-                catch (_: Exception) { message = "连接失败，请检查网络或账户权限后重试。" }
-                finally { session?.close(); busy = false }
+                    Text("连接 Hyperprop", style = type.titleLarge, color = colors.Ink)
+                }
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(if (savedKey != null) "更换密钥（留空使用已保存密钥）" else "个人 API 密钥",
+                        style = type.labelLarge, color = colors.Ink)
+                    OutlinedTextField(entered, { entered = it; message = null }, Modifier.fillMaxWidth().testTag("hyperprop-key"),
+                        placeholder = { Text("输入 Hyperprop API 密钥", color = colors.Muted) },
+                        shape = fieldShape, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), enabled = !busy)
+                    if (runtime.savedLogins.available) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(keep, { keep = it }, enabled = !busy, modifier = Modifier.testTag("hyperprop-save-key"))
+                        Text("加密保存在本机", color = colors.Ink, style = type.bodyMedium)
+                    } else Text("本设备的安全存储不可用，密钥本次不会保存。", color = colors.Loss, style = type.bodySmall)
+                    Surface(color = colors.Raised, shape = fieldShape, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("在 Hyperprop 创建个人 API 密钥。需要下单时请选择“读写”权限。", style = type.bodyMedium, color = colors.Ink)
+                            Text("行情需另选 Tradovate 或 Rithmic。", style = type.bodyMedium, color = colors.Muted)
+                        }
+                    }
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    message?.let { Text(it, color = colors.Loss, style = type.bodySmall) }
+                }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                    OutlinedButton(onDismiss, enabled = !busy, shape = fieldShape, modifier = Modifier.testTag("hyperprop-cancel")) { Text("取消") }
+                    Button(::connect, enabled = !busy && !loading && (entered.isNotBlank() || savedKey != null),
+                        shape = fieldShape, modifier = Modifier.widthIn(min = 100.dp).testTag("hyperprop-connect")) { Text("连接") }
+                }
             }
-        }, enabled = !busy && !loading && (entered.isNotBlank() || savedKey != null), modifier = Modifier.testTag("hyperprop-connect")) { Text("连接") } },
-        dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("取消") } },
-    )
+        }
+    }
 }
 
 /** Nothing is preselected, including when there is only one available login. */
@@ -78,7 +110,8 @@ internal fun HyperpropConnectionDialog(runtime: TradingRuntime, onDismiss: () ->
 internal fun HyperpropSourceDialog(sources: List<BrokerPlugin>, error: String? = null, busy: Boolean = false, onDismiss: () -> Unit, onSelected: (BrokerPlugin, String) -> Unit) {
     val aliases = LocalAccountAliases.current
     var chosen by remember { mutableStateOf<Pair<BrokerPlugin, String>?>(null) }
-    AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("选择行情数据源") }, text = {
+    AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, shape = RoundedCornerShape(16.dp),
+        containerColor = TradingColors.Surface, title = { Text("选择行情数据源", style = MaterialTheme.typography.titleLarge) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Hyperprop 用于交易；行情、图表和回放历史由所选账户提供。")
             if (sources.isEmpty()) Text("请先在设置中连接 Tradovate 或 Rithmic。", color = MaterialTheme.colorScheme.error)
@@ -106,6 +139,6 @@ internal fun HyperpropSourceDialog(sources: List<BrokerPlugin>, error: String? =
     }, confirmButton = { Button({ chosen?.let { onSelected(it.first, it.second) } }, enabled = !busy && chosen?.let { (source, accountId) ->
         sources.any { it === source } && source.market.value.connected && source.catalog.value.accounts.any { it.id == accountId }
     } == true,
-        modifier = Modifier.testTag("hyperprop-source-confirm")) { Text("使用此数据源") } },
-        dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("取消") } })
+        shape = RoundedCornerShape(9.dp), modifier = Modifier.testTag("hyperprop-source-confirm")) { Text("使用此数据源") } },
+        dismissButton = { OutlinedButton(onDismiss, shape = RoundedCornerShape(9.dp), enabled = !busy) { Text("取消") } })
 }

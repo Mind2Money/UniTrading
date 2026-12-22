@@ -117,8 +117,8 @@ class DrawingTemplatesUiTest {
         drawings.openSettings(line.id)
         setContent { TradingTheme { DrawingSettingsDialog(drawings,instrument) } }
         onNodeWithTag("drawing-templates").performClick()
-        awaitReady("template-apply-0")
-        onNodeWithTag("template-apply-0").performClick()
+        awaitReady("template-quick-false-0")
+        onNodeWithTag("template-quick-false-0").performClick()
         runOnIdle { assertEquals("#FF8800",drawings.drawings.single().style.color) }
         onNodeWithTag("drawing-settings-cancel").performClick()
         runOnIdle { assertEquals(line,drawings.drawings.single()) }

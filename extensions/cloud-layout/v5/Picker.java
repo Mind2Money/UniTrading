@@ -161,7 +161,7 @@ final class Picker extends JPanel{
         var open=flat(title,()->localAction.accept(title,"open"));
         open.setHorizontalAlignment(SwingConstants.LEFT);
         open.setBorder(BorderFactory.createEmptyBorder(0,41,0,6));
-        open.setForeground(active?Color.WHITE:u.fg);open.setFont(Look.font(16,active));
+        open.setForeground(active?Color.WHITE:u.fg);open.setFont(Look.font(14,false));
         open.setToolTipText("打开本地布局「"+title+"」");
         var remove=flat("",()->localAction.accept(title,"delete"));
         remove.getAccessibleContext().setAccessibleName("删除本地布局「"+title+"」");
@@ -205,7 +205,7 @@ final class Picker extends JPanel{
             g.setColor(stars.contains(item.title())?ink:over?u.muted:u.edge);
             Look.glyph(g,"star",13,21);
             Shape clip=g.getClip();g.clipRect(41,0,w-87,60);
-            g.setColor(ink);g.setFont(Look.font(16,active));g.drawString(item.title(),41,24);
+            g.setColor(ink);g.setFont(Look.font(14,false));g.drawString(item.title(),41,24);
             g.setColor(active?new Color(0xe1e4e9):u.muted);g.setFont(Look.font(13,false));
             g.drawString(subtitle(captions.get(item.title()),item.date()),41,46);g.setClip(clip);
             if(over||active){

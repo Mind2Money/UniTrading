@@ -1,6 +1,8 @@
 package com.unitrading.cloud
 
 import com.unitrading.app.TradingRuntime
+import com.unitrading.ui.AliasChange
+import com.unitrading.ui.AliasSelector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -16,7 +18,11 @@ internal fun aliasKey(owner: String, broker: String, account: String): String {
 }
 
 internal suspend fun syncAliases(runtime: TradingRuntime, owner: String, save: Boolean,
-                                  valid: () -> Boolean, send: (ByteArray) -> ByteArray): Int = withContext(Dispatchers.IO) {
+                                  valid: () -> Boolean, send: (ByteArray) -> ByteArray): Int =
+    syncSelectedAliases(runtime, owner, save, valid, { list -> list.map { it.key }.toSet() }, send)
+
+internal suspend fun syncSelectedAliases(runtime: TradingRuntime, owner: String, save: Boolean,
+    valid: () -> Boolean, select: AliasSelector, send: (ByteArray) -> ByteArray): Int = withContext(Dispatchers.IO) {
     check(owner.isNotBlank() && valid())
     fun targets() = buildMap {
         for (plugin in runtime.registry.plugins) {
@@ -42,6 +48,14 @@ internal suspend fun syncAliases(runtime: TradingRuntime, owner: String, save: B
     check(valid())
     if (save) { check(reply == "OK"); return@withContext items.size }
     val changes = Json.decodeFromString<Map<String,String>>(reply).mapKeys { connected.getValue(it.key) }
-    if (changes.isNotEmpty()) check(runtime.accountAliases.mergeAccounts(current,changes) { valid() && connected == targets() })
-    changes.size
+    val preview = changes.mapNotNull { (key,value) ->
+        val local = current.accounts[key.first]?.get(key.second).orEmpty()
+        if (local == value || value.isBlank()) null else AliasChange(key,local,value)
+    }
+    if (preview.isEmpty()) return@withContext 0
+    check(valid() && connected == targets())
+    val selected = select(preview) ?: return@withContext -1
+    val chosen = preview.filter { it.key in selected }.associate { it.key to it.cloud }
+    if (chosen.isNotEmpty()) check(runtime.accountAliases.mergeAccounts(current,chosen) { valid() && connected == targets() })
+    chosen.size
 }

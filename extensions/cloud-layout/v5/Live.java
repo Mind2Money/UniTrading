@@ -18,6 +18,7 @@ public final class Live {
         default String localTitle(String tab){return "";}
         default Runnable prepareLocal(String id,String title,boolean save,boolean replace)throws Exception {throw new IOException("本地布局不可用");}
         default void deleteLocal(String title)throws Exception {throw new IOException("本地布局不可用");}
+        default void layoutSaving(String tab,String title,long epoch,String status) {}
         default void uploaded(String revision,byte[] archive) {}
         default int aliases(boolean save,long session)throws Exception {throw new IOException("不可用");}
         String selectedTab();

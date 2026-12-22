@@ -120,15 +120,16 @@ internal fun ConfirmationAccount(
 
 /** What a target of a flatten holds as the dialog shows it; null where its login cannot open the account. */
 @Composable
-private fun holdings(target: FlattenTarget): String? {
+private fun holdings(target: FlattenTarget): AccountSnapshot? {
     val state = remember(target) { runCatching { target.broker.openSession(target.account.id).state }.getOrNull() } ?: return null
     val snapshot by state.collectAsState()
-    return "持仓 ${snapshot.positions.size} · 挂单 ${snapshot.orders.size}"
+    val connected by target.broker.market.collectAsState()
+    return snapshot.takeIf { connected.connected && it.accountId == target.account.id && it.holdingsComplete }
 }
 
 @Composable
-private fun FlattenAccountRow(target: FlattenTarget, wide: Boolean) {
-    val detail = holdings(target)
+private fun FlattenAccountRow(target: FlattenTarget, wide: Boolean, snapshot: AccountSnapshot?) {
+    val detail = snapshot?.let { "持仓 ${it.positions.size} · 挂单 ${it.orders.size}" } ?: "数据待核对"
     val names = LocalAccountAliases.current
     val descriptor = target.broker.descriptor
     val type = MaterialTheme.typography
@@ -145,7 +146,7 @@ private fun FlattenAccountRow(target: FlattenTarget, wide: Boolean) {
                 style = type.bodySmall, color = colors.Muted)
         }
         // A missing session is unknown. Never display a fabricated zero balance of positions or orders.
-        if (detail != null) Text(detail, Modifier.widthIn(max = 206.dp), style = type.bodyMedium, color = colors.Ink)
+        Text(detail, Modifier.widthIn(max = 206.dp), style = type.bodyMedium, color = colors.Ink)
     }
 }
 
@@ -155,8 +156,8 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
     val colors = TradingColors
     val fill = actionFill(MaterialTheme.colorScheme.error)
     Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.padding(12.dp).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = 752.dp)
-            .testTag("flatten-review"), shape = RoundedCornerShape(12.dp), color = colors.Surface,
+        Surface(Modifier.padding(12.dp).widthIn(max = 600.dp).fillMaxWidth().heightIn(max = 752.dp)
+            .testTag("flatten-review"), shape = RoundedCornerShape(16.dp), color = colors.Surface,
             border = BorderStroke(1.dp, colors.Border), shadowElevation = 8.dp) {
             BoxWithConstraints {
                 val wide = maxWidth >= 460.dp
@@ -172,11 +173,27 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
                     Column(Modifier.weight(1f, fill = false).testTag("flatten-review-list").verticalScroll(rememberScrollState())) {
                         Text(if (review.all) "范围包括所有已接入券商中列出的可交易子账户" else "仅处理下列子账户的全部持仓和挂单",
                             style = type.bodyMedium, color = colors.Muted)
-                        Spacer(Modifier.height(10.dp))
-                        DividerLine()
-                        review.targets.forEach { target ->
-                            Box(Modifier.padding(vertical = 8.dp)) { FlattenAccountRow(target, wide) }
-                            DividerLine()
+                        val snapshots = review.targets.map { target -> key(target) { holdings(target) } }
+                        if (snapshots.isNotEmpty()) {
+                            val complete = snapshots.all { it != null }
+                            Surface(Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("flatten-summary"),
+                                color = colors.Raised, shape = RoundedCornerShape(10.dp)) {
+                                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    @Composable fun RowScope.metric(title: String, value: Int?) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(title, style = type.labelMedium, color = colors.Muted)
+                                            Text(value?.toString() ?: "—", style = type.titleLarge, color = colors.Ink)
+                                        }
+                                    }
+                                    metric("子账户", snapshots.size)
+                                    metric("持仓", if (complete) snapshots.sumOf { it!!.positions.size } else null)
+                                    metric("挂单", if (complete) snapshots.sumOf { it!!.orders.size } else null)
+                                }
+                            }
+                        }
+                        review.targets.forEachIndexed { index, target ->
+                            if (index > 0) HorizontalDivider(color = colors.Border.copy(alpha = .55f))
+                            Box(Modifier.padding(vertical = 10.dp)) { FlattenAccountRow(target, wide, snapshots[index]) }
                         }
                         if (review.targets.isEmpty()) Text("没有可以处理的子账户。", Modifier.padding(vertical = 12.dp),
                             style = type.bodyMedium, color = colors.Muted)
@@ -200,7 +217,7 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
                     }
                     DividerLine()
                     FlowRow(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                        TextButton(onCancel, Modifier.testTag("cancel-bulk-flatten"), shape = RoundedCornerShape(8.dp)) {
+                        OutlinedButton(onCancel, Modifier.testTag("cancel-bulk-flatten"), shape = RoundedCornerShape(8.dp)) {
                             Text("取消", color = colors.Ink)
                         }
                         Button(onConfirm, Modifier.testTag("confirm-bulk-flatten"), enabled = review.targets.isNotEmpty(),
@@ -249,4 +266,35 @@ internal fun FlattenResults(outcomes: List<FlattenOutcome>, skipped: List<Pair<F
         },
         confirmButton = { TextButton(onClose) { Text("关闭") } },
     )
+}
+
+@Composable
+internal fun ResetLayoutConfirmation(onCancel: () -> Unit, onConfirm: () -> Unit) {
+    val colors = TradingColors
+    val type = MaterialTheme.typography
+    Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.padding(12.dp).widthIn(max = 440.dp).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+            color = colors.Surface, border = BorderStroke(1.dp, colors.Border), shadowElevation = 8.dp) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(AppIcons.ViewQuilt, null, Modifier.size(22.dp), tint = colors.Accent)
+                    Text("重置布局？", Modifier.semantics { heading() }, style = type.titleMedium, color = colors.Ink)
+                }
+                Surface(Modifier.fillMaxWidth().weight(1f, fill = false), shape = RoundedCornerShape(10.dp), color = colors.Raised) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("面板位置和尺寸将恢复默认。", style = type.bodyMedium, color = colors.Ink)
+                        Text("图表内容、指标和绘图会保留。", style = type.bodyMedium, color = colors.Muted)
+                    }
+                }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                    OutlinedButton(onCancel, Modifier.testTag("cancel-reset-desktop-layout"), shape = RoundedCornerShape(8.dp)) {
+                        Text("取消", color = colors.Ink)
+                    }
+                    Button(onConfirm, Modifier.testTag("confirm-reset-desktop-layout"), shape = RoundedCornerShape(8.dp)) {
+                        Text("确定重置")
+                    }
+                }
+            }
+        }
+    }
 }

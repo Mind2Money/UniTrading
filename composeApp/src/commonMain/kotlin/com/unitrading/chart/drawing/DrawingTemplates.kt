@@ -30,6 +30,20 @@ internal class DrawingTemplates(private val store: SnapshotStore) {
 
     suspend fun list(tool: DrawingTool) = withContext(Dispatchers.Default) { lock.withLock { read(tool) } }
 
+    suspend fun rename(tool: DrawingTool, old: String, name: String, expected: DrawingDefaults) =
+        withContext(Dispatchers.Default) {
+            require(name.isNotBlank() && name == name.trim() && name.length <= 48 && name.none { it.isISOControl() })
+            lock.withLock {
+                val items = read(tool)
+                check(items[old] == expected && items.keys.none { it.equals(name,true) })
+                val next = (items - old) + (name to expected)
+                val encoded = json.encodeToString(next)
+                store.write(key(tool),encoded)
+                check(store.read(key(tool)) == encoded)
+                next
+            }
+        }
+
     suspend fun edit(tool: DrawingTool, name: String, expected: DrawingDefaults?, value: DrawingDefaults?) =
         withContext(Dispatchers.Default) {
             require(name.isNotBlank() && name == name.trim() && name.length <= 48 && name.none { it.isISOControl() })
@@ -52,14 +66,20 @@ internal fun DrawingTemplateDialog(
     templates: DrawingTemplates, draft: Drawing, valid: Boolean, english: Boolean,
     close: () -> Unit, apply: (String,DrawingDefaults) -> Unit,
 ) {
+    TemplateEditor(templates,draft,valid,english,close,apply,null)
+}
+
+@Composable
+private fun TemplateEditor(templates: DrawingTemplates, draft: Drawing, valid: Boolean, english: Boolean,
+    close: () -> Unit, apply: (String,DrawingDefaults) -> Unit, target: Pair<Boolean,String>?) {
     val remote = LocalCommunity.current?.drawingTemplates
     val epoch = remember(remote) { remote?.session?.invoke() }
-    var account by remember(remote,epoch) { mutableStateOf(epoch != null) }
+    var account by remember(remote,epoch) { mutableStateOf(epoch != null && target?.first != false) }
     var writing by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = { if (!writing) close() }) {
         key(account,remote,epoch,draft.tool) {
             TemplateSheet(templates,draft,valid,english,close,apply,remote,epoch,account,
-                writing,{ writing = it },{ account = it })
+                writing,{ writing = it },{ account = it },target?.takeIf { it.first == account }?.second.orEmpty())
         }
     }
 }
@@ -69,7 +89,7 @@ private fun TemplateSheet(
     templates: DrawingTemplates, draft: Drawing, valid: Boolean, english: Boolean,
     close: () -> Unit, apply: (String,DrawingDefaults) -> Unit,
     remote: AccountDrawingTemplates?, epoch: Long?, account: Boolean,
-    writing: Boolean, setWriting: (Boolean) -> Unit, switch: (Boolean) -> Unit,
+    writing: Boolean, setWriting: (Boolean) -> Unit, switch: (Boolean) -> Unit, focus: String,
 ) {
     fun t(zh: String,en: String) = if (english) en else zh
     val tool = draft.tool
@@ -77,6 +97,8 @@ private fun TemplateSheet(
     var items by remember { mutableStateOf<Map<String,DrawingDefaults>>(emptyMap()) }
     var revisions by remember { mutableStateOf<Map<String,String>>(emptyMap()) }
     var input by remember { mutableStateOf("") }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var highlighted by remember { mutableStateOf(focus) }
     var pending by remember { mutableStateOf<Pair<String,Boolean>?>(null) }
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
@@ -138,6 +160,33 @@ private fun TemplateSheet(
             finally { busy = false; setWriting(false) }
         }
     }
+    fun rename(old: String, next: String) {
+        if (busy) return
+        busy = true
+        setWriting(true)
+        saved = ""
+        scope.launch {
+            var copied = false
+            try {
+                val value = items.getValue(old)
+                if (account) {
+                    val api = checkNotNull(remote)
+                    val session = checkNotNull(epoch)
+                    val revision = revisions.getValue(old)
+                    // Legacy servers support conditional create/delete only. Never remove the old
+                    // revision until the newly named copy has been verified by AccountDrawingTemplates.
+                    receive(api.edit(session,tool,next,"",value))
+                    copied = true
+                    receive(api.edit(session,tool,old,revision,null))
+                } else items = templates.rename(tool,old,next,value)
+                highlighted = next
+                saved = t("已重命名","Renamed")
+            } catch (e: Exception) {
+                failure(e)
+                if (copied) error = t("新名称已保存，旧名称删除未确认，请刷新核对。","Copy saved. Refresh to verify the old name.")
+            } finally { busy = false; setWriting(false); renaming = null; input = "" }
+        }
+    }
     val name = input.trim()
     val colors = TradingColors
     LaunchedEffect(templates,tool) { load() }
@@ -154,7 +203,7 @@ private fun TemplateSheet(
             }
             if (epoch != null) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(account,{ if (!account) switch(true) },{ Text(t("我的账号","Account")) },
+                    FilterChip(account,{ if (!account) switch(true) },{ Text(t("云端","Cloud")) },
                         Modifier.testTag("templates-account"),enabled = !writing)
                     FilterChip(!account,{ if (account) switch(false) },{ Text(t("本机","Local")) },
                         Modifier.testTag("templates-local"),enabled = !writing)
@@ -173,7 +222,17 @@ private fun TemplateSheet(
                 TextButton({ scope.launch { load() } }) { Text(t("重新读取","Reload")) }
             } else {
                 val action = pending
-                if (action == null) {
+                val old = renaming
+                if (old != null) {
+                    OutlinedTextField(input,{ input = it.take(48) },Modifier.fillMaxWidth().testTag("template-rename-input"),
+                        label = { Text(t("新名称","New name")) },singleLine = true,enabled = !busy)
+                    Row {
+                        TextButton({ renaming = null; input = "" },enabled = !busy) { Text(t("取消","Cancel")) }
+                        Button({ rename(old,name) },enabled = !busy && name.isNotEmpty() && items.keys.none { it.equals(name,true) }) {
+                            Text(t("重命名","Rename"))
+                        }
+                    }
+                } else if (action == null) {
                     Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(input, { input = it.take(48); saved = "" },
                             Modifier.weight(1f).testTag("template-name"),singleLine = true,enabled = !busy,
@@ -200,7 +259,8 @@ private fun TemplateSheet(
                 }
                 HorizontalDivider(color = colors.Border)
                 if (!busy && items.isEmpty()) Text(t("此工具暂无模板","No templates for this tool"),style = MaterialTheme.typography.bodySmall,color = colors.Muted)
-                for ((index, entry) in items.entries.toList().asReversed().withIndex()) {
+                for ((index, entry) in items.entries.toList().asReversed().sortedBy { it.key != highlighted }.withIndex()) {
+                    if (old != null) continue
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton({
                             if (account && remote?.session?.invoke() != epoch) failure(TemplateFailure(401))
@@ -217,10 +277,105 @@ private fun TemplateSheet(
                             Modifier.testTag("template-upload-$index"),enabled = !busy && action == null) {
                             Text(t("上传","Upload"))
                         }
+                        IconButton({ renaming = entry.key; input = entry.key; scope.launch { scroll.scrollTo(0) } },
+                            Modifier.size(34.dp).testTag("template-rename-$index"),enabled = !busy && action == null) {
+                            Icon(AppIcons.Edit,t("重命名","Rename"),Modifier.size(16.dp))
+                        }
                         IconButton({ pending = entry.key to true },Modifier.size(40.dp).testTag("template-delete-$index"),enabled = !busy && action == null) {
                             Icon(AppIcons.Delete,t("删除","Delete"),Modifier.size(17.dp),tint = colors.Muted)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DrawingTemplateMenu(drawings: ChartDrawings, draft: Drawing, valid: Boolean, english: Boolean,
+    onApply: (String,DrawingDefaults) -> Unit, onDefault: () -> Unit, onReset: () -> Unit) {
+    fun t(zh: String,en: String) = if (english) en else zh
+    var open by remember { mutableStateOf(false) }
+    var manage by remember { mutableStateOf<Pair<Boolean,String>?>(null) }
+    val community = LocalCommunity.current
+    val remote = community?.drawingTemplates
+    val templates = drawings.templates
+    val tool = draft.tool
+    val colors = TradingColors
+    manage?.let { target ->
+        TemplateEditor(templates,draft,valid,english,{ manage = null },{ name,item ->
+            manage = null
+            onApply(name,item)
+        },target)
+    }
+    Box {
+        OutlinedButton({ open = true }, Modifier.testTag("drawing-templates"),shape = MaterialTheme.shapes.small,
+            contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Text(t("模板","Templates"))
+            Spacer(Modifier.width(6.dp))
+            Icon(if (open) AppIcons.ExpandLess else AppIcons.ExpandMore,null,Modifier.size(16.dp))
+        }
+        if (open) {
+            var refresh by remember { mutableIntStateOf(0) }
+            val epoch = remember(remote,refresh) { remote?.session?.invoke() }
+            DropdownMenu(true,{ open = false },Modifier.width(258.dp).heightIn(max = 444.dp).testTag("drawing-template-menu"),
+                containerColor = colors.Surface) {
+                @Composable fun action(name: String,tag: String,icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = true, run: () -> Unit) {
+                    DropdownMenuItem({ Text(name) },{ open = false; run() }, Modifier.height(38.dp).testTag(tag),
+                        leadingIcon = { Icon(icon,null,Modifier.size(17.dp)) },enabled = enabled)
+                }
+                action(t("保存为…","Save as…"),"template-save-as",AppIcons.Add,valid) { manage = (epoch != null) to "" }
+                action(t("应用默认","Apply default"),"settings-apply-default",AppIcons.Undo) {
+                    onApply(t("默认","Default"),DrawingDefaults.of(drawings.applyDefault(draft)))
+                }
+                action(t("设为默认","Set as default"),"settings-make-default",AppIcons.StarBorder,valid,onDefault)
+                for (cloud in listOf(true,false)) key(cloud,refresh,epoch,tool) {
+                    var entries by remember { mutableStateOf<Map<String,DrawingDefaults>?>(null) }
+                    var failed by remember { mutableStateOf(false) }
+                    val signedOut = cloud && epoch == null
+                    LaunchedEffect(Unit) {
+                        if (!signedOut) try {
+                            entries = if (cloud) checkNotNull(remote).list(checkNotNull(epoch),tool).entries.associate { it.name to it.settings }
+                                else templates.list(tool)
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { failed = true }
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 12.dp,vertical = 4.dp),color = colors.Border)
+                    Row(Modifier.fillMaxWidth().height(32.dp).padding(start = 16.dp,end = 8.dp),verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (cloud) t("云端模板","Cloud templates") else t("本机模板","Local templates"),
+                            Modifier.weight(1f),style = MaterialTheme.typography.labelMedium,color = colors.Muted)
+                        if (cloud) IconButton({ refresh++ },Modifier.size(32.dp)) { Icon(AppIcons.Sync,t("刷新","Refresh"),Modifier.size(16.dp)) }
+                    }
+                    when {
+                        signedOut -> action(t("登录社区后查看","Sign in to view"),"template-sign-in",AppIcons.AccountCircle,community != null) { community?.account?.invoke() }
+                        failed -> TextButton({ refresh++ }) { Text(t("加载失败，点击重试","Unable to load. Retry")) }
+                        entries == null -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(12.dp))
+                        entries.isNullOrEmpty() -> Text(t("此工具暂无模板","No templates for this tool"),Modifier.padding(horizontal = 16.dp,vertical = 5.dp),
+                            style = MaterialTheme.typography.bodySmall,color = colors.Muted)
+                        else -> for ((i,item) in entries.orEmpty().entries.toList().asReversed().withIndex()) {
+                            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                                DropdownMenuItem({
+                                    Text(item.key,maxLines = 1,overflow = TextOverflow.Ellipsis)
+                                },{
+                                    if (cloud && remote?.session?.invoke() != epoch) refresh++
+                                    else { open = false; onApply(item.key,item.value) }
+                                },Modifier.weight(1f).height(39.dp).testTag("template-quick-$cloud-$i"),
+                                    leadingIcon = {
+                                        val style = item.value.style
+                                        com.unitrading.ui.LineSample(Modifier.width(25.dp),com.unitrading.chart.IndicatorLinePattern.valueOf(style.dash.name),
+                                            colorOf(style.color),style.width.toInt().coerceIn(1,5))
+                                    })
+                                TextButton({
+                                    if (cloud && remote?.session?.invoke() != epoch) refresh++
+                                    else { open = false; manage = cloud to item.key }
+                                },Modifier.size(40.dp).testTag("template-more-$cloud-$i"),contentPadding = PaddingValues(0.dp)) { Text("•••") }
+                            }
+                        }
+                    }
+                }
+                if (drawings.hasDefault(tool)) {
+                    HorizontalDivider(color = colors.Border)
+                    action(t("恢复初始默认","Restore factory defaults"),"settings-reset-default",AppIcons.RestartAlt,run = onReset)
                 }
             }
         }

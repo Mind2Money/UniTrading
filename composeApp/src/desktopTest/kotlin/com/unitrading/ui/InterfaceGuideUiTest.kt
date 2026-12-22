@@ -296,7 +296,7 @@ class InterfaceGuideUiTest {
             val sections = listOf(
                 "账户与连接" to GuideTarget.SETTINGS_ACCOUNT,
                 "已保存的登录" to GuideTarget.SETTINGS_LOGINS,
-                "交易" to GuideTarget.SETTINGS_TRADING,
+                "交易与风控" to GuideTarget.SETTINGS_TRADING,
                 "子账户风控" to GuideTarget.SETTINGS_RISK,
                 "外观与图表" to GuideTarget.SETTINGS_APPEARANCE,
                 "保存布局" to GuideTarget.SETTINGS_LAYOUT,
@@ -321,7 +321,7 @@ class InterfaceGuideUiTest {
             onNodeWithTag("$tag-next").performClick()
             guideBounds(tag, "已保存的登录", GuideTarget.SETTINGS_LOGINS, "settings-page")
             onNodeWithTag("$tag-next").performClick()
-            guideBounds(tag, "交易", GuideTarget.SETTINGS_TRADING, "settings-page")
+            guideBounds(tag, "交易与风控", GuideTarget.SETTINGS_TRADING, "settings-page")
             onNodeWithTag("$tag-back").performClick()
             guideBounds(tag, "已保存的登录", GuideTarget.SETTINGS_LOGINS, "settings-page")
             onNodeWithTag("$tag-back").performClick()

@@ -401,6 +401,9 @@ s/步|s/step
 个|items
 个 Pine 脚本错误）|Pine script errors)
 个人 API 密钥|Personal API key
+输入 Hyperprop API 密钥|Enter your Hyperprop API key
+在 Hyperprop 创建个人 API 密钥。需要下单时请选择“读写”权限。|Create a personal API key in Hyperprop. Select Read/Write to enable trading.
+行情需另选 Tradovate 或 Rithmic|Select Tradovate or Rithmic separately for quotes
 个人接口未提供|Unavailable via personal API
 个品种|symbols
 个图表窗口|chart windows
@@ -477,6 +480,12 @@ s/步|s/step
 亚当斯敦|Adamstown
 亚微浪|Subminuette
 交易|Trading
+交易与风控|Trading & risk
+浮动窗口|Floating
+右侧展开|Right panel
+社区账户|Community account
+登录与设备管理 · 云布局 · Pine 指标|Sign in & devices · Cloud layouts · Pine
+别名管理|Manage aliases
 交易分析|Trade analytics
 交易区高度|Trading panel height
 交易口径|Trading
@@ -1565,6 +1574,17 @@ SL 盈亏|SL P/L
 持仓和订单|Positions and orders
 持仓浮盈亏|Open position P&L
 盈亏显示|P&L display
+数据待核对|Data unconfirmed
+面板位置和尺寸将恢复默认|Panel positions and sizes will reset
+已核对|Verified
+当前无持仓和挂单|No open positions or working orders
+当前已空仓|Position is flat
+仍有挂单|Working orders remain
+请核对止损止盈单|Check your stops and targets
+交易状态仍待核对|Trading status is still pending
+请勿重复下单|Do not resubmit the order
+切换为 Ticks|Show P&L in ticks
+切换为金额|Show P&L in money
 持仓过夜|Overnight
 持平|Flat
 挂|Working
@@ -2608,7 +2628,7 @@ SL 盈亏|SL P/L
 订单|Order
 订单参数尚未准备好|Order parameters not ready
 订单参数无效|Invalid order parameters
-订单大小|Order size
+下单手数|Order size
 订单已成交、已撤销或已更新|Order filled, canceled or updated
 订单流|Order flow
 订单流分析|Order flow analytics

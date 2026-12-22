@@ -43,6 +43,10 @@ fun AndroidLayoutHost(runtime: TradingRuntime, layouts: AndroidLayouts, content:
     val actions = remember(runtime) {
         CommunityActions({ fromChart=false;tab = runtime.desktopLayoutTarget?.invoke() ?: "main" }, { fromChart=true;tab = it }).apply {
             mobile = true
+            aliasSync = { epoch, save, select ->
+                syncSelectedAliases(runtime, layouts.client.user, save, { layouts.client.sessionId() == epoch },
+                    select) { layouts.client.aliases(epoch,it) }
+            }
             observe = { id,notify -> layouts.storage.marks.observe(id,{ layouts.client.user },notify) }
             pine = layouts.client.pine
             drawingTemplates = layouts.client.drawingTemplates
@@ -58,7 +62,7 @@ fun AndroidLayoutHost(runtime: TradingRuntime, layouts: AndroidLayouts, content:
     val compact = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let {
         with(androidx.compose.ui.platform.LocalDensity.current) { minOf(it.width,it.height).toDp() < 600.dp }
     }
-    val monitor = remember(layouts) { CloudAutoSave(layouts.storage,layouts.client) }
+    val monitor = remember(layouts) { CloudAutoSave(layouts.storage,layouts.client).also { it.report = actions::layoutSaving } }
     LaunchedEffect(runtime,monitor,compact) { monitor.run(runtime,compact) { tab == null } }
     CompositionLocalProvider(LocalCommunity provides actions) { content() }
     tab?.let { id ->
@@ -291,6 +295,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         val link = checkNotNull(linked)
                                         val epoch = checkNotNull(client.sessionId())
                                         val owner = client.user
+                                        actions?.layoutSaving(tab,link.title,epoch,"saving")
+                                        try {
                                         check(current() && storeView?.invoke() == true && current())
                                         val flags = link.flags
                                         val rev = withContext(Dispatchers.IO) {
@@ -306,7 +312,12 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         check(client.sessionId() == epoch)
                                         restoreLinks()
                                         target?.let { replace(it.copy(rev=rev,code="",date=System.currentTimeMillis()/1000,history=it.history+1)) }
+                                        actions?.layoutSaving(tab,link.title,epoch,"")
                                         note=t("已保存到云端","Saved to cloud")
+                                        } catch (e: Exception) {
+                                            actions?.layoutSaving(tab,link.title,epoch,"failed")
+                                            throw e
+                                        }
                                     }
                                 }
                                 menuRow("分享与管理布局","Share and manage","manage-linked",!busy && target != null) { selected=target;page=Page.OPTIONS }
@@ -393,22 +404,6 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     withContext(Dispatchers.IO) { client.logout() }
                                 } },enabled = !busy) { Text(t("退出","Sign out")) }
                             }
-                            Row(Modifier.fillMaxWidth()) {
-                                for (save in listOf(true,false)) {
-                                    val label = if (save) t("保存子账户别名","Save aliases") else t("加载子账户别名","Load aliases")
-                                    TextButton({
-                                        val epoch=client.sessionId()
-                                        confirm = (if (save) t("将已命名的子账户别名保存到此社区账号？","Save named aliases to this account?")
-                                            else t("用云端别名覆盖匹配的子账户？","Replace matching local aliases?")) to {
-                                            work {
-                                                check(epoch != null && epoch == client.sessionId())
-                                                val count = syncAliases(runtime,client.user,save,{ client.sessionId()==epoch }) { client.aliases(epoch,it) }
-                                                note=t("已处理 $count 个子账户别名","$count aliases processed")
-                                            }
-                                        }
-                                    },Modifier.weight(1f).testTag("aliases-$save"),enabled=!busy) { Text(label) }
-                                }
-                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button({
                                     enable(null)
@@ -449,7 +444,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                             }
                                         }
                                     },Modifier.weight(1f).testTag("device-item-$name"),enabled=!working) {
-                                        Text(name,Modifier.fillMaxWidth(),color=palette.Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                        Text(name,Modifier.fillMaxWidth(),style=type.bodyMedium,color=palette.Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                                     }
                                     ActionIcon(AppIcons.Delete,t("删除本地布局","Delete local layout"),"local-delete-$name",enabled=!working,iconSize=18.dp) {
                                         confirm=t("删除本地布局「$name」？","Delete local layout $name?") to {
@@ -485,7 +480,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     },Modifier.weight(1f).testTag("cloud-open-$index"), enabled = !busy,
                                         contentPadding = PaddingValues(vertical = 4.dp)) {
                                         Column(Modifier.fillMaxWidth()) {
-                                            Text(item.title,style = type.titleSmall,color = palette.Ink,maxLines = 1,overflow = TextOverflow.Ellipsis)
+                                            Text(item.title,style = type.bodyMedium,color = palette.Ink,maxLines = 1,overflow = TextOverflow.Ellipsis)
                                             Text(listOf(item.caption,date(item.date)).filter { it.isNotEmpty() }.joinToString(" · "),
                                                 style = type.bodySmall,color = palette.Muted,maxLines = 1,overflow = TextOverflow.Ellipsis)
                                         }

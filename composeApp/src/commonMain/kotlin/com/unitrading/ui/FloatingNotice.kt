@@ -19,6 +19,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import com.unitrading.broker.AccountSnapshot
+import com.unitrading.broker.MarketSnapshot
+import com.unitrading.broker.Position
 
 internal enum class NoticeTone { INFO, ATTENTION }
 internal data class TradingNotice(val id: Long, val message: String, val tone: NoticeTone = NoticeTone.INFO, val persistent: Boolean = false, val quota: CapacityCountdown? = null)
@@ -46,22 +49,38 @@ internal fun FloatingNoticeCard(
     Surface(modifier.fillMaxWidth().testTag("$tag-card").hoverable(interaction)
         .pointerInput(Unit) { detectTapGestures() }
         .semantics { liveRegion = LiveRegionMode.Polite },
-        shape = MaterialTheme.shapes.medium, color = if (attention) scheme.errorContainer else scheme.surfaceContainerHighest,
+        shape = MaterialTheme.shapes.large, color = TradingColors.Surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (attention) scheme.error.copy(alpha = .48f) else TradingColors.Border),
         contentColor = scheme.onSurface, shadowElevation = 6.dp) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
             Icon(if (attention) AppIcons.ErrorOutline else AppIcons.Info, contentDescription = null, Modifier.padding(top = 12.dp).size(20.dp),
                 tint = if (attention) scheme.error else scheme.primary)
             Column(Modifier.weight(1f).padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(title, style = MaterialTheme.typography.titleSmall, color = if (attention) scheme.error else TradingColors.Ink)
                 val body = notice.quota?.let {
                     if (it.seconds == 0L) it.text() else notice.message + "\n" + it.text()
                 } ?: notice.message
-                Text(body, Modifier.fillMaxWidth().testTag(tag), style = MaterialTheme.typography.bodyMedium)
+                Text(body, Modifier.fillMaxWidth().testTag(tag), style = MaterialTheme.typography.bodyMedium, color = TradingColors.Ink)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 action?.invoke()
                 if (onDismiss != null) ActionIcon(AppIcons.Close, "关闭$title", "dismiss-$tag", onClick = onDismiss)
             }
         }
+    }
+}
+
+internal enum class CloseNoticePhase { UNKNOWN, ORDERS, PAUSED, CLEAR }
+
+internal class PendingCloseNotice(
+    val id: Long, val accountId: String, private val position: Position, origin: String, val original: String,
+) {
+    val prefix = "$origin · ${position.symbol} · "
+    fun status(state: AccountSnapshot, market: MarketSnapshot, unresolved: Boolean, authorized: Boolean): CloseNoticePhase {
+        if (!authorized || !market.connected || !state.holdingsComplete || state.accountId != accountId ||
+            state.positions.any { it.id == position.id || it.symbol == position.symbol }) return CloseNoticePhase.UNKNOWN
+        if (state.orders.any { it.request.symbol == position.symbol || it.positionId == position.id ||
+                it.id == position.stopLossOrderId || it.id == position.takeProfitOrderId }) return CloseNoticePhase.ORDERS
+        return if (unresolved || !market.tradingReady) CloseNoticePhase.PAUSED else CloseNoticePhase.CLEAR
     }
 }

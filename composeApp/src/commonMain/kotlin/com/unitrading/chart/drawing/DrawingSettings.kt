@@ -327,45 +327,31 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
     val language = LocalLanguage.current
     val label = language.render(d.tool.label)
     val english = language == UiLanguage.ENGLISH
-    var templates by remember(id) { mutableStateOf(false) }
     Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        if (templates) DrawingTemplateDialog(drawings.templates, d, valid, english, { templates = false }) { name, settings ->
-            change(settings.applyTo(d))
-            generation++
-            templates = false
-            defaultStatus = if (english) "Previewing $name. Confirm to apply." else "正在预览「$name」，点确定后应用"
-        }
         ChartSettingsPanel("$label 设置", DrawingIcons.of(d.tool), "drawing-settings", 640.dp, "drawing-settings-cancel",
             ::dismiss, tabs, tab, { "drawing-settings-tab-$it" }, { tab = it }, footer = {
-                val hint = when {
-                    drawings.hasDefault(d.tool) -> if (english) "New drawings use saved defaults" else "新画的$label 使用保存的默认设置"
-                    else -> if (english) "New drawings use built-in defaults" else "新画的$label 使用初始设置"
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(defaultStatus ?: hint, Modifier.weight(1f).testTag("settings-default-status"), style = MaterialTheme.typography.bodySmall,
-                        color = if (defaultStatus == null) TradingColors.Muted else TradingColors.Accent)
-                    TextButton({ templates = true }, Modifier.testTag("drawing-templates"), contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text(if (english) "Templates" else "模板")
-                        Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp))
-                    }
-                }
+                defaultStatus?.let { Text(it,Modifier.testTag("settings-default-status"),
+                    style = MaterialTheme.typography.bodySmall, color = TradingColors.Accent) }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val padding = PaddingValues(horizontal = 8.dp)
-                    TextButton({
-                        drawings.clearDefault(d.tool)
-                        change(drawings.builtInSettings(d))
-                        generation++
-                        defaultStatus = if (english) "Defaults restored. Confirm to apply to this drawing." else "已恢复初始默认，点确定后应用到当前图形"
-                    }, Modifier.testTag("settings-reset-default"), contentPadding = padding) {
-                        Icon(AppIcons.RestartAlt, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("恢复默认")
-                    }
-                    TextButton({
-                        drawings.setAsDefault(d)
-                        defaultStatus = if (english) "Saved as default for new drawings of this type" else "已保存为默认，之后新画的$label 将使用这些设置"
-                    }, Modifier.testTag("settings-make-default"), enabled = valid, contentPadding = padding) { Text("保存为默认") }
+                    DrawingTemplateMenu(drawings,d,valid,english,
+                        onApply = { name, settings ->
+                            change(settings.applyTo(d))
+                            generation++
+                            defaultStatus = if (english) "Previewing $name. Confirm to apply." else "正在预览「$name」，点确定后应用"
+                        },
+                        onDefault = {
+                            drawings.setAsDefault(d)
+                            defaultStatus = if (english) "Saved as default for new drawings of this type" else "已设为默认，之后新画的$label 将使用这些设置"
+                        },
+                        onReset = {
+                            drawings.clearDefault(d.tool)
+                            change(drawings.builtInSettings(d))
+                            generation++
+                            defaultStatus = if (english) "Defaults restored. Confirm to apply." else "已恢复初始默认，点确定后应用到当前图形"
+                        })
                     Spacer(Modifier.weight(1f))
+                    OutlinedButton(::dismiss,Modifier.testTag("drawing-settings-dismiss"),shape = MaterialTheme.shapes.small,
+                        contentPadding = PaddingValues(horizontal = 10.dp)) { Text("取消") }
                     Button({
                         drawings.preview(original)
                         drawings.update(d)

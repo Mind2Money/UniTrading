@@ -4,6 +4,7 @@ import com.unitrading.app.TradingRuntime
 import kotlinx.coroutines.*
 
 internal class CloudAutoSave(private val store: MobileLayoutStore, private val client: CommunityClient) {
+    var report: ((String,String,Long,String) -> Unit)? = null
     private val links = LocalLayoutLinks(store)
     private val sent = mutableMapOf<String,Pair<LocalLink,ByteArray>>()
     private var previous: Long? = null
@@ -37,12 +38,15 @@ internal class CloudAutoSave(private val store: MobileLayoutStore, private val c
                     data to java.security.MessageDigest.getInstance("SHA-256").digest(data.encode())
                 }
                 if (sent[id]?.let { it.first==b && it.second.contentEquals(hash) } == true || !valid()) continue
+                report?.invoke(id,b.title,epoch,"saving")
                 val revision = withContext(Dispatchers.IO) { client.save(b.title,b.revision,archive,epoch) { valid() } }
                 val next = b.copy(revision=revision)
                 withContext(Dispatchers.IO) { store.marks.saved(revision,archive) }
                 if (client.sessionId()==epoch && links.replace(owner,id,b,next)) sent[id]=next to hash
-            } catch (e: CancellationException) { throw e }
+                report?.invoke(id,b.title,epoch,"")
+            } catch (e: CancellationException) { report?.invoke(id,b.title,epoch,""); throw e }
             catch (_: Exception) {
+                report?.invoke(id,b.title,epoch,"failed")
                 if (valid()) links.replace(owner,id,b,b.copy(automatic=false))
             }
         }

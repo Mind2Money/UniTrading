@@ -116,6 +116,7 @@ class DrawingSettingsUiTest {
             onNodeWithTag("drawing-settings-save").assertIsEnabled()
         }
         assertLevels()
+        onNodeWithTag("drawing-templates").performClick()
         onNodeWithTag("settings-make-default").assertIsEnabled().performClick()
         onNodeWithTag("drawing-settings-save").performClick()
         waitForIdle()
@@ -160,13 +161,23 @@ class DrawingSettingsUiTest {
             assertEquals(15250.0, saved.points[2].price)
         }
 
+    @Test fun invalidTickEditsCannotBeSavedAsTemplates() =
+        runDesktopComposeUiTest(width = 820, height = 960) {
+            show(DrawingTool.LONG_POSITION)
+            onNodeWithTag("settings-param-sl-price").performScrollTo().performTextReplacement("151.00")
+            onNodeWithTag("drawing-settings-tab-1").performClick()
+            onNodeWithTag("drawing-settings-save").assertIsNotEnabled()
+            onNodeWithTag("drawing-templates").performClick()
+            onNodeWithTag("settings-make-default").assertIsNotEnabled()
+            onNodeWithTag("template-save-as").assertIsNotEnabled()
+        }
+
     @Test fun invalidTickEditsCannotBeSavedFromAnotherTabAndStatsAreMultiSelect() =
         runDesktopComposeUiTest(width = 820, height = 960) {
             show(DrawingTool.LONG_POSITION)
             onNodeWithTag("settings-param-sl-price").performScrollTo().performTextReplacement("151.00")
             onNodeWithTag("drawing-settings-tab-1").performClick()
             onNodeWithTag("drawing-settings-save").assertIsNotEnabled()
-            onNodeWithTag("settings-make-default").assertIsNotEnabled()
             onNodeWithTag("position-statistics").performScrollTo().performClick()
             onNodeWithTag("position-stat-TP_TICKS").performScrollTo().assertIsOn().performClick()
             onNodeWithTag("position-stat-QUANTITY").performScrollTo().assertIsOff().performClick()
@@ -222,7 +233,7 @@ class DrawingSettingsUiTest {
         onNodeWithTag("indicator-visibility-minutes-from").performScrollTo().performTextReplacement("0")
         onNodeWithTag("drawing-settings-save").assertIsDisplayed().assertIsNotEnabled()
         onNodeWithTag("indicator-visibility-minutes-from").performTextReplacement("200")
-        onNodeWithTag("settings-make-default").assertIsDisplayed()
+        onNodeWithTag("drawing-templates").assertIsDisplayed()
         onNodeWithTag("drawing-settings-save").assertIsDisplayed().assertIsEnabled()
         onNodeWithTag("drawing-settings-cancel").performClick()
         waitForIdle()
