@@ -74,6 +74,7 @@ jobs:
           ./gradlew.bat :composeApp:desktopTest
           --tests '*Pine*'
           --tests com.unitrading.ui.IndicatorPickerUiTest
+          --tests com.unitrading.WindowsTrayMenuTest
           --tests com.unitrading.app.IndicatorSettingsTest
           --no-daemon
       - name: Record Pine test counts

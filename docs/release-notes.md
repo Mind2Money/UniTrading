@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复 Android 验证授权后加载交易界面时可能闪退的问题。Windows 托盘菜单优先使用支持中文的字体，缺少中文字形时显示英文。
 - 桌面和平板可在“交易与风控”中选择浮动下单窗口或右侧展开，默认右侧展开，已有设置保持不变。手机设置顶部新增社区账户入口。
 - 绘图设置中的“模板”菜单按工具列出云端和本机模板。可预览、另存、重命名或设置默认样式。
 - 统一布局名称字体。云布局有改动时显示橙色铅笔，保存时显示进度圈，失败时显示红色感叹号。子账户别名同步移至子账户菜单的“别名管理”，加载时可预览并勾选要更新的子账户。
@@ -14,6 +15,7 @@
 
 ## English
 
+- Fixed an Android crash when loading the trading screen after activation. The Windows tray menu selects a font with Chinese glyphs and falls back to English if none is installed.
 - Desktop and tablet users can choose a floating or right-side order panel in Trading & risk. The default is the right panel. Existing choices are retained. On phones the community account is at the top of Settings.
 - The drawing settings menu lists cloud and local templates for the current tool. Preview, save, rename or set a default style.
 - Layout names use regular text. An amber pencil indicates edits, a spinner shows saving and a red warning indicates failure. Manage aliases in the subaccount picker and review changes before loading selected aliases.

@@ -51,7 +51,7 @@ class AppearanceUiTest {
             SystemClock.sleep(5000)
             idle()
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
-            assertNotNull(node("验证并进入"))
+            awaitText("验证并进入")
         }
     }
 
@@ -378,7 +378,7 @@ class AppearanceUiTest {
             SystemClock.sleep(5000)
             idle()
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
-            assertNotNull(node("手数"))
+            awaitText("手数")
         }
     }
 
