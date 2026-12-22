@@ -2928,7 +2928,76 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 DisposableEffect(titleBarSlot, nativeDesktop, desktop, titleOwner) {
                     onDispose { titleBarSlot?.clear(titleOwner) }
                 }
+                val desktopControls: @Composable (String?, Boolean, Boolean) -> Unit = { workspace, showFlatten, showAccounts ->
+                    val selectedId = when {
+                        workspace == null -> mainAccountId
+                        workspace in unresolvedDetachedAccounts -> ""
+                        else -> detachedAccounts[workspace] ?: mainAccountId
+                    }
+                    val selected = catalog.accounts.firstOrNull { it.id == selectedId }
+                    val targetSession = remember(plugin, selected?.id) {
+                        selected?.let { runtime.accountRisk.guard(plugin, plugin.openSession(it.id)) }
+                    }
+                    val targetSnapshot = if (targetSession == null) null else {
+                        val value by key(targetSession) { targetSession.state.collectAsState() }
+                        value
+                    }
+                    fun selectionStillCurrent(): Boolean {
+                        if (workspace != null && workspace in unresolvedDetachedAccounts) return false
+                        val currentBroker = plugins.firstOrNull { it.descriptor.id == brokerId } ?: plugins.firstOrNull()
+                        val current = if (workspace == null) chosenAccountId.takeIf { id -> catalog.accounts.any { it.id == id } }
+                            ?: catalog.accounts.first().id else detachedAccounts[workspace] ?: mainAccountId
+                        return currentBroker === plugin && current == selectedId && catalog.accounts.any { it.id == selectedId }
+                    }
+                    val accountActionsReady = !accountOperationPending()
+                    val flattenButtons: @Composable () -> Unit = {
+                        // Keep destructive actions distinct from the two account selectors; both still open their original confirmations.
+                        Row(Modifier.testTag("desktop-flatten-actions"), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (tablet) 8.dp else 12.dp)) {
+                            val actionColors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.error,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .6f))
+                            val shape = RoundedCornerShape(7.dp)
+                            val outline = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            OutlinedButton(onClick = {
+                                if (!accountOperationPending() &&
+                                    targetSession != null && selectionStillCurrent())
+                                    flattenReview = FlattenReview(false, listOf(FlattenTarget(plugin, targetSession.account)))
+                            },
+                                modifier = (if (tablet) Modifier.width(128.dp) else Modifier).height(if (tablet) 40.dp else 36.dp).testTag("flatten-selected-account"),
+                                enabled = accountActionsReady && targetSession != null && !targetSession.account.readOnly &&
+                                    (targetSnapshot?.positions?.isNotEmpty() == true || targetSnapshot?.orders?.isNotEmpty() == true),
+                                shape = shape, border = outline, colors = actionColors, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                                Text("平仓此子账户", maxLines = 1)
+                            }
+                            OutlinedButton(onClick = {
+                                if (!accountOperationPending() && selectionStillCurrent()) {
+                                    val (targets, skipped) = bulkFlattenTargets(registry.plugins)
+                                    if (targets.isNotEmpty() || skipped.isNotEmpty()) flattenReview = FlattenReview(true, targets, skipped)
+                                }
+                            }, modifier = (if (tablet) Modifier.width(128.dp) else Modifier).height(if (tablet) 40.dp else 36.dp).testTag("flatten-all-accounts"), enabled = accountActionsReady && targetSession != null,
+                                shape = shape, border = outline, colors = actionColors, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                                Text("平仓全部账户", maxLines = 1)
+                            }
+                        }
+                    }
+                    val accountSelectors: @Composable () -> Unit = {
+                        AccountContextBar(registry, plugin, selectedId,
+                            { value -> if (workspace == null) chooseBroker(value) },
+                            { value -> if (workspace == null) chooseAccount(value) else chooseDetachedAccount(workspace, value) },
+                            Modifier.width(desktopPickerWidth).testTag("desktop-trade-accounts"), enabled = accountActionsReady,
+                            dense = true, aliases = runtime.accountAliases.takeIf { workspace == null }, emphasize = true, inline = true,
+                            inlineLoginLabel = "平台", allowLoginSwitch = workspace == null, onRename = { renaming = it })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (showFlatten) flattenButtons()
+                        if (showFlatten && showAccounts) Spacer(Modifier.width(32.dp))
+                        if (showAccounts) accountSelectors()
+                    }
+                }
                 TradingWorkspaceFrame(
+                    desktop = desktop,
                     tabletFont = display.fontSize.takeIf { tablet },
                     guideAnchors = guideAnchors.takeIf { trackGuideAnchors },
                     navigationRail = { if (rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape) },
@@ -2965,75 +3034,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                         }
                     },
-                    content = {
-                    val desktopControls: @Composable (String?, Boolean, Boolean) -> Unit = { workspace, showFlatten, showAccounts ->
-                            val selectedId = when {
-                                workspace == null -> mainAccountId
-                                workspace in unresolvedDetachedAccounts -> ""
-                                else -> detachedAccounts[workspace] ?: mainAccountId
-                            }
-                            val selected = catalog.accounts.firstOrNull { it.id == selectedId }
-                            val targetSession = remember(plugin, selected?.id) {
-                                selected?.let { runtime.accountRisk.guard(plugin, plugin.openSession(it.id)) }
-                            }
-                            val targetSnapshot = if (targetSession == null) null else {
-                                val value by key(targetSession) { targetSession.state.collectAsState() }
-                                value
-                            }
-                            fun selectionStillCurrent(): Boolean {
-                                if (workspace != null && workspace in unresolvedDetachedAccounts) return false
-                                val currentBroker = plugins.firstOrNull { it.descriptor.id == brokerId } ?: plugins.firstOrNull()
-                                val current = if (workspace == null) chosenAccountId.takeIf { id -> catalog.accounts.any { it.id == id } }
-                                    ?: catalog.accounts.first().id else detachedAccounts[workspace] ?: mainAccountId
-                                return currentBroker === plugin && current == selectedId && catalog.accounts.any { it.id == selectedId }
-                            }
-                            val accountActionsReady = !accountOperationPending()
-                            val flattenButtons: @Composable () -> Unit = {
-                                // Keep destructive actions distinct from the two account selectors; both still open their original confirmations.
-                                Row(Modifier.testTag("desktop-flatten-actions"), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(if (tablet) 8.dp else 12.dp)) {
-                                    val actionColors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        contentColor = MaterialTheme.colorScheme.error,
-                                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .6f))
-                                    val shape = RoundedCornerShape(7.dp)
-                                    val outline = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                    OutlinedButton(onClick = {
-                                        if (!accountOperationPending() &&
-                                            targetSession != null && selectionStillCurrent())
-                                            flattenReview = FlattenReview(false, listOf(FlattenTarget(plugin, targetSession.account)))
-                                    },
-                                        modifier = (if (tablet) Modifier.width(128.dp) else Modifier).height(if (tablet) 40.dp else 36.dp).testTag("flatten-selected-account"),
-                                        enabled = accountActionsReady && targetSession != null && !targetSession.account.readOnly &&
-                                            (targetSnapshot?.positions?.isNotEmpty() == true || targetSnapshot?.orders?.isNotEmpty() == true),
-                                        shape = shape, border = outline, colors = actionColors, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                                        Text("平仓此子账户", maxLines = 1)
-                                    }
-                                    OutlinedButton(onClick = {
-                                        if (!accountOperationPending() && selectionStillCurrent()) {
-                                            val (targets, skipped) = bulkFlattenTargets(registry.plugins)
-                                            if (targets.isNotEmpty() || skipped.isNotEmpty()) flattenReview = FlattenReview(true, targets, skipped)
-                                        }
-                                    }, modifier = (if (tablet) Modifier.width(128.dp) else Modifier).height(if (tablet) 40.dp else 36.dp).testTag("flatten-all-accounts"), enabled = accountActionsReady && targetSession != null,
-                                        shape = shape, border = outline, colors = actionColors, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                                        Text("平仓全部账户", maxLines = 1)
-                                    }
-                                }
-                            }
-                            val accountSelectors: @Composable () -> Unit = {
-                                AccountContextBar(registry, plugin, selectedId,
-                                    { value -> if (workspace == null) chooseBroker(value) },
-                                    { value -> if (workspace == null) chooseAccount(value) else chooseDetachedAccount(workspace, value) },
-                                    Modifier.width(desktopPickerWidth).testTag("desktop-trade-accounts"), enabled = accountActionsReady,
-                                    dense = true, aliases = runtime.accountAliases.takeIf { workspace == null }, emphasize = true, inline = true,
-                                    inlineLoginLabel = "平台", allowLoginSwitch = workspace == null, onRename = { renaming = it })
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (showFlatten) flattenButtons()
-                                if (showFlatten && showAccounts) Spacer(Modifier.width(32.dp))
-                                if (showAccounts) accountSelectors()
-                            }
-                    }
+                    toolbar = {
                     if (tabletWorkspaces && (desktop || chartFirst)) {
                         Row(Modifier.fillMaxWidth().height(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .testTag("tablet-workspace-header").padding(horizontal = 6.dp),
@@ -3101,7 +3102,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                         }
                     }
-                    if (desktop) {
+                    },
+                    desktopContent = {
                         @Composable fun workspaceAccount(workspace: String): Pair<AccountSession?, AccountSnapshot?> {
                             val id = if (workspace in unresolvedDetachedAccounts) "" else detachedAccounts[workspace] ?: mainAccountId
                             val target = remember(plugin, id, session, mainSession, catalog.accounts) {
@@ -3447,7 +3449,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             runtime.desktopLayout.reset()
                             scope.launch { runtime.desktopLayout.save() }
                         }
-                    } else if (showOrderFlow) {
+                    },
+                    mobileContent = {
+                    if (showOrderFlow) {
                         OrderFlowPanel(plugin, instrument, timeframe, Modifier.weight(1f).fillMaxWidth()) { showOrderFlow = false }
                     } else {
                         when (mobileTab) {
@@ -3634,9 +3638,13 @@ internal fun scaledDensity(size: UiFontSize): Density {
     }
 }
 
-/** Keep the workspace body and its footer in separate Compose methods when desktop and phone layouts are lowered to DEX. */
+/**
+ * Separate slots keep Compose from lowering the toolbar and both layouts into a single
+ * DEX method that Android can reject when loading TradingScreen after activation.
+ */
 @Composable
 private fun TradingWorkspaceFrame(
+    desktop: Boolean,
     tabletFont: UiFontSize?,
     guideAnchors: GuideAnchors?,
     navigationRail: @Composable () -> Unit,
@@ -3644,12 +3652,15 @@ private fun TradingWorkspaceFrame(
     header: @Composable ColumnScope.() -> Unit,
     replayActive: Boolean,
     replayContent: @Composable () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+    toolbar: @Composable ColumnScope.() -> Unit,
+    desktopContent: @Composable ColumnScope.() -> Unit,
+    mobileContent: @Composable ColumnScope.() -> Unit,
     overlays: @Composable BoxScope.() -> Unit,
 ) {
     CompositionLocalProvider(LocalGuideAnchors provides guideAnchors,
         LocalCompactMenuDensity provides LocalDensity.current.takeIf { tabletFont != null },
         LocalDensity provides scaledDensity(tabletFont ?: UiFontSize.STANDARD)) {
+        val content = if (desktop) desktopContent else mobileContent
         Box(Modifier.fillMaxSize().imePadding()) {
             Row(Modifier.fillMaxSize()) {
                 navigationRail()
@@ -3658,11 +3669,12 @@ private fun TradingWorkspaceFrame(
                     if (LocalChartPlatform.current == ChartPlatform.DESKTOP) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             WorkspacePage(!replayActive) {
-                                Column(Modifier.fillMaxSize()) { content(); footer() }
+                                Column(Modifier.fillMaxSize()) { toolbar(); content(); footer() }
                             }
                             replayContent()
                         }
                     } else {
+                        toolbar()
                         content()
                         footer()
                     }
