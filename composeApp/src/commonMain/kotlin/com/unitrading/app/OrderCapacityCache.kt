@@ -3,6 +3,7 @@ package com.unitrading.app
 import com.unitrading.broker.Side
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -25,18 +26,29 @@ class OrderCapacityCache(private val store: SnapshotStore) {
     } catch (_: Exception) { emptyMap() })
     val entries = state.asStateFlow()
 
-    /** Stores [value] unless it is what is already known, so an unchanged answer writes nothing. */
-    suspend fun put(key: String, value: CachedCapacity) = mutex.withLock {
-        if (state.value[key] == value) return@withLock
-        state.value = state.value + (key to value)
-        try { withContext(Dispatchers.Default) { store.write(KEY, Json.encodeToString(state.value)) } }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { /* Only a convenience: the value stays for this run and the next launch asks the server. */ }
+    private var dirty = false
+
+    /** Serialize whole-file writes. A reader observing a successful publication can also reopen that
+     * snapshot. A failed write still publishes a session hint and will be retried on the next put. */
+    suspend fun put(key: String, value: CachedCapacity): Boolean = mutex.withLock {
+        if (!dirty && state.value[key] == value) return@withLock true
+        val next = state.value + (key to value)
+        // Once started the synchronous write cannot be interrupted. Do not release the mutex
+        // (or lose the corresponding in-memory state) while an older writer can still finish.
+        withContext(NonCancellable) {
+            dirty = try {
+                withContext(Dispatchers.Default) { store.write(KEY, Json.encodeToString(next)) }
+                false
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { true }
+            state.value = next
+            !dirty
+        }
     }
 
     /**
-     * The limit worth confirming before a full search, which takes up to a minute while the app is starting: this side's,
-     * the other side's, or the largest known for the account, since an account-wide order limit applies to every contract.
+     * Search seeds only. Neither an opposite-side hint nor another contract establishes any
+     * current limit. Even an exact key in order-capacity-v1 lacks time, price and risk versions.
      */
     fun hint(brokerId: String, accountId: String, symbol: String, side: Side): Long? {
         val known = state.value

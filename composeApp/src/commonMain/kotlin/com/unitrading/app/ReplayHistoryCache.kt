@@ -1,5 +1,9 @@
 package com.unitrading.app
 
+import com.unitrading.tradovate.ApiDiagnostics
+import com.unitrading.tradovate.HistoryLookup
+import com.unitrading.tradovate.ApiSource
+import com.unitrading.tradovate.observedHistory
 import com.unitrading.broker.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -188,7 +192,12 @@ internal class ReplayHistoryCache(
             archive.read(symbol, frame, instrument.priceDecimals, CandleHistorySpan(start, end))
         } else ArchivedReplayHistory()
         val local = archived.history
+        fun countLookup(hit: Boolean) {
+            if (ApiDiagnostics.enabled && candleCacheProviderForBroker(broker.descriptor.id) == CandleCacheProvider.TRADOVATE &&
+                (cacheEnabled && useCache || local.coverage.isNotEmpty())) ApiDiagnostics.cache(HistoryLookup.REPLAY, hit)
+        }
         if (local.coverage.singleOrNull()?.let { it.start <= start && it.end >= end } == true) {
+            countLookup(true)
             progress(0, 0, local.candles.size)
             return ReplayLoadedHistory(HistoricalRangeResult(local.candles, archived.warning),
                 ReplayHistoryCounts(0, 0, null, local.candles.size))
@@ -243,13 +252,14 @@ internal class ReplayHistoryCache(
             cached to chunks
         }
         val (cached, chunks) = slices
+        countLookup(chunks.isEmpty())
         val hits = cached.size + local.candles.size
         progress(0, chunks.size, hits)
         val results = mutableListOf<Pair<CandleHistorySpan, HistoricalRangeResult>>()
         var failed: Pair<CandleHistorySpan, Exception>? = null
         for (span in chunks) {
             val response = try {
-                permits.withPermit { broker.historicalRange(symbol, frame, span.start, span.end) }
+                permits.withPermit { broker.observedHistory(symbol, frame, span.start, span.end, ApiSource.REPLAY) }
             } catch (timeout: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 failed = span to IllegalStateException("券商历史请求超时", timeout)

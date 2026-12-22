@@ -1,0 +1,171 @@
+package com.unitrading.ui
+
+import androidx.compose.runtime.*
+import com.unitrading.app.CachedCapacity
+import com.unitrading.app.OrderCapacityCache
+import com.unitrading.broker.*
+import com.unitrading.tradovate.ApiDiagnostics
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+
+/** TradingScreen also exists with every order panel closed. Count actual mounted tickets. */
+internal class TicketPanels {
+    var count by mutableIntStateOf(0)
+}
+
+/** Mounted tickets preflight the maximum. Quantity edits only update the local reference. */
+@Composable
+internal fun rememberTicketCapacity(
+    cache: OrderCapacityCache, brokerId: String, session: AccountSession, checks: QuantityChecks,
+    instrument: Instrument, draft: OrderDraft, account: AccountSnapshot, ready: Boolean,
+    requirePanel: Boolean, onLocalLimit: (String, CapacityCountdown) -> Unit,
+): Pair<QuantityCapacityState, () -> Unit> {
+    val panels = remember(session) { TicketPanels() }
+    val mounted = panels.count > 0
+    val visible = !requirePanel || mounted
+    val symbol = instrument.executionSymbol
+    val price = if (draft.kind == OrderKind.MARKET) null else instrument.parsePrice(draft.entry)
+    val input = symbol?.let {
+        OrderRequest(it, draft.side, draft.kind, instrument.minLotsHundredths, price,
+            sourceSymbol = instrument.symbol.takeIf { instrument.isContinuous })
+    }
+    val order = draft.request(instrument)
+    val context = listOf(session, brokerId, session.account.id, input, ready)
+    val key = symbol?.let { OrderCapacityCache.key(brokerId, session.account.id, it, draft.side) }
+    val valid = ready && input != null && !session.account.readOnly &&
+        (draft.kind == OrderKind.MARKET || price != null && price > 0 && price % instrument.tickSize == 0L)
+    val report by rememberUpdatedState(onLocalLimit)
+    var timer by remember(session, ready) { mutableStateOf<CapacityCountdown?>(null) }
+    LaunchedEffect(timer) { timer?.run() }
+    fun quota(q: CapacityQuota?, text: String?) {
+        if (q == null) timer = null
+        else if (timer == null || timer?.seconds == 0L) {
+            val next = CapacityCountdown(q)
+            timer = next
+            report(text.orEmpty(), next)
+        }
+    }
+
+    var reference by remember(context, visible) { mutableStateOf<CapacityReference?>(null) }
+    val currentLots by rememberUpdatedState(order?.lotsHundredths ?: 0L)
+    LaunchedEffect(context, visible) {
+        if (!visible || input == null) return@LaunchedEffect
+        delay(400)
+        // Only the read-only local projection is recollected on a size edit.
+        snapshotFlow { currentLots }.collectLatest { lots ->
+            checks.reference(input.copy(lotsHundredths = lots)).collect { reference = it }
+        }
+    }
+    val holdings = listOf<Any?>(account.orderCapacityRevision) +
+        account.positions.map { listOf(it.symbol, it.side, it.lotsHundredths) } +
+        account.orders.map { listOf(it.id, it.version, it.request, it.filledLotsHundredths, it.role, it.reduceOnly, it.ocoGroup) }
+    val version = remember(holdings) { Any() }
+    var previous by remember(context) { mutableStateOf(cache.entries.value[key.orEmpty()]) }
+    var verifiedOn by remember(context, visible) { mutableStateOf<Any?>(null) }
+    var proof by remember(context, visible) { mutableStateOf<CapacityVerification?>(null) }
+    // A manual refresh applies to this exact input only. Subsequent pushes must
+    // never inherit manual priority or bypass the automatic request budget.
+    var manual by remember(context, mounted, version) { mutableIntStateOf(0) }
+    var loading by remember(context, mounted, manual, version) { mutableStateOf(false) }
+    var error by remember(context, mounted, version) { mutableStateOf<String?>(null) }
+    var writeFailed by remember(context) { mutableStateOf(false) }
+    val triggers = remember { CapacityTriggers(ApiDiagnostics::capacityCause) }
+    LaunchedEffect(context, manual) {
+        if (ApiDiagnostics.enabled) triggers.restart(session.account.id.hashCode(), session.hashCode(),
+            instrument.symbol.hashCode() * 31 + symbol.hashCode(), price.hashCode(),
+            draft.side.hashCode() * 31 + draft.kind.hashCode(), ready, manual)
+    }
+
+    LaunchedEffect(context, manual, holdings) {
+        if (ApiDiagnostics.enabled) triggers.holdings(holdings)
+    }
+
+    val reduction = account.positions.any { it.symbol == symbol && it.side != draft.side && it.lotsHundredths > 0 }
+    // Non-panel callers keep their one-time rule-denial fallback only.
+    val initialReduction = remember(context, visible) { reduction }
+    val fallback = !mounted && manual == 0 && reference?.explicitDenial == true && !initialReduction
+    val latestVersion by rememberUpdatedState(version)
+    val automatic = manual == 0
+    LaunchedEffect(context, visible, mounted, manual, fallback, if (mounted) version else null) {
+        if (!visible || !valid || input == null || key == null) return@LaunchedEffect
+        if (automatic && (reduction || (!mounted && !fallback))) return@LaunchedEffect
+        val basis = latestVersion
+        proof = null
+        error = null
+        loading = true
+        try {
+            if (!fallback) delay(400)
+            if (mounted && automatic) {
+                // Wait for initial risk metadata so it cannot invalidate an in-flight search.
+                // Later rule, quote and proof-expiry notifications do not restart this effect.
+                val metadata = kotlinx.coroutines.withTimeoutOrNull(5000) {
+                    snapshotFlow { reference }.first { it != null && it.status != "LOADING" }
+                }
+                if (metadata == null || metadata.status in setOf("COOLDOWN", "THROTTLED", "PENALTY", "CAPTCHA", "LOCKED",
+                        "UNAUTHORIZED", "UNAVAILABLE", "ROUTE", "METADATA")) {
+                    error = "暂未确认上限，请稍后刷新"
+                    return@LaunchedEffect
+                }
+            }
+            if (latestVersion !== basis) return@LaunchedEffect
+            val hint = cache.hint(brokerId, session.account.id, input.symbol, draft.side)
+            val result = when {
+                !automatic -> session.orderCapacity(input, hint)
+                fallback -> checks.firstDeniedCheck(input, hint)
+                else -> checks.preflight(input, hint)
+            } ?: run {
+                if (mounted) error = "自动核对暂停，请稍后刷新"
+                return@LaunchedEffect
+            }
+            if (latestVersion !== basis) return@LaunchedEffect
+            quota(result.localQuota, result.message)
+            val maximum = result.maximumLotsHundredths
+            if (maximum != null) {
+                val cached = CachedCapacity(maximum, result.message)
+                writeFailed = !cache.put(key, cached)
+                previous = cached
+                error = null
+                if (basis === latestVersion && checks.remainingMs(input, result) > 0) {
+                    verifiedOn = basis
+                    proof = CapacityVerification(session, input, result)
+                }
+            } else error = if (result.localQuota != null) "本次未确认数量上限，可使用右上角的平仓功能。"
+                else result.message ?: "上限暂时未知"
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { error = "上限校验未完成，请手动重试" }
+        finally { loading = false }
+    }
+
+    // The broker timestamps reception, so storage latency consumes part of the 15 seconds.
+    // A single, cancellable notification updates presentation without touching the network.
+    val verified = proof?.takeIf { verifiedOn === version }
+    LaunchedEffect(verified) {
+        if (verified != null) {
+            delay(checks.remainingMs(verified.input, verified.result))
+            if (proof === verified) proof = null
+        }
+    }
+    val live = verified?.takeIf { it.matches(it.input) && checks.remainingMs(it.input, it.result) > 0 }
+    val cached = previous
+    val message = when {
+        !ready -> "账户或行情尚未就绪"
+        session.account.readOnly -> "当前账户只读"
+        symbol == null -> "执行合约待确认"
+        !valid -> "请先输入有效的订单价格"
+        loading -> "正在核对券商上限"
+        error != null -> error
+        reduction && live == null -> "减仓不套用开仓上限"
+        live == null && cached != null -> "上限仅供参考，可刷新"
+        live == null -> "尚未确认最大数量"
+        writeFailed -> "缓存写入失败，仅本次会话可用"
+        else -> live.result.message
+    }
+    return QuantityCapacityState(
+        maximum = live?.result?.maximumLotsHundredths ?: cached?.maximum, message = message,
+        loading = loading, referenceOnly = live == null, verification = live,
+        onDemand = true, panels = panels, available = valid,
+        reference = reference, countdown = timer,
+    ) to { if (valid) manual++ }
+}

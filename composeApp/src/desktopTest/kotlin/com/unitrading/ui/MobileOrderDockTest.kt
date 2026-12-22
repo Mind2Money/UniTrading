@@ -339,7 +339,7 @@ class MobileOrderDockTest {
         render()
         val before = session.state.value.positions.size
         compose.onNodeWithTag("open-order").performClick()
-        compose.onNodeWithTag("review-order").assertTextContains("模拟买入")
+        compose.onNodeWithTag("review-order").assertTextEquals("模拟买入 · 0.10 手")
         compose.onNodeWithTag("order-quantity").performTextReplacement("wrong")
         compose.onNodeWithTag("minimize-order").performClick()
         compose.onNodeWithTag("compact-submit-order").assertIsNotEnabled()
@@ -399,7 +399,8 @@ class MobileOrderDockTest {
         val size = chart.fetchSemanticsNode().size
         val scale = chart.chartAxis(.75f)
         val y = scale.y(entry)
-        chart.performTouchInput { down(Offset(size.width * .55f, y)); moveBy(Offset(0f, 6f)); moveBy(Offset(0f, 18f)) }
+        // Start on the line itself. At 55% the measured axis can put the TP handle under the pointer.
+        chart.performTouchInput { down(Offset(size.width * .28f, y)); moveBy(Offset(0f, 6f)); moveBy(Offset(0f, 18f)) }
         compose.onNodeWithTag("chart-readout").assertTextContains("入场预览", substring = true)
         chart.performTouchInput { up() }
         compose.onNodeWithTag("chart-readout").assertDoesNotExist()
@@ -434,7 +435,8 @@ class MobileOrderDockTest {
         val size = chart.fetchSemanticsNode().size
         val scale = chart.chartAxis(.75f)
         val y = scale.y(entry)
-        chart.performTouchInput { down(Offset(size.width * .55f, y)); moveBy(Offset(0f, 6f)); moveBy(Offset(0f, 18f)); up() }
+        // Start on the line itself. At 55% the measured axis can put the TP handle under the pointer.
+        chart.performTouchInput { down(Offset(size.width * .28f, y)); moveBy(Offset(0f, 6f)); moveBy(Offset(0f, 18f)); up() }
         compose.onNodeWithTag("order-panel").assertDoesNotExist()
         compose.onNodeWithTag("restore-order").performClick()
         compose.onNodeWithTag("order-quantity").assertTextContains("0.23")
@@ -476,10 +478,10 @@ class MobileOrderDockTest {
         compose.onNodeWithTag("close-order").performClick()
         assertEquals(zoomed, viewport())
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").performClick()
+        compose.onNodeWithText("数据表").performClick()
         // Layer choices keep the popup open; dismiss it before interacting with the dock.
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").assertDoesNotExist()
+        compose.onNodeWithText("数据表").assertDoesNotExist()
         compose.onNodeWithTag("ohlc-table").assertExists()
         compose.onNodeWithTag("open-order").performClick()
         compose.onNodeWithTag("minimize-order").performClick()
@@ -487,9 +489,9 @@ class MobileOrderDockTest {
         compose.onNodeWithTag("close-order").performClick()
         compose.onNodeWithTag("ohlc-table").assertExists()
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").performClick()
+        compose.onNodeWithText("数据表").performClick()
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").assertDoesNotExist()
+        compose.onNodeWithText("数据表").assertDoesNotExist()
         assertEquals(zoomed, viewport())
     }
 

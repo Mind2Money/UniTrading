@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.BorderStroke
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.unitrading.ui.ChartToolMenu
+import com.unitrading.ui.ChartToolItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -16,7 +16,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.render
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.ChartStyle
@@ -25,20 +28,31 @@ import com.unitrading.ui.AppIcons
 
 @Composable
 internal fun ChartStyleMenu(style: ChartStyle, framed: Boolean, onStyle: (ChartStyle) -> Unit) {
+    if (!framed) {
+        val options = ChartStyle.entries
+        PhoneChartWheel(options, style.ordinal, "phone-style-wheel", { it.label },
+            LocalLanguage.current.render("图表类型：${style.label}"),
+            Modifier.size(40.dp, 32.dp).clip(MaterialTheme.shapes.small).testTag("chart-style-menu"),
+            icon = { ChartStyleIcons[it] }, panel = null, choose = { if (it != style) onStyle(it) }) { cursor ->
+            val preview = cursor?.let { options[it.roundToInt().mod(options.size)] } ?: style
+            Icon(ChartStyleIcons[preview], null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
     var open by remember { mutableStateOf(false) }
     Box {
         val scheme = MaterialTheme.colorScheme
         Surface(
             shape = MaterialTheme.shapes.small,
-            color = if (framed) scheme.surfaceContainerHigh.copy(alpha = .94f) else Color.Transparent,
-            border = if (framed) BorderStroke(1.dp, scheme.outlineVariant) else null,
+            color = scheme.surfaceContainerHigh.copy(alpha = .94f),
+            border = BorderStroke(1.dp, scheme.outlineVariant),
         ) {
             ActionIcon(ChartStyleIcons[style], "图表类型：${style.label}", "chart-style-menu", Modifier.size(32.dp),
                 tint = scheme.onSurfaceVariant, iconSize = 20.dp) { open = true }
         }
-        DropdownMenu(open, { open = false }, Modifier.widthIn(min = 170.dp)) {
+        ChartToolMenu(open, { open = false }, "图表类型", ChartStyleIcons[style], Modifier.widthIn(min = 206.dp)) {
             ChartStyle.entries.forEach { choice ->
-                DropdownMenuItem(
+                ChartToolItem(
                     text = { Text(choice.label) },
                     leadingIcon = { Icon(ChartStyleIcons[choice], null, Modifier.size(18.dp)) },
                     trailingIcon = { if (choice == style) Icon(AppIcons.Check, "已选择", Modifier.size(18.dp)) },

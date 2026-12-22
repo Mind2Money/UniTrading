@@ -51,13 +51,52 @@ class ChartSessionTest {
         assertFalse(warm("2026-03-09T20:15:00Z"))
     }
     @Test fun priceSessionFollowsChicagoTimeEachDay() {
-        fun active(value: String) = isRegularChartTime(Instant.parse(value).toEpochMilliseconds())
+        fun active(value: String) = isRegularChartTime("@MES", Instant.parse(value).toEpochMilliseconds())
         assertFalse(active("2026-01-15T14:29:59Z"))
         assertTrue(active("2026-01-15T14:30:00Z"))
         assertFalse(active("2026-01-15T21:15:00Z"))
         assertTrue(active("2026-07-15T13:30:00Z"))
         assertTrue(active("2026-07-18T13:30:00Z"))
     }
+
+    @Test fun regularCalendarOverrideStopsReplayAtAnEarlyClose() {
+        val beforeClose = candle("2026-11-27T18:14:00Z")
+        val atClose = candle("2026-11-27T18:15:00Z")
+        assertTrue(isRegularChartTime("@MES", beforeClose.timeMs))
+        assertFalse(isRegularChartTime("@MES", atClose.timeMs))
+        assertNull(regularChartSession("@MES", atClose.timeMs))
+        assertFalse(isRegularChartTime("@MES", Instant.parse("2026-11-26T16:00:00Z").toEpochMilliseconds()))
+        assertEquals(listOf(beforeClose), chartSessionCandles(listOf(beforeClose, atClose), "@MES", Timeframe.M1, true).first)
+        val session = assertNotNull(regularChartSession("MESZ6", beforeClose.timeMs))
+        assertEquals(atClose.timeMs, session.bucketEnd(session.bucketStart(beforeClose.timeMs, Timeframe.H1), Timeframe.H1))
+        assertEquals("00:01", rithmicIntradayCountdown("@MES", Timeframe.H1, true, atClose.timeMs - 1_000))
+        assertNull(rithmicIntradayCountdown("@MES", Timeframe.H1, true, atClose.timeMs))
+        assertTrue(isRegularChartTime("@MCL", atClose.timeMs))
+        assertTrue(isRegularChartTime("@MES", candle("2026-11-30T18:15:00Z").timeMs))
+    }
+
+    @Test fun skippedRthDateCannotLeakIntoReplayOrDailyAggregation() {
+        val skipped = listOf(candle("2026-11-26T14:30:00Z"), candle("2026-11-26T16:00:00Z"),
+            candle("2026-11-26T21:14:00Z"))
+        for (symbol in listOf("@MES", "CME_MINI:MNQ1!", "ESZ6", "NQ")) {
+            assertTrue(skipped.all { regularChartSession(symbol, it.timeMs) == null })
+            assertTrue(chartSessionCandles(skipped, symbol, Timeframe.D1, true).first.isEmpty())
+            assertTrue(replayChartBars(skipped, skipped.lastIndex, Timeframe.M1, Timeframe.M1, symbol, true).isEmpty())
+        }
+        assertEquals(skipped, replayChartBars(skipped, skipped.lastIndex, Timeframe.M1, Timeframe.M1, "@MES", false))
+    }
+
+    @Test fun earlyClosePreservesTheLastShortHourAndExcludesLaterExtremes() {
+        val first = candle("2026-11-27T17:30:00Z")
+        val last = candle("2026-11-27T18:14:00Z", high = 17, close = 16)
+        val bars = listOf(first, last, candle("2026-11-27T18:15:00Z", high = 90),
+            candle("2026-11-27T19:30:00Z", high = 100))
+        val expected = listOf(first.copy(high = 17, close = 16, volume = 4))
+        assertEquals(expected, replayChartBars(bars, bars.lastIndex, Timeframe.M1, Timeframe.H1, "@MNQ", true))
+        assertEquals(expected, chartSessionCandles(bars, "MNQZ6", Timeframe.H1, true).first)
+        assertEquals(listOf(first, last), replayChartBars(bars, bars.lastIndex, Timeframe.M1, Timeframe.M1, "@MNQ", true))
+    }
+
     @Test fun offsetsUseTheSuppliedNetworkTimestamp() {
         val winter = Instant.parse("2026-01-15T12:00:00Z").toEpochMilliseconds()
         val summer = Instant.parse("2026-07-15T12:00:00Z").toEpochMilliseconds()

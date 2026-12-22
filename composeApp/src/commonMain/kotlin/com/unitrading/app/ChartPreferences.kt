@@ -49,7 +49,7 @@ data class TradingDayDividerSettings(
     val line: IndicatorLineStyle = IndicatorLineStyle(pattern = IndicatorLinePattern.DASHED),
 ) {
     fun validate() {
-        require(color.matches(Regex("#[0-9A-Fa-f]{6}"))) { "交易日分割线颜色无效" }
+        require(color.matches(Regex("#[0-9A-Fa-f]{6}(?:[0-9a-fA-F]{2})?"))) { "交易日分割线颜色无效" }
         line.validate()
     }
 }
@@ -96,6 +96,32 @@ enum class ChartTimeZone(val region: String, val zoneId: String, val fixedOffset
 
 internal fun utcOffsetLabel(hours: Int): String = "UTC${if (hours >= 0) "+" else ""}$hours"
 
+internal val candleParts = listOf(ThemeColor.UP, ThemeColor.DOWN, ThemeColor.UP_BORDER,
+    ThemeColor.DOWN_BORDER, ThemeColor.UP_WICK, ThemeColor.DOWN_WICK)
+internal val candleKeys = candleParts.map { it.name }.toSet()
+
+internal fun chartWorkspaceId(id: String) = if (id == "main" || id.startsWith("split")) "main" else id.substringBefore("s")
+
+@Serializable
+data class LayoutDisplay(
+    val showChartWatermark: Boolean = true,
+    val chartTimeZone: ChartTimeZone = ChartTimeZone.SHANGHAI,
+    val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
+    val axisColors: AxisColors = AxisColors(),
+    val candleColors: Map<String, String> = emptyMap(),
+) {
+    fun validate() {
+        tradingDayDivider.validate()
+        require(candleColors.keys.all { it in candleKeys })
+        if (candleColors.isNotEmpty()) ThemeSettings(colors = candleColors).validate()
+        with(axisColors) {
+            listOfNotNull(label, countdown, priceLine, askLine, reference).forEach {
+                require(it.matches(Regex("#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")))
+            }
+        }
+    }
+}
+
 @Serializable
 data class ChartPreferences(
     val favoriteMinutes: List<Int> = Timeframe.defaultFavorites.map { it.seconds / Timeframe.MINUTE },
@@ -125,7 +151,7 @@ data class ChartPreferences(
     /** The desktop chart is locked: the mouse wheel moves it through time instead of zooming. */
     val chartLocked: Boolean = false,
     /** Whether historical fills and trade markers are shown on charts. */
-    val showHistory: Boolean = true,
+    val showHistory: Boolean = false,
     val priceAxis: PriceAxisSettings = PriceAxisSettings(),
     val showChartWatermark: Boolean = true,
     val chartTimeZone: ChartTimeZone = ChartTimeZone.SHANGHAI,
@@ -136,11 +162,37 @@ data class ChartPreferences(
     val chartStyles: Map<String, ChartStyle> = emptyMap(),
     /** Price increment count for each chart currently displaying a Range series. */
     val chartRangeTicks: Map<String, Int> = emptyMap(),
+    /** Explicitly added intervals are local to this device, independent of the active workspace. */
+    val customRangeTicks: List<Int> = emptyList(),
     val tradingDayDivider: TradingDayDividerSettings = TradingDayDividerSettings(),
     val axisColors: AxisColors = AxisColors(),
     val workspaceSync: Map<String, ChartSyncSettings> = emptyMap(),
     val replayTimeZone: ChartTimeZone? = null,
+    // JSON omits default values, so turning both options off must be distinguishable from a fresh chart.
+    val priceAxisConfigured: Boolean = false,
+    val workspaceAxes: Map<String, PriceAxisSettings> = emptyMap(),
+    val candleColors: Map<String, String> = emptyMap(),
+    val workspaceDisplays: Map<String, LayoutDisplay> = emptyMap(),
 ) {
+    // Root fields are the main layout and remain readable by earlier clients.
+    fun displayFor(id: String): LayoutDisplay = workspaceDisplays[id]
+        ?: LayoutDisplay(showChartWatermark, chartTimeZone, tradingDayDivider, axisColors, candleColors)
+
+    internal fun withDisplay(id: String, next: LayoutDisplay): ChartPreferences {
+        if (id != "main") return copy(workspaceDisplays = workspaceDisplays + (id to next))
+        // Freeze old tabs that previously inherited one global appearance.
+        val previous = displayFor("main")
+        val others = extraCharts.associate { it.id to previous } + workspaceDisplays
+        return copy(showChartWatermark = next.showChartWatermark, chartTimeZone = next.chartTimeZone,
+            tradingDayDivider = next.tradingDayDivider, axisColors = next.axisColors,
+            candleColors = next.candleColors, workspaceDisplays = others - "main")
+    }
+
+    internal fun axisForScreen(phone: Boolean, selected: PriceAxisSettings = priceAxis): PriceAxisSettings =
+        if (phone && !priceAxisConfigured && selected == PriceAxisSettings())
+            selected.copy(fitAllBars = true, chartOnly = true)
+        else selected
+
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
     private val favoriteLengths: List<Int> get() = favoriteSeconds ?: favoriteMinutes.map(::minutes)
@@ -150,7 +202,12 @@ data class ChartPreferences(
     private fun minutes(value: Int): Int = if (value in 1..Timeframe.MAX_SECONDS / Timeframe.MINUTE) value * Timeframe.MINUTE else -1
 
     fun validate() {
-        tradingDayDivider.validate()
+        displayFor("main").validate()
+        require(workspaceDisplays.size <= MAX_EXTRA_CHARTS && workspaceDisplays.keys.all {
+            it != "main" && it.isNotBlank() && it.length <= 16
+        })
+        workspaceDisplays.values.forEach { it.validate() }
+        require(workspaceAxes.size <= MAX_EXTRA_CHARTS + 1 && workspaceAxes.keys.all { it.isNotBlank() && it.length <= 16 })
         require(drawingLayoutEpochs.size <= MAX_EXTRA_CHARTS && drawingLayoutEpochs.all { (id, value) ->
             id.isNotBlank() && id.length <= 16 && value in 0 until Long.MAX_VALUE
         }) { "绘图布局标识无效" }
@@ -160,6 +217,9 @@ data class ChartPreferences(
         require(chartRangeTicks.size <= maxWorkspaceCharts && chartRangeTicks.all { (key, ticks) ->
             key.isNotBlank() && key.length <= 64 && ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS
         }) { "Range 设置无效" }
+        require(customRangeTicks.size <= com.unitrading.broker.MAX_RANGE_TICKS &&
+            customRangeTicks.distinct().size == customRangeTicks.size &&
+            customRangeTicks.all { it in 1..com.unitrading.broker.MAX_RANGE_TICKS }) { "Range 设置无效" }
         require((favoriteLengths + customLengths + listOfNotNull(lastLength)).all { it in 1..Timeframe.MAX_SECONDS }) { "周期超出范围" }
         require(favoriteLengths.distinct() == favoriteLengths && customLengths.distinct() == customLengths) { "周期重复" }
         require(favoriteLengths.size <= MAX_FAVORITES) { "收藏周期最多 $MAX_FAVORITES 个" }
@@ -205,6 +265,7 @@ data class ChartPreferences(
 
     companion object {
         const val MAX_FAVORITES = 12
+        val RANGE_PRESETS = listOf(10, 50, 100, 200, 1000)
         /** Each chart holds a live subscription at the broker, and brokers cap those. */
         const val MAX_EXTRA_CHARTS = 8
         const val MAX_WORKSPACE_PANES = 8
@@ -223,6 +284,9 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     })
 
     suspend fun apply(value: ChartPreferences): Boolean = saveMutex.withLock { persist(value) }
+    internal suspend fun applyTemplate(file: ChartTemplateFile, chart: String): Boolean = saveMutex.withLock {
+        persist(file.merge(preferences.value, chart).copy(priceAxisConfigured = true))
+    }
 
     /** Reserve a new drawing generation before reusing a closed workspace id. */
     suspend fun advanceDrawingLayoutEpoch(workspace: String): Boolean = saveMutex.withLock {
@@ -254,9 +318,16 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     val priceAxis = MutableStateFlow(preferences.value.priceAxis)
     fun selectPriceAxis(value: PriceAxisSettings) { priceAxis.value = value }
+    suspend fun setWorkspaceAxis(id: String, value: PriceAxisSettings?): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        val axes = if (value == null) current.workspaceAxes - id else current.workspaceAxes + (id to value)
+        axes == current.workspaceAxes || persist(current.copy(workspaceAxes = axes))
+    }
     suspend fun savePriceAxis(): Boolean = saveMutex.withLock {
         val value = priceAxis.value
-        preferences.value.priceAxis == value || persist(preferences.value.copy(priceAxis = value))
+        val current = preferences.value
+        (current.priceAxisConfigured && current.priceAxis == value) ||
+            persist(current.copy(priceAxis = value, priceAxisConfigured = true))
     }
 
     suspend fun saveHistoryVisibility(): Boolean = saveMutex.withLock {
@@ -319,7 +390,12 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun setRangeTicksFor(chartId: String, ticks: Int?): Boolean = setRangeTicksFor(setOf(chartId), ticks)
 
-    suspend fun setRangeTicksFor(chartIds: Set<String>, ticks: Int?): Boolean = saveMutex.withLock {
+    suspend fun forgetCustomRange(ticks: Int): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        ticks !in current.customRangeTicks || persist(current.copy(customRangeTicks = current.customRangeTicks - ticks))
+    }
+
+    suspend fun setRangeTicksFor(chartIds: Set<String>, ticks: Int?, rememberChoice: Boolean = false): Boolean = saveMutex.withLock {
         require(chartIds.all { it.isNotBlank() && it.length <= 64 })
         require(ticks == null || ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
         val current = preferences.value
@@ -327,29 +403,44 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         // Setting or leaving Range must not bring back an RTH value inherited from an older layout.
         val useElectronic = if (ticks != null) chartIds else chartIds.intersect(current.chartRangeTicks.keys)
         val sessions = current.chartSessions + useElectronic.associateWith { ChartSession.ELECTRONIC }
-        (next == current.chartRangeTicks && sessions == current.chartSessions) ||
-            persist(current.copy(chartRangeTicks = next, chartSessions = sessions))
+        val saved = current.customRangeTicks
+        val choices = if (rememberChoice && ticks != null && ticks !in ChartPreferences.RANGE_PRESETS && ticks !in saved)
+            (saved + ticks).sorted() else saved
+        (next == current.chartRangeTicks && sessions == current.chartSessions && choices == saved) ||
+            persist(current.copy(chartRangeTicks = next, chartSessions = sessions, customRangeTicks = choices))
     }
 
-    suspend fun setChartTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {
-        preferences.value.chartTimeZone == zone || persist(preferences.value.copy(chartTimeZone = zone))
+    suspend fun updateDisplay(id: String, change: (LayoutDisplay) -> LayoutDisplay): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        val changed = current.withDisplay(id, change(current.displayFor(id)))
+        current == changed || persist(changed)
     }
+
+    internal suspend fun removeDisplay(id: String) = saveMutex.withLock {
+        val current = preferences.value
+        id !in current.workspaceDisplays || persist(current.copy(workspaceDisplays = current.workspaceDisplays - id))
+    }
+
+    // Capture all six resolved colours even when the optional global theme is excluded.
+    internal suspend fun saveDisplayDefaults(defaults: Map<String,String>): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        val main = current.displayFor("main")
+        val pinned = current.withDisplay("main", main.copy(candleColors = defaults + main.candleColors))
+        val next = pinned.copy(workspaceDisplays = pinned.workspaceDisplays.mapValues { (_, d) ->
+            if (d.candleColors.size == candleKeys.size) d else d.copy(candleColors = defaults + d.candleColors)
+        })
+        current == next || persist(next)
+    }
+
+    suspend fun setChartTimeZone(zone: ChartTimeZone) = updateDisplay("main") { it.copy(chartTimeZone = zone) }
 
     suspend fun setReplayTimeZone(zone: ChartTimeZone): Boolean = saveMutex.withLock {
         preferences.value.replayTimeZone == zone || persist(preferences.value.copy(replayTimeZone = zone))
     }
 
-    suspend fun setChartWatermark(visible: Boolean): Boolean = saveMutex.withLock {
-        preferences.value.showChartWatermark == visible || persist(preferences.value.copy(showChartWatermark = visible))
-    }
-
-    suspend fun setAxisColors(value: AxisColors): Boolean = saveMutex.withLock {
-        preferences.value.axisColors == value || persist(preferences.value.copy(axisColors = value))
-    }
-
-    suspend fun setTradingDayDivider(value: TradingDayDividerSettings): Boolean = saveMutex.withLock {
-        preferences.value.tradingDayDivider == value || persist(preferences.value.copy(tradingDayDivider = value))
-    }
+    suspend fun setChartWatermark(visible: Boolean) = updateDisplay("main") { it.copy(showChartWatermark = visible) }
+    suspend fun setAxisColors(value: AxisColors) = updateDisplay("main") { it.copy(axisColors = value) }
+    suspend fun setTradingDayDivider(value: TradingDayDividerSettings) = updateDisplay("main") { it.copy(tradingDayDivider = value) }
 
     suspend fun setChartLegendCollapsed(chartId: String, collapsed: Boolean): Boolean = saveMutex.withLock {
         require(chartId.isNotBlank() && chartId.length <= 64)

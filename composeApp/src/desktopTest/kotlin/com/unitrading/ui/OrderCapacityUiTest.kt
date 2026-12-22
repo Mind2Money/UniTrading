@@ -16,6 +16,7 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.OrderCapacityCache
 import com.unitrading.app.hyperpropOrderCapacity
 import com.unitrading.broker.*
+import com.unitrading.tradovate.dryrunHourlyLimitResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
@@ -67,7 +68,8 @@ class OrderCapacityUiTest {
         render()
         compose.runOnIdle { assertEquals(QuantityCapacityState(message = "正在确认可下单数量", loading = true), state) }
         awaitChecks(1)
-        compose.waitUntil(5_000) { state.maximum == 500L }
+        // The cache can publish before the refresh coroutine clears its loading flag.
+        compose.waitUntil(5_000) { state.maximum == 500L && !state.loading }
         assertFalse(state.loading)
         session.answer = OrderCapacity(message = "账户状态已变化，请刷新数量上限")
         compose.runOnIdle { refresh!!() }
@@ -82,6 +84,42 @@ class OrderCapacityUiTest {
         awaitChecks(3)
         compose.waitUntil(5_000) { state.maximum == 300L }
         assertEquals(CachedCapacity(300), OrderCapacityCache(store).entries.value.values.single(), "The next launch starts from it")
+    }
+
+    @Test fun localLimitShowsGuidanceWithOrWithoutCacheAndRearmsAfterSuccess() {
+        session.answer = dryrunHourlyLimitResult.copy(localQuota = CapacityQuota(400, 400, 756_000))
+        var notices = 0
+        compose.setContent {
+            val (current, onRefresh) = rememberQuantityCapacity(cache, "tradovate-test", session, mes, draft, account,
+                ready = true, localDemo = false) { _, _ -> notices++ }
+            state = current
+            refresh = onRefresh
+            TradingTheme { OrderQuantitySlider(mes, draft, {}, true, current, onRefresh) }
+        }
+        awaitChecks(1)
+        compose.waitUntil(5_000) { !state.loading }
+        val status = compose.onNodeWithTag("order-quantity-capacity")
+        status.assertTextContains("右上角的平仓功能", substring = true)
+        assertNull(state.maximum)
+        assertEquals(1, notices)
+        compose.runOnIdle { refresh!!() }
+        awaitChecks(2)
+        assertEquals(1, notices)
+        session.answer = OrderCapacity(500)
+        compose.runOnIdle { refresh!!() }
+        awaitChecks(3)
+        compose.waitUntil(5_000) { state.maximum == 500L && !state.loading }
+        assertFalse("平仓功能" in state.message.orEmpty())
+        session.answer = dryrunHourlyLimitResult.copy(localQuota = CapacityQuota(400, 400, 756_000))
+        compose.runOnIdle { refresh!!() }
+        awaitChecks(4)
+        compose.waitUntil(5_000) { !state.loading }
+        status.assertTextContains("上次缓存", substring = true)
+        status.assertTextContains("右上角的平仓功能", substring = true)
+        assertEquals(500L, state.maximum)
+        assertEquals(2, notices)
+        val english = englishLabel(state.message!!)
+        assertTrue("400" in english && "Flatten" in english && "右上角" !in english)
     }
 
     @Test fun switchingAccountsUsesTheActiveSessionAndItsOwnCachedCapacity() {
@@ -273,5 +311,44 @@ class OrderCapacityUiTest {
         compose.runOnIdle { capacity = QuantityCapacityState(0) }
         compose.onNodeWithTag("order-quantity-slider").assertDoesNotExist()
         compose.onNodeWithText("当前最多 0 张").assertExists()
+    }
+
+    @Test fun delayedPersistencePublishesOnlyTheSettledResultAndClearsLoading() {
+        val memory = MemorySnapshotStore()
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val store = object : com.unitrading.app.SnapshotStore by memory {
+            override fun write(key: String, value: String) {
+                started.countDown()
+                check(gate.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                memory.write(key, value)
+            }
+        }
+        val key = OrderCapacityCache.key("tradovate-test","A1",mes.symbol,draft.side)
+        kotlinx.coroutines.runBlocking { OrderCapacityCache(memory).put(key, CachedCapacity(0)) }
+        val slow = OrderCapacityCache(store)
+        try {
+            compose.setContent {
+                state = rememberQuantityCapacity(slow,"tradovate-test",session,mes,draft,account,true,false).first
+            }
+            awaitChecks(1)
+            compose.waitUntil(5_000) { started.count == 0L }
+            compose.runOnIdle {
+                assertEquals(0L, state.maximum)
+                assertNull(state.checkedMaximum)
+                assertTrue(state.loading)
+                assertTrue("缓存" in state.message.orEmpty())
+                assertEquals(0L, OrderCapacityCache(memory).entries.value[key]?.maximum)
+            }
+        } finally { gate.countDown() }
+        compose.waitUntil(5_000) { state.maximum == 500L }
+        assertFalse(state.loading)
+        assertNull(state.message)
+        assertEquals(500L, state.checkedMaximum)
+        assertEquals(500L, OrderCapacityCache(memory).entries.value[key]?.maximum)
+        val placed = OrderRequest(mes.symbol, Side.BUY, OrderKind.MARKET, 600)
+        assertFalse(OrderPreview(1).withCapacity(placed, state).valid)
+        assertTrue(OrderPreview(1).withCapacity(placed.copy(side = Side.SELL), state).valid)
+        assertNull(state.forOrder(placed.copy(kind = OrderKind.LIMIT, entryPrice=5500000000)))
     }
 }

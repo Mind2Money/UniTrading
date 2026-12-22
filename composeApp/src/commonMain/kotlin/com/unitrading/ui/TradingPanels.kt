@@ -24,6 +24,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import com.unitrading.tradovate.ApiUsage
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.AccountBrackets
 import com.unitrading.broker.*
@@ -109,6 +111,13 @@ internal fun OrderTicket(
     market: MarketSnapshot? = null,
     platformName: String? = null,
 ) = DesktopPanelTheme {
+    val editor = LocalTicketEditor.current
+    if (floating && desktopPanel && !compactFloating && editor != null && !editor.saved.enabled) {
+        DesktopTicket(editor, instrument, quote, capabilities, draft, onDraft, preview, busy, onSubmit, modifier,
+            environment, capacity, onRefreshCapacity, skipConfirmation, onClose, bracketOrder, accountName, platformName,
+            rememberOrderMarketSession(instrument, market, environment))
+        return@DesktopPanelTheme
+    }
     var advanced by remember(instrument.symbol) { mutableStateOf(false) }
     Column(if (desktopPanel) modifier.background(TradingColors.Surface) else modifier) {
         if (!floating) PanelHeader("新建订单", subtitle = listOfNotNull(accountName, instrument.symbol, "${instrument.currency} 结算").joinToString(" · ")) {
@@ -163,7 +172,7 @@ private class AccountFigures(account: AccountSnapshot, colors: TradingPalette) {
 /** Desktop status bar: every account figure on one line, scrolling sideways only when the window is too narrow. */
 @Composable
 internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifier, note: String? = null, connected: Boolean = true, compact: Boolean = false,
-    realizedOnly: Boolean = false) {
+    realizedOnly: Boolean = false, apiUsage: StateFlow<ApiUsage>? = null) {
     val figures = AccountFigures(account, TradingColors)
     Row(modifier.fillMaxWidth().background(TradingColors.Surface).padding(horizontal = if (compact) 4.dp else 16.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -172,6 +181,10 @@ internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifie
             figures.funds.forEach { (label, value, color) -> Metric(label, value, color = color) }
             DrawdownStrip(account.drawdown, connected)
             if (!compact) figures.others.forEach { (label, value, color) -> Metric(label, value, color = color) }
+            if (apiUsage != null) {
+                if (compact) figures.others.last().let { (label, value, color) -> Metric(label, value, color = color) }
+                ApiPercent(apiUsage)
+            }
             if (compact) Column(horizontalAlignment = Alignment.End) {
                 Text(figures.dailySource, Modifier.testTag("daily-pnl-source"), color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 if (note != null) Text(note, color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)

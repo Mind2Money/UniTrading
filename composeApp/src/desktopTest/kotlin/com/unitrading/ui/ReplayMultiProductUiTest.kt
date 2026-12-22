@@ -6,6 +6,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.REPLAY_MINUTE_BATCH
 import com.unitrading.app.ReplayHistoryPage
 import com.unitrading.app.ReplayRecords
 import com.unitrading.broker.Candle
@@ -18,6 +19,7 @@ import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 
 @OptIn(ExperimentalTestApi::class)
 class ReplayMultiProductUiTest {
@@ -37,20 +39,23 @@ class ReplayMultiProductUiTest {
         instruments: List<Instrument> = listOf(mes, mcl),
         earliest: Long? = null,
         last: Int = 12,
+        replayStart: Long = start,
+        moreUntil: Long? = null,
+        barsFor: ((Instrument) -> List<Candle>)? = null,
         minutePage: ReplayMinuteLoader? = null,
     ) {
         val windows = instruments.associate { instrument ->
-            val bars = series(if (instrument == mes) 10_000 else 7_500, last)
+            val bars = barsFor?.invoke(instrument) ?: series(if (instrument == mes) 10_000 else 7_500, last)
             instrument.symbol to ReplayMinuteWindow(
-                CandleHistorySpan(earliest ?: bars.first().timeMs, bars.last().timeMs + minute),
-                ReplayHistoryPage(bars.takeWhile { it.timeMs < start }),
-                ReplayHistoryPage(bars.dropWhile { it.timeMs < start }),
+                CandleHistorySpan(earliest ?: bars.first().timeMs, moreUntil ?: (bars.last().timeMs + minute)),
+                ReplayHistoryPage(bars.takeWhile { it.timeMs < replayStart }),
+                ReplayHistoryPage(bars.dropWhile { it.timeMs < replayStart }, hasMore = moreUntil != null),
             )
         }
         compose.setContent { TradingTheme {
             HistoricalReplayDialog(ReplayInput(mes, Timeframe.M5, false, ChartTimeZone.SHANGHAI,
                 windows.getValue(mes.symbol).candles, emptyList(), rawFrame = Timeframe.M1, instruments = instruments,
-                skipConfirmation = true, minuteReplay = true, startTimeMs = start, minuteWindows = windows),
+                skipConfirmation = true, minuteReplay = true, startTimeMs = replayStart, minuteWindows = windows),
                 records = records, minutePage = minutePage) {}
         } }
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("replay-next").fetchSemanticsNodes().isNotEmpty() }
@@ -176,12 +181,96 @@ class ReplayMultiProductUiTest {
         }
     }
 
+    private fun selectRegular() {
+        compose.onNodeWithTag("chart-session-menu").performScrollTo().performClick()
+        tap("chart-session-REGULAR")
+        compose.onNodeWithTag("chart-session-menu").assertTextContains("RTH", substring = true)
+    }
+
+    private fun assertClock(time: Long) {
+        val clock = com.unitrading.chart.crosshairTimeLabel(time, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+        compose.onNodeWithTag("replay-clock").assertTextEquals(clock)
+    }
+
+    @Test fun multiProductRthClockSkipsOvernightAndReachesTheNextTradingDay() {
+        val last = Instant.parse("2026-11-23T21:14:00Z").toEpochMilliseconds()
+        val open = Instant.parse("2026-11-24T14:30:00Z").toEpochMilliseconds()
+        openReplay(replayStart = last, barsFor = { instrument ->
+            val price = if (instrument == mes) 10_000L else 7_500L
+            val first = if (instrument == mes) open + minute else open
+            listOf(last - 4 * minute, last, last + minute, open - minute, first)
+                .map { Candle(it, price, price + 25, price - 25, price) }
+        })
+        tap("chart-layout-menu")
+        tap("chart-layout-TWO_COLUMNS")
+        tap("replay-next")
+        assertClock(last)
+        selectRegular()
+        tap("replay-next")
+        assertClock(open)
+        // Only the other product has the opening minute. Do not trade the active one's old mark.
+        compose.onNodeWithTag("review-order").assertIsNotEnabled()
+        tap("replay-next")
+        assertClock(open + minute)
+        compose.onNodeWithTag("review-order").assertIsEnabled()
+    }
+
+    @Test fun closedProductCannotFillAStopWhileAnotherProductStillTrades() {
+        val close = Instant.parse("2026-11-27T18:15:00Z").toEpochMilliseconds()
+        openReplay(replayStart = close - minute, barsFor = { instrument ->
+            val price = if (instrument == mes) 10_000L else 7_500L
+            listOf(-5, -1, 0, 1).map { offset ->
+                val low = if (instrument == mes && offset >= 0) 9_900L else price - 25
+                Candle(close + offset * minute, price, price + 25, low, price)
+            }
+        })
+        tap("chart-layout-menu")
+        tap("chart-layout-TWO_COLUMNS")
+        selectRegular()
+        tap("replay-next")
+        assertClock(close - minute)
+        compose.onNodeWithTag("order-sl-enabled").performScrollTo().performClick()
+        compose.onNodeWithTag("order-sl").performTextClearance()
+        compose.onNodeWithTag("order-sl").performTextInput("99.50")
+        tap("review-order")
+        assertTrue(hasPosition("main"))
+        repeat(2) { tap("replay-next") }
+        assertClock(close + minute)
+        assertTrue(hasPosition("main"))
+        compose.onNodeWithTag("review-order").assertIsNotEnabled()
+        compose.onNodeWithTag("replay-next").assertIsNotEnabled()
+    }
+
+    @Test fun pendingRthStepCanReadPastAFullPageOfClosedMinutes() {
+        val holiday = Instant.parse("2026-11-26T14:30:00Z").toEpochMilliseconds()
+        val open = Instant.parse("2026-11-27T14:30:00Z").toEpochMilliseconds()
+        val last = Instant.parse("2026-11-27T18:14:00Z").toEpochMilliseconds()
+        fun bar(time: Long) = Candle(time, 10_000, 10_025, 9_975, 10_000)
+        // Sparse history with only overnight prints on the preceding days, then a skipped date.
+        val closed = (5 downTo 1).flatMap { days ->
+            val end = holiday - (days - 1) * Timeframe.D1.millis
+            (1_000 downTo 1).map { bar(end - it * minute) }
+        }
+        assertEquals(REPLAY_MINUTE_BATCH, closed.size)
+        openReplay(listOf(mes), replayStart = closed.first().timeMs, moreUntil = last + minute,
+            barsFor = { closed }) { _, from, _, backward, _ ->
+            assertTrue(!backward)
+            if (from == holiday) ReplayHistoryPage(listOf(bar(holiday)), hasMore = true)
+            else ReplayHistoryPage(listOf(bar(open), bar(last), bar(last + minute)))
+        }
+        selectRegular()
+        tap("replay-next")
+        compose.waitUntil(10_000) {
+            val label = com.unitrading.chart.crosshairTimeLabel(open, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
+            compose.onAllNodes(hasTestTag("replay-clock") and hasText(label)).fetchSemanticsNodes().isNotEmpty()
+        }
+        tap("replay-next")
+        assertClock(last)
+        compose.onNodeWithTag("replay-next").assertIsNotEnabled()
+    }
+
     @Test fun largerStepCompletesTheRevealedCandleBeforeMovingOn() {
         openReplay(listOf(mes), last = 160)
-        fun assertClock(time: Long) {
-            val clock = com.unitrading.chart.crosshairTimeLabel(time, Timeframe.M1, ChartTimeZone.SHANGHAI.zoneId)
-            compose.onNodeWithTag("replay-clock").assertTextEquals(clock)
-        }
         changePeriod(Timeframe.M1)
         repeat(2) { tap("replay-next") }
         assertClock(start + minute)

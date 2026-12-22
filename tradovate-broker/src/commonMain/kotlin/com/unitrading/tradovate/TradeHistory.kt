@@ -54,16 +54,19 @@ internal fun pairedTrades(book: EntityBook, accountId: Long, specs: Map<Long, In
     }.getOrNull() }.sortedBy { it.closedAtMs }
 }
 
-/** The caller binds a /fillFee/deps response to its explicit fill ID; no ID-equality assumption. */
+internal val feeFields = listOf(
+    "clearingFee" to "clearingCurrencyId", "exchangeFee" to "exchangeCurrencyId",
+    "nfaFee" to "nfaCurrencyId", "brokerageFee" to "brokerageCurrencyId", "ipFee" to "ipCurrencyId",
+    "commission" to "commissionCurrencyId", "orderRoutingFee" to "orderRoutingCurrencyId"
+)
+
+/** Only sum rows already bound by verified items IDs or the single deps masterid. */
 internal fun usdFillFees(rows: List<JsonObject>, book: EntityBook): Long? {
     if (rows.isEmpty()) return null
-    val fields = listOf("clearingFee" to "clearingCurrencyId", "exchangeFee" to "exchangeCurrencyId",
-        "nfaFee" to "nfaCurrencyId", "brokerageFee" to "brokerageCurrencyId", "ipFee" to "ipCurrencyId",
-        "commission" to "commissionCurrencyId", "orderRoutingFee" to "orderRoutingCurrencyId")
     return runCatching {
         var total = 0L
         for (row in rows) {
-            val present = fields.filter { row[it.first] != null && row[it.first] != JsonNull }
+            val present = feeFields.filter { row[it.first] != null && row[it.first] != JsonNull }
             require(present.isNotEmpty())
             for ((fee, currency) in present) {
                 val amount = row.moneyValue(fee) ?: error("fee missing")

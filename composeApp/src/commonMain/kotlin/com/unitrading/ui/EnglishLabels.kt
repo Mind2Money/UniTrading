@@ -82,6 +82,8 @@ private val english by lazy {
 
 private fun populate(addLabels: (String) -> Unit) {
     addLabels("""
+布局设置|Layout settings
+云端布局|Cloud layouts
 启用快捷键|Enable hotkeys
 自定义快捷键|Custom hotkeys
 键盘快捷键|Keyboard shortcuts
@@ -107,7 +109,9 @@ private fun populate(addLabels: (String) -> Unit) {
 系统或编辑快捷键|System or editing shortcut
 按下组合键，Esc 取消，Backspace 清除。|Press a shortcut. Esc cancels and Backspace clears it.
 预设数量必须大于零，最多两位小数。|Enter a positive quantity with up to two decimal places.
-快捷键已关闭。保存后可在交易设置中开启。|Hotkeys are off. Enable them in Trading after saving.
+键盘下单已关闭。回放快进可单独开启。|Trading hotkeys are off. Replay fast-forward can be enabled separately.
+回放 · 按住快进|Replay · Hold to fast-forward
+短按前进一步，长按连续快进，松开停止。|Tap to step once. Hold to fast-forward and release to stop.
 仅图表获得焦点时响应。点击按键可重新绑定。|Hotkeys work on a focused chart. Click a key to change it.
 按下单面板的数量市价买入当前合约。|Buy the current contract at market using the order panel quantity.
 按下单面板的数量市价卖出当前合约。|Sell the current contract at market using the order panel quantity.
@@ -121,6 +125,46 @@ private fun populate(addLabels: (String) -> Unit) {
 确认平仓后，核对并撤销仍在挂单中的关联止损和止盈。|After the close is confirmed, check and cancel any remaining linked stops and targets.
 尚未确认平仓|The close is unconfirmed
 保护单撤销未确认|Cancellation of protection is unconfirmed
+当前券商限制保护订单提交|The broker is restricting protective orders
+原保护订单未撤销|The original protective order was not canceled
+请稍后重试|Please try again later
+排队期间券商触发限流|The broker applied a limit while this command was queued
+旧指令未发送|The queued command was not sent
+指令排队中|Command queued
+月份已匹配|Contract month matched
+月份尚未匹配|Contract month not matched yet
+接口冷却中|Endpoint cooling down
+恢复后自动重新匹配|Will match again after recovery
+请稍后手动更新|Refresh manually later
+保留当前月份|Keeping the current month
+请手动确认月份|Confirm the month manually
+收盘价和成交量无法唯一匹配|Close and volume do not identify a unique month
+缺少完整交易日历或日线数据|Incomplete trading calendar or daily bars
+请手动更新|Refresh manually
+行情权限不足|Market data permission required
+实时行情权限不足|Real-time quotes not authorized
+请核对订阅权限|Check your subscription
+报价订阅失败|Quote subscription failed
+网络暂时失败|Temporary network failure
+稍后重试一次|One retry pending
+网络失败|Network failure
+正在比较上一交易日收盘价与成交量|Comparing the previous session close and volume
+尚未发送|Not sent yet
+指令已发送|Command sent
+等待服务端订单/仓位更新|Waiting for broker order or position updates
+请重新核对最新账户状态|Review the latest account state
+券商暂时限制此操作|The broker temporarily restricted this action
+指令未发送|Command not sent
+原止损已撤销|The original stop has been canceled
+原止盈已撤销|The original target has been canceled
+新保护未建立|New protection was not established
+新 OCO 未发送|New OCO was not sent
+新 OCO 状态未知|New OCO status is unknown
+请立即通过券商官方平台核对保护|Check protection on the broker's platform immediately
+OCO 被拒|OCO rejected
+仓位当前没有止损|The position has no stop
+仓位当前没有止盈|The position has no target
+请立即处理|Take action immediately
 限价单状态未确认|The limit order status is unconfirmed
 请核对持仓及止损止盈单|Check your position, stops and targets
 勿重复下单|Do not resubmit the order
@@ -578,6 +622,21 @@ s/步|s/step
 停靠下单栏|Docked panel
 停靠回放控制栏|Dock controls
 允许|Allowed
+自定义时段|Custom session
+时段开始 HH:mm|Start HH:mm
+时段结束 HH:mm|End HH:mm
+RTH 使用自定义时段，时段外自动快进并继续撮合和风控|RTH uses your custom hours. Outside them, replay fast-forwards with fills and risk checks active.
+结束时间早于开始时间时跨午夜。回放中修改显示时区不会改变时段。|An earlier end time crosses midnight. Changing the display time zone does not move the session.
+请用 HH:mm 输入两个不同的时段时间|Enter two different times in HH:mm format
+跳转日期|Jump to date
+跳转日期（只能向后）|Jump to date (forward only)
+正在快进|Fast-forwarding
+停止快进|Stop fast-forward
+已处理至|Processed through
+持续执行撮合和风控|Orders and risk rules remain active
+当前不在自定义时段内|Outside the custom session
+请先推进一根 K 线再下单|Advance one bar before placing an order
+已到回放末尾，没有后续可用的时段数据|End of replay. No further session data is available.
 允许持仓过夜|Allow overnight positions
 先撤会开仓、加仓或反手的挂单|Cancel entry, add and reversal orders first
 克隆|Clone
@@ -606,7 +665,6 @@ s/步|s/step
 共|Total
 共用回放时间|All share replay time
 关于与更新|About & updates
-关盘|Closed
 关联待确认|Link pending
 关闭|Close
 关闭 DOM|Close DOM
@@ -616,6 +674,8 @@ s/步|s/step
 关闭分析|Close analytics
 关闭占用的程序后重试|Close other programs and retry
 关闭回放|Close replay
+关闭回放并退出 UniTrading？|Close replay and quit UniTrading?
+退出 UniTrading|Quit UniTrading
 关闭回放后清除|Cleared on close
 关闭图表布局|Close chart layout
 关闭并放弃本次下单|Close and discard draft
@@ -971,7 +1031,7 @@ s/步|s/step
 风险 %|Risk %
 快速选择时间周期|Timeframe presets
 标签与线条|Labels and lines
-标签与线条颜色|Label and line colors
+标签与线条样式|Label and line styles
 参考价标签|Reference price label
 保存失败，请重试|Could not save. Try again.
 手动汇率|Manual FX rate
@@ -1184,7 +1244,7 @@ SL 盈亏|SL P/L
 已保存的账户|Saved accounts
 已保存过登录信息时会更快返回|Saved logins return faster
 已保留登录|Login kept
-已关盘|Market closed
+已休市|Market closed
 已关联的连续合约与当前月份也会一并清理|Linked continuous and front-month data will also be cleared
 已关闭|Off
 已冻结|Frozen
@@ -1205,7 +1265,7 @@ SL 盈亏|SL P/L
 已开启|Enabled
 已开启“跳过交易确认|Skip confirmation is on
 已开启键盘下单|Trading hotkeys enabled
-已恢复交易确认、关闭键盘下单并打开成交音效|Restored confirmations, disabled hotkeys and enabled fill sounds
+已恢复交易确认、关闭键盘下单和成交音效|Restored confirmations and disabled trading hotkeys and fill sounds
 已恢复初始默认|Defaults restored
 已成交|Filled
 已打开的图表将重新加载|Open charts will reload
@@ -1796,6 +1856,11 @@ SL 盈亏|SL P/L
 显示价格标签|Show price labels
 显示北京时间|Beijing time
 显示历史交易|Show past trades
+历史成交标记|Trade execution markers
+在图表上显示历史成交的买卖位置和连线|Show past executions and trade lines on charts
+全部周期|All intervals
+收藏周期|Favorite intervals
+点击星标，将周期加入滚轮|Star an interval to add it to the wheel
 显示密码|Show password
 显示层级比例|Level ratios
 显示已暂停|Display paused
@@ -2088,6 +2153,8 @@ SL 盈亏|SL P/L
 正在读取|Reading
 正在读取 KXZ 日期|Reading KXZ dates
 正在读取常规时段历史 K 线|Loading RTH bars
+本次未确认数量上限，可使用右上角的平仓功能。|Maximum not confirmed. You can use the flatten controls at the top right.
+本次未确认交易数量，可使用右上角的平仓功能。|Quantity not confirmed. You can use the flatten controls at the top right.
 正在读取更早的历史 K 线|Loading earlier bars
 正在读取更早的回放 K 线|Loading earlier replay bars
 正在读取未到期合约|Loading unexpired contracts
@@ -2817,6 +2884,24 @@ SL 盈亏|SL P/L
 选择品种|Select an instrument
 选择回放日期|Select replay dates
 选择回放记录|Select replay
+回放记录|Replay history
+全部删除|Delete all
+删除全部回放记录？|Delete all replays?
+将永久删除列表中的所有回放记录，包括临时记录。不会清除行情缓存或当前模拟持仓。|All listed replays, including temporary records, will be permanently deleted. Cached market data and current simulated positions will be kept.
+临时|Temporary
+已添加成交量。|Volume added.
+透明度|Transparency
+导入或导出图表设置|Import or export chart settings
+导出当前图表|Export current chart
+导出模板|Export template
+导入模板|Import template
+文件包含当前主题、外观、周期及指标的 Pine 源码和参数，请仅与可信的人分享。|Files include your current theme, appearance, interval, Pine code and inputs. Only share with people you trust.
+应用导入的模板？|Apply imported template?
+将替换当前图表的指标、周期和外观，并应用全局主题。只导入可信来源的 Pine 脚本。|This replaces the current chart’s indicators, interval and appearance, and applies the global theme. Only import scripts you trust.
+无法读取模板，请检查文件格式和版本。|Cannot read this file. Check the template format and version.
+导出失败，请检查文件权限和剩余空间。|Export failed. Check permissions and free space.
+无法导出模板，请检查指标和 Pine 依赖。|Cannot export. Check your indicators and Pine dependencies.
+应用失败，请检查周期支持、Pine 依赖和本机存储。|Cannot apply. Check the interval, Pine dependencies and local storage.
 选择图片|Select image
 选择图表周期|Select interval
 选择子账户|Select subaccount

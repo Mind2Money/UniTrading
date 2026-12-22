@@ -1,5 +1,6 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,46 +62,19 @@ internal fun TabletAccountMenu(registry: BrokerRegistry, plugin: BrokerPlugin, a
                     if (section != null) Column {
                         if (section == 1) Spacer(Modifier.height(48.dp))
                         Surface(Modifier.width(300.dp).heightIn(max = 400.dp).testTag("tablet-account-choices"),
-                            shape = RoundedCornerShape(8.dp), tonalElevation = 3.dp, shadowElevation = 6.dp) {
-                            Column(Modifier.verticalScroll(rememberScrollState())) {
-                                if (section == 0) brokers.forEach { broker ->
-                                    val descriptor = broker.descriptor
-                                    val label = names.login(descriptor)
-                                    DropdownMenuItem(text = { Column {
-                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(listOfNotNull(descriptor.name.takeIf { it != label }, descriptor.environment.label).joinToString(" · "),
-                                            style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-                                    } }, onClick = { close(); onBroker(descriptor.id) }, modifier = Modifier.testTag("quick-login-${descriptor.id}"),
-                                        trailingIcon = { Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (broker === plugin) Icon(AppIcons.Check, "当前登录")
-                                            RenameButton("修改 $label 的别名", "rename-login-${descriptor.id}") {
-                                                close(); onRename(AliasEdit("登录账户别名", descriptor.name, aliases.aliases.value.logins[descriptor.id],
-                                                    { aliases.setLogin(descriptor.id, it) }, { aliases.error.value }))
-                                            }
-                                        } })
-                                } else catalog.accounts.forEach { child ->
-                                    val label = names.account(plugin.descriptor.id, child)
-                                    DropdownMenuItem(text = { Column {
-                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(listOfNotNull(child.name.takeIf { it != label }, child.id, child.currency, "只读".takeIf { child.readOnly }).joinToString(" · "),
-                                            style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-                                    } }, onClick = { close(); onAccount(child.id) }, modifier = Modifier.testTag("quick-account-${child.id}"),
-                                        trailingIcon = { Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (child.id == accountId) Icon(AppIcons.Check, "当前交易子账户")
-                                            RenameButton("修改 $label 的别名", "rename-account-${child.id}") {
-                                                close(); onRename(AliasEdit("交易子账户别名", child.name, aliases.aliases.value.accounts[plugin.descriptor.id]?.get(child.id),
-                                                    { aliases.setAccount(plugin.descriptor.id, child.id, it) }, { aliases.error.value }))
-                                            }
-                                        } })
-                                }
+                            shape = RoundedCornerShape(12.dp), color = TradingColors.Surface, border = BorderStroke(1.dp, TradingColors.Border), shadowElevation = 8.dp) {
+                            Column(Modifier.verticalScroll(key(section) { rememberScrollState() }).padding(vertical = 6.dp)) {
+                                if (section == 0) LoginChoices(brokers, plugin, aliases, ::close, onBroker, onRename)
+                                else AccountChoices(catalog.accounts, plugin, accountId, aliases, ::close, onAccount, onRename)
                             }
                         }
                     }
-                    Surface(Modifier.width(224.dp).testTag("tablet-account-levels"), shape = RoundedCornerShape(8.dp),
-                        tonalElevation = 3.dp, shadowElevation = 6.dp) {
+                    Surface(Modifier.width(224.dp).testTag("tablet-account-levels"), shape = RoundedCornerShape(12.dp),
+                        color = TradingColors.Surface, border = BorderStroke(1.dp, TradingColors.Border), shadowElevation = 8.dp) {
                         Column {
                             listOf("选择账户" to names.login(plugin.descriptor),
                                 "子账户" to (account?.let { names.account(plugin.descriptor.id, it) } ?: "选择子账户")).forEachIndexed { index, (title, value) ->
+                                if (index > 0) DividerLine(Modifier.padding(horizontal = 14.dp))
                                 DropdownMenuItem(text = { Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(title, style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
                                     Spacer(Modifier.width(6.dp))

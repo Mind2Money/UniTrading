@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Fill tint of one band; the level above the band gives it its colour. */
-private fun SceneBuilder.band(level: DrawingLevel): Color? = area?.let { colorOf(level.color, base).copy(alpha = s.fillAlpha) }
+private fun SceneBuilder.band(level: DrawingLevel): Color? = area?.let { colorOf(level.color, base).let { it.copy(alpha = it.alpha * s.fillAlpha) } }
 private fun SceneBuilder.levelStroke(level: DrawingLevel, width: Float = s.width) = StrokeSpec(colorOf(level.color, base), width * px)
 private fun visibleLevels(levels: List<DrawingLevel>) = levels.filter { it.visible }.sortedBy { it.value }
 

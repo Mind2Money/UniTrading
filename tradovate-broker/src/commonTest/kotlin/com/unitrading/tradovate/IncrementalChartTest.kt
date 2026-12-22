@@ -154,6 +154,154 @@ class IncrementalChartTest {
 
     private fun lastRange(wire: Wire) = wire.charts.last().getValue("timeRange").jsonObject
 
+
+
+    private val priorDay = com.unitrading.broker.CmeElectronicSession(
+        Instant.parse("2026-12-28T23:00:00Z").toEpochMilliseconds(),
+        Instant.parse("2026-12-29T22:00:00Z").toEpochMilliseconds())
+
+    @Test fun fourReadersShareEveryNativePageAndOneMayLeaveAfterAck() = runTest {
+        val s = RangeSeries("MESZ6", 4)
+        val wire = Wire().apply { stableRangeIds = true; serverBars = listOf(CACHE_NOW - 1000) }
+        val broker = ready(wire)
+        try {
+            broker.watchRangeCharts(setOf(s)); runCurrent()
+            val edge = broker.rangeCharts.value.getValue(s).candles
+            val initial = wire.charts.size
+            wire.automatic = false
+            val reads = List(4) { async { broker.rangeDay(s, edge.toList(), priorDay) } }
+            runCurrent()
+            assertEquals(initial + 1, wire.charts.size)
+            val ids = setOf(wire.historicalId.toString(), wire.realtimeId.toString())
+            reads.first().cancelAndJoin()
+            assertTrue(wire.cancelled.none { it in ids })
+            val times = List(2_004) { priorDay.openMs + it * 1_000L }
+            wire.serverBars = times
+            wire.automatic = true
+            wire.page(wire.historicalId, times.takeLast(2_000), true)
+            wire.eoh()
+            val data = reads.drop(1).awaitAll()
+            assertEquals(times, data.first()?.map { it.timeMs })
+            assertTrue(data.all { it == data.first() })
+            assertEquals(2, wire.charts.size - initial)
+            assertTrue(ids.all { id -> wire.cancelled.count { it == id } == 1 })
+            assertEquals(edge, broker.rangeCharts.value.getValue(s).candles)
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun cancellingLastRangeCallerReleasesBothIdsAndANewReadCanStart() = runTest {
+        val s = RangeSeries("MESZ6", 4)
+        val wire = Wire().apply { stableRangeIds = true }
+        val broker = ready(wire)
+        try {
+            broker.watchRangeCharts(setOf(s)); runCurrent()
+            val edge = broker.rangeCharts.value.getValue(s).candles
+            wire.automatic = false
+            val reads = List(4) { async { broker.rangeDay(s, edge, priorDay) } }
+            runCurrent()
+            val ids = listOf(wire.historicalId.toString(), wire.realtimeId.toString())
+            reads.forEach { it.cancel() }; reads.joinAll(); runCurrent()
+            assertTrue(ids.all { id -> wire.cancelled.count { it == id } == 1 })
+            assertFalse(wire.liveId.toString() in wire.cancelled)
+            wire.automatic = true
+            wire.serverBars = listOf(priorDay.openMs)
+            assertEquals(wire.serverBars, broker.rangeDay(s, edge, priorDay)?.map { it.timeMs })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun differentRangeSizesSessionBoundsAndRevisedAnchorsNeverJoin() = runTest {
+        val s = RangeSeries("MESZ6", 4)
+        val other = RangeSeries("MESZ6", 8)
+        val wire = Wire().apply { stableRangeIds = true }
+        val broker = ready(wire)
+        try {
+            broker.watchRangeCharts(setOf(s, other)); runCurrent()
+            val edge = broker.rangeCharts.value.getValue(s).candles
+            val count = wire.charts.size
+            wire.serverBars = listOf(priorDay.openMs)
+            val results = listOf(
+                async { broker.rangeDay(s, edge, priorDay) },
+                async { broker.rangeDay(other, edge, priorDay) },
+                async { broker.rangeDay(s, edge, priorDay.copy(openMs = priorDay.openMs + 1_000L)) },
+                async { broker.rangeDay(s, listOf(RangeCandle("id:revised", CACHE_NOW, 1, 1, 1, 1)), priorDay) }
+            ).awaitAll()
+            assertEquals(4, wire.charts.size - count)
+            assertEquals(listOf(1, 1, 0, 1), results.map { it?.size })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun closingRangeDuringSharedHistoryRejectsLatePackets() = runTest {
+        val s = RangeSeries("MESZ6", 4)
+        val wire = Wire().apply { stableRangeIds = true }
+        val broker = ready(wire)
+        try {
+            broker.watchRangeCharts(setOf(s)); runCurrent()
+            val edge = broker.rangeCharts.value.getValue(s).candles
+            wire.automatic = false
+            val reads = List(2) { async { broker.rangeDay(s, edge, priorDay) } }
+            runCurrent()
+            val id = wire.historicalId
+            broker.watchRangeCharts(emptySet()); runCurrent()
+            wire.page(id, listOf(priorDay.openMs), true); wire.eoh(id); runCurrent()
+            assertTrue(reads.awaitAll().all { it == null })
+            assertFalse(s in broker.rangeCharts.value)
+            assertEquals(1, wire.cancelled.count { it == id.toString() })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun retainedLayoutSeriesContinuesStreamingAndIsFinallyReleased() = runTest {
+        val wire = Wire()
+        val broker = ready(wire)
+        val a = "MESZ6" to Timeframe.M5
+        val b = "MESZ6" to Timeframe.M1
+        try {
+            broker.watchQuotes(setOf(a.first))
+            broker.watchAll(listOf(a, b)); runCurrent()
+            val before = wire.charts.size
+            val live = wire.liveSubscriptions.last().third
+            repeat(200) { broker.watchAll(if (it % 2 == 0) listOf(a,b) else listOf(b,a)); runCurrent() }
+            assertEquals(before, wire.charts.size)
+            broker.watchAll(listOf(a)); runCurrent()
+            advanceTimeBy(500)
+            wire.bars(live, CACHE_NOW, "5501.00", "s"); runCurrent()
+            broker.watchAll(listOf(a,b)); runCurrent()
+            assertEquals(before, wire.charts.size)
+            assertEquals(5501000000L, broker.history(b.first, b.second).last().close)
+            broker.watchAll(listOf(a)); runCurrent()
+            advanceTimeBy(651); runCurrent()
+            assertTrue(live.toString() in wire.cancelled)
+            broker.watchAll(emptyList()); runCurrent()
+            assertTrue(wire.liveSubscriptions.all { it.third.toString() in wire.cancelled })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun nativeRangeDayConfinesEveryWirePageAndKeepsLiveChart() = runTest {
+        val series = RangeSeries("MESZ6", 4)
+        val wire = Wire().apply { stableRangeIds = true; serverBars = listOf(CACHE_NOW - 1_000L); pageLimit = 2_000 }
+        val broker = ready(wire)
+        broker.watchRangeCharts(setOf(series)); runCurrent()
+        val recent = broker.rangeCharts.value.getValue(series).candles
+        val open = Instant.parse("2026-12-28T23:00:00Z").toEpochMilliseconds()
+        val close = Instant.parse("2026-12-29T22:00:00Z").toEpochMilliseconds()
+        val data = List(4_100) { open + it * 1_000L }
+        wire.serverBars = listOf(open - 1_000L) + data + close
+        val count = wire.charts.size
+        val result = broker.rangeDay(series, recent.take(2), com.unitrading.broker.CmeElectronicSession(open, close))
+        assertEquals(data, result?.map { it.timeMs })
+        val sent = wire.charts.drop(count)
+        assertEquals(3, sent.size)
+        for (body in sent) {
+            val range = body.getValue("timeRange").jsonObject
+            assertEquals(open, Instant.parse(range.str("asFarAsTimestamp")!!).toEpochMilliseconds())
+            assertTrue(Instant.parse(range.str("closestTimestamp")!!).toEpochMilliseconds() in open until close)
+        }
+        assertEquals(recent, broker.rangeCharts.value.getValue(series).candles)
+        broker.watchRangeCharts(emptySet()); runCurrent()
+        assertNull(broker.rangeDay(series, recent.take(2), com.unitrading.broker.CmeElectronicSession(open, close)))
+        assertEquals(3, wire.charts.size - count)
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun cachedTimeChartShowsRecentTwoThousandBeforeAnUnjoinedLongGap() = runTest {
         val anchor = CACHE_NOW - 3_200 * BAR_STEP
         val old = listOf(Candle(anchor, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000))
@@ -911,4 +1059,159 @@ class IncrementalChartTest {
         broker.watch("MESZ6", Timeframe.M5); runCurrent()
         assertEquals(INITIAL_VISIBLE_BARS.toLong(), range(wire.charts.first()).long("asMuchAsElements"))
     }
+    private val pineKey = "MESZ6" to Timeframe.H1
+    private val hour = Timeframe.H1.millis
+    private val edge = CACHE_NOW - CACHE_NOW % hour
+
+    private suspend fun pineStore(count: Int = 12, end: Long = edge): Store = Store().also { store ->
+        CandleCache(store, NAMESPACE, 12).write(pineKey, List(count) {
+            Candle(end - (count - it - 1) * hour, 5500000000L, 5502000000L, 5499000000L, 5500000000L, 3)
+        })
+    }
+
+    @Test fun pineNativeReopenUsesTheExistingHandshakeAndPreservesBothIds() = runTest {
+        val wire = Wire().apply { serverBars = listOf(edge) }
+        val store = pineStore()
+        val broker = ready(wire, store, cacheBars = 12)
+        broker.watchWithPine(List(4) { pineKey }, emptySet(), setOf(pineKey))
+        runCurrent()
+        assertEquals(1, wire.charts.size)
+        assertEquals(1L, lastRange(wire).long("asMuchAsElements"))
+        val live = wire.liveId
+        val historical = wire.liveHistoricalId
+        assertEquals(5500250000L, broker.history("MESZ6", Timeframe.H1).last().close)
+        repeat(10) { broker.watchWithPine(listOf(pineKey), emptySet(), setOf(pineKey)); runCurrent() }
+        assertEquals(1, wire.charts.size)
+        wire.bars(live, edge, "5501.50", "s")
+        runCurrent()
+        assertEquals(5501500000L, broker.history("MESZ6", Timeframe.H1).last().close)
+        broker.watchAll(emptyList()); runCurrent()
+        assertEquals(setOf(live.toString(), historical.toString()), wire.cancelled.toSet())
+        broker.disconnect()
+        runCurrent() // disconnect flushes dirty chart history in its own job
+        assertEquals(5501500000L, CandleCache(store, NAMESPACE, 12).read(pineKey, CACHE_NOW).last().close)
+    }
+
+    @Test fun pineTailNeedsHistoricalEvidenceAndCannotOverwriteRealtime() = runTest {
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire, pineStore(), cacheBars = 12)
+        broker.watchWithPine(listOf(pineKey), emptySet(), setOf(pineKey)); runCurrent()
+        wire.bars(wire.liveId, edge, "5501", "s")
+        wire.bars(wire.liveHistoricalId, edge, "5500.25", "db")
+        wire.eoh(wire.liveHistoricalId); runCurrent()
+        advanceTimeBy(CHART_JOIN_HOLD_MS + 1)
+        assertEquals(1, wire.charts.size)
+        assertEquals(5501000000L, broker.history("MESZ6", Timeframe.H1).last().close)
+        broker.disconnect()
+    }
+
+    @Test fun missingPineEohUsesOneOriginalGapAndDoesNotBlockAnotherChart() = runTest {
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire, pineStore(), cacheBars = 12)
+        broker.watchWithPine(listOf(pineKey), emptySet(), setOf(pineKey)); runCurrent()
+        val first = wire.liveHistoricalId
+        broker.watchWithPine(listOf(pineKey,"MESZ6" to Timeframe.M5), emptySet(), setOf(pineKey)); runCurrent()
+        assertEquals(2, wire.charts.size)
+        advanceTimeBy(CHART_JOIN_HOLD_MS + 1);runCurrent()
+        assertEquals(3, wire.charts.size)
+        assertEquals(Instant.fromEpochMilliseconds(edge).toString(), lastRange(wire).str("asFarAsTimestamp"))
+        wire.bars(wire.historicalId, edge, "5501"); wire.eoh(); runCurrent()
+        wire.bars(first, edge); wire.eoh(first); runCurrent()
+        assertEquals(3, wire.charts.size)
+        assertEquals(5501000000L, broker.history("MESZ6", Timeframe.H1).last().close)
+        assertFalse(wire.marketClosed)
+        broker.disconnect()
+    }
+
+    @Test fun staleShortMismatchedOrPrimaryCacheNeverSuppressesTheGap() = runTest {
+        for (mode in listOf("stale","short","mismatch","primary","empty")) {
+            val wire = Wire().apply { serverBars = when(mode) {
+                "mismatch" -> listOf(edge-hour)
+                "empty" -> emptyList()
+                else -> listOf(edge-hour, edge)
+            } }
+            val broker = ready(wire, pineStore(if (mode == "short") 11 else 12,
+                if (mode == "stale") edge-hour else edge), cacheBars = 12)
+            broker.watchWithPine(listOf(pineKey), emptySet(), if(mode == "primary") emptySet() else setOf(pineKey))
+            runCurrent()
+            assertEquals(2, wire.charts.size, mode)
+            assertNotNull(lastRange(wire).str("asFarAsTimestamp"))
+            broker.disconnect()
+        }
+    }
+
+    @Test fun removingAPendingPineSeriesCannotWakeItAfterTimeout() = runTest {
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire, pineStore(), cacheBars = 12)
+        broker.watchWithPine(listOf(pineKey), emptySet(), setOf(pineKey)); runCurrent()
+        broker.watchAll(emptyList());runCurrent()
+        advanceTimeBy(CHART_JOIN_HOLD_MS+1)
+        assertEquals(1, wire.charts.size)
+        assertEquals(2, wire.cancelled.distinct().size)
+        broker.disconnect()
+    }
+
+    @Test fun nativePineHistorySharesInFlightAndPersistsOnlyConfirmedRanges() = runTest {
+        val times = List(24) { edge - (30 - it)*hour }
+        val store = Store()
+        val wire = Wire().apply { serverBars = times; replyGate = CompletableDeferred() }
+        val broker = ready(wire,store)
+        val start = times.first()
+        val end = times.last()+hour
+        val large = async { broker.pineHistory("MESZ6",Timeframe.H1,start,end) }
+        runCurrent()
+        val peers = List(4) { async { broker.pineHistory("MESZ6",Timeframe.H1,start+hour,end-hour) } }
+        runCurrent()
+        large.cancel()
+        wire.replyGate!!.complete(Unit)
+        val results = peers.awaitAll()
+        assertTrue(results.all { it.candles.map(Candle::timeMs)==times.drop(1).dropLast(1) })
+        assertEquals(1,wire.charts.size)
+        assertEquals(0,broker.pineHistory("MESZ6", Timeframe.H1,start,end).requestStatistics?.requests)
+        broker.disconnect()
+        val reopened = Wire().apply { serverBars=times }
+        val second = ready(reopened,store)
+        assertEquals(times,second.pineHistory("MESZ6",Timeframe.H1,start,end).candles.map(Candle::timeMs))
+        assertTrue(reopened.charts.isEmpty())
+        second.pineHistory("MESZ6",Timeframe.M15,start,end)
+        assertTrue(reopened.charts.isNotEmpty())
+        second.disconnect()
+    }
+
+    @Test fun nativePineHistoryOnlyFillsMissingInteriorAndLeavesFormingTailUnconfirmed() = runTest {
+        val times=List(14) { edge - (13-it)*hour }
+        val wire=Wire().apply{serverBars=times}
+        val broker=ready(wire)
+        suspend fun read(i:Int,j:Int)=broker.pineHistory("MESZ6",Timeframe.H1,times[i],times[j])
+        read(0,4);read(7,11)
+        val data=read(0,11)
+        assertEquals(times.take(11),data.candles.map(Candle::timeMs))
+        assertEquals(3,wire.charts.size)
+        assertEquals(Instant.fromEpochMilliseconds(times[4]).toString(),lastRange(wire).str("asFarAsTimestamp"))
+        assertEquals(Instant.fromEpochMilliseconds(times[7]-1).toString(),lastRange(wire).str("closestTimestamp"))
+        assertEquals(0,read(0,11).requestStatistics?.requests)
+        repeat(2) { broker.pineHistory("MESZ6",Timeframe.H1,times[11],CACHE_NOW) }
+        assertEquals(5,wire.charts.size)
+        val saved=broker.cachedHistory("MESZ6",Timeframe.H1)
+        assertTrue(saved.candles.none { it.timeMs == edge })
+        broker.disconnect()
+    }
+
+    @Test fun failedPineWriteAndUnconfirmedEmptyReadsDoNotCreateAHit() = runTest {
+        val time=edge-4*hour
+        val wire=Wire().apply{serverBars=emptyList()}
+        val store=Store()
+        val broker=ready(wire,store)
+        suspend fun read()=broker.pineHistory("MESZ6",Timeframe.H1,time,time+hour)
+        assertTrue(read().candles.isEmpty())
+        wire.serverBars=listOf(time)
+        store.fail=true
+        assertEquals(time,read().candles.single().timeMs)
+        store.fail=false
+        assertEquals(time,read().candles.single().timeMs)
+        assertEquals(0,read().requestStatistics?.requests)
+        assertEquals(3,wire.charts.size)
+        broker.disconnect()
+    }
+
 }

@@ -25,6 +25,19 @@ class PineIndicatorTimeframeTest {
     private fun script(gaps: Boolean, period: String = "5", body: String) =
         compilePine("//@version=6\nindicator(\"MTF\", timeframe=\"$period\", timeframe_gaps=$gaps)\n${body.trimIndent()}")
 
+    @Test fun phoneLimitsDeclaredAndRequestedTimeframesToTheLatestTargetBars() {
+        val fiveMinutes = List(2_100) { i -> Candle(i * 300_000L, 100, 100, 100, 100, 1) }
+        val recent = List(15) { i -> Candle((10_485 + i) * 60_000L, 100, 100, 100, 100, 1) }
+        val cap = com.unitrading.chart.PHONE_PINE_BARS
+        val requested = compilePine("//@version=6\nindicator(\"MTF\")\nplot(request.security(syminfo.tickerid, \"5\", bar_index))")
+        for (compiled in listOf(script(false, body = "plot(bar_index)"), requested)) {
+            val session = PineRealtimeSession(compiled, instrument, Timeframe.M1, 0, 0, emptyMap(), chartBarCap = cap)
+            val context = PineSecurityContext(mapOf(Timeframe.M5 to fiveMinutes), chartBarCap = cap)
+            val result = assertNotNull(session.update(recent, false, true, context))
+            assertEquals(1_999.0, result.plots.single().values.last())
+        }
+    }
+
     @Test fun higherDeclarationExecutesHistoryAndVisualSeriesOnTheTargetBars() {
         val body = """
             plot(close, offset=1)

@@ -293,7 +293,8 @@ class ReplayDailyLossUiTest {
         }
         compose.onNodeWithTag("replay-tab-1").performClick()
         compose.onNodeWithTag("replay-records-picker").performClick()
-        compose.onNodeWithText("MES · 2 笔", substring = true).performClick()
+        val recordId = compose.runOnIdle { records.list().single().id }
+        compose.onNodeWithTag("replay-record-${recordId}").assertTextContains("MES").assertTextContains("2 笔").performClick()
         compose.onNodeWithTag("replay-dashboard").assertExists()
         compose.onNodeWithTag("replay-dashboard").performScrollToNode(hasTestTag("replay-report-trade-count"))
         compose.onNodeWithTag("replay-report-trade-count").assertTextContains("2 笔", substring = true)

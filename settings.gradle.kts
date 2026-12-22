@@ -15,3 +15,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "UniTrading"
 include(":broker-api", ":demo-broker", ":tradovate-broker", ":rithmic-broker", ":composeApp", ":androidApp")
+include(":community-desktop")
+project(":community-desktop").projectDir = file("extensions/cloud-layout")

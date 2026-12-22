@@ -46,6 +46,8 @@ private const val VISIBLE = 80
 private const val TITLE_STRIP = 32
 
 private object DesktopPanelWindows : PanelWindowHost {
+    private val focus = mutableMapOf<String, () -> Unit>()
+    override fun focusChart(id: String): Boolean = focus[id]?.let { it(); true } ?: false
     override fun canDockAtPointer(): Boolean = runCatching {
         val pointer = MouseInfo.getPointerInfo()?.location ?: return@runCatching false
         Frame.getFrames().firstOrNull { frame ->
@@ -87,6 +89,15 @@ private object DesktopPanelWindows : PanelWindowHost {
         }
         val customTitle = header != null && System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
         Window(onCloseRequest = onClose, state = state, title = LocalLanguage.current.render(title), undecorated = customTitle, icon = rememberVectorPainter(AppIcons.LogoTile)) {
+            if (header != null) androidx.compose.runtime.DisposableEffect(id, window) {
+                val raise: () -> Unit = {
+                    state.isMinimized = false
+                    window.toFront()
+                    window.requestFocus()
+                }
+                focus[id] = raise
+                onDispose { if (focus[id] === raise) focus.remove(id) }
+            }
             if (header == null) content() else Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().height(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .testTag("detached-title-toolbar-$id"), verticalAlignment = Alignment.CenterVertically) {

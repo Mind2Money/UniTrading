@@ -690,7 +690,7 @@ class AccountRiskTest {
         assertTrue(session.placeOrder("risk-disabled", drawing).accepted)
     }
 
-    @Test fun aSizedOrderStaysUnderItsCeilingAndARuleWithoutOneRefusesEntries() = runTest {
+    @Test fun aSizedOrderStaysUnderItsCeilingAndUpgradingClearsTheObsoleteSizingRule() = runTest {
         val broker = RiskFixture()
         val store = MemorySnapshotStore()
         val risk = controller(store)
@@ -706,16 +706,19 @@ class AccountRiskTest {
         assertEquals("当前预估风险超过子账户设置，请重新检查订单", session.placeOrder("resting", resting.copy(lotsHundredths = 600)).message)
         assertTrue(session.placeOrder("resting-at-ceiling", resting.copy(lotsHundredths = 500)).accepted)
 
-        // A rule saved before the ceiling existed sizes nothing, and still lets a position be reduced.
+        // Old sizing rules, even those predating the ceiling, no longer own the quantity.
         val older = AccountRiskRule(brackets = AccountBrackets(sizingRisk = 300_000_000))
         store.write("account-risk-v1", Json.encodeToString(mapOf(broker.descriptor.id to mapOf("100" to older))))
-        val restored = controller(store).guard(broker, broker.openSession("100"))
-        val missing = TradeResult(false, "请先在设置中填写风险计算手数的单笔最大数量")
-        assertEquals(missing, restored.placeOrder("market", tight))
-        assertEquals(missing, restored.placeOrder("resting", resting))
+        val migrated = controller(store)
+        assertFalse(migrated.rule(broker, "100").brackets.enabled)
+        val restored = migrated.guard(broker, broker.openSession("100"))
+        for (manual in listOf(tight, resting).map { it.copy(lotsHundredths = 200, stopLoss = null) }) {
+            assertTrue(restored.placeOrder("manual-${manual.kind}", manual).accepted)
+            assertEquals(manual, broker.placed.last())
+        }
         broker.hold("100", listOf(riskPosition(Side.BUY, 200)))
         assertTrue(restored.placeOrder("scale-out", sell).accepted)
-        assertEquals(3, broker.placed.size)
+        assertEquals(5, broker.placed.size)
     }
 
     @Test fun submittedOrdersAndFilledPositionsCanMoveProtectionBeyondInitialAmounts() = runTest {
@@ -1029,7 +1032,8 @@ class AccountRiskTest {
         assertFalse(risk.storageUnreadable.value)
         val day = LocalDate.parse("2026-11-11")
         assertEquals(AccountRiskRule(RiskLimits(200_000_000), LocalDate.parse("2026-11-12"), RiskTrigger(day, -205_000_000),
-            AccountOrderLimits(500, setOf("MES")), AccountBrackets(loss = 100_000_000)), risk.rule(broker, "100"))
+            AccountOrderLimits(500, setOf("MES"))), risk.rule(broker, "100"))
+        assertFalse("brackets" in store.read("account-risk-v1")!!)
         assertEquals(listOf(FlattenStatus.WAITING, FlattenStatus.IN_PROGRESS, FlattenStatus.FAILED, FlattenStatus.FLAT, FlattenStatus.UNSAVED,
             FlattenStatus.FAILED), (101..106).map { risk.rule(broker, "$it").trigger?.flattenStatus })
         // The lock it saved still holds, and the next save writes this build's format.

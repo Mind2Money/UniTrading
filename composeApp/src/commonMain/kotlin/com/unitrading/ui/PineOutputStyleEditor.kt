@@ -65,7 +65,8 @@ private fun PineStyleRow(
     val type = MaterialTheme.typography
     val tag = "pine-output-${output.id}"
     val rgb = style.rgb ?: output.color
-    val swatch = rgb?.let { Color(it or 0xFF000000.toInt()) } ?: colors.Accent
+    val swatch = (rgb?.let { Color(it or 0xFF000000.toInt()) } ?: colors.Accent)
+        .copy(alpha = (style.opacity ?: 255) / 255f)
     val width = style.width ?: output.width
     val pattern = style.pattern ?: output.pattern?.let { IndicatorLinePattern.valueOf(it.name) }
     val shape = MaterialTheme.shapes.small
@@ -113,7 +114,12 @@ private fun PineStyleRow(
                 }
             }
             if (expanded) {
-                ColorControls(swatch, tag) { onChange(style.copy(rgb = it.toArgb() and 0xFFFFFF)) }
+                ColorControls(swatch, tag) { next ->
+                    val argb = next.toArgb()
+                    val onlyAlpha = (argb ushr 24) != (swatch.toArgb() ushr 24)
+                    onChange(style.copy(rgb = if (onlyAlpha) style.rgb else argb and 0xFFFFFF,
+                        opacity = (argb ushr 24).takeUnless { it == 255 }))
+                }
             }
         }
     }

@@ -1,0 +1,50 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+test "$(id -u)" = 0
+umask 077
+test -f /var/lib/utauth/accounts.db
+test -f /opt/utauth/service.py
+/usr/bin/python3 -c 'import service; assert hasattr(service,"layouts") and hasattr(service,"pine") and hasattr(service,"drawing_templates") and hasattr(service,"account_labels")'
+backup=$(mktemp -d /root/ut-backup.XXXXXXXX)
+echo "Backup: $backup"
+cp /opt/utauth/service.py "$backup/"
+rollback(){
+  trap - ERR
+  systemctl stop utauth
+  if [[ -f "$backup/complete" ]]; then
+    /usr/bin/python3 - "$backup" <<'PYRESTORE'
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]+'/accounts.db') as src,sqlite3.connect('/var/lib/utauth/accounts.db') as dst:
+    src.backup(dst)
+PYRESTORE
+  fi
+  cp "$backup/service.py" /opt/utauth/service.py
+  systemctl restart utauth
+}
+trap rollback ERR
+systemctl stop utauth
+/usr/bin/python3 - "$backup" <<'PY'
+import sqlite3,sys
+with sqlite3.connect('/var/lib/utauth/accounts.db') as src,sqlite3.connect(sys.argv[1]+'/accounts.db') as dst:
+    src.backup(dst)
+PY
+touch "$backup/complete"
+install -m644 service.py /opt/utauth/service.py
+/usr/local/bin/utauth init
+systemctl start utauth
+for i in {1..15}; do
+  status=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/layout-index || true)
+  if [[ "$status" = 401 ]]; then
+    closed=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/register || true)
+    catalog=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -d '{}' -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/pine-index || true)
+    templates=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -d '{}' -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/drawing-templates || true)
+    aliases=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -d '{}' -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/subaccount-aliases || true)
+    immediate=$(curl --noproxy '*' --resolve unitrading.online:443:127.0.0.1 -s --max-time 3 -X POST -d '{}' -o /dev/null -w '%{http_code}' https://unitrading.online/ut/v1/layout-save-now || true)
+    if [[ "$closed" = 403 && "$catalog" = 401 && "$templates" = 401 && "$aliases" = 401 && "$immediate" = 401 ]]; then echo "UniTrading community ready"; exit 0; fi
+    break
+  fi
+  sleep 1
+done
+echo "HTTPS check failed: $status"
+false

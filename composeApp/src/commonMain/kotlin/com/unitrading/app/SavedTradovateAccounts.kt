@@ -39,6 +39,15 @@ private data class SavedConnections(
 
 internal val TradovateSession.brokerId get() = "tradovate-${environment.wire}-$userId"
 
+// Only a domain-separated digest enters the snapshot key. Never store session details.
+private class LocalBudgetStore(private val store: SnapshotStore, session: TradovateSession) : ApiBudgetStore {
+    private val key = "tdv-budget-v1-" + Sha256.digest(
+        "tdv-budget/v1/${session.environment.wire}/${session.userId}".encodeToByteArray()
+    ).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    override suspend fun read() = store.read(key)
+    override suspend fun write(value: String) = store.write(key, value)
+}
+
 /** Saved remote logins (Tradovate sessions and remembered Rithmic credentials) and their restoration. */
 class SavedTradovateAccounts(
     private val registry: BrokerRegistry,
@@ -50,6 +59,8 @@ class SavedTradovateAccounts(
     automaticHistoryLimit: Int = Int.MAX_VALUE,
     rithmicHistoryScheduler: HistoryReplayScheduler = HistoryReplayScheduler(),
     tradovateHistoryScheduler: HistoryReplayScheduler = HistoryReplayScheduler(),
+    verifiedFillFeeItemsHost: String? = null,
+    budgetSnapshots: SnapshotStore? = null,
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
         val broker = RithmicBroker(credentials, chartCacheBars = chartCacheBars,
             automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = rithmicHistoryScheduler)
@@ -59,7 +70,10 @@ class SavedTradovateAccounts(
     private val connect: suspend (TradovateSession, suspend (TradovateSession) -> Unit, (String) -> Unit) -> BrokerPlugin = { session, renewed, progress ->
         val shared = candleCacheStore?.newSession()?.let { CrossAccountCandleCacheStore(it, "${session.environment.wire}-${session.userId}", "${session.environment.wire}-shared") }
         val broker = TradovateBroker(session, onSessionRenewed = renewed, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize(),
-            automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = tradovateHistoryScheduler)
+            automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = tradovateHistoryScheduler,
+            verifiedFillFeeItemsHost = verifiedFillFeeItemsHost,
+            budgetStore = budgetSnapshots?.let { LocalBudgetStore(it, session) })
+        broker.preferLocalIntradayPreload()
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },

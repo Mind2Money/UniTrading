@@ -102,6 +102,7 @@ private val json = Json { ignoreUnknownKeys = true }
 class DrawingLibrary(internal val store: SnapshotStore, saveDispatcher: CoroutineDispatcher = Dispatchers.Default) {
     internal val scope = CoroutineScope(SupervisorJob() + saveDispatcher)
     private val saves = Channel<Unit>(Channel.CONFLATED)
+    internal val templates by lazy { DrawingTemplates(store) }
     private val prefSaves = Channel<Unit>(Channel.CONFLATED)
     private val saveMutex = Mutex()
     internal val imageWrites = mutableListOf<Job>()
@@ -536,6 +537,8 @@ class ChartDrawings internal constructor(
     fun closeMenu() { menuAt = null }
     fun clearNotice() { notice = null }
     /** Saves everything [value]'s settings dialog sets as the default of its tool: new drawings of the tool start with it. */
+    internal val templates get() = defaultsLibrary.templates
+
     fun setAsDefault(value: Drawing) = defaultsLibrary.updatePrefs { it.copy(toolDefaults = it.toolDefaults + (value.tool to DrawingDefaults.of(value)), defaults = it.defaults - value.tool) }
     /** Forgets the saved default of [tool]: new drawings of it start with the built-in settings again. */
     fun clearDefault(tool: DrawingTool) = defaultsLibrary.updatePrefs { it.copy(toolDefaults = it.toolDefaults - tool, defaults = it.defaults - tool) }

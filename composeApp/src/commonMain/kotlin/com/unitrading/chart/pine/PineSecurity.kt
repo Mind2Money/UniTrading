@@ -70,6 +70,7 @@ internal class PineSecurityContext(
     private val targetCache: PineTargetCache? = null,
     /** Developing candles reconstructed from revealed replay bars, keyed by broker symbol and source frame. */
     val replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
+    private val chartBarCap: Int = Int.MAX_VALUE,
 ) {
     private class TargetResult(val chartSource: List<Candle>?, val series: PineTargetSeries)
 
@@ -314,7 +315,7 @@ internal class PineSecurityContext(
         if (cached == null && results.size >= 32) throw PineException("跨周期表达式上下文超过限制", call.line)
         val reconstructed = if (routed) (feedSymbol to source) in replayCrossPartialFrames else source in replayPartialFrames
         val acceptPartial = replay && !completeOnly && (localSource != null || reconstructed)
-        val limit = maxOf(MAX_PINE_BARS, minOf(barsCount, MAX_PINE_EXTENDED_BARS))
+        val limit = minOf(chartBarCap, maxOf(MAX_PINE_BARS, minOf(barsCount, MAX_PINE_EXTENDED_BARS)))
         val supplied = localIntervals?.let { intervals ->
             val first = if (replay && asOf != null) intervals.indexOfFirst {
                 if (acceptPartial) it.start >= asOf else it.end > asOf
@@ -419,8 +420,17 @@ internal class PineSecurityContext(
 
     private fun prepareBars(input: List<Candle>, source: Timeframe, instrument: Instrument, acceptPartial: Boolean,
         checkCancelled: () -> Unit, limit: Int, targetRegular: Boolean = regular): PreparedBars {
-        val ordered = if ((1 until input.size).any { input[it - 1].timeMs >= input[it].timeMs })
+        val sorted = if ((1 until input.size).any { input[it - 1].timeMs >= input[it].timeMs })
             input.sortedBy { it.timeMs }.distinctBy { it.timeMs } else input
+        // ETH daily bars carry UTC trading-date labels. A broker may also send a row for
+        // a skipped holiday inside the next trading day's session. Exclude it before
+        // replay visibility, history offsets, calendar aggregation and cache selection.
+        val skipped = if (source == Timeframe.D1 && !targetRegular && usesCmeElectronicSession(instrument))
+            pineCmeSchedule(instrument.symbol)?.skippedDates.orEmpty() else emptySet()
+        val ordered = if (skipped.any { date -> sorted.binarySearchBy(date) { utcPineTradingDate(it.timeMs) } >= 0 }) {
+            targetWarnings.add("${instrument.symbol} · 已按交易日历忽略非交易日的额外日线。")
+            sorted.filterNot { utcPineTradingDate(it.timeMs) in skipped }
+        } else sorted
         val cursor = PineSecurityWindows(instrument, targetRegular, electronic)
         if (!replay || asOf == null) {
             val bars = pineReplaySample(ordered, limit)

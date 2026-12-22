@@ -19,6 +19,10 @@ internal fun AccountRiskSettings(
     controller: AccountRiskController, plugin: BrokerPlugin, account: AccountInfo, busy: Boolean,
     navigation: SettingsNavigation = remember(plugin, account.id) { SettingsNavigation() },
 ) {
+    if (!plugin.capabilities.allowLocalPnlRules) {
+        if (navigation.detail == SettingsDetail.RISK) LaunchedEffect(navigation) { navigation.finish() }
+        return
+    }
     val rules by controller.rules.collectAsState()
     val unreadable by controller.storageUnreadable.collectAsState()
     val rule = rules[plugin.descriptor.id]?.get(account.id) ?: AccountRiskRule()

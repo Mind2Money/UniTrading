@@ -1,6 +1,8 @@
 package com.unitrading.chart
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import com.unitrading.ui.LocalPhonePanel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
@@ -171,14 +173,14 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
         // Keep sufficient room for the platform's minimum touch-target sizing as well.
         maxOf(340.dp, with(density) { widest.toDp() } + 120.dp)
     } else 0.dp
-    val itemSize = if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
+    val itemSize = if (phone) Modifier else if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
         val frame = when {
             phone -> Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu")
             compact -> Modifier.widthIn(min = 200.dp, max = 300.dp).testTag("compact-plot-menu")
             else -> Modifier.width(desktopWidth).testTag("desktop-plot-menu")
         }
-        ChartOrderMenu(onDismiss, frame, compactVisual) {
+        ChartOrderMenu(onDismiss, frame, compactVisual, phone) {
             if (menu.longPress || (menu.desktop && desktopActions != null)) {
                 OrderAction(compactVisual, text = { Text(if (menu.longPress) "重置视图" else "重置图表视图", style = itemText) },
                     leadingIcon = { PlotMenuIcon(AppIcons.RestartAlt, "reset", phone = compactVisual) },
@@ -196,14 +198,14 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                 modifier = itemSize.testTag("plot-menu-horizontal-line"),
             )
             if (moveStopToEntry != null) {
-                if (menu.longPress) OrderDivider(compactVisual, 4)
+                if (menu.longPress) OrderDivider(compactVisual, if (phone) 1 else 4)
                 BreakEvenMenuItem(itemSize, phone, compact) { onDismiss(); moveStopToEntry() }
             }
             // The reset, position action, market orders and priced orders form separate groups.
             val groups = listOf(menu.orders.filter { it.kind == OrderKind.MARKET }, menu.orders.filter { it.kind != OrderKind.MARKET })
             var above = moveStopToEntry != null || !menu.desktop && (menu.longPress || onLine != null) || !compactVisual && onAlert != null
             groups.filter { it.isNotEmpty() }.forEach { group ->
-                if (above) OrderDivider(compactVisual, 4)
+                if (above) OrderDivider(compactVisual, if (phone) 1 else 4)
                 above = true
                 group.forEach { order ->
                     OrderAction(compactVisual, side = order.side,
@@ -248,12 +250,12 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
     }
 }
 
-/** Keep the original phone/tablet sizing and actions, independent of the tablet workspace's font preference. */
+/** Phone rows grow for multiline labels. Tablet and desktop retain their own density. */
 @Composable
-internal fun ChartOrderMenu(onDismiss: () -> Unit, modifier: Modifier, compact: Boolean, content: @Composable ColumnScope.() -> Unit) {
+internal fun ChartOrderMenu(onDismiss: () -> Unit, modifier: Modifier, compact: Boolean, phone: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val colors = TradingColors
     val density = if (compact) LocalCompactMenuDensity.current ?: LocalDensity.current else LocalDensity.current
-    CompositionLocalProvider(LocalDensity provides density) {
+    CompositionLocalProvider(LocalDensity provides density, LocalPhonePanel provides phone) {
         DropdownMenu(true, onDismiss, modifier, shape = RoundedCornerShape(12.dp), containerColor = colors.Surface,
             border = BorderStroke(1.dp, colors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp, content = content)
     }
@@ -265,6 +267,20 @@ internal fun OrderAction(
     leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null,
     enabled: Boolean = true, side: Side? = null,
 ) {
+    if (compact && LocalPhonePanel.current) {
+        // Material menu rows impose a 48 dp minimum. Keep two-line protection labels legible.
+        Row(modifier.fillMaxWidth().clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .heightIn(min = 38.dp).padding(horizontal = 12.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides
+                if (enabled) TradingColors.Ink else TradingColors.Muted.copy(alpha = .55f)) {
+                leadingIcon?.invoke()
+                Box(Modifier.weight(1f)) { text() }
+                trailingIcon?.invoke()
+            }
+        }
+        return
+    }
     if (compact) {
         DropdownMenuItem(text, onClick, modifier, leadingIcon, trailingIcon, enabled)
         return

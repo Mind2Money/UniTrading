@@ -32,6 +32,7 @@ import com.unitrading.app.replayChartPeriodAvailable
 import com.unitrading.broker.*
 import com.unitrading.chart.parseChartTime
 import com.unitrading.chart.ReplayRiskConfig
+import com.unitrading.chart.ReplaySession
 import com.unitrading.chart.ReplayDrawdown
 import com.unitrading.chart.ReplayDailyLoss
 import com.unitrading.chart.defaultReplayRiskConfig
@@ -83,7 +84,7 @@ internal fun randomReplayDates(limit: ClosedRange<LocalDate>, random: Random = R
 }
 
 internal data class ReplayMinuteWindow(val bounds: CandleHistorySpan, val before: ReplayHistoryPage, val after: ReplayHistoryPage,
-    val firstDaily: Long? = null) {
+    val firstDaily: Long? = null, val session: ReplaySession? = null) {
     val candles = before.candles + after.candles
 }
 
@@ -128,6 +129,9 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     var consistencyPercent by remember { mutableIntStateOf(0) }
     var drawdownMode by remember { mutableStateOf(ReplayDrawdown.EOD) }
     var dailyMode by remember { mutableStateOf(ReplayDailyLoss.SOFT) }
+    var customSession by remember { mutableStateOf(false) }
+    var sessionStart by remember { mutableStateOf("09:00") }
+    var sessionEnd by remember { mutableStateOf("11:00") }
     var allowOvernight by remember { mutableStateOf(false) }
     var cutoffText by remember { mutableStateOf("15:59") }
     var assetsExpanded by remember { mutableStateOf(false) }
@@ -228,35 +232,38 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                     }
                     if (customBalance) OutlinedTextField(initialText, { initialText = it }, label = { Text("自定义资金（美元）") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("replay-initial-balance"))
                     Text("连续合约", style = MaterialTheme.typography.titleSmall)
-                    OutlinedButton(onClick = { assetsExpanded = !assetsExpanded }, enabled = !loading, modifier = Modifier.fillMaxWidth()
-                        .guideAnchor(GuideTarget.REPLAY_PRODUCTS, revealInScroll = true).testTag("replay-assets"),
-                        shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                        val symbols = selected.keys.mapNotNull(::replayArchiveProduct)
-                        val caption = when {
-                            symbols.isEmpty() -> "选择连续合约"
-                            LocalLanguage.current == UiLanguage.ENGLISH -> "Selected (${symbols.size}) · ${symbols.joinToString()}"
-                            else -> "已选 ${symbols.size} 个：${symbols.joinToString("、")}"
+                    Column(Modifier.fillMaxWidth().guideAnchor(GuideTarget.REPLAY_PRODUCTS, revealInScroll = true),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = { assetsExpanded = !assetsExpanded }, enabled = !loading, modifier = Modifier.fillMaxWidth()
+                            .testTag("replay-assets"),
+                            shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                            val symbols = selected.keys.mapNotNull(::replayArchiveProduct)
+                            val caption = when {
+                                symbols.isEmpty() -> "选择连续合约"
+                                LocalLanguage.current == UiLanguage.ENGLISH -> "Selected (${symbols.size}) · ${symbols.joinToString()}"
+                                else -> "已选 ${symbols.size} 个：${symbols.joinToString("、")}"
+                            }
+                            Text(caption, Modifier.weight(1f), maxLines = 2)
+                            Icon(if (assetsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = if (assetsExpanded) "收起资产" else "展开资产")
                         }
-                        Text(caption, Modifier.weight(1f), maxLines = 2)
-                        Icon(if (assetsExpanded) AppIcons.ExpandLess else AppIcons.ExpandMore, contentDescription = if (assetsExpanded) "收起资产" else "展开资产")
-                    }
-                    if (assetsExpanded) Surface(Modifier.fillMaxWidth().testTag("replay-assets-panel"), shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                        BoxWithConstraints(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                            val columns = if (maxWidth >= 320.dp) 4 else 2
-                            Column {
-                                replayArchiveProducts.chunked(columns).forEach { row ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        row.forEach { root ->
-                                            val picked = selectedSymbols.any { replayArchiveProduct(it) == root }
-                                            FilterChip(selected = picked, onClick = { toggleProduct(root) },
-                                                enabled = !loading && root !in resolving,
-                                                modifier = Modifier.weight(1f).testTag("replay-select-@$root"),
-                                                label = {
-                                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                                        Text(if (root in resolving) "$root…" else root, maxLines = 1)
-                                                    }
-                                                })
+                        if (assetsExpanded) Surface(Modifier.fillMaxWidth().testTag("replay-assets-panel"), shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                            BoxWithConstraints(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                val columns = if (maxWidth >= 320.dp) 4 else 2
+                                Column {
+                                    replayArchiveProducts.chunked(columns).forEach { row ->
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            row.forEach { root ->
+                                                val picked = selectedSymbols.any { replayArchiveProduct(it) == root }
+                                                FilterChip(selected = picked, onClick = { toggleProduct(root) },
+                                                    enabled = !loading && root !in resolving,
+                                                    modifier = Modifier.weight(1f).testTag("replay-select-@$root"),
+                                                    label = {
+                                                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                                            Text(if (root in resolving) "$root…" else root, maxLines = 1)
+                                                        }
+                                                    })
+                                            }
                                         }
                                     }
                                 }
@@ -290,6 +297,17 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                 Modifier.weight(1f), AppIcons.History) { chooseStartTime = true }
                             ReplayScheduleField(replayZone.labelAt(zoneLabelTime), "回放时区", "replay-setup-timezone", !loading,
                                 Modifier.weight(1f), AppIcons.ExpandMore) { chooseTimeZone = true }
+                        }
+                        ReplayOptionCard("自定义时段", "RTH 使用自定义时段，时段外自动快进并继续撮合和风控", customSession,
+                            !loading, "replay-session", { customSession = it }, Modifier.fillMaxWidth())
+                        if (customSession) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(sessionStart, { sessionStart = it }, label = { Text("时段开始 HH:mm") },
+                                    singleLine = true, enabled = !loading, modifier = Modifier.weight(1f).testTag("replay-session-start"))
+                                OutlinedTextField(sessionEnd, { sessionEnd = it }, label = { Text("时段结束 HH:mm") },
+                                    singleLine = true, enabled = !loading, modifier = Modifier.weight(1f).testTag("replay-session-end"))
+                            }
+                            Text("结束时间早于开始时间时跨午夜。回放中修改显示时区不会改变时段。", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     when {
@@ -378,6 +396,15 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                 error = "请选择 ${dateLimit.start} 至 ${dateLimit.endInclusive} 的回放日期"
                                 return@Button
                             }
+                            val session = if (customSession) {
+                                val a = parseReplayCutoff(sessionStart.trim())
+                                val b = parseReplayCutoff(sessionEnd.trim())
+                                if (a == null || b == null || a == b) {
+                                    error = "请用 HH:mm 输入两个不同的时段时间"
+                                    return@Button
+                                }
+                                ReplaySession(a, b, TimeZone.of(replayZone.zoneId))
+                            } else null
                             val chosen = selected.values.toList()
                             val zoneForRun = replayZone
                             val archiveStarts = firstMinutes.orEmpty()
@@ -411,7 +438,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                         val after = page(maxOf(range.start, first), until, backward = false)
                                         check(after.candles.isNotEmpty()) { "$symbol 在所选时段内没有已收线的 1 分钟数据" }
                                         val before = page(from, range.start, backward = true)
-                                        symbol to ReplayMinuteWindow(CandleHistorySpan(first, until), before, after, cache.firstDaily(symbol))
+                                        symbol to ReplayMinuteWindow(CandleHistorySpan(first, until), before, after, cache.firstDaily(symbol), session)
                                     } }.awaitAll().toMap() }
                                     val warnings = windows.flatMap { (symbol, window) ->
                                         (window.before.warnings + window.after.warnings).map { "$symbol：$it" }
@@ -466,7 +493,7 @@ private fun ReplayOptionCard(title: String, detail: String, checked: Boolean, en
                 Text(title, style = MaterialTheme.typography.labelLarge)
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, modifier = Modifier.testTag(tag))
+            CompactSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, modifier = Modifier.testTag(tag))
         }
     }
 }
@@ -488,7 +515,7 @@ private fun ReplayStartTimeDialog(startMinute: Int, onDismiss: () -> Unit, onSel
     var minute by remember { mutableStateOf(value.substringAfter(':')) }
     val h = hour.toIntOrNull()?.takeIf { it in 0..23 }
     val m = minute.toIntOrNull()?.takeIf { it in 0..59 }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("开始时间") }, text = {
+    ReplayPrompt(onDismissRequest = onDismiss, title = { Text("开始时间") }, text = {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(hour, { hour = it.filter(Char::isDigit).take(2) }, label = { Text("小时") },
                 modifier = Modifier.weight(1f).testTag("replay-start-hour"), singleLine = true,
@@ -505,7 +532,7 @@ private fun ReplayStartTimeDialog(startMinute: Int, onDismiss: () -> Unit, onSel
 }
 
 @Composable
-internal fun ReplayCalendarDialog(value: String, dateLimit: ClosedRange<LocalDate>? = null, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
+internal fun ReplayCalendarDialog(value: String, dateLimit: ClosedRange<LocalDate>? = null, onDismiss: () -> Unit, title: String = "选择日期", onSelect: (String) -> Unit) {
     fun firstOfMonth(date: LocalDate) = LocalDate(date.year, date.month, 1)
     val selected = remember(value, dateLimit) {
         val date = LocalDate.parse(value)
@@ -514,7 +541,7 @@ internal fun ReplayCalendarDialog(value: String, dateLimit: ClosedRange<LocalDat
     var month by remember(selected) { mutableStateOf(firstOfMonth(selected)) }
     val firstMonth = dateLimit?.start?.let(::firstOfMonth)
     val lastMonth = dateLimit?.endInclusive?.let(::firstOfMonth)
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("选择日期") }, text = {
+    ReplayPrompt(onDismissRequest = onDismiss, title = { Text(title) }, text = {
         Column(Modifier.widthIn(min = 280.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { month = month.minus(1, DateTimeUnit.YEAR) }, modifier = Modifier.testTag("replay-calendar-prev-year"),

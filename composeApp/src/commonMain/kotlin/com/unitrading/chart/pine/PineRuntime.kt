@@ -4,9 +4,8 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.CmeElectronicSession
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
-import com.unitrading.broker.regularChartBucket
-import com.unitrading.broker.regularBucketEnd
 import com.unitrading.broker.usesCmeElectronicSession
+import com.unitrading.chart.regularChartSession
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -1633,11 +1632,10 @@ internal class PineRuntime(
     private var knownMarketSession: PineSecurityWindow? = null
     private fun activeMarketSession(start: Long): PineSecurityWindow? {
         knownMarketSession?.takeIf { start in it.start until it.end }?.let { return it }
-        val electronic = electronicSession(start) ?: return null
-        val window = if (sessionRegular) {
-            val open = regularChartBucket(instrument.symbol, Timeframe.D1, start) ?: return null
-            PineSecurityWindow(open, regularBucketEnd(open, Timeframe.D1))
-        } else PineSecurityWindow(electronic.openMs, electronic.closeMs)
+        val session = if (sessionRegular && cmeSession) regularChartSession(instrument.symbol, start)
+            else electronicSession(start)
+        if (session == null) return null
+        val window = PineSecurityWindow(session.openMs, session.closeMs)
         knownMarketSession = window
         return window
     }
@@ -1774,7 +1772,7 @@ internal class PineRuntime(
             if (period.isIntraday) {
                 val time = candles[index].timeMs
                 val span = if (period.unit == PineResolutionUnit.SECOND) period.count * 1_000L else period.count * 60_000L
-                if (sessionRegular) return regularChartBucket(instrument.symbol, period.nominalFrame, time)
+                if (sessionRegular) return regularChartSession(instrument.symbol, time)?.bucketStart(time, period.nominalFrame)
                     ?: throw PineException("K 线时间不在常规交易时段内，无法计算周期边界", line)
                 val session = electronicSession(time)
                 val quotient = time / span - if (time < 0 && time % span != 0L) 1 else 0

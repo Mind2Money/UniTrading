@@ -1,0 +1,141 @@
+package com.unitrading.broker
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Quantities in the model are hundredths. Both native modify APIs take total contracts. */
+data class ProtectionShrink(val account: String, val position: Position, val order: PendingOrder,
+    val total: Long, val requestId: String)
+
+/**
+ * Driven only by a live change in signed net position, never by an order submission,
+ * a startup snapshot, a fill prediction or a replay. State belongs to the adapter mutex.
+ * Corrections are serial through the adapter's ordinary command/acknowledgement barrier.
+ */
+class ProtectionResizer(
+    private val scope: CoroutineScope,
+    private val mutex: Mutex,
+    private val snapshot: (String) -> AccountSnapshot?,
+    private val ready: (String) -> Boolean,
+    private val linked: (String, List<PendingOrder>) -> Boolean,
+    private val modify: suspend (ProtectionShrink) -> TradeResult,
+    private val warn: (String, String) -> Unit,
+) {
+    private class Plan(val account: String, val position: Position, val legs: Map<String, PendingOrder>)
+    // Keep simultaneous subaccounts from both passing the idle check before the first
+    // command has registered its acknowledgement. Never hold the state lock across I/O.
+    private val dispatch = Mutex()
+    private val plans = mutableMapOf<Pair<String,String>, Plan>()
+    private val session = kotlin.random.Random.nextLong().toULong().toString(16)
+    private var serial = 0L
+
+    fun reset() = plans.clear()
+
+    private fun legs(state: AccountSnapshot, p: Position) = state.orders.filter {
+        it.positionId == p.id && it.request.symbol == p.symbol && it.request.side != p.side &&
+            (it.role == OrderRole.STOP_LOSS || it.role == OrderRole.TAKE_PROFIT)
+    }
+
+    /** Called while the adapter holds its state mutex. Replacing a plan invalidates even queued writes. */
+    fun changed(before: AccountSnapshot, after: AccountSnapshot, positionId: String) {
+        if (before.accountId != after.accountId) return
+        val account = before.accountId
+        val key = account to positionId
+        val old = before.positions.singleOrNull { it.id == positionId }
+        val p = after.positions.singleOrNull { it.id == positionId }
+        if (old == null || p == null || old.side != p.side || old.symbol != p.symbol || p.lotsHundredths > old.lotsHundredths) {
+            plans.remove(key)
+            return
+        }
+        if (old.lotsHundredths == p.lotsHundredths) return
+        val ongoing = plans.remove(key)
+        if (p.lotsHundredths <= 0 || p.lotsHundredths % 100 != 0L) return
+        val prior = legs(before,old)
+        if (prior.isEmpty()) return
+        val candidates = prior.filter { it.request.lotsHundredths - it.filledLotsHundredths > p.lotsHundredths }
+        if (candidates.isEmpty()) return
+        if (prior.size > 2 || prior.distinctBy { it.role }.size != prior.size ||
+            candidates.any { it.request.lotsHundredths - it.filledLotsHundredths > old.lotsHundredths &&
+                ongoing?.legs?.containsKey(it.id) != true }) {
+            warn(account, "${p.symbol} 减仓后保护单归属或数量不明确，请核对。")
+            return
+        }
+        val plan = Plan(account,p,prior.associateBy { it.id })
+        plans[key] = plan
+        scope.launch { run(key,plan) }
+    }
+
+    private fun current(plan: Plan): List<PendingOrder>? {
+        val state = snapshot(plan.account) ?: return null
+        if (!state.holdingsComplete || state.accountId != plan.account) return null
+        val p = state.positions.singleOrNull { it.id == plan.position.id } ?: return null
+        if (p.side != plan.position.side || p.symbol != plan.position.symbol || p.lotsHundredths != plan.position.lotsHundredths) return null
+        val orders = legs(state,p)
+        if (orders.any { leg ->
+            val baseline = plan.legs[leg.id]
+            baseline == null || baseline.role != leg.role || baseline.ocoGroup != leg.ocoGroup ||
+                leg.request.kind != baseline.request.kind || leg.request.lotsHundredths > baseline.request.lotsHundredths ||
+                leg.filledLotsHundredths < baseline.filledLotsHundredths ||
+                leg.filledLotsHundredths !in 0..leg.request.lotsHundredths ||
+                leg.request.lotsHundredths % 100 != 0L || leg.filledLotsHundredths % 100 != 0L ||
+                (leg.request.entryPrice ?: 0) <= 0L
+        }) return null
+        if (orders.isEmpty() || !linked(plan.account,orders)) return null
+        return orders
+    }
+
+    /** Also used inside the transport's final write gate. Never replace a newer price or increase a leg. */
+    fun valid(write: ProtectionShrink): Boolean {
+        val plan = plans[write.account to write.position.id] ?: return false
+        return plan.position === write.position && current(plan)?.any { it == write.order } == true &&
+            write.total * 100 == write.position.lotsHundredths + write.order.filledLotsHundredths &&
+            write.total * 100 < write.order.request.lotsHundredths
+    }
+
+    private suspend fun run(key: Pair<String,String>, plan: Plan) {
+        val sent = mutableSetOf<String>()
+        val p = plan.position
+        var failure: String? = null
+        try {
+            // Let native OCO updates and closely spaced partial fills settle. Waiting is local only.
+            delay(200)
+            repeat(100) {
+                dispatch.withLock {
+                    val edit = mutex.withLock select@{
+                        if (plans[key] !== plan) return
+                        if (!ready(plan.account)) return@select null
+                        val active = current(plan) ?: return@select null
+                        val order = active.filter { it.request.lotsHundredths - it.filledLotsHundredths > p.lotsHundredths }
+                            .minByOrNull { if (it.role == OrderRole.STOP_LOSS) 0 else 1 } ?: return
+                        if (order.id in sent) return@select null
+                        val total = (order.filledLotsHundredths + p.lotsHundredths) / 100
+                        if (total !in 1..Int.MAX_VALUE.toLong()) return@select null
+                        ProtectionShrink(plan.account,p,order,total,"resize-$session-${++serial}")
+                    }
+                    if (edit != null) {
+                        sent.add(edit.order.id)
+                        val result = modify(edit)
+                        if (!result.accepted) {
+                            failure = "修改未确认，请核对保护数量。"
+                            return
+                        }
+                    }
+                }
+                delay(100)
+            }
+            failure = "保护单未能自动核实，请核对数量。"
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { failure = "保护数量调整失败，请核对。" }
+        finally {
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (plans[key] === plan) {
+                        plans.remove(key)
+                        failure?.let { warn(plan.account,"${p.symbol} 减仓后$it") }
+                    }
+                }
+            }
+        }
+    }
+}

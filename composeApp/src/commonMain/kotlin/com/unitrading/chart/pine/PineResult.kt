@@ -43,13 +43,18 @@ internal data class PinePlot(
     val editable: Boolean = true,
     val overrideRgb: Int? = null,
     val columnFraction: Float = .8f,
+    val overrideOpacity: Int? = null,
 ) {
     // Resolve on demand. An override must never turn a gap or transparent segment into a visible stroke.
-    fun colorAt(index: Int): Int? = colors.getOrNull(index)?.withPineRgb(overrideRgb)
+    fun colorAt(index: Int): Int? = colors.getOrNull(index)?.withPineRgb(overrideRgb, overrideOpacity)
     val trackIndex: Int get() = if (trackPrice) values.indexOfLast(Double::isFinite) else -1
 }
-internal fun Int.withPineRgb(rgb: Int?): Int =
-    if (rgb == null || this ushr 24 == 0) this else (this and 0xFF000000.toInt()) or (rgb and 0xFFFFFF)
+internal fun Int.withPineRgb(rgb: Int?, opacity: Int? = null): Int {
+    val alpha = this ushr 24
+    if (alpha == 0) return this
+    val effective = if (opacity == null) alpha else (alpha * opacity + 127) / 255
+    return (effective shl 24) or ((rgb ?: this) and 0xFFFFFF)
+}
 
 internal data class PineLevel(
     val id: Int, val title: String, val value: Double, val color: Int?, val pattern: PineStroke, val width: Float, val onPrice: Boolean,
@@ -63,9 +68,9 @@ internal data class PineCandlePlot(
     val colors: Array<Int?>, val wickColors: Array<Int?>, val borderColors: Array<Int?>, val onPrice: Boolean, val displayed: Boolean,
     val ohlcBar: Boolean = false, val statusLine: Boolean = false, val valueFormat: String? = null, val precision: Int? = null,
     val dataWindow: Boolean = false,
-    val editable: Boolean = true, val overrideRgb: Int? = null, val strokeWidth: Float? = null,
+    val editable: Boolean = true, val overrideRgb: Int? = null, val strokeWidth: Float? = null, val overrideOpacity: Int? = null,
 ) {
-    fun colorAt(index: Int): Int? = colors.getOrNull(index)?.withPineRgb(overrideRgb)
+    fun colorAt(index: Int): Int? = colors.getOrNull(index)?.withPineRgb(overrideRgb, overrideOpacity)
 }
 internal data class PineAlertCondition(val title: String, val message: String, val values: BooleanArray)
 internal data class PineMark(

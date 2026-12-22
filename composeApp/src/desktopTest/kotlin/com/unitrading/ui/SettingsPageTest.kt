@@ -53,12 +53,10 @@ class SettingsPageTest {
             compose.onNodeWithTag("edit-account-order-limits").performScrollTo().performClick()
             compose.onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
             compose.onNodeWithTag("cancel-account-order-limits").performClick()
-            compose.onNodeWithTag("edit-account-brackets").performScrollTo().performClick()
-            compose.onNodeWithTag("risk-account-context").assertDoesNotExist()
-            val top = compose.onNodeWithTag("account-bracket-loss").fetchSemanticsNode().boundsInRoot
-            val bottom = compose.onNodeWithTag("account-bracket-profit").fetchSemanticsNode().boundsInRoot
-            assertTrue(top.bottom <= bottom.top)
-            compose.onNodeWithTag("cancel-account-brackets").performClick()
+            compose.onNodeWithTag("edit-account-brackets").assertDoesNotExist()
+            compose.onNodeWithTag("account-bracket-loss").assertDoesNotExist()
+            compose.onNodeWithTag("account-bracket-profit").assertDoesNotExist()
+            compose.onNodeWithTag("account-mode-sizing").assertDoesNotExist()
         }
     }
 
@@ -143,11 +141,32 @@ class SettingsPageTest {
         compose.onNodeWithTag("settings-chart-timezone").assertTextContains("UTC+14", substring = true)
     }
 
+    @Test fun phoneTransfersChartsAndSavesTransparencyWithTheColor() {
+        val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
+        fun tap(id: String) = compose.onNodeWithTag(id).performScrollTo().performClick()
+        compose.onNodeWithTag("nav-3").performClick()
+        tap("settings-templates")
+        compose.onNodeWithTag("chart-template-import").assertIsDisplayed()
+        compose.onNodeWithTag("chart-template-export").assertIsDisplayed()
+        compose.onNodeWithTag("chart-templates-close").performClick()
+        tap("settings-axis-colors")
+        tap("axis-color-label")
+        tap("axis-color-label-swatch-805AD5")
+        compose.onNodeWithTag("axis-color-label-transparency").performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(.5f) }
+        tap("axis-color-label-close")
+        compose.onNodeWithTag("axis-colors-save").performClick()
+        compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.axisColors.label == "#805AD580" }
+        tap("settings-axis-colors")
+        tap("axis-color-label")
+        compose.onNodeWithTag("axis-color-label-hex").assertTextContains("#805AD580")
+    }
+
     @Test fun phoneAppearanceEditsTheSameAxisColorsAndCanCancel() {
         val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("nav-3").performClick()
         val row = compose.onNodeWithTag("settings-axis-colors")
-        row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
+        row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-chart-section"))).performClick()
         compose.onNodeWithTag("axis-color-label").performScrollTo().performClick()
         compose.onNodeWithTag("axis-color-label-swatch-805AD5").performScrollTo().performClick()
         compose.onNodeWithTag("axis-color-label-close").performScrollTo().performClick()
@@ -164,7 +183,7 @@ class SettingsPageTest {
         val runtime = render(width = 360, height = 640, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("nav-3").performClick()
         val row = compose.onNodeWithTag("settings-trading-day-divider")
-        row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-appearance-section"))).performClick()
+        row.performScrollTo().assert(hasAnyAncestor(hasTestTag("settings-chart-section"))).performClick()
         compose.onNodeWithTag("trading-day-divider-visible").assertIsOff().performClick()
         compose.onNodeWithTag("trading-day-divider-color").performTextReplacement("#2458A4")
         compose.onNodeWithTag("trading-day-divider-width").performClick()
@@ -322,7 +341,7 @@ class SettingsPageTest {
         noPresets()
     }
 
-    @Test fun tradeSoundsSwitchStartsOnSaysItIsAJokeAndSilencesFillsWhileOff() {
+    @Test fun tradeSoundsSwitchStartsOffSaysItIsAJokeAndSilencesFillsWhileOff() {
         val played = mutableListOf<String>()
         val runtime = render(soundPlayer = object : TradeSoundPlayer { override suspend fun play(resourcePath: String) { played.add(resourcePath) } })
         val plugin = runtime.registry.plugins.first()
@@ -330,7 +349,13 @@ class SettingsPageTest {
         val spec = plugin.instruments.first()
         fun buy(id: String) = runBlocking { assertTrue(session.placeOrder(id, OrderRequest(spec.symbol, Side.BUY, OrderKind.MARKET, spec.minLotsHundredths, null)).accepted) }
         compose.onNodeWithTag("nav-3").performClick()
-        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOn().assertTextContains("搞笑功能", substring = true)
+        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOff().assertTextContains("搞笑功能", substring = true)
+        buy("sounds-default-off")
+        compose.waitForIdle()
+        assertTrue(played.isEmpty())
+        compose.onNodeWithTag("settings-trade-sounds").performClick()
+        compose.waitUntil(5_000) { runtime.tradingPreferences.preferences.value.tradeSounds }
+        compose.onNodeWithTag("settings-trade-sounds").assertIsOn()
         buy("sounds-on")
         compose.waitUntil(5_000) { played.size == 1 }
         compose.onNodeWithTag("settings-trade-sounds").performClick()

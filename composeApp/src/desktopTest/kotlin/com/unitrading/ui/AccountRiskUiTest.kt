@@ -66,6 +66,30 @@ class AccountRiskUiTest {
             runOnIdle { assertTrue(confirmations == 1) }
         }
 
+    @Test fun scrollingTwentyChildrenKeepsBothActionsVisibleAndCancelDoesNotTrade() =
+        runDesktopComposeUiTest(width = 360, height = 520) {
+            val broker = RiskFixture(children = (1..20).map { AccountInfo(it.toString(), "Demo $it") })
+            val targets = broker.accounts.map { FlattenTarget(broker, it) }
+            var cancelled = 0
+            var confirmed = 0
+            setContent {
+                TradingTheme {
+                    FlattenConfirmation(FlattenReview(true, targets), { cancelled++ }, { confirmed++ })
+                }
+            }
+            val confirm = onNodeWithTag("confirm-bulk-flatten")
+            val start = confirm.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            onNodeWithText("20 · 持仓 0 · 挂单 0").performScrollTo().assertIsDisplayed()
+            onNodeWithText("先撤会开仓", substring = true).performScrollTo().assertIsDisplayed()
+            assertEquals(start, confirm.assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
+            onNodeWithTag("cancel-bulk-flatten").assertIsDisplayed().performClick()
+            runOnIdle {
+                assertEquals(1, cancelled)
+                assertEquals(0, confirmed)
+                assertTrue(broker.events.isEmpty())
+            }
+        }
+
     @Test fun flattenAllSkipsViewOnlyAccountsAndLoginsThatCannotTrade() = runDesktopComposeUiTest(width = 450, height = 850) {
         val trading = RiskFixture(children = listOf(AccountInfo("100", "Trading"), AccountInfo("101", "View only", readOnly = true)))
         val offline = RiskFixture(login = "offline-login", children = listOf(AccountInfo("300", "Unreachable")))
@@ -219,6 +243,7 @@ class AccountRiskUiTest {
             show(runtime, 1400, 900)
             broker.pnl("100", -250_000_000)
             awaitFailedFlattenNotice(runtime, broker)
+            onNodeWithTag("rail-order").performClick()
             // A refusal takes the notice's place. Once it is closed, the failure is back.
             onNodeWithTag("review-order").performClick()
             onNodeWithTag("trade-notice").assertTextEquals("2026-11-11 交易日已锁定 · 达到亏损额度；仍可平仓、撤单、收紧止损或挂减仓单。")
@@ -346,6 +371,31 @@ class AccountRiskUiTest {
         assertEquals(listOf("close:held"), broker.events)
     }
 
+    @Test fun localLockHiddenOnDesktop() = checkBrokerManagedSettings(1280)
+    @Test fun localLockHiddenOnPhoneLayout() = checkBrokerManagedSettings(450)
+
+    private fun checkBrokerManagedSettings(width: Int) = runDesktopComposeUiTest(width = width, height = 850) {
+        val source = RiskFixture()
+        val broker = object : BrokerPlugin by source {
+            override val capabilities = source.capabilities.copy(allowLocalPnlRules = false, tradingDayPnl = true)
+        }
+        val store = MemorySnapshotStore().apply {
+            val old = AccountRiskRule(RiskLimits(200_000_000), kotlinx.datetime.LocalDate.parse("2099-01-01"))
+            write("account-risk-v1", kotlinx.serialization.json.Json.encodeToString(mapOf(broker.descriptor.id to mapOf("100" to old))))
+        }
+        val runtime = TradingRuntime(store, listOf(broker)).apply { paused.value = true }
+        show(runtime, width = width)
+        if (width < 600) onNodeWithTag("nav-3").performClick() else {
+            onNodeWithTag("open-settings").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_RISK").performScrollTo().performClick()
+        }
+        onNodeWithTag("edit-account-risk").assertDoesNotExist()
+        onNodeWithTag("risk-freeze-day").assertDoesNotExist()
+        onNodeWithTag("risk-freeze-week").assertDoesNotExist()
+        onNodeWithTag("edit-account-order-limits").performScrollTo().assertIsEnabled()
+        onNodeWithTag("edit-account-brackets").assertDoesNotExist()
+    }
+
     @Test fun thePnlLockIsNotOfferedWithoutABrokerTradingDay() = runDesktopComposeUiTest(width = 450, height = 850) {
         // No trading day comes with this broker's P&L, as with Rithmic and the local demo.
         val broker = RiskFixture(tradingDayPnl = false)
@@ -357,7 +407,7 @@ class AccountRiskUiTest {
         onNodeWithText(PNL_LOCK_UNSUPPORTED, useUnmergedTree = true).assertExists()
         // The limits and the cash brackets need no P&L from the broker.
         onNodeWithTag("edit-account-order-limits").performScrollTo().assertIsEnabled()
-        onNodeWithTag("edit-account-brackets").performScrollTo().assertIsEnabled()
+        onNodeWithTag("edit-account-brackets").assertDoesNotExist()
     }
 
     @Test fun aRuleLeftOnABrokerWithoutTradingDayCanOnlyBeSwitchedOff() = runDesktopComposeUiTest(width = 450, height = 850) {
@@ -389,7 +439,8 @@ class AccountRiskUiTest {
         onNodeWithText("本机风控记录无法读取，已暂停开仓和改单。").assertIsDisplayed()
         onNodeWithTag("nav-3").performClick()
         onNodeWithTag("reset-account-risk").performScrollTo().assertTextContains("本机风控记录无法读取，已暂停开仓和改单")
-        for (row in listOf("edit-account-brackets", "edit-account-risk", "edit-account-order-limits")) {
+        onNodeWithTag("edit-account-brackets").assertDoesNotExist()
+        for (row in listOf("edit-account-risk", "edit-account-order-limits")) {
             onNodeWithTag(row).performScrollTo().assertIsNotEnabled()
         }
         onNodeWithTag("reset-account-risk").performScrollTo().performClick()
@@ -401,7 +452,8 @@ class AccountRiskUiTest {
         onNodeWithTag("confirm-reset-account-risk").performClick()
         waitUntil(timeoutMillis = 5_000) { !runtime.accountRisk.storageUnreadable.value }
         onNodeWithTag("reset-account-risk").assertDoesNotExist()
-        for (row in listOf("edit-account-brackets", "edit-account-risk", "edit-account-order-limits")) {
+        onNodeWithTag("edit-account-brackets").assertDoesNotExist()
+        for (row in listOf("edit-account-risk", "edit-account-order-limits")) {
             onNodeWithTag(row).performScrollTo().assertIsEnabled()
         }
         assertEquals(newer, store.read("account-risk-v1-unreadable"))
@@ -575,6 +627,7 @@ class AccountRiskUiTest {
             runBlocking { assertNull(runtime.accountRisk.configure(broker, "100", RiskLimits(200_000_000))) }
             broker.pnl("100", -250_000_000)
             show(runtime, 1400, 900)
+            onNodeWithTag("rail-order").performClick()
             // The monitor latches the limit without any order being tried.
             waitUntil(timeoutMillis = 5_000) { runtime.accountRisk.rule(broker, "100").trigger != null }
             onNodeWithTag("review-order").performClick()

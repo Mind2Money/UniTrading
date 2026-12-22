@@ -84,7 +84,7 @@ data class IndicatorLineStyle(val width: Float = 1.4f, val pattern: IndicatorLin
 
 /** Null components always use Pine's output, including dynamic colors and original widths. */
 @Serializable
-data class PineOutputStyle(val rgb: Int? = null, val width: Int? = null, val pattern: IndicatorLinePattern? = null)
+data class PineOutputStyle(val rgb: Int? = null, val width: Int? = null, val pattern: IndicatorLinePattern? = null, val opacity: Int? = null)
 
 @Serializable(with = IndicatorConfigSerializer::class)
 data class IndicatorConfig(
@@ -105,6 +105,7 @@ data class IndicatorConfig(
     val visibility: IndicatorVisibility = IndicatorVisibility(),
     /** Call IDs distinguish unnamed or identically titled outputs of the same script. */
     val pineStyles: Map<Int, PineOutputStyle> = emptyMap(),
+    val volumeOnPrice: Boolean = false,
 ) {
     fun param(key: String): Double = params[key] ?: kind.param(key).default
     fun color(line: Int): String = colors[kind.lines[line].name] ?: indicatorPalette[line % indicatorPalette.size]
@@ -117,13 +118,14 @@ data class IndicatorConfig(
     fun validate() {
         require(id.isNotBlank()) { "指标缺少 ID" }
         visibility.validate()
+        require(!volumeOnPrice || kind == IndicatorKind.VOLUME)
         pineSource?.let {
             require(kind == IndicatorKind.PINE && it.length <= MAX_PINE_SOURCE_LENGTH && it.isNotBlank()) { "Pine 源码须为 1–$MAX_PINE_SOURCE_LENGTH 个字符" }
         }
         require(pineInputs.isEmpty() || (kind == IndicatorKind.PINE && !pineSource.isNullOrBlank())) { "仅带源码的 Pine 指标支持脚本参数" }
         require(pineStyles.isEmpty() || (kind == IndicatorKind.PINE && pineStyles.keys.count { it >= 0 } <= MAX_PINE_VISUAL_CALLS &&
             pineStyles.all { (id, style) -> (id >= 0 || id in drawingStyleIds.values) && (style.rgb == null || style.rgb in 0..0xFFFFFF) &&
-                (style.width == null || style.width in 1..5) })) { "Pine 绘图样式无效" }
+                (style.opacity == null || style.opacity in 0..255) && (style.width == null || style.width in 1..5) })) { "Pine 绘图样式无效" }
         require(validPineInputs(pineInputs)) {
             "Pine 参数数量或长度超出限制"
         }
@@ -136,8 +138,8 @@ data class IndicatorConfig(
             require(!spec.integer || value == floor(value)) { "${kind.label} ${spec.label} 须为整数" }
         }
         colors.forEach { (line, value) ->
-            require(kind.lines.any { it.name == line && !it.histogram }) { "${kind.label} 没有可配色的线 $line" }
-            require(value.matches(Regex("#[0-9a-fA-F]{6}"))) { "颜色须为 #RRGGBB" }
+            require((volumeOnPrice && line in setOf("up", "down")) || kind.lines.any { it.name == line && !it.histogram }) { "${kind.label} 没有可配色的线 $line" }
+            require(value.matches(Regex("#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?"))) { "颜色须为 #RRGGBB" }
         }
         lineStyles.forEach { (line, style) ->
             require(kind.lines.any { it.name == line && !it.histogram }) { "${kind.label} 没有可设置的线 $line" }
@@ -153,7 +155,7 @@ data class IndicatorConfig(
             val keys = guides.map(::formatParam).toSet()
             referenceColors.forEach { (key, value) ->
                 require(key in keys) { "RSI 没有水平参考值 $key" }
-                require(value.matches(Regex("#[0-9a-fA-F]{6}"))) { "颜色须为 #RRGGBB" }
+                require(value.matches(Regex("#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?"))) { "颜色须为 #RRGGBB" }
             }
         }
         if (kind == IndicatorKind.MACD) require(param("fast") < param("slow")) { "MACD 快线周期须小于慢线" }

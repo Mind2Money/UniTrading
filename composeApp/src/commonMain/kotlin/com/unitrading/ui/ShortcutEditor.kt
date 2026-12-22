@@ -33,6 +33,7 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
     val initial = remember(controller) { controller.preferences.value }
     var draft by remember(controller) { mutableStateOf(initial.effectiveShortcuts) }
     var recording by remember { mutableStateOf<TradingAction?>(null) }
+    var recordingHold by remember { mutableStateOf(false) }
     var warning by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf("") }
     val saving by controller.saving.collectAsState()
@@ -41,12 +42,30 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
     val focus = remember { FocusRequester() }
     val colors = TradingColors
     val language = LocalLanguage.current
-    fun record(next: TradingAction?) { warning = null; recording = next }
+    fun record(next: TradingAction?) { warning = null; recordingHold = false; recording = next }
     fun unbind(action: TradingAction) {
         draft = draft.copy(bindings = draft.bindings - action)
         record(null)
     }
     fun capture(event: KeyEvent): Boolean {
+        if (recordingHold) {
+            if (event.type != KeyEventType.KeyDown || event.key in modifiers) return true
+            val chord = event.replayChord()
+            when {
+                event.key == Key.Escape -> record(null)
+                event.key == Key.Delete || event.key == Key.Backspace -> {
+                    draft = draft.copy(replayHoldEnabled = false, replayHoldKey = "Space")
+                    record(null)
+                }
+                chord == null -> warning = "不支持此按键"
+                chord != "Space" && !availableTradingKey(chord) -> warning = reservedTradingKey(chord)
+                else -> {
+                    draft = draft.copy(replayHoldKey = chord)
+                    record(null)
+                }
+            }
+            return true
+        }
         val action = recording ?: return false
         if (event.type != KeyEventType.KeyDown || event.key in modifiers) return true
         val chord = event.tradingChord()
@@ -65,13 +84,13 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
         }
         return true
     }
-    LaunchedEffect(recording) { if (recording != null) focus.requestFocus() }
+    LaunchedEffect(recording, recordingHold) { if (recording != null || recordingHold) focus.requestFocus() }
     SettingsPane("键盘快捷键", navigation, !saving, "shortcuts-back", scroll = false, actions = {
         ActionIcon(AppIcons.RestartAlt, "恢复默认快捷键", "shortcuts-reset", enabled = !saving, iconSize = 20.dp) {
             record(null)
             draft = TradingShortcuts.from(initial.tradingKeys)
         }
-        SettingsSave("shortcuts-save", !saving && draft.valid && recording == null) {
+        SettingsSave("shortcuts-save", !saving && draft.valid && recording == null && !recordingHold) {
             scope.launch { if (controller.setShortcuts(draft)) navigation.finish() }
         }
     }) {
@@ -82,9 +101,9 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
             val message = when {
                 error != null -> error.orEmpty()
                 warning != null -> warning.orEmpty()
-                recording != null -> "按下组合键，Esc 取消，Backspace 清除。"
+                recording != null || recordingHold -> "按下组合键，Esc 取消，Backspace 清除。"
                 !draft.valid -> "预设数量必须大于零，最多两位小数。"
-                !initial.keyboardTrading -> "快捷键已关闭。保存后可在交易设置中开启。"
+                !initial.keyboardTrading -> "键盘下单已关闭。回放快进可单独开启。"
                 else -> "仅图表获得焦点时响应。点击按键可重新绑定。"
             }
             Text(message, Modifier.testTag("shortcuts-status"), style = MaterialTheme.typography.bodySmall,
@@ -96,7 +115,30 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
             key(filter) {
                 Column(Modifier.fillMaxWidth().weight(1f).padding(bottom = 14.dp).clip(MaterialTheme.shapes.medium)
                     .border(1.dp, colors.Border, MaterialTheme.shapes.medium).verticalScroll(rememberScrollState())) {
-                    if (visible.isEmpty()) Text("没有匹配的动作", Modifier.padding(20.dp), color = colors.Muted)
+                    val showHold = language.render("回放 · 按住快进").contains(filter.trim(), true) ||
+                        draft.replayHoldKey.contains(filter.trim(), true)
+                    if (showHold) {
+                        Row(Modifier.fillMaxWidth().background(colors.Surface).padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text("回放 · 按住快进")
+                                Text("短按前进一步，长按连续快进，松开停止。", style = MaterialTheme.typography.bodySmall, color = colors.Muted)
+                            }
+                            OutlinedButton({
+                                val start = !recordingHold
+                                record(null)
+                                recordingHold = start
+                            }, Modifier.testTag("shortcut-replay-record"), enabled = !saving) {
+                                Text(if (recordingHold) "…" else draft.replayHoldKey)
+                            }
+                            CompactSwitch(draft.replayHoldEnabled, {
+                                record(null)
+                                draft = draft.copy(replayHoldEnabled = it)
+                            }, Modifier.testTag("shortcut-replay-enable"), enabled = !saving)
+                        }
+                        if (visible.isNotEmpty()) DividerLine()
+                    }
+                    if (!showHold && visible.isEmpty()) Text("没有匹配的动作", Modifier.padding(20.dp), color = colors.Muted)
                     visible.forEachIndexed { index, action ->
                         if (index > 0) DividerLine()
                         val active = action == recording

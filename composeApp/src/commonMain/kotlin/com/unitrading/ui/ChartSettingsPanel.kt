@@ -38,12 +38,14 @@ internal fun ChartSettingsPanel(
     DesktopPanelTheme {
         BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(8.dp), contentAlignment = Alignment.Center) {
             val colors = TradingColors
-            val side = if (maxWidth < 500.dp) 12.dp else 20.dp
-            val height = minOf(820.dp, maxHeight * .97f)
-            Surface(Modifier.widthIn(max = width).fillMaxWidth().heightIn(max = height).testTag(tag),
+            val phone = LocalPhonePanel.current
+            val side = if (phone || maxWidth < 500.dp) 12.dp else 20.dp
+            val height = if (phone) (maxHeight * .72f).coerceIn(336.dp, 598.dp) else minOf(820.dp, maxHeight * .97f)
+            val bounds = if (phone) Modifier.widthIn(max = 448.dp).fillMaxWidth(.96f) else Modifier.widthIn(max = width).fillMaxWidth()
+            Surface(bounds.heightIn(max = height).testTag(tag),
                 shape = MaterialTheme.shapes.large, color = colors.Surface, border = BorderStroke(1.dp, colors.Border)) {
                 Column {
-                    Row(Modifier.fillMaxWidth().padding(start = side, end = 6.dp).heightIn(min = 56.dp),
+                    Row(Modifier.fillMaxWidth().padding(start = side, end = 6.dp).heightIn(min = if (phone) 46.dp else 56.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(32.dp).background(colors.Selection, MaterialTheme.shapes.small),
                             contentAlignment = Alignment.Center) {
@@ -54,7 +56,7 @@ internal fun ChartSettingsPanel(
                         ActionIcon(AppIcons.Close, "关闭设置", closeTag, enabled = enabled,
                             iconSize = 20.dp, tint = colors.Muted, onClick = onClose)
                     }
-                    if (tabs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = side).padding(bottom = 12.dp)
+                    if (tabs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = side).padding(bottom = if (phone) 6.dp else 12.dp)
                         .selectableGroup().background(colors.Shell, MaterialTheme.shapes.medium).padding(3.dp)) {
                         tabs.forEachIndexed { index, label ->
                             val active = selected == index
@@ -72,7 +74,7 @@ internal fun ChartSettingsPanel(
                     }
                     content(side)
                     DividerLine()
-                    Column(Modifier.fillMaxWidth().padding(horizontal = side, vertical = 8.dp),
+                    Column(Modifier.fillMaxWidth().padding(horizontal = side, vertical = if (phone) 4.dp else 8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) { footer() }
                 }
             }
@@ -95,27 +97,27 @@ internal fun SettingsBlock(title: String? = null, content: @Composable ColumnSco
 
 /** Anchored palette edits the current draft, including the hex value, without opening another modal. */
 @Composable
-internal fun ChartColorButton(label: String, hex: String, tag: String, enabled: Boolean = true, showHex: Boolean = false,
+internal fun ChartColorButton(label: String, hex: String, tag: String, enabled: Boolean = true, showHex: Boolean = false, showAlpha: Boolean = true,
     onChange: (String) -> Unit) {
     val colors = TradingColors
     val name = LocalLanguage.current.render(label)
     val shape = MaterialTheme.shapes.small
-    val color = parseHexColor(hex.take(7)) ?: colors.Muted
+    val color = parseHexColor(hex) ?: colors.Muted
     var open by remember { mutableStateOf(false) }
     Box {
         Row(Modifier.height(40.dp).clip(shape).background(if (enabled) colors.Surface else colors.Shell)
             .border(1.dp, colors.Border, shape).testTag(tag).semantics { contentDescription = name }
             .clickable(enabled, role = Role.Button) { open = true }.padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(28.dp).background(color.copy(alpha = if (enabled) 1f else .4f), MaterialTheme.shapes.extraSmall)
+            Box(Modifier.size(28.dp).background(color.copy(alpha = if (enabled) color.alpha else color.alpha * .4f), MaterialTheme.shapes.extraSmall)
                 .border(1.dp, colors.Muted.copy(.16f), MaterialTheme.shapes.extraSmall))
             if (showHex) {
-                Text(hex.take(7), style = MaterialTheme.typography.labelMedium, color = colors.Ink)
+                Text(hex, style = MaterialTheme.typography.labelMedium, color = colors.Ink)
                 Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), tint = colors.Muted)
             }
         }
         DropdownMenu(open, { open = false }, containerColor = colors.Surface, shape = MaterialTheme.shapes.medium) {
-            var text by remember { mutableStateOf(hex.take(7)) }
+            var text by remember { mutableStateOf(hex) }
             Column(Modifier.width(284.dp).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(label, Modifier.weight(1f), color = colors.Ink, style = MaterialTheme.typography.titleSmall,
@@ -124,11 +126,14 @@ internal fun ChartColorButton(label: String, hex: String, tag: String, enabled: 
                     IndicatorValueField(text, { raw ->
                         text = raw.trim().uppercase()
                         val value = normalized(text)
-                        if (parseHexColor(value) != null) onChange(value)
+                        if (parseHexColor(value) != null && (showAlpha || value.length == 7)) {
+                            // Typing RGB changes hue without discarding the current Pine/plot opacity.
+                            onChange(if (showAlpha && value.length == 7 && hex.length == 9) value + hex.takeLast(2) else value)
+                        }
                     }, "HEX", Modifier.width(104.dp).testTag("$tag-hex"), invalid = parseHexColor(normalized(text)) == null)
                     ActionIcon(AppIcons.Close, "关闭", "$tag-close", Modifier.size(32.dp), iconSize = 18.dp) { open = false }
                 }
-                ColorControls(color, tag) { next ->
+                ColorControls(color, tag, showAlpha) { next ->
                     text = colorHex(next)
                     onChange(text)
                 }

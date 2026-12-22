@@ -29,16 +29,42 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.unitrading.app.AccountBrackets
 import com.unitrading.broker.*
 
+internal val LocalPhoneTicket = staticCompositionLocalOf { false }
+
+/** Keep the sheet and dock on the same type scale. Do not shrink the touch
+ * targets, chart, system font scale or small validation and risk messages. */
+@Composable
+private fun MobileTicketTypography(content: @Composable () -> Unit) {
+    if (!LocalPhoneTicket.current) {
+        content()
+        return
+    }
+    val base = MaterialTheme.typography
+    val compact = remember(base) {
+        base.copy(
+            titleLarge = base.titleLarge.copy(fontSize = 17.sp, lineHeight = 22.sp),
+            titleMedium = base.titleMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+            titleSmall = base.titleSmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            bodyLarge = base.bodyLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
+            bodyMedium = base.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            labelLarge = base.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp),
+        )
+    }
+    MaterialTheme(typography = compact, content = content)
+}
+
 internal enum class MobileOrderPanelState { CLOSED, EDITING, MINIMIZED }
 
 /** Per-symbol session retained while browsing other charts within the same account. */
 internal class MobileOrderSession(instrument: Instrument) {
+    var editor: TicketEditor? = null
     val draft = mutableStateOf(OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10"))
     val panelState = mutableStateOf(MobileOrderPanelState.CLOSED)
 }
@@ -95,9 +121,11 @@ internal fun MobileOrderSheet(
     // The chart always occupies the same composition slot, including when the sheet is closed.
     Box(modifier) {
         body()
-        MobileOrderSheetSurface(
-            instrument, quote, capabilities, draft, onDraft, panelState, onStateChange, onClose, onSubmit, canSubmit,
-            Modifier.matchParentSize(), busy, skipConfirmation, onHidden, brackets, calculatedLots, accountName, reduction, content)
+        MobileTicketTypography {
+            MobileOrderSheetSurface(
+                instrument, quote, capabilities, draft, onDraft, panelState, onStateChange, onClose, onSubmit, canSubmit,
+                Modifier.matchParentSize(), busy, skipConfirmation, onHidden, brackets, calculatedLots, accountName, reduction, content)
+        }
     }
 }
 
@@ -244,7 +272,7 @@ internal fun ColumnScope.MobileChartTab(
 ) {
     key(session) {
         val dock = remember(rail, phone, denseLandscape) { MobileChartDock(rail, phone, denseLandscape) }
-        content(dock)
+        CompositionLocalProvider(LocalPhoneTicket provides phone) { content(dock) }
     }
 }
 
@@ -293,14 +321,14 @@ internal fun MobileOrderDockLayout(
             val panelHeight = if (editing) {
                 val fraction = when {
                     keyboardOpen -> .75f
-                    advanced -> .56f
-                    else -> .47f
+                    advanced -> .62f
+                    else -> .535f
                 }
                 val minimum = if (keyboardOpen) 188.dp else 276.dp
                 val chartReserve = if (keyboardOpen) minOf(72.dp.roundToPx(), height / 5) else minOf(155.dp.roundToPx(), height / 2)
                 val target = (height * fraction).toInt().coerceAtLeast(minimum.roundToPx())
-                // Folded, the dock is no taller than its side buttons, quantity, SL / TP switches and "更多设置" need.
-                val preferredHeight = if (!keyboardOpen && !advanced) target.coerceAtMost(376.dp.roundToPx()) else target
+                // Folded, the dock is no taller than its side buttons, quantity, sizing presets, SL / TP switches and "更多设置" need.
+                val preferredHeight = if (!keyboardOpen && !advanced) target.coerceAtMost(436.dp.roundToPx()) else target
                 preferredHeight.coerceAtMost(height - chartReserve)
             } else bottomHeight.roundToPx().coerceAtMost(height)
             val chartHeight = height - panelHeight
@@ -325,7 +353,7 @@ internal fun MobileOrderDock(
     calculatedLots: Long? = null,
     reduction: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
-) {
+) = MobileTicketTypography {
     val language = LocalLanguage.current
     val colors = TradingColors
     val focus = LocalFocusManager.current
@@ -396,7 +424,7 @@ private fun CompactOrderActions(
         val managed = brackets.controls(stop) || requiredStop
         val checked = when {
             managed && reduction -> false
-            requiredStop -> draft.stopLoss.isNotBlank()
+            requiredStop -> draft.stopLoss.isNotBlank() || LocalTicketEditor.current?.terms?.sl == com.unitrading.app.TicketUnit.TICKS
             else -> managed || if (stop) draft.stopLossEnabled else draft.takeProfitEnabled
         }
         val protectionColor = if (stop) colors.Stop else colors.Target

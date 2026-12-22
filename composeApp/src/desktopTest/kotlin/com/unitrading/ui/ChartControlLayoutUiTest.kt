@@ -57,6 +57,16 @@ class ChartControlLayoutUiTest {
         compose.waitForIdle()
         assertTrue(source.placed.isEmpty())
     }
+    private fun checkCompactCorner(chart: androidx.compose.ui.geometry.Rect, settings: androidx.compose.ui.geometry.Rect) {
+        val axis = state().getValue("priceColumn").toFloat()
+        val footer = state().getValue("timeColumn").toFloat()
+        assertTrue(footer in 20f..32f)
+        assertTrue(axis in 48f..<84f)
+        assertTrue(settings.right <= chart.left + axis + 1f || settings.left >= chart.right - axis - 1f)
+        assertTrue(settings.bottom >= chart.bottom - 1f)
+        assertTrue(settings.center.y >= chart.top + state().getValue("plotBottom").toFloat())
+    }
+
     private fun assertOnlyConnectionIndicator() {
         compose.onNodeWithTag("connection-status").assertIsDisplayed().performClick()
         compose.onNodeWithText("测试连接正常").assertIsDisplayed()
@@ -84,7 +94,7 @@ class ChartControlLayoutUiTest {
         val chart = bounds("trading-chart")
         val settings = bounds("price-axis-menu-button")
         assertTrue(settings.width >= 48f && settings.height >= 48f)
-        assertTrue(settings.top >= chart.top + state().getValue("plotBottom").toFloat())
+        checkCompactCorner(chart, settings)
         compose.onNodeWithTag("price-axis-menu-button").performClick()
         compose.onNodeWithText("自动适应屏幕", substring = true).performClick()
         assertTrue(source.placed.isEmpty())
@@ -95,7 +105,7 @@ class ChartControlLayoutUiTest {
             val chart = bounds("trading-chart")
             val settings = bounds("price-axis-menu-button")
             assertTrue(settings.width >= 48f && settings.height >= 48f)
-            assertTrue(settings.top >= chart.top + state().getValue("plotBottom").toFloat())
+            checkCompactCorner(chart, settings)
             if (left) assertTrue(settings.left < chart.left + 84f) else assertTrue(settings.right > chart.right - 84f)
         }
         verify(false)

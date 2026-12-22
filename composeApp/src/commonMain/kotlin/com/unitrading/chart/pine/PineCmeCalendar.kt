@@ -12,7 +12,7 @@ import kotlin.time.Instant
 
 internal class PineCmeHoliday(
     val tradeDate: LocalDate, val skippedDates: Set<LocalDate>, val affected: PineSecurityWindow,
-    private val sessions: List<CmeElectronicSession>,
+    val sessions: List<CmeElectronicSession>,
 ) {
     val daily = PineSecurityWindow(sessions.first().openMs, sessions.last().closeMs)
 

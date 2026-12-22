@@ -28,7 +28,8 @@ class OrderCapacityTest {
     @Test fun contractLookupsDuringASearchDoNotVoidIt() = runTest {
         val wire = MockTradovateWire()
         val broker = TradovateBroker(TradovateSession(TradovateEnvironment.DEMO, "test-access-token-1234567890", null, 42, "test", 4102444800000),
-            wire, backgroundScope, { 1_798_589_000_000L })
+            wire, backgroundScope, { 1_798_589_000_000L },
+            budgets = TradovateRequestBudgets(testScheduler.timeSource))
         broker.connect()
         broker.watch("MESZ6", Timeframe.M5)
         runCurrent()
@@ -78,7 +79,8 @@ class OrderCapacityTest {
             }
         }
         val broker = TradovateBroker(TradovateSession(TradovateEnvironment.DEMO, "test-access-token-1234567890", null, 42, "test", 4102444800000),
-            wire, backgroundScope, { now })
+            wire, backgroundScope, { now },
+            budgets = TradovateRequestBudgets(testScheduler.timeSource))
         broker.connect()
         broker.watch("MESZ6", Timeframe.M5)
         runCurrent()
@@ -161,7 +163,8 @@ class OrderCapacityTest {
                 result(if (body.array("orders").single().long("orderQty")!! <= 2) "Success" else "MaxPosLimitReached")
             }
             val broker = TradovateBroker(TradovateSession(TradovateEnvironment.DEMO, "test-access-token-1234567890", null, 42, "test", 4102444800000),
-                wire, backgroundScope, { 1_798_589_000_000L })
+                wire, backgroundScope, { 1_798_589_000_000L },
+            budgets = TradovateRequestBudgets(testScheduler.timeSource))
             broker.connect()
             broker.watch(symbol, Timeframe.M5)
             runCurrent()
@@ -196,7 +199,8 @@ class OrderCapacityTest {
             result(if (order.long("orderQty")!! <= maximum) "Success" else "MaxTotalPosLimitReached")
         }
         val broker = TradovateBroker(TradovateSession(TradovateEnvironment.DEMO, "test-access-token-1234567890", null, 42, "test", 4102444800000),
-            wire, backgroundScope, { 1_798_589_000_000L })
+            wire, backgroundScope, { 1_798_589_000_000L },
+            budgets = TradovateRequestBudgets(testScheduler.timeSource))
         broker.connect()
         broker.watch("MESZ6", Timeframe.M5)
         runCurrent()

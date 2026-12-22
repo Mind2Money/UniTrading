@@ -51,11 +51,11 @@ internal fun IndicatorConfig.indicatorTitle(): String =
 @Composable
 internal fun ChartIndicatorControls(configs: List<IndicatorConfig>, computed: List<ComputedIndicator>, barIndex: Int,
     instrument: Instrument, chrome: ChartChrome, touch: Boolean, timeframe: Timeframe, collapsed: Boolean, maxHeight: Dp,
-    modifier: Modifier = Modifier, onToggle: () -> Unit) {
+    modifier: Modifier = Modifier, onLayer: ((String, Int) -> Unit)? = null, onToggle: () -> Unit) {
     if (configs.isEmpty()) return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (!collapsed) ChartIndicatorLegend(configs, computed, barIndex, instrument, chrome, touch, timeframe,
-            Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(max = maxHeight))
+            Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(max = maxHeight), onLayer)
         ChartIndicatorListToggle(configs.size, collapsed, onToggle)
     }
 }
@@ -80,7 +80,7 @@ private fun ChartIndicatorListToggle(count: Int, collapsed: Boolean, onClick: ()
 @Composable
 private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<ComputedIndicator>,
     barIndex: Int, instrument: Instrument, chrome: ChartChrome, touch: Boolean, timeframe: Timeframe,
-    modifier: Modifier = Modifier) {
+    modifier: Modifier, onLayer: ((String, Int) -> Unit)?) {
     val language = LocalLanguage.current
     val scheme = MaterialTheme.colorScheme
     val controlWidth = if (touch) 42.dp else 32.dp
@@ -91,7 +91,7 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
     val valueStyle = MaterialTheme.typography.labelMedium.onChart()
     val hintStyle = MaterialTheme.typography.labelSmall.onChart()
     val revealOnHover = LocalChartPlatform.current == ChartPlatform.DESKTOP
-    val actionCount = listOfNotNull(chrome.onIndicatorVisibility, chrome.onEditIndicator, chrome.onDeleteIndicator, chrome.onIndicatorAlert).size
+    val actionCount = listOfNotNull(chrome.onIndicatorVisibility, chrome.onEditIndicator, chrome.onDeleteIndicator, chrome.onIndicatorAlert, onLayer).size
     var touchedRow by remember { mutableStateOf<String?>(null) }
     val computedById = remember(computed) { computed.groupBy { it.config.id } }
     // Keep the original outer spacing around the stack, only tightening the gaps between rows.
@@ -149,6 +149,9 @@ private fun ChartIndicatorLegend(configs: List<IndicatorConfig>, computed: List<
                         val allowed = config.kind != IndicatorKind.PINE || (alerts.isNotEmpty() || dynamic) && supported
                         ActionIcon(AppIcons.Notifications, "创建指标警报", "indicator-row-alert-${config.id}", controls,
                             enabled = allowed, iconSize = 17.dp) { create(config, alerts.map { it.title to it.message }) }
+                    }
+                    if (onLayer != null) LayerAction("indicator-layer", config.id, controls) { delta ->
+                        onLayer(config.id, delta)
                     }
                     chrome.onEditIndicator?.let { edit ->
                         ActionIcon(AppIcons.Settings, "$title 设置", "indicator-row-settings-${config.id}", controls,

@@ -104,7 +104,7 @@ internal fun LineContextMenu(menu: LineMenu, onDismiss: () -> Unit, moveStopToEn
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
         val width = if (phone) Modifier.widthIn(160.dp, 230.dp) else if (compact) Modifier.widthIn(180.dp, 280.dp)
             else Modifier.widthIn(min = 200.dp)
-        ChartOrderMenu(onDismiss, width, phone || compact) {
+        ChartOrderMenu(onDismiss, width, phone || compact, phone) {
             if (moveStopToEntry != null) BreakEvenMenuItem(Modifier, phone, compact) { onDismiss(); moveStopToEntry() }
             menu.cells.forEachIndexed { index, cell ->
                 OrderAction(phone || compact,

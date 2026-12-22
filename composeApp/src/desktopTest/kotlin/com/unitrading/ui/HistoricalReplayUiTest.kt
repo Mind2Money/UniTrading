@@ -453,7 +453,9 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
         compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
         awaitReplay()
-        compose.onNodeWithTag("replay-next").performClick()
+        // A single flat replay bar can snap the drawing to the current quote, filling it
+        // immediately. Advance into the second 5m bar to place a genuinely resting order.
+        repeat(6) { compose.onNodeWithTag("replay-next").performClick() }
         val toolbarMenu = hasTestTag("drawing-group-FORECAST-menu") and hasAnyAncestor(hasTestTag("historical-replay"))
         compose.onNode(toolbarMenu).performScrollTo().performClick()
         compose.onNodeWithTag("drawing-tool-LONG_POSITION").performClick()
@@ -506,7 +508,7 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-next").performClick()
         compose.onNodeWithTag("replay-setup").assertDoesNotExist()
         compose.onNodeWithTag("replay-minute-history-${broker.spec.symbol}").assertDoesNotExist()
-        compose.onNodeWithTag("replay-header-logo").assertExists()
+        compose.onNodeWithTag("replay-header-logo").assertDoesNotExist()
         compose.onNodeWithTag("replay-close").assertContentDescriptionEquals("关闭回放")
         compose.onNodeWithTag("replay-controls").assert(hasAnyDescendant(hasTestTag("replay-play")))
         compose.onNodeWithTag("replay-controls").assert(hasAnyDescendant(hasTestTag("replay-reset")))
@@ -659,6 +661,35 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-current-report").performClick()
         compose.onNodeWithTag("replay-dashboard").performScrollToNode(hasTestTag("replay-report-trade-count"))
         compose.onNodeWithTag("replay-report-trade-count").assertTextContains("1 笔", substring = true)
+    }
+
+    @Test fun replaySplitDeletesAnIndicatorOnlyFromTheTargetChart() {
+        val instrument = Instrument("MES", "MES", "期货", 2, tickSize = 25, tickValueMicrosPerLot = 1_250_000,
+            minLotsHundredths = 100, lotStepHundredths = 100, quantityDecimals = 0)
+        val bars = (0..30).map { Candle(1_700_000_000_000L + it * 60_000L, 10_000, 10_025, 9_975, 10_000) }
+        compose.setContent { TradingTheme { HistoricalReplayDialog(ReplayInput(instrument, Timeframe.M1, false,
+            ChartTimeZone.SHANGHAI, bars, listOf(IndicatorConfig("initial-ma", IndicatorKind.MA)))) {} } }
+        awaitReplay()
+        fun layout(name: String) {
+            compose.onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
+            compose.onNodeWithTag("chart-layout-$name").performClick()
+        }
+        fun row(id: String) = hasTestTag("indicator-row-initial-ma") and hasAnyAncestor(hasTestTag("replay-chart-$id"))
+        layout("TWO_COLUMNS")
+        for (id in listOf("main", "split1")) {
+            if (compose.onAllNodes(row(id)).fetchSemanticsNodes().isEmpty()) {
+                compose.onNode(hasTestTag("indicator-list-toggle") and hasAnyAncestor(hasTestTag("replay-chart-$id"))).performClick()
+            }
+            compose.onNode(row(id)).assertExists()
+        }
+        compose.onNode(hasTestTag("indicator-row-delete-initial-ma") and hasAnyAncestor(hasTestTag("replay-chart-split1"))).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(row("split1")).fetchSemanticsNodes().isEmpty() }
+        compose.onNode(row("main")).assertExists()
+        layout("SINGLE")
+        layout("TWO_COLUMNS")
+        compose.onAllNodesWithTag("trading-chart").assertCountEquals(2)
+        compose.onNode(row("split1")).assertDoesNotExist()
+        compose.onNode(row("main")).assertExists()
     }
 
     @Test fun replayLayoutHasIndependentFramesAndSessionChoice() {

@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 internal enum class NoticeTone { INFO, ATTENTION }
-internal data class TradingNotice(val id: Long, val message: String, val tone: NoticeTone = NoticeTone.INFO, val persistent: Boolean = false)
+internal data class TradingNotice(val id: Long, val message: String, val tone: NoticeTone = NoticeTone.INFO, val persistent: Boolean = false, val quota: CapacityCountdown? = null)
 
 /** An in-app overlay: only the card consumes pointer input, so the rest of the workbench stays interactive. */
 @Composable
@@ -53,7 +53,10 @@ internal fun FloatingNoticeCard(
                 tint = if (attention) scheme.error else scheme.primary)
             Column(Modifier.weight(1f).padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(notice.message, Modifier.fillMaxWidth().testTag(tag), style = MaterialTheme.typography.bodyMedium)
+                val body = notice.quota?.let {
+                    if (it.seconds == 0L) it.text() else notice.message + "\n" + it.text()
+                } ?: notice.message
+                Text(body, Modifier.fillMaxWidth().testTag(tag), style = MaterialTheme.typography.bodyMedium)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 action?.invoke()

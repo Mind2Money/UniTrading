@@ -34,7 +34,7 @@
 | Tradovate | 本地重连夹具验证缺口补柱、目标缓存失效、绘图恢复和未确认值变化。 | 尚无真实只读会话。 |
 | Rithmic | 本地重连夹具验证缺口补柱、目标缓存失效、绘图恢复和未确认值变化。 | 尚无真实只读会话。 |
 
-CME 交易日历数据独立为 `cme-sessions.tsv`，包含版本、发布日期、公开来源、产品和时段。解析器验证时区、重叠规则、早收盘和跳过的交易日。当前实际覆盖为已验证的 2026 感恩节股指 ETH，RTH、新年度和其他产品可用新增数据版本延伸。正式日历页面没有覆盖的日期继续按常规时段处理并保留数据限制。[CME Holiday and Trading Hours](https://www.cmegroup.com/trading-hours.html)
+CME 交易日历数据独立为 `cme-sessions.tsv`，包含版本、发布日期、公开来源、产品和时段。解析器验证时区、重叠规则、早收盘和跳过的交易日。2026 年感恩节的 ES、MES、NQ、MNQ 分别配置 ETH 和 RTH。RTH 按芝加哥当地日期跳过 11 月 26 日，11 月 27 日在 12:15 收盘，保留 12:14 开始的最后一分钟。其它年度和产品需要额外的日历数据。正式日历页面没有覆盖的日期继续按常规时段处理并保留数据限制。[CME Holiday and Trading Hours](https://www.cmegroup.com/trading-hours.html)
 
 ## Footprint
 

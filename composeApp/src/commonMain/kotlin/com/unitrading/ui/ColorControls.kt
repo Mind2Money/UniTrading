@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.Canvas
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,7 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unitrading.ui.LocalizedText as Text
 
-internal val hexPattern = Regex("#[0-9a-fA-F]{6}")
+internal val hexPattern = Regex("#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")
 
 /** Both swatches and direct entry edit the draft. A partial value stays editable and cannot be saved. */
 @Composable
@@ -63,8 +64,8 @@ internal fun ColorValueRow(
             tint = colors.Accent, iconSize = 18.dp, onClick = onReset)
         BasicTextField(value, { input ->
             val hex = input.trim().uppercase()
-            onValue(if (hex.length == 6 && !hex.startsWith("#")) "#$hex" else hex)
-        }, Modifier.width(96.dp).testTag(tag).semantics { contentDescription = name }
+            onValue(if ((hex.length == 6 || hex.length == 8) && !hex.startsWith("#")) "#$hex" else hex)
+        }, Modifier.width(108.dp).testTag(tag).semantics { contentDescription = name }
             .onFocusChanged { focused = it.isFocused; if (focused) onFocus?.invoke() },
             singleLine = true, cursorBrush = SolidColor(colors.Accent),
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace,
@@ -124,7 +125,7 @@ private fun Modifier.colorGesture(tag: String, onChange: (Float, Float) -> Unit)
 
 /** Keep the chosen hue when dragging through white, grey or black. Hex entry is the keyboard alternative. */
 @Composable
-internal fun ColorControls(color: Color, tag: String, onChange: (Color) -> Unit) {
+internal fun ColorControls(color: Color, tag: String, showAlpha: Boolean = true, onChange: (Color) -> Unit) {
     var lastHue by remember(tag) { mutableFloatStateOf(220f) }
     var lastSaturation by remember(tag) { mutableFloatStateOf(0f) }
     val hue = color.hueOr(lastHue).let { if (it == 0f && lastHue > 359f) 360f else it }
@@ -138,7 +139,7 @@ internal fun ColorControls(color: Color, tag: String, onChange: (Color) -> Unit)
         Canvas(Modifier.fillMaxWidth().height(118.dp).clip(shape).border(1.dp, border, shape)
             .colorGesture("$tag-saturation") { x, y ->
                 lastSaturation = x
-                onChange(Color.hsv(hue, x, 1f - y))
+                onChange(Color.hsv(hue, x, 1f - y, color.alpha))
             }) {
             drawRect(Brush.horizontalGradient(listOf(Color.White, Color.hsv(hue, 1f, 1f))))
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
@@ -148,22 +149,35 @@ internal fun ColorControls(color: Color, tag: String, onChange: (Color) -> Unit)
         }
         Box(Modifier.fillMaxWidth().height(34.dp).colorGesture("$tag-hue") { x, _ ->
             lastHue = (x * 360f).coerceAtMost(359.99f)
-            onChange(Color.hsv(lastHue, saturation, value))
+            onChange(Color.hsv(lastHue, saturation, value, color.alpha))
         }, contentAlignment = Alignment.Center) {
             Box(Modifier.fillMaxWidth().height(12.dp).background(rainbow, CircleShape))
             Canvas(Modifier.fillMaxSize()) { marker(Offset((size.width - 14.dp.toPx()) * hue / 360f + 7.dp.toPx(), center.y)) }
         }
+        if (showAlpha) TransparencySlider(color.alpha, tag) { onChange(color.copy(alpha = it)) }
         quickColors.chunked(8).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 row.forEach { choice ->
                     val hex = colorHex(choice)
                     Box(Modifier.weight(1f).height(32.dp).clip(shape).background(choice).border(1.dp, border, shape)
-                        .testTag("$tag-swatch-${hex.drop(1)}").clickable(role = Role.Button) { onChange(choice) }
+                        .testTag("$tag-swatch-${hex.drop(1)}").clickable(role = Role.Button) { onChange(choice.copy(alpha = color.alpha)) }
                         .semantics { contentDescription = hex }, contentAlignment = Alignment.Center) {
-                        if (hex == currentHex) Icon(AppIcons.Check, null, Modifier.size(18.dp), tint = contentOn(choice))
+                        if (hex == currentHex.take(7)) Icon(AppIcons.Check, null, Modifier.size(18.dp), tint = contentOn(choice))
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun TransparencySlider(alpha: Float, tag: String, onAlpha: (Float) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("透明度", style = MaterialTheme.typography.labelMedium)
+        ChartSettingsSlider(1f - alpha, { onAlpha(1f - it) },
+            Modifier.weight(1f).height(36.dp).testTag("$tag-transparency"))
+        Text(((1f - alpha) * 100).roundToInt().toString() + "%", Modifier.width(42.dp),
+            textAlign = TextAlign.End, style = MaterialTheme.typography.labelMedium)
     }
 }

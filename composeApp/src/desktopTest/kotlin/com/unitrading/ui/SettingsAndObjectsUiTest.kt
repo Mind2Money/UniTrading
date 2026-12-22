@@ -28,7 +28,7 @@ class SettingsAndObjectsUiTest {
     @Test fun colorsUseOneSettingsWindowAndOnlyCommitOnSave() = runDesktopComposeUiTest(width = 1200, height = 790) {
         val runtime = openSettings()
         val original = runtime.theme.settings.value
-        onNodeWithTag("open-theme").performClick()
+        onNodeWithTag("settings-candle-colors").performScrollTo().performClick()
         onNodeWithTag("theme-settings").assert(hasAnyAncestor(hasTestTag("settings-window")))
         onNodeWithTag("theme-color-UP-pick").performScrollTo().performClick()
         onNodeWithTag("theme-swatch-089981").assert(hasAnyAncestor(hasTestTag("theme-settings"))).performClick()
@@ -36,18 +36,26 @@ class SettingsAndObjectsUiTest {
         assertEquals(original, runtime.theme.settings.value)
         onNodeWithTag("theme-cancel").performClick()
         onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").assertIsSelected()
-        onNodeWithTag("open-theme").performClick()
+        onNodeWithTag("settings-candle-colors").performScrollTo().performClick()
         onNodeWithTag("theme-color-UP").assertTextContains(colorHex(themePalette(original).UpBody))
-        onNodeWithTag("theme-color-GRID").performTextReplacement("#12")
-        onNodeWithTag("theme-save").assertIsNotEnabled()
-        onNodeWithTag("theme-color-GRID").performTextReplacement("bada55")
-        onNodeWithTag("theme-save").assertIsEnabled()
+        onNodeWithTag("theme-color-UP").performTextReplacement("#008877")
         onNodeWithTag("theme-color-DOWN-pick").performScrollTo().performClick()
         onNodeWithTag("theme-swatch-089981").performClick()
         onNodeWithTag("theme-reset-one").performClick()
         onNodeWithTag("theme-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.candleColors["UP"] == "#008877" }
+        assertEquals(original, runtime.theme.settings.value)
+        assertEquals(6, runtime.chartPreferences.preferences.value.candleColors.size)
+        onNodeWithTag("open-theme").performScrollTo().performClick()
+        onNodeWithTag("theme-color-UP").assertDoesNotExist()
+        onNodeWithTag("theme-color-GRID").performTextReplacement("#12")
+        onNodeWithTag("theme-save").assertIsNotEnabled()
+        onNodeWithTag("theme-color-GRID").performTextReplacement("bada55")
+        onNodeWithTag("theme-save").assertIsEnabled()
+        onNodeWithTag("theme-save").performClick()
         waitUntil(timeoutMillis = 5_000) { runtime.theme.settings.value.colors["GRID"] == "#BADA55" }
         assertEquals(setOf("GRID"), runtime.theme.settings.value.colors.keys)
+        assertEquals("#008877",runtime.chartPreferences.preferences.value.candleColors["UP"])
         onNodeWithTag("open-theme").assertIsDisplayed()
     }
 
@@ -56,13 +64,13 @@ class SettingsAndObjectsUiTest {
         runtime.paused.value = true
         setContent { CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.ANDROID) { TradingScreen(runtime) } }
         onNodeWithTag("nav-3").performClick()
-        onNodeWithTag("open-theme").performScrollTo().performClick()
+        onNodeWithTag("settings-candle-colors").performScrollTo().performClick()
         onNodeWithTag("theme-color-DOWN_WICK-pick").performScrollTo().performClick()
         waitForIdle()
         onNodeWithTag("theme-swatch-F23645").assertIsDisplayed().performClick()
         onNodeWithTag("theme-save").performClick()
-        waitUntil(timeoutMillis = 5_000) { runtime.theme.settings.value.colors["DOWN_WICK"] == "#F23645" }
-        onNodeWithTag("open-theme").assertIsDisplayed()
+        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.candleColors["DOWN_WICK"] == "#F23645" }
+        onNodeWithTag("settings-candle-colors").assertIsDisplayed()
         onNodeWithTag("settings-chart-timezone").performScrollTo().performClick()
         onNodeWithTag("settings-timezone-search").performTextInput("芝加哥")
         onNodeWithTag("settings-timezone-TOKYO").assertDoesNotExist()

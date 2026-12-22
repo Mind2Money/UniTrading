@@ -13,7 +13,7 @@ private val TEST_INSTANT get() = kotlin.time.Instant.fromEpochMilliseconds(TEST_
 private fun obj(value: String) = Json.parseToJsonElement(value).jsonObject
 private fun fakeToken(user: Long = 42) = "eyJhbGciOiJub25lIn0." + Base64.UrlSafe.encode("{\"sub\":$user,\"exp\":4102444800}".encodeToByteArray()).trimEnd('=') + ".test-signature-only"
 
-internal class MockTradovateWire : TradovateWire {
+class MockTradovateWire : TradovateWire {
     data class Request(val method: String, val path: String, val body: JsonObject?)
     val requests = mutableListOf<Request>()
     val requestHosts = mutableListOf<TradovateHosts>()
@@ -22,10 +22,9 @@ internal class MockTradovateWire : TradovateWire {
     val socketUrls = mutableListOf<String>()
     val account = MockSocket(false)
     val market = MockSocket(true)
+    var explicitRiskRefusal = false
     var failWrite = false
     var rejectWrite = false
-    var probeStatus = 200
-    var probePenalty = false
     var rejectMarket = false
     var capacityCheck: (JsonObject) -> JsonObject = { obj("""{"rejectReason":"Success"}""") }
     /** Runs on each accepted order write before its reply: the account events the server would send for it. */
@@ -52,6 +51,11 @@ internal class MockTradovateWire : TradovateWire {
         requests.add(Request(method, path, body))
         requestHosts.add(hosts)
         if (hosts == redirecting && !path.startsWith("auth/")) throw TradovateRemoteException(307, "Tradovate HTTP 307")
+        if (riskEndpoint(path)) {
+            if (explicitRiskRefusal)
+                throw checkNotNull(riskFailure(403, obj("""{"errorText":"Permission denied: $LIMITS"}"""),path))
+            return JsonArray(emptyList())
+        }
         if (path == "order/dryrun") return capacityCheck(requireNotNull(body))
         if (path == "fillPair/list") return snapshot["fillPairs"] ?: JsonArray(emptyList())
         if (path.startsWith("fillFee/deps")) return feeResponses[path.substringAfter("masterid=").toLong()] ?: JsonArray(emptyList())
@@ -83,20 +87,13 @@ internal class MockTradovateWire : TradovateWire {
         val queue = Channel<String>(Channel.UNLIMITED).apply { trySend("o") }
         val sent = mutableListOf<String>()
         val bodies = mutableMapOf<String, String>()
-        val queries = mutableMapOf<String, String>()
         override suspend fun send(text: String) {
             if (text == "[]") return
             val parts = text.split('\n')
             val route = parts[0]; val id = parts[1].toInt()
             sent.add(route)
-            queries[route] = parts.getOrElse(2) { "" }
             bodies[route] = text.substringAfter("\n\n")
-            if (route == "user/item" && probeStatus != 200) {
-                queue.send("""a[{"s":$probeStatus,"i":$id,"d":{}}]""")
-                return
-            }
             val data = when (route) {
-                "user/item" -> if (probePenalty) obj("""{"p-ticket":"test","p-time":3600,"errorText":"rate limited"}""") else obj("""{"id":42}""")
                 "user/syncrequest" -> {
                     val request = obj(bodies.getValue(route))
                     val types = request["entityTypes"] as? JsonArray
@@ -130,6 +127,74 @@ internal class MockTradovateWire : TradovateWire {
 }
 
 class TradovateTests {
+    @Test fun reductionResizesBothOcoLegsOnlyAfterQuantityAcknowledgement() = runTest {
+        val (broker, wire) = ready()
+        val session = broker.openSession("100")
+        suspend fun position(n: Int) = wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":$n,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        suspend fun version(id: Int, leg: Int, qty: Int) {
+            val price = if (leg == 701) """"orderType":"Stop","stopPrice":5490""" else """"orderType":"Limit","price":5510"""
+            wire.account.entity("orderVersion",obj("""{"id":$id,"orderId":$leg,"orderQty":$qty,$price}"""))
+        }
+        fun writes() = wire.requests.filter { it.path.startsWith("order/") }
+        position(5)
+        for (leg in 701..702) {
+            wire.account.entity("order", obj("""{"id":$leg,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Working","parentId":700,"ocoId":${1403-leg},"timestamp":"$TEST_INSTANT"}"""))
+            version(1000+leg,leg,5)
+        }
+        runCurrent()
+        assertTrue(session.state.value.positions.single().protectionEditable)
+        position(4); runCurrent(); position(3); position(3)
+        advanceTimeBy(1000); runCurrent()
+        val first = writes().single()
+        assertEquals("order/modifyorder", first.path)
+        assertEquals(701L, first.body!!.long("orderId"))
+        assertEquals(3L, first.body!!.long("orderQty"))
+        assertEquals(5_490_000_000L, first.body!!.priceValue("stopPrice"))
+        assertTrue(first.body!!.bool("isAutomated") == true)
+        version(1703,701,5)
+        advanceTimeBy(600); runCurrent()
+        assertEquals(1,writes().size)
+        version(1704,701,3)
+        advanceTimeBy(1000); runCurrent()
+        val second = writes().last()
+        assertEquals(2,writes().size)
+        assertEquals(702L, second.body!!.long("orderId"))
+        assertEquals(3L, second.body!!.long("orderQty"))
+        assertEquals(5_510_000_000L, second.body!!.priceValue("price"))
+        version(1705,702,3)
+        advanceTimeBy(500); runCurrent()
+        assertTrue(session.state.value.positions.single().protectionEditable)
+        assertTrue(broker.market.value.tradingReady)
+        position(2); version(1706,701,2); version(1707,702,2)
+        advanceTimeBy(1000); runCurrent()
+        position(1); runCurrent(); position(0)
+        advanceTimeBy(1000); runCurrent()
+        assertEquals(2,writes().size)
+    }
+
+    @Test fun shortPartialTargetKeepsFillsAndDoesNotTouchOrdinaryOrders() = runTest {
+        val (_, wire) = ready()
+        suspend fun position(net: Int) = wire.account.entity("position",obj("""{"id":900,"accountId":100,"contractId":200,"netPos":$net,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        position(-5)
+        for (id in 701..702) {
+            wire.account.entity("order",obj("""{"id":$id,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working"}"""))
+            val text = if (id == 701) "UT-P-single" else "unrelated"
+            wire.account.entity("orderVersion",obj("""{"id":${1000+id},"orderId":$id,"orderQty":5,"orderType":"Limit","price":5490,"text":"$text"}"""))
+        }
+        wire.account.entity("fill",obj("""{"id":7010,"orderId":701,"contractId":200,"action":"Buy","qty":2,"price":5490,"active":true,"timestamp":"$TEST_INSTANT"}"""))
+        position(-3)
+        advanceTimeBy(1000); runCurrent()
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+        position(-1)
+        advanceTimeBy(1000); runCurrent()
+        val write = wire.requests.single { it.path.startsWith("order/") }
+        assertEquals(701L,write.body!!.long("orderId"))
+        assertEquals(3L,write.body!!.long("orderQty"))
+        advanceTimeBy(2000); runCurrent()
+        assertEquals(1,wire.requests.count { it.path.startsWith("order/") })
+    }
+
+
     @Test fun nearExpiryRestorationRenewsBeforeDiscoveryAndNotifiesPersistence() = runTest {
         val wire = MockTradovateWire()
         var saved: TradovateSession? = null
@@ -170,7 +235,8 @@ class TradovateTests {
 
     private fun session() = TradovateSession(TradovateEnvironment.DEMO, fakeToken(), fakeToken(), 42, "test", 4_102_444_800_000)
     private suspend fun TestScope.ready(wire: MockTradovateWire = MockTradovateWire()): Pair<TradovateBroker, MockTradovateWire> {
-        val broker = TradovateBroker(session(), wire, backgroundScope, now = { TEST_TIME })
+        val broker = TradovateBroker(session(), wire, backgroundScope, now = { TEST_TIME },
+            budgets = TradovateRequestBudgets(testScheduler.timeSource))
         broker.connect()
         broker.watch("MESZ6", Timeframe.M5)
         runCurrent()
@@ -178,54 +244,59 @@ class TradovateTests {
         return broker to wire
     }
 
-    @Test fun latencyProbeMeasuresAccountSocketAndClearsOnDisconnect() = runTest {
+    @Test fun accountSocketDoesNotMeasureLatencyOnConnectOrDisconnect() = runTest {
         val (broker, wire) = ready()
-        val sample = broker.market.value.connectionLatencyMs
-        assertNotNull(sample)
-        assertTrue(sample >= 0)
-        assertEquals("id=42", wire.account.queries["user/item"])
-        assertEquals(1, wire.account.sent.count { it == "user/item" })
+        assertNull(broker.market.value.connectionLatencyMs)
+        assertEquals(listOf("authorize", "user/syncrequest"), wire.account.sent)
         assertTrue(wire.requests.none { it.path.startsWith("order/") })
 
         advanceTimeBy(30_001); runCurrent()
-        assertTrue(wire.account.sent.count { it == "user/item" } >= 2)
+        assertEquals(listOf("authorize", "user/syncrequest"), wire.account.sent)
         wire.account.queue.close()
         runCurrent()
+        assertFalse(broker.market.value.connected)
+        assertFalse(broker.market.value.tradingReady)
         assertNull(broker.market.value.connectionLatencyMs)
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
     }
 
-    @Test fun oldLatencyIsClearedAfterLongInactivity() = runTest {
+    @Test fun clockJumpDoesNotScheduleLatencyRequests() = runTest {
         var currentTime = TEST_TIME
         val wire = MockTradovateWire()
         val broker = TradovateBroker(session(), wire, backgroundScope, now = { currentTime })
         broker.connect()
         runCurrent()
-        assertNotNull(broker.market.value.connectionLatencyMs)
+        assertNull(broker.market.value.connectionLatencyMs)
 
         currentTime += 91_000
         advanceTimeBy(1_001); runCurrent()
         assertNull(broker.market.value.connectionLatencyMs)
-        assertTrue(wire.requests.none { it.path.startsWith("order/") })
-    }
-
-    @Test fun latencyProbeStopsOnRateLimitWithoutBlockingTradingState() = runTest {
-        val wire = MockTradovateWire().apply { probeStatus = 429 }
-        val (broker, _) = ready(wire)
-        assertNull(broker.market.value.connectionLatencyMs)
-        assertTrue(broker.market.value.tradingReady)
-        advanceTimeBy(120_000); runCurrent()
-        assertEquals(1, wire.account.sent.count { it == "user/item" })
+        assertEquals(listOf("authorize", "user/syncrequest"), wire.account.sent)
         assertTrue(broker.market.value.tradingReady)
         assertTrue(wire.requests.none { it.path.startsWith("order/") })
     }
 
-    @Test fun latencyProbeStopsOnPenaltyTicket() = runTest {
-        val wire = MockTradovateWire().apply { probePenalty = true }
-        val (broker, _) = ready(wire)
+    @Test fun unmatchedRateLimitDoesNotStartRequestsOrBlockTradingState() = runTest {
+        val (broker, wire) = ready()
         assertNull(broker.market.value.connectionLatencyMs)
         assertTrue(broker.market.value.tradingReady)
+        wire.account.queue.send("""a[{"s":429,"i":99,"d":{}}]""")
         advanceTimeBy(120_000); runCurrent()
-        assertEquals(1, wire.account.sent.count { it == "user/item" })
+        assertEquals(listOf("authorize", "user/syncrequest"), wire.account.sent)
+        assertTrue(broker.market.value.tradingReady)
+        assertNull(broker.market.value.connectionLatencyMs)
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun unmatchedPenaltyTicketCannotTriggerBackgroundRequests() = runTest {
+        val (broker, wire) = ready()
+        assertNull(broker.market.value.connectionLatencyMs)
+        assertTrue(broker.market.value.tradingReady)
+        wire.account.queue.send("""a[{"s":200,"i":99,"d":{"p-ticket":"test","p-time":3600,"errorText":"rate limited"}}]""")
+        advanceTimeBy(120_000); runCurrent()
+        assertEquals(listOf("authorize", "user/syncrequest"), wire.account.sent)
+        assertTrue(broker.market.value.tradingReady)
+        assertNull(broker.market.value.connectionLatencyMs)
         assertTrue(wire.requests.none { it.path.startsWith("order/") })
     }
 

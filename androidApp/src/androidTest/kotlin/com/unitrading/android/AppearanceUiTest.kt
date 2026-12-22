@@ -25,6 +25,11 @@ import com.unitrading.broker.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.time.Clock
 import com.unitrading.ui.TradingScreen
+import com.unitrading.ui.LicenseGate
+import com.unitrading.app.LicenseController
+import com.unitrading.app.OfflineLicenseVerifier
+import com.unitrading.app.LicenseKey
+import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -38,6 +43,45 @@ class AppearanceUiTest {
     // system accessibility service stays contended for ~15 s after the test APKs are installed.
     private val uiTimeoutMs = 60_000L
     private fun idle() { instrumentation.waitForIdleSync(); automation.waitForIdle(300, 5000) }
+
+    // Exercise the real gate and verifier with a test-only entitlement in the instrumentation APK.
+    @Test fun freshActivationEntersLoginAndRestoresOnRelaunch() {
+        val context = instrumentation.targetContext
+        check(context.packageName.endsWith(".credentialtest"))
+        val store = AndroidCredentialStore(context, "ui-test-license.enc", "unitrading.test.fresh")
+        val key = LicenseKey("instrumentation-only", "000102030405060708090a0b0c0d0e0f", 10000,
+            "d22ac207283edd68861ce3ea84ac832dea0b1eeec0a786c90c1fa6e1996298ac")
+        runBlocking { store.clear() }
+        try {
+            repeat(2) { attempt ->
+                val controller = LicenseController(store, OfflineLicenseVerifier(listOf(key)))
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    scenario.onActivity { activity ->
+                        val model = ViewModelProvider(activity)[TradingRuntimeModel::class.java]
+                        activity.setContent {
+                            LicenseGate(controller, model.runtime.theme, model.runtime.tradingPreferences) {
+                                com.unitrading.cloud.AndroidLayoutHost(model.runtime, model.layouts) {
+                                    TradingScreen(model.runtime)
+                                }
+                            }
+                        }
+                    }
+                    if (attempt == 0) {
+                        awaitText("输入授权码")
+                        idle()
+                        assertNull(node("登录交易账户"))
+                        setTestQuantity("android-ui-fixture")
+                        tap("验证并进入")
+                    }
+                    awaitText("登录交易账户")
+                    SystemClock.sleep(2500)
+                    idle()
+                    assertNull(node("输入授权码"))
+                    assertEquals(Lifecycle.State.RESUMED, scenario.state)
+                }
+            }
+        } finally { runBlocking { store.clear() } }
+    }
 
     @Test fun restoredActivationOpensBrokerLogin() {
         check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
@@ -294,6 +338,35 @@ class AppearanceUiTest {
             SystemClock.sleep(16)
         }
         idle()
+    }
+
+    @Test fun releaseChartSurvivesLoginReturnAndRecreation() {
+        check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
+        prepareSyntheticLicense()
+        val source = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
+        val fixture = object : BrokerPlugin by source {
+            override val descriptor = source.descriptor.copy(id = "tradovate-demo-42", name = "Tradovate",
+                environment = BrokerEnvironment.REMOTE_DEMO)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitText("登录交易账户")
+            lateinit var runtime: TradingRuntime
+            scenario.onActivity { runtime = ViewModelProvider(it)[TradingRuntimeModel::class.java].runtime }
+            scenario.moveToState(Lifecycle.State.CREATED)
+            instrumentation.runOnMainSync { runtime.registry.register(fixture) }
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            awaitNode("拖动图表平移", description = true)
+            SystemClock.sleep(5000)
+            scenario.recreate()
+            awaitNode("拖动图表平移", description = true)
+            tap("下单")
+            awaitText("手数")
+            awaitText("风险")
+            SystemClock.sleep(5000)
+            idle()
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            assertNotNull(node("手数"))
+        }
     }
 
     @Test fun returningFromTradovateLoginOpensTheChart() {

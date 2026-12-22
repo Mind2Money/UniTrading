@@ -1,5 +1,7 @@
 package com.unitrading.chart
 
+import androidx.compose.ui.graphics.Color
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,12 +9,18 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
+import com.unitrading.ui.LocalPhonePanel
+import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import com.unitrading.app.AxisColors
 import com.unitrading.ui.AxisColorEditor
+import com.unitrading.ui.DesktopContextScale
 import com.unitrading.ui.LocalAxisPreferences
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,18 +47,21 @@ internal class AxisPopupState {
     }
 }
 
+internal val LocalAxisWorkspace = androidx.compose.runtime.staticCompositionLocalOf { "main" }
+
 @Composable
 internal fun rememberAxisPopup(): AxisPopupState {
+    val workspace = LocalAxisWorkspace.current
     val controller = LocalAxisPreferences.current
-    val popup = remember(controller) { AxisPopupState() }
+    val popup = remember(controller, workspace) { AxisPopupState() }
     if (controller != null) {
         val saved by controller.preferences.collectAsState()
-        SideEffect { popup.colors = saved.axisColors }
+        SideEffect { popup.colors = saved.displayFor(workspace).axisColors }
     }
-    if (popup.editingColors) AxisColorEditor(popup.colors, null, save = { next ->
-        if (controller != null) controller.setAxisColors(next)
+    if (popup.editingColors) DesktopContextScale { AxisColorEditor(popup.colors, null, save = { next ->
+        if (controller != null) controller.updateDisplay(workspace) { it.copy(axisColors = next) }
         else { popup.colors = next; true }
-    }, close = { popup.editingColors = false })
+    }, close = { popup.editingColors = false }) }
     return popup
 }
 
@@ -76,8 +87,10 @@ internal fun PriceAxisSettingsButton(expanded: Boolean, mobile: Boolean, onClick
     }
     Box(Modifier.size(48.dp).testTag("price-axis-menu-button")
         .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center) {
-        Box(Modifier.size(if (mobile) 32.dp else 30.dp).background(fill, shape).border(1.dp, outline, shape),
+        contentAlignment = if (mobile) Alignment.Center else Alignment.BottomCenter) {
+        Box(Modifier.size(if (mobile) 32.dp else 26.dp)
+            .background(if (mobile || hovered || active) fill else Color.Transparent, shape)
+            .border(1.dp, if (mobile || active || hovered) outline else Color.Transparent, shape),
             contentAlignment = Alignment.Center) {
             LocalizedIcon(AppIcons.Settings, "价格轴设置", Modifier.size(if (mobile) 19.dp else 17.dp),
                 tint = if (active || hovered) colors.Accent else colors.Muted)
@@ -100,7 +113,7 @@ internal fun PriceAxisMenu(
     onColors: () -> Unit,
     onAlert: (() -> Unit)? = null,
 ) {
-    ChartPopup(expanded, "price-axis-menu", page, onDismiss) {
+    DesktopContextScale { ChartPopup(expanded, "price-axis-menu", page, onDismiss) {
         if (page == 0) {
             ChartPopupHeader("价格轴设置", AppIcons.Tune)
             if (onAlert != null) ChartPopupItem("创建价格警报", "axis-menu-alert", AppIcons.Notifications) { onDismiss(); onAlert() }
@@ -115,12 +128,38 @@ internal fun PriceAxisMenu(
                 onChange(settings.copy(inverted = !settings.inverted))
             }
             ChartPopupDivider()
-            listOf(PriceScaleMode.REGULAR to "常规", PriceScaleMode.PERCENT to "百分比", PriceScaleMode.INDEXED to "指数化为 100",
-                PriceScaleMode.LOGARITHMIC to "对数").forEach { (mode, label) ->
-                ChartPopupItem(label, "axis-menu-" + mode.name, checked = settings.mode == mode,
-                    enabled = mode != PriceScaleMode.LOGARITHMIC || logarithmAvailable) {
-                    onChange(settings.copy(mode = mode))
-                    onDismiss()
+            val modes = listOf(PriceScaleMode.REGULAR to "常规", PriceScaleMode.PERCENT to "百分比",
+                PriceScaleMode.INDEXED to "指数化为 100", PriceScaleMode.LOGARITHMIC to "对数")
+            fun available(mode: PriceScaleMode) = mode != PriceScaleMode.LOGARITHMIC || logarithmAvailable
+            fun select(mode: PriceScaleMode) {
+                onChange(settings.copy(mode = mode))
+                onDismiss()
+            }
+            if (LocalPhonePanel.current) {
+                Column(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    for (pair in modes.chunked(2)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for ((mode, label) in pair) {
+                                val active = mode == settings.mode
+                                val enabled = available(mode)
+                                Row(Modifier.weight(1f).heightIn(min = 40.dp).clip(MaterialTheme.shapes.small)
+                                    .testTag("axis-menu-" + mode.name)
+                                    .selectable(active, enabled, Role.RadioButton) { select(mode) }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    val ink = if (enabled) TradingColors.Ink else TradingColors.Muted.copy(alpha = .55f)
+                                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = ink)
+                                    if (active) androidx.compose.material3.Icon(AppIcons.Check, null,
+                                        Modifier.size(15.dp).testTag("axis-menu-check-" + mode.name), tint = ink)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                modes.forEach { (mode, label) ->
+                    ChartPopupItem(label, "axis-menu-" + mode.name, checked = settings.mode == mode,
+                        enabled = available(mode)) { select(mode) }
                 }
             }
             ChartPopupDivider()
@@ -146,10 +185,10 @@ internal fun PriceAxisMenu(
                 onChange(settings.copy(showBidAsk = !settings.showBidAsk))
             }
             ChartPopupDivider()
-            ChartPopupItem("标签与线条颜色", "axis-menu-colors", AppIcons.Palette, submenu = true) {
+            ChartPopupItem("标签与线条样式", "axis-menu-colors", AppIcons.Palette, submenu = true) {
                 onDismiss()
                 onColors()
             }
         }
-    }
+    } }
 }

@@ -98,7 +98,7 @@ internal const val PRELOAD_EMPTY_RETRY_MS = 60 * 60_000L
  */
 internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val extended: Boolean = false,
     private val maxFreshPages: Int = if (extended) 240 else MAX_FRESH_HISTORY_PAGES,
-    private val requireRangeCoverage: Boolean = false, private val targetBars: Int = CHART_BARS,
+    val requireRangeCoverage: Boolean = false, private val targetBars: Int = CHART_BARS,
     private val gapCapacity: Int = targetBars) {
     private val maxBars = if (extended) Int.MAX_VALUE else maxOf(targetBars, gapCapacity)
     private val cachedSnapshot = cached
@@ -132,6 +132,10 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
     private var realtime = emptyList<Candle>()
     var pageBarCount = 0
         private set
+    var pageEnded = false
+        private set
+    var invalidPacket = false
+        private set
     private var pageOldest: Long? = null
     private var requestedFrom: Long? = null
     private var previousPageOldest: Long? = null
@@ -141,12 +145,15 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
     fun beginPage(from: Long? = null) {
         pageOldest = null
         pageBarCount = 0
+        pageEnded = false
         requestedFrom = from
         nextPageBefore = null
     }
 
     fun accept(incoming: List<Candle>, historical: Boolean, endOfHistory: Boolean, validPacket: Boolean, countForBackfill: Boolean = true) {
+        if (historical && endOfHistory && countForBackfill) pageEnded = true
         if (!validPacket) {
+            invalidPacket = true
             failed = true
             complete = false
             nextPageBefore = null

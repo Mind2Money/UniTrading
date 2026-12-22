@@ -18,6 +18,46 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class PineChartWorkersTest {
+    @Test fun phoneCapsActualEvaluationAcrossLiveAndReplayWithoutChangingDesktop() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val state = ChartPineState(scope)
+        val instrument = Instrument("MES", "MES", "Futures", 2, tickValueMicrosPerLot = 1)
+        val script = ChartPineState.Script("avg", "//@version=6\nindicator(\"Mean\")\nplot(ta.sma(close, 20))", emptyMap(), emptyMap())
+        val data = List(5_201) { Candle(it * 60_000L, 1000, 1300, 1000, 1100L + it % 20) }
+        val desktop = ChartPineState.Context("source", instrument, Timeframe.M1, 0, 0, null, false, false)
+        val phone = desktop.copy(phone = true)
+        suspend fun evaluate(context: ChartPineState.Context, bars: List<Candle>, expected: Int) {
+            val input = ChartPineInput(bars = bars, confirmed = context.replay != null, live = context.replay == null,
+                feeds = emptyMap(), clock = null, replayPartialFrames = emptySet(), unavailable = emptyMap(),
+                crossInstruments = emptyList(), crossFeeds = emptyMap(), crossUnavailable = emptyMap(), warmup = emptyList(),
+                tape = null, replayCrossPartialFrames = emptySet(), chart = PineChartContext.wholeFeed(bars))
+            state.submit(context, listOf(script), setOf(script.id), input)
+            val worker = withTimeout(10_000) {
+                state.snapshot.first {
+                    val run = it.workers[script]?.run
+                    it.context == context && run != null && (run.error != null || run.candles.lastOrNull() == bars.last())
+                }.workers.getValue(script)
+            }
+            val run = requireNotNull(worker.run)
+            assertEquals(null, run.error)
+            assertEquals(expected, worker.historyLimit)
+            assertEquals(bars.takeLast(expected), run.candles)
+            val values = requireNotNull(run.result).plots.single().values
+            assertEquals(expected, values.size)
+            assertEquals(11.095, requireNotNull(values.last()), 1e-8)
+        }
+        try {
+            evaluate(desktop, data, 5_000)
+            evaluate(phone, data.dropLast(1), 2_000)
+            evaluate(phone, data, 2_000)
+            evaluate(phone.copy(replay = "replay"), data.dropLast(200), 2_000)
+            evaluate(desktop, data, 5_000)
+        } finally {
+            state.clear()
+            scope.cancel()
+        }
+    }
+
     @Test fun simultaneousIndicatorsKeepAllResultsThroughUpdatesAndRemoval() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val state = ChartPineState(scope)

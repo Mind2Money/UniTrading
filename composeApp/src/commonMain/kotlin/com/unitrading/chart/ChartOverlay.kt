@@ -8,6 +8,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import com.unitrading.ui.ChartToolMenu
+import com.unitrading.ui.ChartToolItem
+import com.unitrading.ui.LocalCommunity
 import com.unitrading.ui.LocalLanguage
 import com.unitrading.ui.render
 import com.unitrading.ui.LocalizedText as Text
@@ -16,6 +19,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
@@ -127,32 +131,54 @@ internal fun ChartToolbar(
     additionalControls: @Composable () -> Unit = {},
     singleRow: Boolean = false,
     onAlerts: (() -> Unit)? = null,
+    phoneWheel: Boolean = false,
 ) {
-    val controls: @Composable (Boolean) -> Unit = { narrow ->
-        SymbolChip(instrument, instruments, onSymbol, showSearch = !narrow)
-        onAlerts?.let { com.unitrading.ui.AlertButton(it) }
-        IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow)
-        indicators?.let { IndicatorChip(it, compact) }
-        if (layers.isNotEmpty()) LayerMenu(layers, compact)
+    val hasFolder = phoneWheel && compact && !singleRow && LocalCommunity.current?.mobile == true
+    val controls: @Composable (Boolean, Boolean, Modifier) -> Unit = { narrow, tight, slot ->
+        SymbolChip(instrument, instruments, onSymbol, showSearch = !narrow, tight = tight)
+        if (tight) Spacer(Modifier.width(4.dp))
+        IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow, phoneWheel = phoneWheel)
+        indicators?.let { Box(slot) { IndicatorChip(it, compact) } }
+        onAlerts?.let { Box(slot) { com.unitrading.ui.AlertButton(it) } }
+        if (layers.isNotEmpty()) Box(slot) { LayerMenu(layers, compact) }
         chartStyleControl()
-        additionalControls()
+        if (hasFolder) Box(slot) { additionalControls() } else additionalControls()
     }
     val toolbar = modifier.guideAnchor(GuideTarget.CHART)
-    if (compact || singleRow) Row(toolbar.height(48.dp).padding(start = 8.dp, end = 4.dp).testTag("chart-toolbar"),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        BoxWithConstraints(Modifier.weight(1f)) {
-            // Keep the default interval menu in reach on small phones. The symbol itself still opens search.
-            val narrow = onAlerts != null && maxWidth < 340.dp
-            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (narrow) 1.dp else 8.dp)) { controls(narrow) }
+    if (compact || singleRow) BoxWithConstraints(toolbar.height(48.dp).testTag("chart-toolbar")) {
+        // Size phone controls from the whole toolbar. Folding the account strip adds a
+        // trailing button but must not change the symbol width or move the interval.
+        val tight = phoneWheel && maxWidth < (if (hasFolder) 464.dp else 416.dp)
+        val hideSearch = phoneWheel && maxWidth < (if (hasFolder) 488.dp else 432.dp)
+        val iconSize = if (phoneWheel && maxWidth < (if (hasFolder) 536.dp else 488.dp)) 40.dp else LocalMinimumInteractiveComponentSize.current
+        // Keep the wheel at 40 dp and budget space for both status and account restore even when expanded.
+        val slot = if (hasFolder && maxWidth < 380.dp)
+            Modifier.widthIn(max = ((maxWidth - 216.dp) / 4).coerceIn(36.dp, 40.dp)) else Modifier
+        val phoneGap = when {
+            hasFolder && tight -> ((maxWidth - 400.dp) / 7).coerceIn(0.dp, 6.dp)
+            hasFolder && maxWidth < 488.dp -> 4.dp
+            tight -> ((maxWidth - 364.dp) / 6).coerceIn(0.dp, 5.dp)
+            maxWidth < 452.dp -> 4.dp
+            else -> 8.dp
         }
-        trailing()
-    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls(false) }
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides iconSize) {
+            Row(Modifier.fillMaxSize().padding(start = if (tight) 4.dp else 8.dp, end = if (tight) 0.dp else 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (tight) 0.dp else 4.dp)) {
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    val narrow = onAlerts != null && (if (phoneWheel) hideSearch else maxWidth < 340.dp)
+                    val gap = if (phoneWheel) phoneGap else if (narrow) 1.dp else 8.dp
+                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(gap)) { controls(narrow, tight, slot) }
+                }
+                trailing()
+            }
+        }
+    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls(false, false, Modifier) }
 }
 
 /** Chart control chip; it stays legible when it floats over the candles. */
 @Composable
-private fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifier: Modifier = Modifier, active: Boolean = false,
+internal fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifier: Modifier = Modifier, active: Boolean = false,
     leading: ImageVector? = null, trailing: ImageVector? = null) {
     val scheme = MaterialTheme.colorScheme
     AssistChip(onClick, { Text(label, maxLines = 1) }, modifier.testTag(tag),
@@ -179,9 +205,9 @@ private fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
     Box {
         if (compact) ActionIcon(AppIcons.Layers, "图层", "chart-layers", tint = MaterialTheme.colorScheme.onSurfaceVariant) { expanded = true }
         else ToolbarChip("图层", { expanded = true }, "chart-layers", leading = AppIcons.Layers, trailing = AppIcons.ExpandMore)
-        DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 160.dp)) {
+        ChartToolMenu(expanded, { expanded = false }, "图层", AppIcons.Layers, Modifier.widthIn(min = 196.dp)) {
             layers.forEachIndexed { index, layer ->
-                DropdownMenuItem(
+                ChartToolItem(
                     text = { Text(layer.label, color = if (layer.active) colors.Ink else colors.Muted) },
                     onClick = { layer.onToggle(); if (layer.label == "DOM 盘口") expanded = false },
                     trailingIcon = { if (layer.active) Icon(AppIcons.Check, contentDescription = "已显示", tint = colors.Accent) },
@@ -194,14 +220,23 @@ private fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
 
 /** Current symbol with a menu over the market page's watch list, in its order. */
 @Composable
-private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit, showSearch: Boolean) {
+private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit, showSearch: Boolean, tight: Boolean) {
     val language = LocalLanguage.current
     val colors = TradingColors
     val type = MaterialTheme.typography
     var expanded by remember { mutableStateOf(false) }
     var query by remember(expanded) { mutableStateOf("") }
     Box {
-        ToolbarChip(instrument.symbol, { expanded = true }, "chart-symbol", Modifier.semantics { contentDescription = language.render("选择品种") }, trailing = if (showSearch) AppIcons.Search else null)
+        val symbol = Modifier.semantics { contentDescription = language.render("选择品种") }
+        if (tight) {
+            val scheme = MaterialTheme.colorScheme
+            Surface({ expanded = true }, symbol.widthIn(min = 48.dp).height(32.dp).testTag("chart-symbol"),
+                shape = MaterialTheme.shapes.small, color = scheme.surfaceContainerHigh, border = BorderStroke(1.dp, scheme.outlineVariant)) {
+                Box(Modifier.padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                    Text(instrument.symbol, style = type.labelMedium, maxLines = 1)
+                }
+            }
+        } else ToolbarChip(instrument.symbol, { expanded = true }, "chart-symbol", symbol, trailing = if (showSearch) AppIcons.Search else null)
         DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 320.dp)) {
             MenuTextField(query, { query = it }, "筛选自选品种", "symbol-filter", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
             val matches = instruments.filter { it.symbol.contains(query, true) || it.name.contains(query, true) }
@@ -224,7 +259,7 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
 }
 
 /** Toolbar name of an interval, short enough for a row of them on a phone: 15s, 5m, 4h, D, 2D. */
-private val Timeframe.shortLabel: String get() = when {
+internal val Timeframe.shortLabel: String get() = when {
     seconds == Timeframe.DAY -> "D"
     isDaily -> "${seconds / Timeframe.DAY}D"
     seconds % Timeframe.HOUR == 0 -> "${seconds / Timeframe.HOUR}h"
@@ -234,7 +269,7 @@ private val Timeframe.shortLabel: String get() = when {
 
 /** Starred intervals inline plus a dropdown with second / minute / hour / day presets, favourites and custom intervals. */
 @Composable
-internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions, toolbarScrolls: Boolean = false) {
+internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions, toolbarScrolls: Boolean = false, phoneWheel: Boolean = false) {
     val language = LocalLanguage.current
     val colors = TradingColors
     val type = MaterialTheme.typography
@@ -242,42 +277,49 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
     var showRanges by remember { mutableStateOf(false) }
     val range = intervals.range
     Box(Modifier.guideAnchor(GuideTarget.INTERVAL)) {
-        ToolbarPill(Modifier.height(32.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val segments: @Composable () -> Unit = {
-                    range?.ticks?.let { ticks ->
-                        PillSegment("${ticks}r", true, Modifier.testTag("range-interval-active")) {
-                            showRanges = true
-                            expanded = true
+        if (phoneWheel) {
+            ToolbarPill(Modifier.height(32.dp).testTag("interval-menu")) {
+                PhoneIntervalPicker(timeframe, range?.ticks, intervals, onTimeframe)
+            }
+        } else {
+            ToolbarPill(Modifier.height(32.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val segments: @Composable () -> Unit = {
+                        range?.ticks?.let { ticks ->
+                            PillSegment("${ticks}r", true, Modifier.testTag("range-interval-active")) {
+                                showRanges = true
+                                expanded = true
+                            }
+                        }
+                        // The starred time intervals keep their order; an unstarred active interval follows them.
+                        val shown = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
+                        shown.forEach { frame ->
+                            PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
+                        }
+                        range?.let {
+                            PillSegment("Range", false, Modifier.testTag("range-inline-menu")) {
+                                showRanges = true
+                                expanded = true
+                            }
                         }
                     }
-                    // The starred time intervals keep their order; an unstarred active interval follows them.
-                    val shown = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
-                    shown.forEach { frame ->
-                        PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
-                    }
-                    range?.let {
-                        PillSegment("Range", false, Modifier.testTag("range-inline-menu")) {
-                            showRanges = true
-                            expanded = true
+                    if (range != null && !toolbarScrolls) {
+                        // Keep the menu reachable even when many favorites need horizontal scrolling.
+                        Row(Modifier.widthIn(max = 440.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                            segments()
                         }
-                    }
-                }
-                if (range != null && !toolbarScrolls) {
-                    // Keep the menu reachable even when many favorites need horizontal scrolling.
-                    Row(Modifier.widthIn(max = 440.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    } else {
                         segments()
                     }
-                } else {
-                    segments()
-                }
-                Box(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { expanded = true }
-                    .semantics { contentDescription = language.render("选择图表周期") }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
-                    Icon(AppIcons.ExpandMore, contentDescription = null, Modifier.size(18.dp), tint = colors.Muted)
+                    Box(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { expanded = true }
+                        .semantics { contentDescription = language.render("选择图表周期") }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
+                        Icon(AppIcons.ExpandMore, contentDescription = null, Modifier.size(18.dp), tint = colors.Muted)
+                    }
                 }
             }
         }
-        DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 220.dp)) {
+        if (phoneWheel) return@Box
+        ChartToolMenu(expanded, { expanded = false }, "周期", AppIcons.History, Modifier.widthIn(min = 252.dp)) {
             if (range != null) {
                 SegmentedChoice(listOf(false, true), showRanges, { if (it) "Range" else "时间" },
                     { if (it) "interval-group-range" else "interval-group-time" }, { showRanges = it },
@@ -301,7 +343,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
                     members.forEach { frame ->
                         val starred = frame in intervals.favorites
                         val current = frame == timeframe && range?.ticks == null
-                        DropdownMenuItem(
+                        ChartToolItem(
                             text = { Text(frame.label, style = if (current) type.titleSmall else type.bodyMedium, color = if (current) colors.Accent else colors.Ink) },
                             onClick = { expanded = false; onTimeframe(frame) },
                             trailingIcon = {
@@ -318,7 +360,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
 }
 
 @Composable
-private fun CustomIntervalRow(onAdd: (Timeframe) -> Unit) {
+internal fun CustomIntervalRow(onAdd: (Timeframe) -> Unit) {
     val type = MaterialTheme.typography
     var count by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf(Timeframe.MINUTE) }

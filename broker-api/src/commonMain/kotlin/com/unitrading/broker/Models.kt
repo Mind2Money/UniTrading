@@ -125,7 +125,10 @@ data class Quote(
     val lastTrade: Long? = null, val settlement: Long? = null,
 )
 
-data class OrderCapacity(val maximumLotsHundredths: Long? = null, val message: String? = null)
+/** A snapshot of the first local reservation to expire, independent of telemetry. */
+data class CapacityQuota(val used: Int, val limit: Int, val nextReleaseMs: Long)
+data class OrderCapacity(val maximumLotsHundredths: Long? = null, val message: String? = null,
+    val localQuota: CapacityQuota? = null)
 @Serializable
 data class Candle(val timeMs: Long, val open: Long, val high: Long, val low: Long, val close: Long, val volume: Long? = null)
 @Serializable
@@ -173,12 +176,20 @@ data class BrokerCapabilities(
     val bracketsFollowEntry: Boolean = false,
     /** The broker adapter can request one-second historical bars; availability still depends on the contract and range. */
     val secondHistory: Boolean = false,
+    /** Local daily lock, freeze and automatic flatten may be disabled independently of P&L reporting. */
+    val allowLocalPnlRules: Boolean = true,
 ) {
     /** Whether an open position can take a stop loss or take profit it does not have yet. */
     val addPositionProtection: Boolean get() = addProtection || ocoProtection
 }
 @Serializable
 data class AccountInfo(val id: String, val name: String, val currency: String = "USD", val readOnly: Boolean = false)
+/** Display-only exchange hours keyed by the dated quote contract, scoped to one market connection. */
+data class MarketSessionCalendar(
+    val ready: Boolean,
+    val byContract: Map<String, List<CmeElectronicSession>>,
+)
+
 @Serializable
 data class MarketSnapshot(
     val quotes: Map<String, Quote> = emptyMap(),
@@ -189,6 +200,7 @@ data class MarketSnapshot(
     val tradingReady: Boolean = true,
     /** A recent account-connection round-trip time, unavailable when null. */
     val connectionLatencyMs: Long? = null,
+    @kotlinx.serialization.Transient val sessionCalendar: MarketSessionCalendar? = null,
 )
 @Serializable
 data class OrderRequest(
@@ -336,7 +348,7 @@ data class AccountSnapshot(
     val floatingPnlMicros: Long get() = equityMicros - balanceMicros
 }
 @Serializable
-enum class CommandOutcome { ACCEPTED, REJECTED, UNKNOWN }
+enum class CommandOutcome { ACCEPTED, REJECTED, UNKNOWN, NOT_SENT }
 @Serializable
 data class TradeResult(val accepted: Boolean, val message: String, val entityId: String? = null,
     val outcome: CommandOutcome = if (accepted) CommandOutcome.ACCEPTED else CommandOutcome.REJECTED)

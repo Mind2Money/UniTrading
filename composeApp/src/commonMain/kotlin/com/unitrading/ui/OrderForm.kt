@@ -1,6 +1,10 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,10 +21,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -29,6 +37,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.app.AccountBrackets
 import com.unitrading.broker.*
+
+internal data class OrderMessages(val error: String?, val closedMessage: Boolean, val visibleErrors: List<String>)
+
+internal fun orderMessages(instrument: Instrument, quote: Quote?, preview: OrderPreview?, marketSession: MarketSessionState?): OrderMessages {
+    val unresolvedContract = instrument.isContinuous && instrument.executionSymbol == null
+    // Presentation only. Never change the broker preview or hide a non-quote rejection.
+    val closed = marketSession == MarketSessionState.CLOSED
+    val errors = preview?.errors.orEmpty()
+    val visibleErrors = if (!closed) errors else errors.filterNot {
+        it == "买价或卖价超过 15 秒未更新，请检查行情连接和系统时间" ||
+            it == "正在等待匹配月份的双边报价" || it == "无可用实时 Bid/Ask 或报价超过 15 秒"
+    }
+    val closedMessage = closed && visibleErrors.isEmpty() &&
+        (unresolvedContract || (preview == null && quote == null) || errors.isNotEmpty())
+    val error = when {
+        closedMessage -> MarketSessionState.CLOSED.label
+        closed && visibleErrors.isNotEmpty() -> visibleErrors.first()
+        unresolvedContract -> "${instrument.executionLabel}，暂不可下单"
+        preview == null -> "请输入有效数量与价格"
+        else -> visibleErrors.firstOrNull()
+    }
+    return OrderMessages(error, closedMessage, visibleErrors)
+}
 
 /**
  * The order form of every layout: its fields scroll and the review button stays below them. The phone sheet and dock
@@ -63,15 +94,18 @@ internal fun OrderForm(
     quoteFirst: Boolean = false,
     marketSession: MarketSessionState? = null,
 ) {
+    capacity.panels?.let { panels ->
+        DisposableEffect(panels) {
+            panels.count++
+            onDispose { panels.count-- }
+        }
+    }
     val colors = TradingColors
     val type = MaterialTheme.typography
     val focus = LocalFocusManager.current
-    var details by remember(instrument.symbol) { mutableStateOf(detailsOpen) }
-    val unresolvedContract = instrument.isContinuous && instrument.executionSymbol == null
-    val closedMessage = marketSession == MarketSessionState.CLOSED && (unresolvedContract || (preview == null && quote == null))
-    val error = if (closedMessage) "已关盘"
-        else if (unresolvedContract) "${instrument.executionLabel}，暂不可下单"
-        else if (preview == null) "请输入有效数量与价格" else preview.errors.firstOrNull()
+    val editor = LocalTicketEditor.current
+    var details by remember(instrument.symbol) { mutableStateOf(detailsOpen && editor == null) }
+    val (error, closedMessage, visibleErrors) = orderMessages(instrument, quote, preview, marketSession)
     val sizingRisk = brackets.sizingRisk
     val docked = onDockAdvanced != null
     // Prefer the actual draft sent to preview, including account-managed protection.
@@ -86,37 +120,107 @@ internal fun OrderForm(
     Column(modifier) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).testTag("order-fields")
             .padding(horizontal = if (docked) 12.dp else 16.dp, vertical = if (docked) 2.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(if (docked) 4.dp else 8.dp)) {
+            verticalArrangement = Arrangement.spacedBy(if (docked && !dockAdvanced) 2.dp else if (docked) 4.dp else 8.dp)) {
             if (instrument.isContinuous && !docked) Text("图表 / 指标 ${instrument.symbol} · 下单 / 报价 ${instrument.executionLabel}", color = colors.Accent, style = type.bodySmall)
             if (showKinds && !quoteFirst) OrderKindChoice(instrument, quote, capabilities, draft, onDraft, !busy, Modifier.fillMaxWidth())
-            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(Side.SELL, Side.BUY).forEach { side ->
-                    OrderSideButton(side, quote?.let { instrument.formatPrice(if (side == Side.SELL) it.bid else it.ask) } ?: "—",
-                        selected = draft.side == side, enabled = !busy,
-                        modifier = Modifier.weight(1f).testTag("order-side-${side.name}"), dense = docked) { onDraft(draft.withSide(side, instrument, quote)) }
-                }
-            }
-            if (showKinds && quoteFirst) OrderKindChoice(instrument, quote, capabilities, draft, onDraft, !busy, Modifier.fillMaxWidth())
-            // An account that sizes its orders types a quantity only for one against its position: a reduction, of no more than that position.
+            // An account with automatic sizing can only type a quantity for a reduction.
             val reducible = capacity.reducible
-            if (sizingRisk == null || reducible != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val editableQuantity = sizingRisk == null || reducible != null
+            val sell = quote?.let { instrument.formatPrice(it.bid) } ?: "—"
+            val buy = quote?.let { instrument.formatPrice(it.ask) } ?: "—"
+            @Composable fun RowScope.sideButton(side: Side, inline: Boolean? = null) {
+                OrderSideButton(side, if (side == Side.SELL) sell else buy, draft.side == side,
+                    Modifier.weight(1f).testTag("order-side-${side.name}"), enabled = !busy,
+                    dense = docked, phoneSingleLine = inline) { onDraft(draft.withSide(side, instrument, quote)) }
+            }
+            @Composable fun RowScope.quantity(compact: Boolean) {
                 val less = draft.steppedQuantity(instrument, false)
                 // Only a limit the server has given stops the plus button: the broker still checks every order.
                 val more = draft.steppedQuantity(instrument, true,
-                    listOfNotNull(capacity.maximum?.takeIf { it > 0 }, reducible).minOrNull() ?: instrument.maxLotsHundredths)
+                    listOfNotNull(capacity.checkedMaximum?.takeIf { it > 0 }, reducible).minOrNull() ?: instrument.maxLotsHundredths)
+                val label = "${if (reducible != null) "减仓数量" else "数量"}（${instrument.quantityUnit}）"
+                val change = { value: String -> onDraft(draft.copy(quantity = value)) }
                 QuantityStep(false, !busy && less != null) { less?.let { onDraft(draft.copy(quantity = it)) } }
-                PriceInput("${if (reducible != null) "减仓数量" else "数量"}（${instrument.quantityUnit}）", draft.quantity, { onDraft(draft.copy(quantity = it)) }, "order-quantity",
-                    Modifier.weight(1f), enabled = !busy, integer = instrument.quantityDecimals == 0, centered = true)
+                if (compact) PhoneQuantityInput(label, instrument.quantityUnit, draft.quantity, change, Modifier.weight(1f),
+                    enabled = !busy, integer = instrument.quantityDecimals == 0)
+                else PriceInput(label, draft.quantity, change, "order-quantity", Modifier.weight(1f),
+                    enabled = !busy, integer = instrument.quantityDecimals == 0, centered = true)
                 QuantityStep(true, !busy && more != null) { more?.let { onDraft(draft.copy(quantity = it)) } }
             }
-            if (!docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity)
+            @Composable fun separateRows() {
+                Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sideButton(Side.SELL)
+                    sideButton(Side.BUY)
+                }
+                if (showKinds && quoteFirst) OrderKindChoice(instrument, quote, capabilities, draft, onDraft, !busy, Modifier.fillMaxWidth())
+                if (editableQuantity) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) { quantity(false) }
+            }
+            if (LocalPhoneTicket.current && editableQuantity && !(showKinds && quoteFirst)) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val measurer = rememberTextMeasurer()
+                    val density = LocalDensity.current
+                    val language = LocalLanguage.current
+                    val gap = if (maxWidth >= 360.dp) 12.dp else 8.dp
+                    val centerWidth = (maxWidth * .49f).coerceIn(164.dp, 196.dp)
+                    val sideWidth = (maxWidth - centerWidth) / 2 - gap
+                    fun width(text: String) = with(density) {
+                        measurer.measure(text, type.titleSmall.copy(fontSize = 12.sp), maxLines = 1).size.width.toDp()
+                    }
+                    val priceWidth = maxOf(width(sell), width(buy))
+                    // Keep complete bid/ask digits and a separate 48dp target for each quantity step.
+                    if (sideWidth < maxOf(56.dp, priceWidth + 10.dp) || density.fontScale > 1.3f) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { separateRows() }
+                    } else {
+                        val labelWidth = maxOf(width(language.render(Side.SELL.label())), width(language.render(Side.BUY.label())))
+                        val inline = sideWidth >= labelWidth + priceWidth + 18.dp
+                        Row(Modifier.fillMaxWidth().testTag("phone-order-row"), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            sideButton(Side.SELL, inline)
+                            Row(Modifier.width(centerWidth), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)) { quantity(true) }
+                            sideButton(Side.BUY, inline)
+                        }
+                    }
+                }
+            } else separateRows()
+            if (editor != null && reducible == null) {
+                if (!editor.saved.enabled) TicketSizing(editor, instrument, draft, onDraft, capacity, busy, bracketOrder)
+            }
+            if (capacity.onDemand && reducible == null) {
+                if (capacity.reference?.status != "EMPTY") Text(capacity.reference?.message ?: "等待风险配置",
+                    Modifier.testTag("capacity-reference"), color = colors.Muted, style = type.bodySmall)
+                val confirmed = capacity.checkedMaximum
+                val status = listOfNotNull(
+                    confirmed?.let { "当前最多 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" }
+                        ?: capacity.maximum?.let { "历史参考 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" },
+                    capacity.message, capacity.countdown?.text()
+                ).joinToString(" · ")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(status, Modifier.weight(1f).testTag("capacity-confirm-status"),
+                        style = type.bodySmall, color = colors.Muted)
+                    if (sizingRisk == null && onRefreshCapacity != null) {
+                        TextButton(onRefreshCapacity, enabled = !busy && !capacity.loading && capacity.available,
+                            modifier = Modifier.testTag("capacity-refresh")) {
+                            Text(if (capacity.loading) "计算中…" else "刷新")
+                        }
+                    }
+                }
+            }
+            if (sizingRisk != null && reducible == null && capacity.onDemand && onRefreshCapacity != null) {
+                OutlinedButton(onClick = onRefreshCapacity, enabled = !busy && !capacity.loading && capacity.available,
+                    modifier = Modifier.fillMaxWidth().testTag("capacity-confirm")) {
+                    Text(if (capacity.loading) "正在确认可下单数量…" else "重新确认可下单数量")
+                }
+            }
+            if (editor == null && !docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity.takeUnless { capacity.onDemand })
             if (draft.kind != OrderKind.MARKET) PriceInput(if (draft.kind == OrderKind.LIMIT) "限价" else "突破触发价",
                 draft.entry, { onDraft(draft.copy(entry = it)) }, "order-entry", enabled = !busy)
             if (reducible != null) {
                 Text("减仓单 · 最多 ${instrument.formatQuantity(reducible)} ${instrument.quantityUnit}，按输入数量下单，不附加止损",
                     Modifier.testTag("order-reduction"), color = colors.Accent, style = type.bodySmall)
             } else if (sizingRisk != null) {
-                PriceInput("止损价 SL（可在图表拖动）", draft.stopLoss, { onDraft(draft.withProtectionPrice(true, it)) },
+                if (editor == null) PriceInput("止损价 SL（可在图表拖动）", draft.stopLoss, { onDraft(draft.withProtectionPrice(true, it)) },
                     "order-risk-sizing-sl", enabled = !busy)
                 val lots = bracketOrder?.lotsHundredths?.let { "${instrument.formatQuantity(it)} ${instrument.quantityUnit}" } ?: "—"
                 Text("自动手数 $lots · 风险 ${money(sizingRisk)} ${instrument.currency}" + (capacity.sizedUnder?.let { " · 受${it}限制" } ?: ""),
@@ -135,10 +239,14 @@ internal fun OrderForm(
             // Stop loss and take profit belong to every order: the docked form shows them without unfolding anything.
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (stop in listOf(true, false)) {
-                    if (!brackets.controls(stop) && (!stop || sizingRisk == null)) OrderProtectionControl(stop, instrument, quote, draft, onDraft, !busy, Modifier.weight(1f))
+                    if (editor != null && reducible == null && !brackets.controls(stop)) {
+                        TicketLeg(stop, editor, instrument, draft, quote, onDraft, stop && sizingRisk != null, !busy, Modifier.weight(1f))
+                    } else if (editor == null && !brackets.controls(stop) && (!stop || sizingRisk == null)) OrderProtectionControl(stop, instrument, quote, draft, onDraft, !busy, Modifier.weight(1f))
                 }
             }
-            if (protection.ticks && (!showEstimates || !details || (docked && !dockAdvanced)) &&
+            if (editor != null && bracketOrder != null && (stopPrice != null || targetPrice != null)) {
+                TicketTotals(instrument, bracketOrder, entryPrice)
+            } else if (protection.ticks && (!showEstimates || !details || (docked && !dockAdvanced)) &&
                 (stopPrice != null || targetPrice != null)) {
                 protection.Estimates(stopPrice, targetPrice, "", "")
             }
@@ -146,12 +254,12 @@ internal fun OrderForm(
                 Text(if (dockAdvanced) "收起更多设置" else "更多设置")
             }
             if (!docked || dockAdvanced) {
-                if (docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity)
-                if (!brackets.enabled) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ quote?.let { onDraft(draft.withReferenceProtection(instrument, it)) } },
+                if (docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity.takeUnless { capacity.onDemand })
+                if ((editor == null || docked) && !brackets.enabled) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ quote?.let { editor?.terms = com.unitrading.app.TicketTerms(); onDraft(draft.withReferenceProtection(instrument, it)) } },
                         enabled = quote != null && !busy, modifier = Modifier.testTag("reference-protection")) { Text("设置参考 SL / TP") }
                     Spacer(Modifier.weight(1f))
-                    TextButton({ onDraft(draft.clearProtection()) },
+                    TextButton({ editor?.terms = com.unitrading.app.TicketTerms(); onDraft(draft.clearProtection()) },
                         enabled = !busy && (draft.stopLossEnabled || draft.takeProfitEnabled || draft.stopLoss.isNotBlank() || draft.takeProfit.isNotBlank()),
                         modifier = Modifier.testTag("clear-protection")) { Text("清除") }
                 }
@@ -164,7 +272,7 @@ internal fun OrderForm(
                     }
                     if (details) Column(Modifier.testTag("order-estimates"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val currency = instrument.currency
-                        EstimateRow("可下单上限 / 步长", "${capacity.maximum?.let(instrument::formatQuantity) ?: "未知"} / ${instrument.formatQuantity(instrument.lotStepHundredths)} ${instrument.quantityUnit}")
+                        EstimateRow("可下单上限 / 步长", "${capacity.checkedMaximum?.let(instrument::formatQuantity) ?: "未知"} / ${instrument.formatQuantity(instrument.lotStepHundredths)} ${instrument.quantityUnit}")
                         EstimateRow("点差", quote?.let { instrument.formatPrice(it.ask - it.bid) } ?: "—")
                         protection.Estimates(stopPrice, targetPrice,
                             preview?.stopLossPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置",
@@ -184,7 +292,7 @@ internal fun OrderForm(
                 }
             }
             preview?.warnings?.forEach { Text(it, color = colors.Muted, style = type.bodySmall) }
-            preview?.errors?.drop(1)?.forEach { Text(it, color = colors.Loss, style = type.bodySmall) }
+            visibleErrors.drop(1).forEach { Text(it, color = colors.Loss, style = type.bodySmall) }
         }
         orderNotice()
         DividerLine()
@@ -201,7 +309,8 @@ internal fun OrderForm(
                 enabled = preview?.valid == true && !busy,
                 shape = if (desktopPanel) MaterialTheme.shapes.small else ButtonDefaults.shape,
                 colors = ButtonDefaults.buttonColors(containerColor = sideColor, contentColor = contentOn(sideColor))) {
-                Text(if (busy) "处理中…" else (if (skipConfirmation) "" else "检查并") + (if (environment == BrokerEnvironment.LOCAL_DEMO) "模拟" else "") + draft.side.label())
+                Text(if (busy) "处理中…" else (if (skipConfirmation) "" else "检查并") + (if (environment == BrokerEnvironment.LOCAL_DEMO) "模拟" else "") + draft.side.label() +
+                    (if (editor != null && bracketOrder != null) " · ${instrument.formatQuantity(bracketOrder.lotsHundredths)} ${instrument.quantityUnit}" else ""))
             }
         }
     }
@@ -217,14 +326,30 @@ internal fun OrderKindChoice(instrument: Instrument, quote: Quote?, capabilities
 
 /** Side with its live price: picks the order side and never submits by itself. */
 @Composable
-internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, dense: Boolean = false, onClick: () -> Unit) {
+internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, dense: Boolean = false,
+    phoneSingleLine: Boolean? = null, onClick: () -> Unit) {
     val colors = TradingColors
     val color = if (side == Side.SELL) colors.Down else colors.Up
     val shape = if (desktopPanel) MaterialTheme.shapes.small else MaterialTheme.shapes.medium
     Surface(modifier.clip(shape).selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         shape = shape, color = color.copy(alpha = if (selected) .18f else .06f),
         border = BorderStroke(if (selected) 2.dp else 1.dp, color.copy(alpha = if (selected) 1f else .4f))) {
-        if (dense) Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        if (phoneSingleLine != null) {
+            val ink = if (side == Side.SELL) colors.DownText else colors.UpText
+            @Composable fun label() = Text(side.label(), color = ink, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            @Composable fun amount() = androidx.compose.material3.Text(price, color = ink, maxLines = 1,
+                style = MaterialTheme.typography.titleSmall,
+                autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 13.sp))
+            val space = Modifier.heightIn(min = 52.dp).padding(horizontal = 4.dp)
+            if (phoneSingleLine) Row(space, verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+                label()
+                amount()
+            } else Column(space, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                label()
+                amount()
+            }
+        } else if (dense) Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(side.label(), color = if (side == Side.SELL) colors.DownText else colors.UpText, style = MaterialTheme.typography.labelLarge)
             Text(price, color = colors.Ink, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -240,8 +365,35 @@ internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modif
                 // A price must keep its fractional digits when the ticket is narrow.
                 androidx.compose.material3.Text(price, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = if (!desktopPanel) colors.Ink else if (side == Side.SELL) colors.DownText else colors.UpText,
-                    autoSize = if (largeText) TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = style.fontSize) else null)
+                    autoSize = if (largeText || LocalPhoneTicket.current) TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = style.fontSize) else null)
             }
+        }
+    }
+}
+
+@Composable
+private fun PhoneQuantityInput(label: String, unit: String, value: String, change: (String) -> Unit,
+    modifier: Modifier, enabled: Boolean, integer: Boolean) {
+    val focus = LocalFocusManager.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val colors = TradingColors
+    val description = LocalLanguage.current.render(label)
+    val caption = if (description.length <= 9) label else unit
+    BasicTextField(value, change, modifier.heightIn(min = 52.dp).testTag("order-quantity")
+        .semantics { contentDescription = description }
+        .border(if (focused) 2.dp else 1.dp, if (focused) colors.Accent else MaterialTheme.colorScheme.outline,
+            MaterialTheme.shapes.small),
+        interactionSource = interaction, enabled = enabled, singleLine = true,
+        textStyle = MaterialTheme.typography.titleMedium.copy(textAlign = TextAlign.Center,
+            color = if (enabled) colors.Ink else colors.Muted),
+        cursorBrush = SolidColor(colors.Accent),
+        keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal,
+            imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() })) { input ->
+        Column(Modifier.padding(3.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text(caption, color = if (focused) colors.Accent else colors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { input() }
         }
     }
 }

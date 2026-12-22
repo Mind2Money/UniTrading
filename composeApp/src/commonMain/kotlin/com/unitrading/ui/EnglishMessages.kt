@@ -3,6 +3,56 @@ package com.unitrading.ui
 // Presentation strings only. Keep numeric values, symbols and identifiers outside translations.
 internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     addLabels("""
+平仓被中断|Flattening interrupted
+指令未受理|Command not accepted
+同一登录收到|This login received
+若适用合作方用户限流规则|If partner user-level limits apply
+请停止请求一小时|stop requests for one hour
+当前额度|Quota used
+首个额度预计在|First slot in
+秒后恢复|sec
+预计首个试算额度已释放|The first dry-run slot should now be available
+请手动刷新确认|refresh manually to check
+平仓此子账户会处理该账户的全部持仓和挂单|Flatten this subaccount covers all its positions and working orders
+请确认范围|check the scope
+最终以券商确认为准|Broker confirmation is required
+券商返回|Broker returned
+请暂停请求并通过券商官方渠道核对|pause requests and verify directly with your broker
+请核对账户状态|check the account status
+数量试算受到券商时间惩罚|The broker imposed a dry-run time penalty
+账户断开|Account disconnected
+结果待核对|Verify the outcome
+账户授权已变化|Account authorization changed
+操作停止|Operation stopped
+券商接口时间惩罚|Broker endpoint time penalty
+指令未处理|Command not processed
+账户或持仓已变化|Account or position changed
+未发送指令|No command sent
+券商 HTTP 错误|Broker HTTP error
+请核对指令状态|verify the command status
+交易结果未知|Trade outcome unknown
+未自动重试|no automatic retry
+券商拒绝指令|Broker rejected the command
+撤单未确认|Cancellation unconfirmed
+已受理|Accepted
+等待持仓确认|waiting for position confirmation
+结果未知|Outcome unknown
+请通过券商官方渠道核对|verify directly with your broker
+部分完成|Partially completed
+已确认撤单|Cancellation confirmed
+仍有挂单|Working orders remain
+未发出撤单|No cancellation sent
+警告|Warning
+平仓尚未确认|Flattening has not been confirmed
+部分止损或止盈订单可能已被撤销|Some stop-loss or take-profit orders may have been cancelled
+请立即核对券商端持仓、挂单及保护单状态|Immediately check positions, working orders and protection with your broker
+范围包括所有已接入券商中列出的可交易子账户|Includes the listed tradable subaccounts across all connected brokers
+仅处理下列子账户的全部持仓和挂单|Only the positions and working orders in the following subaccount will be handled
+子账户总数|Total subaccounts
+未确认或失败|Unconfirmed or failed
+请立即核对|Verify immediately
+""")
+    addLabels("""
 无法保存语言设置，请重试。|Could not save the language setting. Please try again.
 验证通过后本机保持授权，重启应用无需再次输入。|This device stays activated after you restart the app.
 """)
@@ -18,6 +68,10 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 柱宽|Bar width
 界面与布局|Interface & layout
 图表显示|Chart display
+社区指标|Community indicators
+布局绑定未保存|Layout link not saved
+K 线颜色|Candle colors
+实体、边框与影线|Bodies, borders and wicks
 数据与缓存|Data & cache
 设置当日亏损上限、盈利目标和触发操作|Set daily loss limits, profit targets and the action to take
 按金额附加止损止盈，或按风险计算手数|Attach cash stops and targets or size orders by risk
@@ -27,11 +81,8 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 持仓限制|Position limit
 禁止交易品种|Blocked symbols
 留空不限|Leave blank for no limit
-回放价格警报|Replay price alerts
-仅本次回放。触价或跳空越过目标价时暂停一次，不发送实盘通知。|This replay only. Pause once when price touches or gaps past a level. No live notifications.
 回放已暂停|Replay paused
 目标价已存在|This price is already set
-回放警报最多添加 30 个|A replay can have up to 30 alerts
 价格须符合最小变动单位|Enter a valid tick price
 已触发价格警报|Price alert triggered
 待触发|Armed
@@ -273,7 +324,7 @@ Bearer Token（可选）|Bearer token (optional)
 在图表左侧打开绘图工具。展开分类可选择工具，点工具旁的星标可加入收藏。|Open the drawing toolbar on the left. Expand a category to choose a tool. Select its star to add it to favorites.
 点绘图工具旁的星标后，可在图上的收藏栏快速使用。拖动收藏栏的手柄可换位置。|Star a drawing tool to keep it on the favorites bar. Drag the handle to move the bar.
 点顶部 + 新建标签，点标签切换整套图表，左右拖动可排序。每个标签可保留自己的品种、周期和分屏。|Select + at the top to add a tab. Click a tab to switch charts or drag it to reorder. Each tab keeps its symbols, intervals and layout.
-新建第二个标签后，点弹出图标或拖离标签栏，把布局移到独立窗口。点独立窗口的「收回标签」可返回主窗口。|After opening a second tab, select the detach icon or drag a tab off the bar. Use Dock tab in the new window to return it to the main window.
+点弹出图标或拖离标签栏，把布局移到独立窗口。只剩一个标签时，主窗口会保留相同的图表副本。点独立窗口的「收回标签」可返回主窗口。|Detach a tab with its icon or drag it off the bar. If it is the last tab, a copy stays in the main window. Use Dock tab in the new window to return it to the main window.
 用导航栏切换账户、行情、图表和设置。|Use the navigation bar to switch between accounts, the watchlist, charts and settings.
 最右侧图标用来展开或收起行情、下单、持仓、分析等面板。底部箭头展开或收起交易区，齿轮打开设置。|Use the icons on the right to show or hide panels. The bottom arrow toggles the trading area. The gear opens Settings.
 展开列表，选择一个或多个支持回放的连续合约。多选时，最早日期以所选品种都可用的历史为准。|Expand the list and select one or more continuous contracts. Replay can start on the first date with history for all selected symbols.
@@ -1159,6 +1210,9 @@ Bearer Token（可选）|Bearer token (optional)
 等待服务端订单|Waiting for server order
 当前授权中没有该账户|Account outside current authorization
 数量校验频率受限|Quantity checks rate limited
+已达本地每小时数量校验上限|Local hourly quantity check limit reached
+如需平仓|To close positions
+可尝试使用右上角的平仓功能|try the Flatten controls in the upper right
 账户状态已变化|Account status changed
 保护单请使用仓位止损|Use the position stop loss
 止盈入口|take profit control
@@ -1623,6 +1677,7 @@ Bearer Token（可选）|Bearer token (optional)
 周月聚合|weekly or monthly aggregation
 墙钟表达式或未缓存的数据源无法保留目标|wall-clock expressions or uncached data cannot preserve
 的盘中连续性|intrabar continuity
+已按交易日历忽略非交易日的额外日线|Extra daily bars on skipped trading dates were ignored according to the exchange calendar
 跨周期历史数据不足|Insufficient cross-interval history
 跨周期|Cross-interval
 线时间顺序无效|bars out of order

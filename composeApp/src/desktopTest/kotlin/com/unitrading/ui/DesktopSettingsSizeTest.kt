@@ -82,7 +82,7 @@ class DesktopSettingsSizeTest {
             val page = bounds("settings-page")
             assertEquals(576f, page.height)
             onNodeWithTag("settings-nav-SETTINGS_RISK").performClick()
-            onNodeWithTag("edit-account-brackets").performScrollTo().assertIsDisplayed()
+            onNodeWithTag("edit-account-brackets").assertDoesNotExist()
             onNodeWithTag("close-settings").assertIsDisplayed()
             onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").assertIsDisplayed().performClick()
             onNodeWithTag("settings-save-workspace-on-exit").performScrollTo().assertIsDisplayed()

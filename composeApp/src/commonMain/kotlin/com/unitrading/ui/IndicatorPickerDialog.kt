@@ -30,11 +30,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.unitrading.app.UiLanguage
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorLibrary
 import com.unitrading.app.IndicatorSettings
 import com.unitrading.app.PineIndicatorPack
 import com.unitrading.chart.IndicatorConfig
+import com.unitrading.chart.IndicatorKind
+import com.unitrading.app.newIndicatorId
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.PineException
@@ -45,7 +48,7 @@ import com.unitrading.chart.pine.pineInputAnchors
 import kotlinx.coroutines.launch
 
 private enum class IndicatorSection(val label: String, val tag: String) {
-    FAVORITES("收藏指标", "favorites"), BUILT_IN("内置指标", "built-in"), PINE("Pine 指标", "pine"), PINE_LIBRARY("Pine 库", "pine-library")
+    FAVORITES("收藏指标", "favorites"), BUILT_IN("内置指标", "built-in"), PINE("Pine 指标", "pine"), PINE_LIBRARY("Pine 库", "pine-library"), COMMUNITY("社区指标", "community")
 }
 
 private data class IndicatorFeedback(val text: String, val isError: Boolean)
@@ -57,6 +60,10 @@ private data class PineInputConfirmation(
 @Composable
 internal fun IndicatorPickerDialog(controller: IndicatorController, library: IndicatorLibrary,
     onConfirmPine: ((IndicatorConfig, List<PineInputAnchor>) -> Unit)? = null, onDismiss: () -> Unit) {
+    val community = LocalCommunity.current
+    val pine = community?.pine
+    val sections = IndicatorSection.entries.filter { it != IndicatorSection.COMMUNITY || pine != null }
+    val phone = LocalPhonePanel.current
     val shelf by library.settings.collectAsState()
     val chart by controller.settings.collectAsState()
     val scope = rememberCoroutineScope()
@@ -146,50 +153,96 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
 
     Dialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp).imePadding(), contentAlignment = Alignment.Center) {
-            val narrow = maxWidth < 540.dp
-            val height = minOf(maxHeight * if (narrow) .98f else .88f, 660.dp)
-            Surface(Modifier.widthIn(max = 820.dp).fillMaxWidth().height(height).testTag("indicator-picker"),
-                shape = MaterialTheme.shapes.large, color = colors.surface, tonalElevation = 4.dp) {
+            val narrow = phone || maxWidth < 540.dp
+            val bounds = if (phone) {
+                // Do not resize the keyboard's target with each search keystroke.
+                val emptyShelf = section == IndicatorSection.FAVORITES && shelf.favorites.isEmpty() &&
+                    shelf.bundledPineFavorites.isEmpty() && shelf.scripts.none { it.favorite }
+                val height = if (emptyShelf) 224.dp else (maxHeight * .66f).coerceIn(324.dp, 540.dp)
+                Modifier.widthIn(max = 434.dp).fillMaxWidth(.94f).height(minOf(height, maxHeight))
+            } else {
+                Modifier.widthIn(max = 820.dp).fillMaxWidth().height(minOf(maxHeight * if (narrow) .98f else .88f, 660.dp))
+            }
+            fun selectSection(item: IndicatorSection) {
+                section = item
+                query = ""
+                feedback = null
+            }
+            Surface(bounds.testTag("indicator-picker"),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), color = TradingColors.Surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, TradingColors.Border), shadowElevation = 8.dp) {
                 Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().height(58.dp).padding(start = 20.dp, end = 6.dp),
+                    Row(Modifier.fillMaxWidth().height(if (phone) 46.dp else 58.dp)
+                        .padding(start = if (phone) 14.dp else 20.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text("指标", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                        ChartPanelIcon(AppIcons.Tune)
+                        Spacer(Modifier.width(10.dp))
+                        Text("指标", Modifier.weight(1f).semantics { heading() },
+                            style = if (phone) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
                         if (chart.indicators.size > 1) ActionIcon(AppIcons.DragIndicator, "调整指标顺序", "indicator-sort",
                             enabled = !working, onClick = { sorting = true })
                         ActionIcon(AppIcons.Close, "关闭指标", "close-indicator-picker", enabled = !working, onClick = onDismiss)
                     }
-                    HorizontalDivider()
+                    HorizontalDivider(color = TradingColors.Border)
+                    if (phone) {
+                        val zh = LocalLanguage.current == UiLanguage.CHINESE
+                        SegmentedChoice(sections, section, { item ->
+                            when (item) {
+                                IndicatorSection.FAVORITES -> if (zh) "收藏" else "Favorites"
+                                IndicatorSection.BUILT_IN -> if (zh) "内置" else "Built-in"
+                                IndicatorSection.PINE -> if (zh) "Pine 指标" else "Pine"
+                                IndicatorSection.PINE_LIBRARY -> if (zh) "Pine 库" else "Libs"
+                                IndicatorSection.COMMUNITY -> if (zh) "社区" else "Public"
+                            }
+                        }, { "indicator-section-${it.tag}" }, ::selectSection,
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp), enabled = !working, height = 38.dp)
+                    } else HorizontalDivider()
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        Column(Modifier.width(if (narrow) 78.dp else 166.dp).fillMaxHeight()
-                            .background(colors.surfaceContainerLow).verticalScroll(rememberScrollState())
-                            .padding(horizontal = if (narrow) 5.dp else 10.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (item in IndicatorSection.entries) {
-                                IndicatorSectionButton(item, selected = section == item, compact = narrow, enabled = !working) {
-                                    section = item
-                                    query = ""
-                                    feedback = null
+                        if (!phone) {
+                            Column(Modifier.width(if (narrow) 78.dp else 166.dp).fillMaxHeight()
+                                .background(colors.surfaceContainerLow).verticalScroll(rememberScrollState())
+                                .padding(horizontal = if (narrow) 5.dp else 10.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                for (item in sections) {
+                                    IndicatorSectionButton(item, selected = section == item, compact = narrow, enabled = !working) {
+                                        selectSection(item)
+                                    }
                                 }
                             }
+                            VerticalDivider()
                         }
-                        VerticalDivider()
                         Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (narrow) 10.dp else 20.dp)) {
                             if (!editingLibrary) {
-                                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp)
+                                if (phone) {
+                                    Spacer(Modifier.height(6.dp))
+                                    PanelSearch(query, "搜索指标", "indicator-search") { query = it }
+                                } else OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp)
                                     .testTag("indicator-search"), label = { Text("搜索指标") }, singleLine = true,
                                     leadingIcon = { Icon(AppIcons.Search, contentDescription = null) })
                             }
                             val currentFeedback = feedback ?: if (chartFull && !editingLibrary) IndicatorFeedback(
                                 "当前图表已添加 ${IndicatorSettings.MAX_INDICATORS} 个指标。", false) else null
                             currentFeedback?.let {
-                                Text(it.text, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)
+                                val feedbackArea = if (phone) Modifier.heightIn(max = 56.dp).verticalScroll(rememberScrollState()) else Modifier
+                                Text(it.text, feedbackArea.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)
                                     .testTag(if (it.isError) "indicator-picker-error" else "indicator-picker-status")
                                     .semantics { liveRegion = LiveRegionMode.Polite },
                                     color = if (it.isError) colors.error else colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall)
                             }
-                            key(section) {
+                            if (section == IndicatorSection.COMMUNITY && pine != null) {
+                                CommunityPinePanel(pine, shelf.scripts, query, source, chartFull, !working,
+                                    login = { onDismiss(); community.account() }) { verified ->
+                                    addPine("已添加到图表并保存源码。", { verified }) { text, values ->
+                                        library.addPine(controller,text,values)
+                                    }
+                                }
+                            } else key(section) {
                                 val search = query.trim()
+                                val volumeFavorite = IndicatorKind.VOLUME in shelf.favorites
+                                val showVolume = (section == IndicatorSection.BUILT_IN ||
+                                    section == IndicatorSection.FAVORITES && volumeFavorite) &&
+                                    listOf("成交量", "Volume", "VOL").any { it.contains(search, ignoreCase = true) }
                                 val scripts = shelf.scripts.filter {
                                     (section == IndicatorSection.PINE || section == IndicatorSection.FAVORITES && it.favorite) &&
                                         it.title.contains(search, ignoreCase = true)
@@ -199,11 +252,11 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                         IndicatorSection.BUILT_IN -> entry.isBuiltIn
                                         IndicatorSection.PINE -> !entry.isBuiltIn
                                         IndicatorSection.FAVORITES -> entry.id in shelf.bundledPineFavorites
-                                        IndicatorSection.PINE_LIBRARY -> false
+                                        IndicatorSection.PINE_LIBRARY, IndicatorSection.COMMUNITY -> false
                                     }
                                 }
                                 LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("indicator-catalog-results"),
-                                    contentPadding = PaddingValues(vertical = 10.dp),
+                                    contentPadding = PaddingValues(vertical = if (phone) 6.dp else 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (editingSource && search.isEmpty()) item {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -218,16 +271,17 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 Modifier.fillMaxWidth().testTag(if (editingLibrary) "pine-library-source" else "indicator-pine-add-source"),
                                                 label = { Text(if (editingLibrary) "Pine 库源码" else "Pine 源码") },
                                                 placeholder = { Text(if (editingLibrary) "粘贴带 library() 的源码" else "粘贴 Pine Script 源码") },
-                                                enabled = !working, minLines = 4, maxLines = if (narrow) 7 else 11,
+                                                enabled = !working, minLines = if (phone) 3 else 4, maxLines = if (phone) 5 else if (narrow) 7 else 11,
                                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                                                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
-                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            val actionPadding = if (phone) PaddingValues(horizontal = 12.dp) else ButtonDefaults.ContentPadding
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(if (phone) 6.dp else 8.dp)) {
                                                 OutlinedButton({
                                                     clipboard.getText()?.text?.let(::changeSource)
                                                         ?: run { feedback = IndicatorFeedback("剪贴板中没有文本。", true) }
-                                                }, Modifier.testTag("indicator-pine-paste"), enabled = !working) { Text("粘贴") }
-                                                OutlinedButton(importFile, Modifier.testTag("indicator-pine-import"), enabled = !working) {
-                                                    Text("导入 .pine / .txt")
+                                                }, Modifier.testTag("indicator-pine-paste"), enabled = !working, contentPadding = actionPadding) { Text("粘贴") }
+                                                OutlinedButton(importFile, Modifier.testTag("indicator-pine-import"), enabled = !working, contentPadding = actionPadding) {
+                                                    Text(if (!phone) "导入 .pine / .txt" else if (LocalLanguage.current == UiLanguage.CHINESE) "导入" else "Import")
                                                 }
                                                 if (editingLibrary) {
                                                     Button({
@@ -236,7 +290,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                         perform("Pine 库已编译并保存。") {
                                                             library.installPineLibrary(path, input).also { if (it == null) librarySource = "" }
                                                         }
-                                                    }, Modifier.testTag("install-pine-library"),
+                                                    }, Modifier.testTag("install-pine-library"), contentPadding = actionPadding,
                                                         enabled = !working && libraryPath.isNotBlank() && librarySource.isNotBlank()) {
                                                         Text(if (working) "编译中…" else "编译并保存")
                                                     }
@@ -246,7 +300,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                         addPine("已添加到图表并保存源码。", { input }) { text, values ->
                                                             library.addPine(controller, text, values).also { if (it == null) source = "" }
                                                         }
-                                                    }, Modifier.testTag("indicator-pine-add"), enabled = !working && !chartFull && source.isNotBlank()) {
+                                                    }, Modifier.testTag("indicator-pine-add"), contentPadding = actionPadding, enabled = !working && !chartFull && source.isNotBlank()) {
                                                         Text(if (working) "检查依赖并编译…" else "添加到图表")
                                                     }
                                                 }
@@ -259,13 +313,22 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 style = MaterialTheme.typography.bodyMedium)
                                         }
                                     }
+                                    if (showVolume) item(key = "native-volume") {
+                                        IndicatorPickerRow("成交量", volumeFavorite, "favorite-volume", "add-volume",
+                                            canAdd = !working && !chartFull, canFavorite = !working,
+                                            onFavorite = { perform { if (library.toggleVolumeFavorite()) null else "收藏保存失败，请重试。" } },
+                                            onAdd = { perform("已添加成交量。") {
+                                                if (controller.update { it + IndicatorConfig(newIndicatorId(), IndicatorKind.VOLUME, volumeOnPrice = true) })
+                                                    null else controller.error.value ?: "添加指标失败。"
+                                            } })
+                                    }
                                     if (!editingLibrary) {
                                         val catalog = bundledCatalog
                                         val failure = catalog?.exceptionOrNull()
                                         val emptyMessage = when {
                                             failure != null -> failure.message
                                             catalog == null -> "正在加载指标…"
-                                            scripts.isNotEmpty() || bundled.isNotEmpty() -> null
+                                            showVolume || scripts.isNotEmpty() || bundled.isNotEmpty() -> null
                                             search.isNotEmpty() -> "没有匹配的指标"
                                             section == IndicatorSection.FAVORITES -> "尚未收藏指标"
                                             section == IndicatorSection.BUILT_IN -> "暂无内置指标"
@@ -321,6 +384,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
 private fun IndicatorSectionButton(item: IndicatorSection, selected: Boolean, compact: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val icon: ImageVector = when (item) {
+        IndicatorSection.COMMUNITY -> AppIcons.AccountCircle
         IndicatorSection.FAVORITES -> AppIcons.StarBorder
         IndicatorSection.BUILT_IN -> AppIcons.TrendingUp
         IndicatorSection.PINE, IndicatorSection.PINE_LIBRARY -> AppIcons.Tune

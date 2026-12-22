@@ -18,9 +18,20 @@ class ChartPriceDisplayTest {
         val overnightQuote = quote.copy(bid = 560_000, ask = 560_025)
         val expected = ChartPriceDisplay(closingPrice, null, true)
 
-        assertEquals(expected, chartPriceDisplay(true, afterClose, closingPrice, quote))
-        assertEquals(expected, chartPriceDisplay(true, sunday, closingPrice, overnightQuote))
-        assertEquals(expected, chartPriceDisplay(true, afterClose, closingPrice, null))
+        assertEquals(expected, chartPriceDisplay("@MES", true, afterClose, closingPrice, quote))
+        assertEquals(expected, chartPriceDisplay("@MES", true, sunday, closingPrice, overnightQuote))
+        assertEquals(expected, chartPriceDisplay("@MES", true, afterClose, closingPrice, null))
+    }
+
+    @Test fun earlyCloseAndSkippedDatesUseOnlyTheAffectedProductsRegularClose() {
+        val close = timestamp("2026-11-27T18:15:00Z")
+        val last = ChartPriceDisplay(closingPrice, null, true)
+        val market = ChartPriceDisplay(quote.bid, quote.ask, false)
+        assertEquals(market, chartPriceDisplay("@MES", true, close - 1, closingPrice, quote))
+        assertEquals(last, chartPriceDisplay("@MES", true, close, closingPrice, quote))
+        assertEquals(last, chartPriceDisplay("MNQZ6", true, timestamp("2026-11-26T16:00:00Z"), closingPrice, quote))
+        assertEquals(market, chartPriceDisplay("@MCL", true, close, closingPrice, quote))
+        assertEquals(market, chartPriceDisplay("@MES", false, close, closingPrice, quote))
     }
 
     @Test fun sessionBoundariesAndTimeframeSwitchRestoreBidAndAsk() {
@@ -31,21 +42,21 @@ class ChartPriceDisplayTest {
         val market = ChartPriceDisplay(quote.bid, quote.ask, false)
         val regularClose = ChartPriceDisplay(closingPrice, null, true)
 
-        assertEquals(regularClose, chartPriceDisplay(true, beforeOpen, closingPrice, quote))
-        assertEquals(market, chartPriceDisplay(true, open, closingPrice, quote))
-        assertEquals(market, chartPriceDisplay(true, beforeClose, closingPrice, quote))
-        assertEquals(regularClose, chartPriceDisplay(true, close, closingPrice, quote))
-        assertEquals(market, chartPriceDisplay(false, close, closingPrice, quote))
+        assertEquals(regularClose, chartPriceDisplay("@MES", true, beforeOpen, closingPrice, quote))
+        assertEquals(market, chartPriceDisplay("@MES", true, open, closingPrice, quote))
+        assertEquals(market, chartPriceDisplay("@MES", true, beforeClose, closingPrice, quote))
+        assertEquals(regularClose, chartPriceDisplay("@MES", true, close, closingPrice, quote))
+        assertEquals(market, chartPriceDisplay("@MES", false, close, closingPrice, quote))
     }
 
     @Test fun noHistoryDoesNotTurnAnAfterHoursQuoteIntoARegularClose() {
         val afterClose = timestamp("2026-01-16T21:15:00Z")
         val open = timestamp("2026-01-16T14:30:00Z")
 
-        assertNull(chartPriceDisplay(true, afterClose, null, quote))
-        assertNull(chartPriceDisplay(true, afterClose, null, null))
-        assertNull(chartPriceDisplay(true, open, closingPrice, null))
-        assertNull(chartPriceDisplay(false, afterClose, closingPrice, null))
-        assertEquals(ChartPriceDisplay(closingPrice, null, true), chartPriceDisplay(true, null, closingPrice, quote))
+        assertNull(chartPriceDisplay("@MES", true, afterClose, null, quote))
+        assertNull(chartPriceDisplay("@MES", true, afterClose, null, null))
+        assertNull(chartPriceDisplay("@MES", true, open, closingPrice, null))
+        assertNull(chartPriceDisplay("@MES", false, afterClose, closingPrice, null))
+        assertEquals(ChartPriceDisplay(closingPrice, null, true), chartPriceDisplay("@MES", true, null, closingPrice, quote))
     }
 }

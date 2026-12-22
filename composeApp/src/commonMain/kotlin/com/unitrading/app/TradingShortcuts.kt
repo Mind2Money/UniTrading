@@ -34,8 +34,11 @@ internal fun validShortcutQuantity(value: String) = quantityPattern.matches(valu
 data class TradingShortcuts(
     val bindings: Map<TradingAction, String>,
     val quantities: List<String> = listOf("1", "2", "3", "4"),
+    val replayHoldEnabled: Boolean = false,
+    val replayHoldKey: String = "Space",
 ) {
-    val valid: Boolean get() = quantities.size == 4 && quantities.all(::validShortcutQuantity) &&
+    val valid: Boolean get() = (replayHoldKey == "Space" || availableTradingKey(replayHoldKey)) &&
+        quantities.size == 4 && quantities.all(::validShortcutQuantity) &&
         bindings.values.toSet().size == bindings.size && bindings.values.all(::availableTradingKey)
 
     fun ownerOf(chord: String): TradingAction? = bindings.entries.singleOrNull { it.value == chord }?.key

@@ -34,7 +34,10 @@ class AccountOverviewUiTest {
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f), LocalChartPlatform provides ChartPlatform.IOS) { TradingScreen(runtime) } }
         compose.onNodeWithTag("account-hub").assertDoesNotExist()
         compose.onNodeWithTag("toggle-account-overview").assertDoesNotExist()
-        compose.onNodeWithTag("quick-account-picker").assertIsDisplayed()
+        compose.onNodeWithTag("tablet-account-toggle").performClick()
+        compose.onNodeWithTag("quick-account-picker").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("account-balance-${plugin.accounts.first().id}", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("quick-account-${plugin.accounts.first().id}").performClick()
         compose.onNodeWithTag("daily-pnl-value").assertIsDisplayed()
         compose.onNodeWithTag("rail-analytics").performScrollTo().performClick()
         compose.onNodeWithTag("account-analytics").assertIsDisplayed()

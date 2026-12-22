@@ -1,6 +1,13 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.unitrading.ui.LocalizedText as Text
@@ -120,58 +127,123 @@ private fun holdings(target: FlattenTarget): String? {
 }
 
 @Composable
-internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, onConfirm: () -> Unit) {
+private fun FlattenAccountRow(target: FlattenTarget, wide: Boolean) {
+    val detail = holdings(target)
+    val names = LocalAccountAliases.current
+    val descriptor = target.broker.descriptor
     val type = MaterialTheme.typography
-    val muted = TradingColors.Muted
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text(if (review.all) "平仓全部子账户？" else "平仓此子账户？") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // What is acted on comes first, as in the other confirmations, then what happens to it.
-                review.targets.forEach { ConfirmationAccount(it.broker, it.account, holdings(it)) }
-                if (review.targets.isEmpty()) Text("没有可以处理的子账户。", style = type.bodySmall, color = muted)
-                else {
-                    Text("将处理以上 ${review.targets.size} 个子账户的全部持仓和未成交挂单，包括确认后在执行前进入券商快照的订单。",
-                        style = type.bodySmall, color = muted)
-                    Text("先撤会开仓、加仓或反手的挂单；止损、止盈等减仓单由应用保留到平仓确认后再撤。" +
-                        "Tradovate 的平仓请求本身也会撤掉该合约的挂单，平仓失败后请到券商核对止损。", style = type.bodySmall, color = muted)
-                }
-                // Nothing can be sent for these, so they are neither targets nor failures afterwards.
-                if (review.skipped.isNotEmpty()) Text("以下 ${review.skipped.size} 个子账户不处理：", style = type.bodySmall, color = muted)
-                review.skipped.forEach { (target, reason) ->
-                    ConfirmationAccount(target.broker, target.account, if (reason == FlattenSkip.READ_ONLY) "只读，跳过" else "未连接，跳过", muted = true)
-                }
-            }
-        },
-        // The action is on the right and looks like the confirmation that closes one position on the same page: a filled
-        // button in the error colour that names what it does. It is asked even with "跳过交易确认" on.
-        confirmButton = {
-            val fill = actionFill(MaterialTheme.colorScheme.error)
-            Button(onConfirm, Modifier.testTag("confirm-bulk-flatten"), enabled = review.targets.isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = contentOn(fill))) {
-                Text(if (review.all) "确认平仓全部子账户" else "确认平仓此子账户")
-            }
-        },
-        dismissButton = { TextButton(onCancel, Modifier.testTag("cancel-bulk-flatten")) { Text("取消") } },
-    )
+    val colors = TradingColors
+    if (!wide) {
+        ConfirmationAccount(target.broker, target.account, detail)
+        return
+    }
+    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            androidx.compose.material3.Text(names.account(descriptor.id, target.account), style = type.titleSmall, color = colors.Ink)
+            Text("${target.account.id} · ${names.login(descriptor)} · ${descriptor.environment.label}",
+                style = type.bodySmall, color = colors.Muted)
+        }
+        // A missing session is unknown. Never display a fabricated zero balance of positions or orders.
+        if (detail != null) Text(detail, Modifier.widthIn(max = 206.dp), style = type.bodyMedium, color = colors.Ink)
+    }
 }
 
 @Composable
-internal fun FlattenResults(outcomes: List<FlattenOutcome>, onClose: () -> Unit) {
+internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    val type = MaterialTheme.typography
+    val colors = TradingColors
+    val fill = actionFill(MaterialTheme.colorScheme.error)
+    Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.padding(12.dp).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = 752.dp)
+            .testTag("flatten-review"), shape = RoundedCornerShape(12.dp), color = colors.Surface,
+            border = BorderStroke(1.dp, colors.Border), shadowElevation = 8.dp) {
+            BoxWithConstraints {
+                val wide = maxWidth >= 460.dp
+                val inset = if (wide) 18.dp else 14.dp
+                Column(Modifier.padding(horizontal = inset)) {
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Icon(AppIcons.ErrorOutline, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error)
+                        Text(if (review.all) "平仓全部子账户？" else "平仓此子账户？", Modifier.weight(1f).semantics { heading() },
+                            style = type.titleMedium, color = colors.Ink)
+                    }
+                    // Only the review scrolls. The action always retains its explicit scope and requires a user tap.
+                    Column(Modifier.weight(1f, fill = false).testTag("flatten-review-list").verticalScroll(rememberScrollState())) {
+                        Text(if (review.all) "范围包括所有已接入券商中列出的可交易子账户" else "仅处理下列子账户的全部持仓和挂单",
+                            style = type.bodyMedium, color = colors.Muted)
+                        Spacer(Modifier.height(10.dp))
+                        DividerLine()
+                        review.targets.forEach { target ->
+                            Box(Modifier.padding(vertical = 8.dp)) { FlattenAccountRow(target, wide) }
+                            DividerLine()
+                        }
+                        if (review.targets.isEmpty()) Text("没有可以处理的子账户。", Modifier.padding(vertical = 12.dp),
+                            style = type.bodyMedium, color = colors.Muted)
+                        else {
+                            Text("将处理以上 ${review.targets.size} 个子账户的全部持仓和未成交挂单，包括确认后在执行前进入券商快照的订单。",
+                                Modifier.padding(top = 12.dp), style = type.bodyMedium, color = colors.Ink)
+                            Text("先撤会开仓、加仓或反手的挂单；止损、止盈等减仓单由应用保留到平仓确认后再撤。" +
+                                "Tradovate 的平仓请求本身也会撤掉该合约的挂单，平仓失败后请到券商核对止损。",
+                                Modifier.padding(top = 7.dp, bottom = 12.dp), style = type.bodySmall, color = colors.Muted)
+                        }
+                        if (review.skipped.isNotEmpty()) {
+                            DividerLine()
+                            Text("以下 ${review.skipped.size} 个子账户不处理：", Modifier.padding(top = 12.dp), style = type.titleSmall, color = colors.Ink)
+                            review.skipped.forEach { (target, reason) ->
+                                Box(Modifier.padding(vertical = 8.dp)) {
+                                    ConfirmationAccount(target.broker, target.account,
+                                        if (reason == FlattenSkip.READ_ONLY) "只读，跳过" else "未连接，跳过", muted = true)
+                                }
+                            }
+                        }
+                    }
+                    DividerLine()
+                    FlowRow(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                        TextButton(onCancel, Modifier.testTag("cancel-bulk-flatten"), shape = RoundedCornerShape(8.dp)) {
+                            Text("取消", color = colors.Ink)
+                        }
+                        Button(onConfirm, Modifier.testTag("confirm-bulk-flatten"), enabled = review.targets.isNotEmpty(),
+                            shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = contentOn(fill))) {
+                            Text(if (review.all) "确认平仓全部子账户" else "确认平仓此子账户")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FlattenResults(outcomes: List<FlattenOutcome>, skipped: List<Pair<FlattenTarget, FlattenSkip>> = emptyList(),
+    onClose: () -> Unit) {
     val count = outcomes.count { it.confirmed }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("平仓结果") },
+        title = {
+            Column {
+                Text("平仓结果")
+                if (outcomes.any { it.checkProtection })
+                    Text(PROTECTION_WARNING, Modifier.testTag("flatten-protection-warning"),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("已确认空仓且无挂单 $count / ${outcomes.size} 个子账户", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+                Text("子账户总数 ${outcomes.size + skipped.size} · 未确认或失败 ${outcomes.size - count} · 跳过 ${skipped.size}",
+                    Modifier.testTag("flatten-result-counts"), style = MaterialTheme.typography.bodySmall)
                 outcomes.forEach { result ->
                     val (broker, child) = result.target
-                    val message = result.note ?: (if (result.confirmed) FlattenStatus.FLAT else FlattenStatus.FAILED).text()
+                    val message = listOfNotNull(result.note ?: (if (result.confirmed) FlattenStatus.FLAT else FlattenStatus.FAILED).text(),
+                        result.cancellation, if (!result.confirmed) "请立即核对" else null).joinToString(" · ")
                     val error = MaterialTheme.colorScheme.error
                     if (result.confirmed) ConfirmationAccount(broker, child, message)
                     else ConfirmationAccount(broker, child, message, detailColor = error, titleColor = error)
+                }
+                skipped.forEach { (target, why) ->
+                    ConfirmationAccount(target.broker, target.account, if (why == FlattenSkip.READ_ONLY) "只读，跳过" else "未连接，跳过", muted = true)
                 }
             }
         },

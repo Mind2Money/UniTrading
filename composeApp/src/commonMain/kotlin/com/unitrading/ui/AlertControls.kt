@@ -59,21 +59,34 @@ internal fun AlertShell(
     val c = TradingColors
     Dialog({ if (enabled) close() }, DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.Center) {
-            val phone = maxWidth < 600.dp
-            val w = minOf(width, maxWidth - 32.dp)
-            val wide = w >= 680.dp && !phone
-            val h = if (!wide && width >= 680.dp) maxHeight - 32.dp else minOf(maxHeight - 32.dp, height)
-            Surface(if (phone) Modifier.fillMaxSize() else Modifier.size(w, h.coerceAtLeast(1.dp)),
-                color = c.Surface, contentColor = c.Ink, border = if (phone) null else BorderStroke(1.dp, alertBorder),
-                shape = RoundedCornerShape(if (phone) 0.dp else 18.dp)) {
+            val compact = LocalPhonePanel.current
+            val phone = compact || maxWidth < 600.dp
+            val wide = !phone && minOf(width, maxWidth - 32.dp) >= 680.dp
+            val panel = when {
+                compact -> {
+                    // Use the space above the keyboard. Keep the header and actions
+                    // visible while the list or editor scrolls independently.
+                    val short = maxHeight < 520.dp
+                    val w = minOf(maxWidth * .92f, if (short) 528.dp else 448.dp)
+                    val h = minOf(height, maxHeight * if (short) .94f else .82f)
+                    Modifier.size(w, h)
+                }
+                phone -> Modifier.fillMaxSize()
+                else -> Modifier.size(minOf(width, maxWidth - 32.dp),
+                    (if (!wide && width >= 680.dp) maxHeight - 32.dp else minOf(maxHeight - 32.dp, height)).coerceAtLeast(1.dp))
+            }
+            Surface(panel, color = c.Surface, contentColor = c.Ink,
+                border = if (phone && !compact) null else BorderStroke(1.dp, alertBorder),
+                shape = RoundedCornerShape(if (compact) 16.dp else if (phone) 0.dp else 18.dp)) {
                 Column(Modifier.fillMaxSize().testTag(tag)) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = if (phone) 64.dp else 74.dp)
-                        .padding(start = if (phone) 16.dp else 24.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                    Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 52.dp else if (phone) 64.dp else 74.dp)
+                        .padding(start = if (compact) 12.dp else if (phone) 16.dp else 24.dp, end = if (compact) 4.dp else 10.dp,
+                            top = if (compact) 2.dp else 6.dp, bottom = if (compact) 2.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(38.dp).background(c.Accent.copy(alpha = .13f), RoundedCornerShape(11.dp)),
-                            contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(22.dp), c.Accent) }
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(title, Modifier.semantics { heading() }, fontSize = if (phone) 18.sp else 20.sp,
+                        Box(Modifier.size(if (compact) 32.dp else 38.dp).background(c.Accent.copy(alpha = .13f), RoundedCornerShape(11.dp)),
+                            contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(if (compact) 18.dp else 22.dp), c.Accent) }
+                        Column(Modifier.weight(1f).padding(horizontal = if (compact) 8.dp else 12.dp)) {
+                            Text(title, Modifier.semantics { heading() }, fontSize = if (compact) 16.sp else if (phone) 18.sp else 20.sp,
                                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (subtitle != null) Text(subtitle, color = c.Muted, style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -105,7 +118,7 @@ internal fun AlertActions(
     error: String? = null, extra: (@Composable RowScope.() -> Unit)? = null,
 ) {
     HorizontalDivider(color = alertBorder)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (LocalPhonePanel.current) 5.dp else 10.dp)) {
         error?.let { AlertNote(it, true, Modifier.testTag("alert-error").padding(bottom = 6.dp)) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             extra?.invoke(this)

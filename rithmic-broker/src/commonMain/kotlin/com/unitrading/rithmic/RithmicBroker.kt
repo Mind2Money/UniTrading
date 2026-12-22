@@ -52,7 +52,7 @@ class RithmicBroker(
     private val chartCacheCapacity: Int = chartCacheBars,
     private val automaticHistoryLimit: Int = Int.MAX_VALUE,
     private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
-) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
+) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed {
     override val descriptor = BrokerDescriptor(credentials.brokerId,
         if (credentials.systemName.trim().startsWith("Rithmic", ignoreCase = true)) credentials.systemName.trim() else "Rithmic · ${credentials.systemName.trim()}",
         "R | Protocol 行情与净额期货账户", simulated = !credentials.environment.live,
@@ -178,7 +178,7 @@ class RithmicBroker(
     private val unknownCommands = mutableSetOf<String>()
     private val attemptedRecovery = mutableSetOf<String>()
     private data class Awaiting(val account: String, val kind: String, val entity: String?, val tag: String, val started: Long,
-        val expectedPrice: Long? = null, val baselineSequence: String? = null, val symbol: String? = null)
+        val expectedPrice: Long? = null, val baselineSequence: String? = null, val symbol: String? = null, val resizeTotal: Long? = null)
     private val awaiting = mutableMapOf<String, Awaiting>()
     private val notifiedFills = mutableSetOf<String>()
     private var connected = false
@@ -239,7 +239,7 @@ class RithmicBroker(
                 loadAccounts(order)
                 onProgress("服务器已返回 ${accountInfos.size} 个账户，正在读取交易路由、订单和成交…")
                 loadTradeRoutes(order)
-                lock.withLock { synchronizing = true; orders.clear(); fills.clear(); brackets.clear() }
+                lock.withLock { synchronizing = true; protectionResizer.reset(); orders.clear(); fills.clear(); brackets.clear() }
                 for (account in accountInfos) subscribeAccount(order, account.id)
                 lock.withLock { synchronizing = false }
                 onProgress("正在登录盈亏服务…")
@@ -499,7 +499,7 @@ class RithmicBroker(
     override suspend fun resynchronize() = commandLock.withLock {
         val order = orderPlant; val pnl = pnlPlant
         check(!stopped && connected && order != null && pnl != null) { "账户连接已断开，请先恢复连接" }
-        lock.withLock { problem = "正在重新读取账户状态；不会重发交易指令"; publish() }
+        lock.withLock { protectionResizer.reset(); problem = "正在重新读取账户状态；不会重发交易指令"; publish() }
         for (account in accountInfos) {
             order.request(Rt.REQUEST_SHOW_ORDERS, 30_000) { string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, account.id) }
             refreshBrackets(order, account.id)
@@ -593,11 +593,19 @@ class RithmicBroker(
             Rt.INSTRUMENT_PNL_UPDATE -> {
                 val account = message.str(Rf.ACCOUNT_ID)?.trim() ?: return
                 val symbol = message.str(Rf.SYMBOL)?.trim() ?: return
-                val position = lock.withLock { parsePosition(message, positions[account to symbol], now()) } ?: return
-                lock.withLock {
-                    positions[position.accountId to position.symbol] = position
+                val position = lock.withLock {
+                    val previous = positions[account to symbol]
+                    val next = parsePosition(message, previous, now()) ?: return
+                    val old = accountFlows[account]?.value
+                    positions[account to symbol] = next
                     reconcile()
                     rebuild()
+                    val current = accountFlows[account]?.value
+                    if (previous?.net != next.net && old != null && current != null && connected &&
+                        !connecting && !stopped && !synchronizing && message.bool(Rf.IS_SNAPSHOT) != true) {
+                        protectionResizer.changed(old,current,"$account:$symbol")
+                    }
+                    next
                 }
                 if (lock.withLock { position.net != 0L && position.symbol !in specs }) scope.launch { hydrateSpecs(listOf(position.symbol to position.exchange)) }
             }
@@ -1302,6 +1310,30 @@ class RithmicBroker(
     override fun retryRangeChart(series: RangeSeries) {
         if (!stopped && series in rangeTargets.value) reconcileRangeCharts(retry = series)
     }
+
+    override suspend fun rangeDay(series: RangeSeries, boundary: List<RangeCandle>,
+        day: CmeElectronicSession): List<RangeCandle>? =
+        withContext(HistoryRequestContext { rangePriority(series) }) {
+            val channel = historyPlant ?: return@withContext null
+            val stream = lock.withLock { rangeSubscriptions[series] } ?: return@withContext null
+            suspend fun current() = lock.withLock {
+                marketReady && historyPlant === channel && rangeSubscriptions[series] === stream && series in rangeTargets.value
+            }
+            val result = readRangeTradingDay(boundary, day, RANGE_HISTORY_BARS) page@ { start, end ->
+                if (!current()) return@page null
+                val from = (start / 1_000L).toInt()
+                val to = (end / 1_000L).toInt()
+                if (from <= 0 || to < from) return@page null
+                val parts = channel.request(Rt.REQUEST_TICK_BAR_REPLAY, 45_000) {
+                    stream.request.replay(this, from, to, RANGE_HISTORY_BARS)
+                }
+                if (parts.lastOrNull()?.templateId != Rt.RESPONSE_TICK_BAR_REPLAY) return@page null
+                // Rithmic selects whole seconds. Do not lose the overlap key
+                // or mistake a truncated page for a confirmed short page.
+                stream.replayRows(parts)
+            }
+            result?.takeIf { current() }
+        }
 
     override suspend fun olderRange(series: RangeSeries, boundary: List<RangeCandle>): List<RangeCandle> =
         withContext(HistoryRequestContext { rangePriority(series) }) {
@@ -2242,7 +2274,8 @@ class RithmicBroker(
                 val stop = stops.singleOrNull(); val target = targets.singleOrNull()
                 // A stop and a target from different families are two orders the server does not cancel against each other.
                 val unpaired = stop != null && target != null && stop.protectionFamily != target.protectionFamily
-                val editable = stops.size <= 1 && targets.size <= 1 && !unpaired
+                val mismatch = children.any { it.quantity - it.filled != abs(p.net) }
+                val editable = stops.size <= 1 && targets.size <= 1 && !unpaired && !mismatch
                 (stops + targets).forEach { protectionByOrder[it.basketId] = "$aid:${p.symbol}" }
                 listOfNotNull(stop, target).mapTo(if (unpaired) unlinked else singledOut) { it.basketId }
                 if (editable) listOfNotNull(stop, target).mapTo(movable) { it.basketId }
@@ -2254,7 +2287,9 @@ class RithmicBroker(
                     target?.price?.let(spec.scale::units), 0, version = 1, protectionEditable = editable, feesKnown = false,
                     stopLossOrderId = stop?.basketId, takeProfitOrderId = target?.basketId,
                     protectionRevision = listOf(stop?.basketId, stop?.triggerPrice, target?.basketId, target?.price).joinToString("/"),
-                    protectionNote = when { editable -> null; unpaired -> UNPAIRED_PROTECTION; else -> "该合约有多个保护单，请在 R | Trader 核对后再修改" })
+                    protectionNote = when { editable -> null; unpaired -> UNPAIRED_PROTECTION
+                        mismatch && stops.size <= 1 && targets.size <= 1 -> "保护单剩余数量与当前净仓不一致，请核对"
+                        else -> "该合约有多个保护单，请在 R | Trader 核对后再修改" })
                 candidate.copy(version = if (prior?.copy(version = 1) == candidate) prior.version else (prior?.version ?: 0) + 1)
             }
             val pending = accountOrders.mapNotNull { order ->
@@ -2663,6 +2698,48 @@ class RithmicBroker(
             quoteRevision = market.value.revision, marginKnown = false, feesKnown = commission != null, warnings = warnings)
     } catch (e: IllegalArgumentException) { OrderPreview(null, errors = listOf(safeRithmicMessage(e.message ?: "订单无效")), marginKnown = false, feesKnown = false) }
 
+    private fun canResize(account: String) = connected && !connecting && !synchronizing && !stopped &&
+        accountInfos.any { it.id == account && !it.readOnly } && unknownCommands.isEmpty()
+
+    private val protectionResizer: ProtectionResizer = ProtectionResizer(scope, lock,
+        { accountFlows[it]?.value }, { canResize(it) && awaiting.isEmpty() },
+        linked = { account, legs ->
+            val family = orders[legs.first().id]?.protectionFamily
+            family != null && legs.all { leg ->
+                val raw = orders[leg.id]
+                raw != null && raw.accountId == account && raw.active && !raw.commandInFlight &&
+                    raw.protectionFamily == family && raw.quantity == leg.request.lotsHundredths / 100 &&
+                    raw.filled == leg.filledLotsHundredths / 100 &&
+                    when (raw.priceType) {
+                        RithmicEnums.PRICE_STOP_MARKET -> raw.triggerPrice != null
+                        RithmicEnums.PRICE_STOP_LIMIT -> raw.triggerPrice != null && raw.price != null
+                        RithmicEnums.PRICE_LIMIT -> !raw.isStop && raw.price != null
+                        else -> false
+                    }
+            }
+        }, modify = ::resizeProtection, warn = { account, note ->
+            localEvents[account] = (localEvents[account].orEmpty() + ActivityEvent(now(),note)).takeLast(200)
+            rebuild()
+        })
+
+    private suspend fun resizeProtection(change: ProtectionShrink): TradeResult =
+        command(change.account,change.requestId,"resize:${change.order.id}:${change.total}") {
+            val raw = lock.withLock {
+                require(protectionResizer.valid(change) && canResize(change.account)) { "保护单或仓位已变化" }
+                orders.getValue(change.order.id)
+            }
+            sendWrite(change.account,change.requestId,"resize",raw.basketId,Rt.REQUEST_MODIFY_ORDER,
+                raw.symbol,null,raw.sequence, resize = change, original = raw) {
+                string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, raw.accountId)
+                string(Rf.BASKET_ID, raw.basketId); string(Rf.SYMBOL, raw.symbol); string(Rf.EXCHANGE, raw.exchange)
+                int32(Rf.QUANTITY, change.total.toInt()); int64(Rf.QUANTITY_64, change.total)
+                int32(Rf.PRICE_TYPE, raw.priceType)
+                if (raw.priceType != RithmicEnums.PRICE_LIMIT) double(Rf.TRIGGER_PRICE, requireNotNull(raw.triggerPrice))
+                if (raw.priceType != RithmicEnums.PRICE_STOP_MARKET) double(Rf.PRICE, requireNotNull(raw.price))
+                int32(Rf.MANUAL_OR_AUTO, RithmicEnums.PLACEMENT_AUTO)
+            }
+        }
+
     private suspend fun command(accountId: String, requestId: String, signature: String, action: suspend () -> TradeResult): TradeResult = commandLock.withLock {
         val key = "$accountId/$requestId"
         results[key]?.let { return@withLock if (it.first == signature) it.second else TradeResult(false, "同一请求 ID 不可用于不同指令") }
@@ -2684,12 +2761,19 @@ class RithmicBroker(
 
     /** [label] is the user tag the request's orders carry, by which their notifications settle it. */
     private suspend fun sendWrite(account: String, requestId: String, kind: String, entity: String?, template: Int, symbol: String, expectedPrice: Long?,
-        baselineSequence: String? = null, label: String = tag(requestId), build: ProtoWriter.() -> Unit): TradeResult {
+        baselineSequence: String? = null, label: String = tag(requestId), resize: ProtectionShrink? = null,
+        original: RithmicOrder? = null, build: ProtoWriter.() -> Unit): TradeResult {
         val plant = orderPlant ?: return TradeResult(false, "订单连接不可用")
         val key = "$account/$requestId"
-        lock.withLock { awaiting[key] = Awaiting(account, kind, entity, label, now(), expectedPrice, baselineSequence, symbol); publish() }
+        lock.withLock { awaiting[key] = Awaiting(account, kind, entity, label, now(), expectedPrice, baselineSequence, symbol, resize?.total); publish() }
         return try {
-            val reply = plant.request(template, 20_000, build)
+            val reply = if (resize == null) plant.request(template, 20_000, build)
+            else plant.checkedRequest(template, 20_000, {
+                lock.withLock {
+                    orderPlant === plant && canResize(account) && key in awaiting &&
+                        orders[resize.order.id] == original && protectionResizer.valid(resize)
+                }
+            },build)
             if (reply.isEmpty()) throw RithmicRemoteException("empty", "缺少服务器回执")
             // The server sends the basket id on a part ahead of the terminal one.
             val basket = reply.firstNotNullOfOrNull { part -> part.str(Rf.BASKET_ID)?.trim()?.takeIf { it.isNotEmpty() } }
@@ -2728,6 +2812,9 @@ class RithmicBroker(
         val completed = awaiting.filter { (_, wait) ->
             when (wait.kind) {
                 "place", "protect" -> orders.values.any { it.accountId == wait.account && (wait.entity != null && it.basketId == wait.entity || it.userTag == wait.tag) }
+                "resize" -> orders[wait.entity]?.let { order ->
+                    !order.active || (!order.commandInFlight && order.accountId == wait.account && order.quantity == wait.resizeTotal)
+                } ?: fullSnapshot
                 "modify" -> orders[wait.entity]?.let { order ->
                     val price = order.price ?: order.triggerPrice
                     !order.active || (order.sequence != null && order.sequence != wait.baselineSequence) ||

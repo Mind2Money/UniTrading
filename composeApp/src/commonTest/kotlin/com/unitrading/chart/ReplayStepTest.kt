@@ -55,4 +55,10 @@ class ReplayStepTest {
         assertEquals(utc("15:29"), replayStepThrough(utc("14:32"), Timeframe.H1, Timeframe.M1, "@ES", true, false))
         assertEquals(utc("21:14"), replayStepThrough(utc("21:02"), Timeframe.H1, Timeframe.M1, "@ES", true, false))
     }
+
+    @Test fun regularReplayStepEndsAtTheCalendarEarlyClose() {
+        val close = kotlin.time.Instant.parse("2026-11-27T18:15:00Z").toEpochMilliseconds()
+        val lastMinute = close - Timeframe.M1.millis
+        assertEquals(lastMinute, replayStepThrough(lastMinute, Timeframe.H1, Timeframe.M1, "@MES", true, false))
+    }
 }

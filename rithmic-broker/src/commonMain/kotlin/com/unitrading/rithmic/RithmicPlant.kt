@@ -89,7 +89,11 @@ internal class RithmicPlant(
     }
 
     /** Sends one request and returns every reply part, the terminal part included; "no data" replies are empty. */
-    suspend fun request(templateId: Int, timeoutMs: Long = 15_000, build: ProtoWriter.() -> Unit): List<ProtoMessage> {
+    suspend fun request(templateId: Int, timeoutMs: Long = 15_000, build: ProtoWriter.() -> Unit): List<ProtoMessage> =
+        checkedRequest(templateId, timeoutMs, null, build)
+
+    suspend fun checkedRequest(templateId: Int, timeoutMs: Long, beforeSend: (suspend () -> Boolean)?,
+        build: ProtoWriter.() -> Unit): List<ProtoMessage> {
         val scheduler = historyScheduler?.takeIf { templateId == Rt.REQUEST_TIME_BAR_REPLAY || templateId == Rt.REQUEST_TICK_BAR_REPLAY }
         val key = if (scheduler == null) null else ProtoWriter().int32(Rf.TEMPLATE_ID, templateId).apply(build).toByteArray()
             .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
@@ -114,7 +118,11 @@ internal class RithmicPlant(
         var submitted = false
         try {
             val payload = ProtoWriter().int32(Rf.TEMPLATE_ID, templateId).string(Rf.USER_MSG, id).apply(build).toByteArray()
-            sendLock.withLock { submitted = true; wire.send(frameMessage(payload)) }
+            sendLock.withLock {
+                if (beforeSend != null && !beforeSend()) throw RithmicRemoteException("stale","保护单或仓位已变化，未发送")
+                submitted = true
+                wire.send(frameMessage(payload))
+            }
             val parts = await(entry)
             return parts.filter { it.templateId != Rt.REJECT }
         } catch (cancel: CancellationException) { throw cancel }

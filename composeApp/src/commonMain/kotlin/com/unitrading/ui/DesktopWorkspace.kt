@@ -82,6 +82,9 @@ internal fun DesktopWorkspace(
     onOpenSettings: (() -> Unit)? = null,
     onResetLayout: (() -> Unit)? = null,
     contextOrderRequest: Int = 0,
+    floatingOrder: Boolean = false,
+    toggleFloatingOrder: (() -> Unit)? = null,
+    ticketOverlay: @Composable () -> Unit = {},
     onCompactOrderOpen: (() -> Unit)? = null,
     tablet: Boolean = false,
     tabletAccountBar: (@Composable (Modifier) -> Unit)? = null,
@@ -102,7 +105,7 @@ internal fun DesktopWorkspace(
     val flowInline = flowOpen && WorkspacePanel.ORDER_FLOW !in detached
     val chartInline = WorkspacePanel.CHART !in detached
     val terminalInline = WorkspacePanel.TERMINAL !in detached
-    val orderInline = wide && preferred.orderOpen && WorkspacePanel.ORDER !in detached
+    val orderInline = toggleFloatingOrder == null && wide && preferred.orderOpen && WorkspacePanel.ORDER !in detached
     var analyticsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(contextOrderRequest) { if (contextOrderRequest > 0) analyticsOpen = false }
     val showAnalytics = analytics != null && analyticsOpen
@@ -200,9 +203,10 @@ internal fun DesktopWorkspace(
                     }
                     if (dom != null) RailToggle(AppIcons.OrderBook, "DOM", "rail-dom", domOpen) { onDomOpenChange(!domOpen) }
                     // Tablets can open the sidebar on demand even when the workspace is narrow.
-                    if (wide || WorkspacePanel.ORDER in detached || onCompactOrderOpen != null)
-                        RailToggle(AppIcons.OrderEntry, "下单", "rail-order", (wide || WorkspacePanel.ORDER in detached) && preferred.orderOpen) {
-                            if (onCompactOrderOpen != null && !wide) onCompactOrderOpen()
+                    if (toggleFloatingOrder != null || wide || WorkspacePanel.ORDER in detached || onCompactOrderOpen != null)
+                        RailToggle(AppIcons.OrderEntry, "下单", "rail-order", if (toggleFloatingOrder != null) floatingOrder else (wide || WorkspacePanel.ORDER in detached) && preferred.orderOpen) {
+                            if (toggleFloatingOrder != null) toggleFloatingOrder()
+                            else if (onCompactOrderOpen != null && !wide) onCompactOrderOpen()
                             else setOpen(DesktopPanel.ORDER, !preferred.orderOpen)
                         }
                     RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { setOpen(DesktopPanel.TERMINAL, !preferred.terminalOpen) }
@@ -212,17 +216,21 @@ internal fun DesktopWorkspace(
                             modifier = Modifier.guideAnchor(GuideTarget.ALERTS, revealInScroll = true), onToggle = onOpenAlerts)
                     if (onOpenSettings != null)
                         RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = onOpenSettings)
+                    LocalCommunity.current?.let { community ->
+                        RailToggle(AppIcons.AccountCircle, "社区", "open-community", false, onToggle = community.account)
+                    }
                     if (orderFlow != null) RailToggle(if (flowOpen) AppIcons.CandlestickFilled else AppIcons.Candlestick, "订单流", "rail-order-flow", flowOpen) {
                         onOrderFlowOpenChange(!flowOpen)
                     }
                     }
-                    if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) && (it != WorkspacePanel.DOM || dom != null) },
+                    if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER || toggleFloatingOrder == null) && (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) && (it != WorkspacePanel.DOM || dom != null) },
                         { panel -> setDetached(panel, panel !in detached) }, windowMenuExtra)
                     if (onResetLayout != null)
                         RailToggle(AppIcons.ViewQuilt, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
                     }
                 }
             }
+            ticketOverlay()
         }
         if (host != null) {
             @Composable
@@ -237,7 +245,7 @@ internal fun DesktopWorkspace(
             if (WorkspacePanel.MARKET in detached && preferred.marketOpen) window(WorkspacePanel.MARKET, 380, 640) {
                 market(Modifier.fillMaxSize()) { setOpen(DesktopPanel.MARKET, false) }
             }
-            if (WorkspacePanel.ORDER in detached && preferred.orderOpen) window(WorkspacePanel.ORDER, 360, 760) { order(Modifier.fillMaxSize()) { setOpen(DesktopPanel.ORDER, false) } }
+            if (toggleFloatingOrder == null && WorkspacePanel.ORDER in detached && preferred.orderOpen) window(WorkspacePanel.ORDER, 360, 760) { order(Modifier.fillMaxSize()) { setOpen(DesktopPanel.ORDER, false) } }
             if (WorkspacePanel.TERMINAL in detached && preferred.terminalOpen) window(WorkspacePanel.TERMINAL, 960, 360) {
                 Column(Modifier.fillMaxSize()) {
                     PanelHeader("交易", Modifier.background(TradingColors.Surface), terminalSummary.ifBlank { null }) { terminalHeader() }

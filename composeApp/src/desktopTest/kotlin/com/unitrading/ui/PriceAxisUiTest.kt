@@ -1,5 +1,10 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.unitrading.app.AxisColors
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
@@ -9,6 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
+import com.unitrading.chart.IndicatorLinePattern
 import com.unitrading.chart.PriceScale
 import com.unitrading.chart.PriceScaleMode
 import org.junit.Rule
@@ -20,6 +26,26 @@ class PriceAxisUiTest {
     @get:Rule val compose = createComposeRule()
     private val broker = OfflineOrderBroker()
     private lateinit var runtime: TradingRuntime
+
+    @Test fun narrowEditorRestoresLinePatternsWithoutSavingUntilConfirmed() {
+        val initial = AxisColors(priceLinePattern = IndicatorLinePattern.DASHED,
+            askLinePattern = IndicatorLinePattern.DOTTED, label = "#123456")
+        var saved = initial
+        compose.setContent { TradingTheme {
+            Box(Modifier.width(340.dp)) {
+                AxisColorEditor(initial, SettingsNavigation(), { saved = it; true }) {}
+            }
+        } }
+        compose.onNodeWithTag("axis-pattern-line-DASHED").assertIsSelected()
+        compose.onNodeWithTag("axis-pattern-ask-DOTTED").performScrollTo().assertIsDisplayed().assertIsSelected()
+        compose.onNodeWithTag("axis-colors-reset").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-pattern-line-SOLID").assertIsSelected()
+        compose.onNodeWithTag("axis-pattern-ask-DASHED").assertIsSelected()
+        assertEquals(initial, saved)
+        compose.onNodeWithTag("axis-colors-save").performClick()
+        compose.waitForIdle()
+        assertEquals(AxisColors(), saved)
+    }
 
     @Test fun autoFitSurvivesDraggingAndCanBeTurnedOffAndOn() {
         runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
@@ -63,11 +89,20 @@ class PriceAxisUiTest {
         assertFalse(runtime.chartPreferences.priceAxis.value.showPriceLine)
         compose.onNodeWithText("价格操作按钮", substring = true).assertDoesNotExist()
         compose.onNodeWithTag("axis-menu-colors").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-pattern-line-SOLID").assertIsSelected()
+        compose.onNodeWithTag("axis-pattern-ask-DASHED").assertIsSelected()
+        compose.onNodeWithTag("axis-pattern-line-DOTTED").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("axis-pattern-ask-DASHED").assertIsSelected()
+        compose.onNodeWithTag("axis-pattern-ask-SOLID").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithTag("axis-color-line").performScrollTo().performClick()
         compose.onNodeWithTag("axis-color-line-swatch-805AD5").performScrollTo().performClick()
         compose.onNodeWithTag("axis-color-line-close").performScrollTo().performClick()
         compose.onNodeWithTag("axis-colors-save").performClick()
         compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.axisColors.priceLine == "#805AD5" }
+        val saved = runtime.chartPreferences.preferences.value.axisColors
+        assertEquals(IndicatorLinePattern.DOTTED, saved.priceLinePattern)
+        assertEquals(IndicatorLinePattern.SOLID, saved.askLinePattern)
+        assertFalse(runtime.chartPreferences.priceAxis.value.showPriceLine)
         assertTrue(broker.placed.isEmpty())
     }
 

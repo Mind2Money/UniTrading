@@ -21,11 +21,19 @@ import com.unitrading.broker.Quote
 internal fun OrderQuantitySlider(instrument: Instrument, draft: OrderDraft, onDraft: (OrderDraft) -> Unit, enabled: Boolean,
     capacity: QuantityCapacityState = QuantityCapacityState(instrument.maxLotsHundredths), onRefresh: (() -> Unit)? = null) {
     val language = LocalLanguage.current
-    val scale = QuantitySliderScale.from(instrument, capacity.maximum)
+    val scale = QuantitySliderScale.from(instrument, capacity.checkedMaximum)
     val focus = LocalFocusManager.current
     Column {
         if (onRefresh != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(capacity.message ?: capacity.maximum?.let { "当前最多 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" } ?: "可下单数量未知",
+            val countdown = capacity.countdown
+            val message = when {
+                countdown == null && capacity.maximum != null && capacity.checkedMaximum == null ->
+                    (capacity.message ?: "历史参考，请刷新确认") + " · " + instrument.formatQuantity(capacity.maximum)
+                countdown == null -> capacity.message
+                countdown.seconds == 0L -> (if (capacity.maximum == null) "" else "当前显示上次缓存的上限 · ") + countdown.text()
+                else -> "${capacity.message}\n${countdown.text()}\n平仓此子账户会处理该账户的全部持仓和挂单，请确认范围。最终以券商确认为准。"
+            }
+            Text(message ?: capacity.maximum?.let { "当前最多 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" } ?: "可下单数量未知",
                 Modifier.weight(1f).testTag("order-quantity-capacity"), style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
             TextButton(onRefresh, enabled = enabled && !capacity.loading) { Text(if (capacity.loading) "计算中…" else "刷新") }
         }
@@ -76,7 +84,7 @@ internal fun OrderProtectionControl(
                 focus.clearFocus()
                 onDraft(draft.withProtectionEnabled(instrument, quote, stop, it))
             }, verticalAlignment = Alignment.CenterVertically) {
-            if (desktopPanel) Switch(checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 8.dp))
+            if (desktopPanel) CompactSwitch(checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 8.dp))
             else Checkbox(checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.padding(end = 8.dp))
             Text(title, style = MaterialTheme.typography.labelLarge)
         }

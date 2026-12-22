@@ -50,6 +50,8 @@ import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToLong
 
+internal const val PHONE_PINE_BARS = 2_000
+
 internal data class ChartPineRun(val result: PineResult? = null, val error: String? = null,
     val candles: List<Candle> = emptyList(), val requests: Set<Timeframe> = emptySet(),
     val crossRequests: Set<Pair<String, Timeframe>> = emptySet())
@@ -64,7 +66,7 @@ internal val LocalChartPineState = staticCompositionLocalOf<ChartPineState?> { n
 /** An open chart owns these workers even when another workspace is on screen. */
 internal class ChartPineState(private val scope: CoroutineScope) {
     data class Context(val source: Any, val instrument: Instrument, val frame: Timeframe, val foreground: Int,
-        val background: Int, val replay: String?, val regular: Boolean, val electronic: Boolean)
+        val background: Int, val replay: String?, val regular: Boolean, val electronic: Boolean, val phone: Boolean = false)
     data class Script(val id: String, val source: String, val inputs: Map<String, String>, val libraries: Map<String, String>)
     data class Worker(val historyLimit: Int = 0, val footprint: Boolean = false, val run: ChartPineRun? = null, val owner: Job? = null)
     data class Snapshot(val context: Context? = null, val workers: Map<Script, Worker> = emptyMap())
@@ -129,7 +131,8 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             pineWorkers.execute {
                 val script = pineCompileCache.compile(definition.source, definition.libraries)
                 PineRealtimeSession(script, context.instrument, context.frame, context.foreground, context.background,
-                    definition.inputs, checkCancelled = { job.ensureActive() })
+                    definition.inputs, checkCancelled = { job.ensureActive() },
+                    chartBarCap = if (context.phone) PHONE_PINE_BARS else Int.MAX_VALUE)
             }
         } catch (error: PineException) {
             publish(Worker(run = ChartPineRun(error = error.message)))
@@ -147,7 +150,8 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                     val security = PineSecurityContext(input.feeds, context.regular, context.electronic, context.replay != null, input.clock,
                         input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
                         crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape,
-                        targetCache = targetCache, replayCrossPartialFrames = input.replayCrossPartialFrames)
+                        targetCache = targetCache, replayCrossPartialFrames = input.replayCrossPartialFrames,
+                        chartBarCap = if (context.phone) PHONE_PINE_BARS else Int.MAX_VALUE)
                     fun outcome(result: PineResult? = null, message: String? = null) =
                         ChartPineRun(result, message, session.evaluatedBars, security.requested.toSet(), security.crossRequested.toSet())
                     try {
@@ -184,8 +188,9 @@ internal fun rememberChartPine(
     libraries: Map<String, String> = emptyMap(),
     replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
     chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
+    phone: Boolean = false,
 ): Map<String, ChartPineRun> {
-    val context = ChartPineState.Context(marketDataSource, instrument, timeframe, chartForeground, chartBackground, sessionKey, regular, electronic)
+    val context = ChartPineState.Context(marketDataSource, instrument, timeframe, chartForeground, chartBackground, sessionKey, regular, electronic, phone)
     val scripts = remember(settings, libraries) { settings.filter { it.kind == IndicatorKind.PINE }.map { config ->
         val source = config.pineSource ?: DEFAULT_PINE_SOURCE
         ChartPineState.Script(config.id, source, config.pineInputs, libraries.takeIf { source.contains("import") }.orEmpty())
@@ -325,29 +330,29 @@ internal fun PineResult.withOutputStyles(styles: Map<Int, PineOutputStyle>): Pin
     return copy(
         drawings = if (lines == null && boxes == null) drawings else drawings.map { item ->
             when {
-                item is PineDrawing.Line && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb),
+                item is PineDrawing.Line && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb, lines.opacity),
                     width = lines.width?.toFloat() ?: item.width, pattern = lines.stroke(item.pattern))
-                item is PineDrawing.Polyline && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb),
+                item is PineDrawing.Polyline && lines != null -> item.copy(color = item.color?.withPineRgb(lines.rgb, lines.opacity),
                     width = lines.width?.toFloat() ?: item.width, pattern = lines.stroke(item.pattern))
-                item is PineDrawing.Box && boxes != null -> item.copy(border = item.border?.withPineRgb(boxes.rgb),
+                item is PineDrawing.Box && boxes != null -> item.copy(border = item.border?.withPineRgb(boxes.rgb, boxes.opacity),
                     borderWidth = boxes.width?.toFloat() ?: item.borderWidth, borderPattern = boxes.stroke(item.borderPattern))
                 else -> item
             }
         },
         candlePlots = candlePlots.map { bar ->
             val style = styles[bar.id] ?: return@map bar
-            if (!bar.editable || !bar.displayed) bar else bar.copy(overrideRgb = style.rgb, strokeWidth = style.width?.toFloat())
+            if (!bar.editable || !bar.displayed) bar else bar.copy(overrideRgb = style.rgb, overrideOpacity = style.opacity, strokeWidth = style.width?.toFloat())
         },
         plots = plots.map { plot ->
             val style = styles[plot.id] ?: return@map plot
             if (!plot.editable || !plot.displayed) return@map plot
-            plot.copy(overrideRgb = style.rgb, width = style.width?.toFloat() ?: plot.width,
+            plot.copy(overrideRgb = style.rgb, overrideOpacity = style.opacity, width = style.width?.toFloat() ?: plot.width,
                 columnFraction = style.width?.let { it / 5f } ?: plot.columnFraction, pattern = style.stroke(plot.pattern))
         },
         levels = levels.map { level ->
             val style = styles[level.id] ?: return@map level
             if (!level.editable || !level.displayed) return@map level
-            level.copy(color = level.color?.withPineRgb(style.rgb), width = style.width?.toFloat() ?: level.width,
+            level.copy(color = level.color?.withPineRgb(style.rgb, style.opacity), width = style.width?.toFloat() ?: level.width,
                 pattern = style.stroke(level.pattern))
         },
     )

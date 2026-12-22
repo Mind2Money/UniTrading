@@ -89,16 +89,19 @@ private fun ColorButton(label: String, hex: String?, tag: String, opacity: Float
             Box(Modifier.size(20.dp).background(color ?: Color.Transparent, CircleShape).border(1.dp, MaterialTheme.colorScheme.outline, CircleShape))
         }
         DropdownMenu(open, { open = false }) {
-            SwatchPalette(hex, tag, { onColor(it); open = false }, { custom = true })
+            SwatchPalette(hex?.take(7), tag, { onColor(it + hex.orEmpty().drop(7)); open = false }, { custom = true })
             if (onOpacity != null && opacity != null) {
                 Row(Modifier.padding(horizontal = 12.dp).width(220.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("不透明度 ${(opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(92.dp))
                     Slider(opacity, onOpacity, Modifier.weight(1f).height(28.dp).testTag("$tag-opacity"), valueRange = 0f..1f, onValueChangeFinished = onOpacityDone)
                 }
             }
+            if (opacity == null && color != null) Box(Modifier.width(244.dp).padding(horizontal = 10.dp)) {
+                com.unitrading.ui.TransparencySlider(color.alpha, tag) { onColor(colorHex(color.copy(alpha = it))) }
+            }
             if (onClear != null) TextButton({ onClear(); open = false }, Modifier.testTag("$tag-none").padding(horizontal = 8.dp)) { Text("不填充") }
         }
-        if (custom) ColorPicker(label, color ?: TradingColors.Accent, { custom = false }) { value -> onColor(colorHex(value)); custom = false; open = false }
+        if (custom) ColorPicker(label, color ?: TradingColors.Accent, { custom = false }, showAlpha = opacity == null) { value -> onColor(colorHex(value)); custom = false; open = false }
     }
 }
 
@@ -281,9 +284,13 @@ private fun TableDialog(drawings: ChartDrawings, source: Drawing) {
 @Composable
 internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, instrument: Instrument, compact: Boolean, showFavorites: Boolean = true,
     onObjects: (() -> Unit)? = null, onPositionOrder: ((Drawing) -> Unit)? = null,
-    showToolbarToggle: Boolean = compact, onAlert: ((Drawing) -> Unit)? = null) {
+    showToolbarToggle: Boolean = compact, phone: Boolean = false, onAlert: ((Drawing) -> Unit)? = null) {
     val drawings = layer.controller
-    DrawingContextMenu(layer, onAlert, onObjects, onPositionOrder)
+    com.unitrading.ui.DesktopContextScale {
+        androidx.compose.runtime.CompositionLocalProvider(com.unitrading.ui.LocalPhonePanel provides phone) {
+            DrawingContextMenu(layer, onAlert, onObjects, onPositionOrder)
+        }
+    }
     DrawingValuesTooltip(layer)
     // A phone's legend and toolbar leave no room at the top, so the bar sits above the navigation there.
     DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp))

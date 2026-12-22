@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import com.unitrading.ui.DesktopTitleBarSlot
+import com.unitrading.ui.LocalReplayExitGuard
+import com.unitrading.ui.ReplayExitGuard
 import com.unitrading.ui.LocalDesktopTitleBarSlot
 import com.unitrading.ui.LocalChartFullscreenHost
 import com.unitrading.ui.rememberWindowsFullscreenHost
@@ -89,12 +91,19 @@ fun main(args: Array<String>) {
     if ("--version" in args) { println(System.getProperty("jpackage.app-version") ?: "source"); return }
     // The helper copy of a new version, opened by the version it replaces, puts the new version in place and exits.
     if (args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
+    if (System.getenv("UNITRADING_TDV_DIAGNOSTICS") == "1") com.unitrading.tradovate.ApiDiagnostics.enable()
+    com.unitrading.tradovate.ApiRequestLog.enable()
     desktopApplication(args)
 }
 
 private fun desktopApplication(args: Array<String>) = application {
     val localDemo = "--local-demo" in args
-    val diskStore = remember { DesktopSnapshotStore() }
+    val communityEnabled = !localDemo && System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+    val diskStore = remember {
+        // Restore any interrupted legacy import before a controller reads the workspace.
+        if (communityEnabled) com.unitrading.license.Snapshot.startup(defaultDataDirectory())
+        DesktopSnapshotStore()
+    }
     val demoValues = remember { mutableMapOf<String, String>() }
     val demoStore = remember { object : SnapshotStore {
         override fun read(key: String) = demoValues[key]
@@ -124,6 +133,7 @@ private fun desktopApplication(args: Array<String>) = application {
             val cacheDirectory = defaultDataDirectory().resolve("replay-candles-v1")
             TradingRuntime(workspaceStore, alertPlatform = alerts, credentialStore = DesktopCredentialStore(), chartCacheBars = 10_000,
                 chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000,
+                verifiedFillFeeItemsHost = System.getenv("UNITRADING_TDV_FILL_FEE_ITEMS_HOST")?.trim()?.lowercase(),
                 replayStore = jvmReplayCache(cacheDirectory.toFile(), DesktopSnapshotStore(cacheDirectory))).apply {
                 val launcherDirectory = System.getProperty("jpackage.app-path")?.let(::File)?.absoluteFile?.parentFile
                 val adjacentArchive = (launcherDirectory ?: File(".")).resolve("replay-data")
@@ -134,6 +144,13 @@ private fun desktopApplication(args: Array<String>) = application {
                 replayHistoryArchive = jvmReplayArchive(archiveDirectory)
             }
         }
+    }
+    val community = remember(runtime) {
+        if (communityEnabled) WindowsCommunity(runtime, workspaceStore) else null
+    }
+    DisposableEffect(community) {
+        community?.start()
+        onDispose { community?.stop() }
     }
     val updateTarget = remember { if (localDemo) null else UpdateLayout.locate(System.getProperty("jpackage.app-path"))?.let { DesktopUpdateTarget(it) } }
     // A run that cannot replace itself (from source, --local-demo, the macOS package) still checks for new versions.
@@ -147,7 +164,8 @@ private fun desktopApplication(args: Array<String>) = application {
     var inTray by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
     var exitError by remember { mutableStateOf<String?>(null) }
-    fun requestClose() {
+    val replayExit = remember { ReplayExitGuard() }
+    fun finishClose() {
         if (closing) return
         exitError = null
         closing = true
@@ -167,8 +185,16 @@ private fun desktopApplication(args: Array<String>) = application {
             } else { inTray = false; exitError = failure; closing = false }
         }
     }
-    LaunchedEffect(updateTarget) { updateTarget?.exit = { withContext(Dispatchers.Main) { requestClose() } } }
     val windowState = rememberWindowState(width = 1440.dp, height = 940.dp)
+    fun requestClose() {
+        val replay = replayExit.tab
+        if (replay == null) finishClose() else {
+            inTray = false
+            windowState.isMinimized = false
+            replay.requestClose(::finishClose)
+        }
+    }
+    LaunchedEffect(updateTarget) { updateTarget?.exit = { withContext(Dispatchers.Main) { requestClose() } } }
     val customTitle = remember { System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || System.getProperty("unitrading.customTitleBar") == "true" }
     val titleSlot = remember { DesktopTitleBarSlot() }
     val preferences by runtime.tradingPreferences.preferences.collectAsState()
@@ -184,14 +210,19 @@ private fun desktopApplication(args: Array<String>) = application {
     }
     Window(onCloseRequest = ::requestClose, visible = !inTray, title = windowTitle, state = windowState, undecorated = customTitle,
         icon = rememberVectorPainter(AppIcons.LogoTile)) {
-        CompositionLocalProvider(LocalLanguage provides preferences.language) {
+        CompositionLocalProvider(LocalLanguage provides preferences.language, LocalReplayExitGuard provides replayExit) {
             val content: @Composable () -> Unit = {
                 val login = remember(runtime) {
                     if (localDemo) null else DesktopTradovateLogin(launch = { command ->
                         startLoginWindow(command, runtime.tradingPreferences.preferences.value.language)
                     })
                 }
-                LicenseGate(license, runtime.theme, runtime.tradingPreferences) { TradingScreen(runtime, login, updates = updates) }
+                LicenseGate(license, runtime.theme, runtime.tradingPreferences) {
+                    CompositionLocalProvider(com.unitrading.ui.LocalCommunity provides community?.actions,
+                        com.unitrading.ui.LocalApiExportRow provides { com.unitrading.ui.DesktopApiExportRow() }) {
+                        TradingScreen(runtime, login, updates = updates)
+                    }
+                }
             }
             if (customTitle) {
                 val theme by runtime.theme.settings.collectAsState()

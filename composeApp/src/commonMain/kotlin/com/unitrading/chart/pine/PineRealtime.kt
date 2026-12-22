@@ -22,11 +22,12 @@ internal class PineRealtimeSession(
     private val checkCancelled: () -> Unit = {},
     private val executionFrame: PineResolution? = null,
     private val budget: PineWorkBudget = PineWorkBudget(),
+    private val chartBarCap: Int = Int.MAX_VALUE,
 ) {
     private enum class SecurityUpdate { UNCHANGED, OPEN_BAR, HISTORY }
 
-    private val initialHistoryLimit = script.initialHistoryLimit(timeframe, inputs)
-    private val availableHistoryLimit = maxOf(script.historyLimit(timeframe), initialHistoryLimit)
+    private val initialHistoryLimit = minOf(chartBarCap, script.initialHistoryLimit(timeframe, inputs))
+    private val availableHistoryLimit = minOf(chartBarCap, maxOf(script.historyLimit(timeframe), initialHistoryLimit))
     val usesFootprint = script.usesFootprint
     val hasManyDeclarations = script.hasManyDeclarations
     fun chartContext(chart: PineChartContext) = script.chartContext(chart)
@@ -35,7 +36,7 @@ internal class PineRealtimeSession(
     private var priorWindows: List<PineSecurityWindow>? = null
     private var confirmed = true
     private val indicatorTimeframe = script.declaredTimeframe?.takeUnless { it == PineResolution.fromChart(timeframe) }?.let {
-        PineIndicatorTimeframe(script, instrument, timeframe, it, foreground, background, inputs, checkCancelled, budget)
+        PineIndicatorTimeframe(script, instrument, timeframe, it, foreground, background, inputs, checkCancelled, budget, chartBarCap)
     }
     val historyLimit: Int = if (indicatorTimeframe == null) initialHistoryLimit else availableHistoryLimit
     private var live = false
@@ -192,7 +193,7 @@ internal class PineRealtimeSession(
         val recent = pineReplaySample(candles, initialHistoryLimit + if (openBar) 1 else 0)
         val continuing = live && realtime || replayPrefix != null
         if (!continuing || bars.isEmpty() || recent.isEmpty() || recent.first().timeMs < bars.first().timeMs) return recent
-        val retainedLimit = availableHistoryLimit + LIVE_HISTORY_HEADROOM
+        val retainedLimit = minOf(chartBarCap, availableHistoryLimit + LIVE_HISTORY_HEADROOM)
         val origin = candles.binarySearchBy(bars.first().timeMs) { it.timeMs }
         if (origin == 0 && candles.size <= retainedLimit) return candles
         if (origin >= 0) return if (candles.size - origin <= retainedLimit) candles.subList(origin, candles.size)
