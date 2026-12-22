@@ -83,19 +83,27 @@ private fun LicenseScreen(license: LicenseController, state: LicenseState, prefe
         keyboard?.hide()
         scope.launch { license.activate(key) }
     }
-    // Focus once the form appears and again after a refused attempt, so the key can be corrected at once.
-    LaunchedEffect(state.status) { if (state.status == LicenseStatus.REQUIRED) runCatching { focus.requestFocus() } }
     Surface(Modifier.fillMaxSize().testTag("license-gate"), color = TradingColors.Shell) {
-        Box(Modifier.safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
+        BoxWithConstraints(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 24.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center) {
+            // A focused password field can bring up the IME as the activity opens.
+            // Keep the code and submit action together when the available height shrinks.
+            val compact = maxHeight < 480.dp
             Column(Modifier.widthIn(max = 400.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
                 if (checking) {
                     GateHeader("正在检查授权")
                     LinearProgressIndicator(Modifier.fillMaxWidth().testTag("license-checking"))
                 } else {
                     preferences?.let { LoginLanguageSwitch(it) }
-                    GateHeader("输入授权码", "验证通过后本机保持授权，重启应用无需再次输入。")
-                    Spacer(Modifier.height(12.dp))
+                    if (compact) {
+                        Text("输入授权码", style = MaterialTheme.typography.titleMedium)
+                    } else {
+                        GateHeader("输入授权码", "验证通过后本机保持授权，重启应用无需再次输入。")
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    // Focus once the form appears and again after a refused attempt, so the key can be corrected at once.
+                    LaunchedEffect(state.status) { if (state.status == LicenseStatus.REQUIRED) runCatching { focus.requestFocus() } }
                     OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth().focusRequester(focus).testTag("license-key"),
                         enabled = !verifying, singleLine = true, label = { Text("授权码") }, isError = message != null,
                         supportingText = message?.let { { Text(it, Modifier.testTag("license-message")) } },
