@@ -53,12 +53,10 @@ class SettingsPageTest {
             compose.onNodeWithTag("edit-account-order-limits").performScrollTo().performClick()
             compose.onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
             compose.onNodeWithTag("cancel-account-order-limits").performClick()
-            compose.onNodeWithTag("edit-account-brackets").performScrollTo().performClick()
-            compose.onNodeWithTag("risk-account-context").assertDoesNotExist()
-            val top = compose.onNodeWithTag("account-bracket-loss").fetchSemanticsNode().boundsInRoot
-            val bottom = compose.onNodeWithTag("account-bracket-profit").fetchSemanticsNode().boundsInRoot
-            assertTrue(top.bottom <= bottom.top)
-            compose.onNodeWithTag("cancel-account-brackets").performClick()
+            compose.onNodeWithTag("edit-account-brackets").assertDoesNotExist()
+            compose.onNodeWithTag("account-bracket-loss").assertDoesNotExist()
+            compose.onNodeWithTag("account-bracket-profit").assertDoesNotExist()
+            compose.onNodeWithTag("account-mode-sizing").assertDoesNotExist()
         }
     }
 

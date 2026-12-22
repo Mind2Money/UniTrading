@@ -353,8 +353,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val market by key(plugin) { plugin.market.collectAsState() }
         val riskRules by runtime.accountRisk.rules.collectAsState()
         val riskRule = riskRules[plugin.descriptor.id]?.get(accountId)
-        val brackets = riskRule?.brackets ?: AccountBrackets()
-        val sizeByRisk = brackets.sizingRisk != null
+        val savedBrackets = riskRule?.brackets ?: AccountBrackets()
         // Resetting an unreadable rule file leaves the rules as empty as they were, so the notice follows the file's own state too.
         val riskUnreadable by runtime.accountRisk.storageUnreadable.collectAsState()
         val riskMessage = key(riskUnreadable) { runtime.accountRisk.restriction(plugin, session) }
@@ -496,6 +495,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val orderSessions = remember(accountKey) { mutableMapOf<String, MobileOrderSession>() }
         val orderSession = remember(accountKey, activeChart, symbol, executionSymbol) { orderSessions.getOrPut("$activeChart/$symbol/$executionSymbol") { MobileOrderSession(instrument) } }
         var draft by orderSession.draft
+        val ticket = remember(orderSession, savedBrackets) {
+            orderSession.editor?.takeIf { it.saved == savedBrackets && it.plugin === plugin && it.account == session.account }
+                ?: TicketEditor(runtime, plugin, session.account, savedBrackets).also { orderSession.editor = it }
+        }
+        val terms = ticket.terms
+        val brackets = terms.brackets(savedBrackets, instrument)
+        val sizeByRisk = brackets.sizingRisk != null
         val draftVisibility = remember(accountKey) { mutableMapOf<String, MutableState<Boolean>>() }
         var showDraft by remember(accountKey, activeChart, symbol) { draftVisibility.getOrPut("$activeChart/$symbol") { mutableStateOf(false) } }
         var selectedPositionId by remember(accountKey) { mutableStateOf<String?>(null) }
@@ -614,17 +620,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         DisposableEffect(chartFeed) { onDispose { chartFeed.preloadHistory(emptyList()) } }
         val hedging = plugin.capabilities.hedging
-        val orderRule = riskRule ?: AccountRiskRule()
-        /**
-         * [order] as the account's cash brackets or its sizing make it at the quote [at], under the server's order limit
-         * [limit] when that is known. An order that only reduces the position held goes as it is: the guard uses the same rule.
-         */
+        val savedRule = riskRule ?: AccountRiskRule()
+        val orderRule = savedRule.copy(brackets = brackets)
+        // Keep sizing local. A fresh broker limit may veto a preview like any manual order,
+        // but its expiry must neither disable the calculator nor silently increase the size.
         val tradovateCapacity = plugin.descriptor.id.startsWith("tradovate-") && !localDemo
-        fun bracketed(order: OrderRequest, at: Quote?, limit: Long?): OrderRequest {
-            if (tradovateCapacity && sizeByRisk && orderRule.bracketsApply(account, hedging, order))
-                require(limit != null && limit > 0) { confirmationHint(order) }
-            return orderRule.bracketed(order, instrument, session.account.currency, at, account, hedging, limit)
-        }
         // Sizing gives way to a quantity typed by hand while the draft works against the position held: these are the lots it may take off.
         val reducible = if (!sizeByRisk || hedging || executionSymbol == null) 0L else symbolExposure(account, executionSymbol).closable(draft.side)
         val (serverCapacity, refreshCapacity) = rememberQuantityCapacity(runtime.orderCapacity, plugin.descriptor.id, session, instrument, draft, account,
@@ -638,11 +638,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             if (displayed != null && (!market.tradingReady || (!serverCapacity.loading && displayed !== serverCapacity.countdown)))
                 notice = null
         }
-        val orderInput = draft.copy(stopLossEnabled = draft.stopLossEnabled && !brackets.controls(true),
-            takeProfitEnabled = draft.takeProfitEnabled && !brackets.controls(false))
+        // Only an account-managed legacy rule may size down against a server ceiling.
+        fun managedLimit(order: OrderRequest) = if (savedBrackets.sizingRisk != null) serverCapacity.forOrder(order) else null
+        fun bracketed(order: OrderRequest, at: Quote?) =
+            orderRule.bracketed(order, instrument, session.account.currency, at, account, hedging, managedLimit(order))
+        val orderInput = draft.copy(stopLossEnabled = draft.stopLossEnabled && !brackets.controls(true) &&
+            terms.sl == TicketUnit.PRICE && draft.stopLoss.isNotBlank(),
+            takeProfitEnabled = draft.takeProfitEnabled && !brackets.controls(false) && terms.tp == TicketUnit.PRICE)
+        var reviewBasis: TicketReview? = null
         val builtOrder = runCatching {
             val input = when {
-                !sizeByRisk -> orderInput.request(instrument)
+                !sizeByRisk -> {
+                    if (orderInput.stopLossEnabled) {
+                        require(instrument.parsePrice(orderInput.stopLoss)?.let { it > 0 } == true) { "请输入有效止损价 SL" }
+                    }
+                    orderInput.request(instrument)
+                }
                 // A reduction has no use for the stop that sizes an entry, and takes off no more than the position.
                 reducible > 0 -> orderInput.copy(stopLossEnabled = false).request(instrument)?.also { order ->
                     // Only a quantity outside 1..reducible makes it an opening order, which needs the stop this branch leaves out.
@@ -655,13 +666,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     orderRule.reductionRefusal(account, hedging, order)?.let { throw IllegalArgumentException(it) }
                 }
                 else -> {
-                    require(instrument.parsePrice(orderInput.stopLoss)?.let { it > 0 } == true) { "请输入有效止损价 SL" }
-                    orderInput.copy(stopLossEnabled = true).request(instrument, quantityOverride = instrument.minLotsHundredths)
+                    require(terms.sl != TicketUnit.PRICE || instrument.parsePrice(orderInput.stopLoss)?.let { it > 0 } == true) { "请输入有效止损价 SL" }
+                    orderInput.copy(stopLossEnabled = terms.sl == TicketUnit.PRICE).request(instrument, quantityOverride = instrument.minLotsHundredths)
                 }
             }
-            input?.let { bracketed(it, quote, serverCapacity.forOrder(it)) }
+            input?.let { base ->
+                if (!terms.active) bracketed(base, quote)
+                else {
+                    val reducing = newOrderExposure(account, hedging, base).reduces
+                    val priced = terms.price(base, instrument, session.account.currency, quote, savedRule, account, hedging, null)
+                    reviewBasis = TicketReview(base, terms, instrument, savedBrackets, reducing, accountId, plugin, priced)
+                    priced
+                }
+            }
         }
         val request = builtOrder.getOrNull()
+        val ticketReview = reviewBasis
         // Keep an editable chart draft even before SL sets a valid quantity. Only request can be submitted.
         val chartDraft = request ?: if (sizeByRisk && reducible == 0L) orderInput.copy(
             stopLossEnabled = instrument.parsePrice(orderInput.stopLoss)?.let { it > 0 } == true,
@@ -673,7 +693,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         // The order forms read every bound on the quantity from here: the server's limit, the position a reduction works
         // against, and the ceiling that cut a sized quantity short.
         val capacity = serverCapacity.copy(reducible = reducible.takeIf { it > 0 }, sizedUnder = request?.takeIf { sizeByRisk && reducible == 0L }?.let {
-            brackets.sizingLimit(it, instrument, quote, orderRule.lotRoom(account, hedging, it), serverCapacity.forOrder(it))
+            brackets.sizingLimit(it, instrument, quote, orderRule.lotRoom(account, hedging, it), managedLimit(it))
         })
         val preview = remember(session, instrument, request, market.revision, account, capacity, bracketError) {
             request?.let(session::preview)?.withCapacity(request, capacity)
@@ -1189,6 +1209,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             return currentBroker === plugin && currentAccount == accountId
         }
         fun changeDraft(value: OrderDraft) {
+            if (value.side == draft.side && value.kind == draft.kind) {
+                if (value.stopLoss != draft.stopLoss || value.stopLossEnabled != draft.stopLossEnabled)
+                    ticket.terms = ticket.terms.copy(sl = TicketUnit.PRICE)
+                if (value.takeProfit != draft.takeProfit || value.takeProfitEnabled != draft.takeProfitEnabled)
+                    ticket.terms = ticket.terms.copy(tp = TicketUnit.PRICE)
+            }
             // Side/kind changes may seed reference protection for a manual ticket. Sizing uses the user's SL.
             draft = if (sizeByRisk && (value.side != draft.side || value.kind != draft.kind))
                 value.copy(stopLoss = draft.stopLoss, stopLossEnabled = draft.stopLossEnabled)
@@ -1329,6 +1355,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             pendingEdit = PendingEntryEdit(current, spec.formatPrice(price))
         }
 
+        CompositionLocalProvider(LocalTicketEditor provides ticket) {
         Surface(Modifier.fillMaxSize(), color = colors.Shell) {
             val density = LocalDensity.current
             val imeBottom = WindowInsets.ime.getBottom(density)
@@ -1348,7 +1375,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             val detachedFullscreenTicket = remember { mutableStateMapOf<String, Boolean>() }
             fun workspaceFullscreen(id: String) = if (id in detachedWorkspaces) detachedFullscreen[id] == true else chartFullscreen
             LaunchedEffect(detachedWorkspaces) {
-                (detachedFullscreen.keys - detachedWorkspaces).forEach { detachedFullscreen.remove(it); detachedFullscreenTicket.remove(it) }
+                ((detachedFullscreen.keys + detachedFullscreenTicket.keys) - detachedWorkspaces).forEach { detachedFullscreen.remove(it); detachedFullscreenTicket.remove(it) }
             }
             val fullscreenFocus = remember { FocusRequester() }
             ChartFullscreenEffect(chartFullscreen && !replayActive)
@@ -1498,14 +1525,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 fun closeOrder() {
                     focusManager.clearFocus()
                     orderPanelState = MobileOrderPanelState.CLOSED
+                    ticket.terms = TicketTerms()
                     // The sheet clears the draft once it has slid away, so its form does not change while it leaves.
                     if (orderLayout != OrderPanelLayout.SHEET) draft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
                     showDraft = false
                     if (confirmation is Confirmation.Place) confirmation = null
                 }
-                fun currentPlaceOrder(order: OrderRequest): OrderRequest {
+                fun currentPlaceOrder(order: OrderRequest, review: TicketReview? = null): OrderRequest {
+                    if (review != null) {
+                        require(ticket.terms == review.terms && review.spec == instrument) { "订单参数已变化，请重新检查" }
+                        return review.checked(order, plugin, session.account, savedRule, session.state.value, plugin.market.value.quotes[order.symbol])
+                    }
                     if (!brackets.enabled || order.kind != OrderKind.MARKET) return order
-                    val refreshed = bracketed(order, plugin.market.value.quotes[order.symbol], capacityFor(order).forOrder(order))
+                    val refreshed = bracketed(order, plugin.market.value.quotes[order.symbol])
                     // A live quote can reduce a reviewed size; it cannot authorize a larger order.
                     return if (sizeByRisk) refreshed.copy(lotsHundredths = minOf(order.lotsHundredths, refreshed.lotsHundredths)) else refreshed
                 }
@@ -1521,7 +1553,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 fun openChartOrderEditor(chartId: String) {
                     val workspace = workspaceOf(chartId)
-                    if (desktopStyle && workspaceFullscreen(workspace)) {
+                    if ((nativeDesktop && desktop) || (desktopStyle && workspaceFullscreen(workspace))) {
                         if (workspace in detachedWorkspaces) detachedFullscreenTicket[workspace] = true else fullscreenTicket = true
                     } else if (desktop && workspace in detachedWorkspaces)
                         detachedOrderRequests[workspace] = (detachedOrderRequests[workspace] ?: 0) + 1
@@ -1539,9 +1571,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 fun placePreview(order: OrderRequest): OrderPreview {
                     val checked = session.preview(order).withCapacity(order, capacityFor(order))
-                    if (tradovateCapacity && sizeByRisk && orderRule.bracketsApply(account, hedging, order) &&
-                        (capacityFor(order).forOrder(order) ?: 0L) <= 0L)
-                        return checked.copy(errors = checked.errors + confirmationHint(order))
                     if (order.fromPositionDrawing) {
                         val refusal = runtime.accountRisk.refusal(plugin, session, RiskCheck.Place(order))
                         if (refusal != null) return checked.copy(errors = checked.errors + refusal)
@@ -1564,7 +1593,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 showNotice("当前图表品种已变更或尚未加载，请重新检查订单", attention = true)
                                 return
                             }
-                            val order = try { currentPlaceOrder(action.request) }
+                            val order = try { currentPlaceOrder(action.request, action.ticket) }
                             catch (error: IllegalArgumentException) {
                                 showNotice(error.message ?: "无法计算金额止损止盈", attention = true)
                                 return
@@ -1588,11 +1617,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         }
                                     }
                                 }
-                                if (tradovateCapacity && sizeByRisk && orderRule.bracketsApply(account, hedging, order))
-                                    capacityFor(order).submitConfirmed(order) {
-                                        session.placeReviewedOrder(requestId(), order, action.reversing, exit)
-                                    }
-                                else session.placeReviewedOrder(requestId(), order, action.reversing, exit)
+                                suspend fun send() = session.placeReviewedOrder(requestId(), order, action.reversing, exit)
+                                if (action.ticket != null) kotlinx.coroutines.withContext(action.ticket) { send() } else send()
                             }
                         }
                         is Confirmation.Close -> {
@@ -1635,11 +1661,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 // The order pages get this function as a reference and today compare it by instance. References to one local
                 // function are equal whatever draft each captured, so a page that compared them by equality would submit the
                 // draft it first saw; read through these states, every reference submits the draft as it is when pressed.
-                val latestMobileRequest by rememberUpdatedState(request)
+                val latestMobileRequest by rememberUpdatedState(request?.let { Confirmation.Place(it, ticket = ticketReview) })
                 val latestMobilePreview by rememberUpdatedState(preview)
                 fun reviewMobileOrder() {
                     if (!busy && orderPanelState != MobileOrderPanelState.CLOSED && latestMobilePreview?.valid == true) {
-                        latestMobileRequest?.let { reviewTrade(Confirmation.Place(it)) }
+                        latestMobileRequest?.let { reviewTrade(it) }
                     }
                 }
                 /** A button on an order line: the same paths as the trade list, so confirmations and version checks apply. */
@@ -1654,14 +1680,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             editPendingProtection(action.order, r.stopLoss.takeUnless { action.stop }, r.takeProfit.takeIf { action.stop }, fromChart = true)
                         }
                         is LineAction.RemoveDraftProtection -> changeDraft(
-                            if (sizeByRisk && action.stop) draft.withProtectionPrice(true, "")
+                            if (sizeByRisk && action.stop) draft.withProtectionPrice(true, "").also { ticket.terms = ticket.terms.copy(sl = TicketUnit.PRICE) }
                             else draft.withProtectionEnabled(instrument, quote, action.stop, false)
                         )
                         LineAction.SubmitDraft -> {
                             val order = request
                             if (order == null || preview?.valid != true || order.lotsHundredths <= 0L)
                                 showNotice(preview?.errors?.firstOrNull() ?: "订单参数无效，请检查数量与报价", attention = true)
-                            else reviewTrade(Confirmation.Place(order, fromChart = true))
+                            else reviewTrade(Confirmation.Place(order, fromChart = true, ticket = ticketReview))
                         }
                         LineAction.EditDraftQuantity -> Unit
                         LineAction.CloseDraft -> if (compact) closeOrder() else showDraft = false
@@ -1673,7 +1699,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                  */
                 fun orderFromChart(side: Side, kind: OrderKind, price: Long?, fromKeys: Boolean = false) {
                     val entry = price?.let(instrument::formatPrice).orEmpty()
-                    if (sizeByRisk) {
+                    if (sizeByRisk || terms.active) {
                         draft = OrderDraft(side, kind, draft.quantity, entry)
                         showDraft = true
                         openChartOrderEditor(activeChart)
@@ -1684,7 +1710,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         showNotice(if (instrument.executionSymbol == null) "${instrument.executionLabel}，暂不可下单" else "请先在下单面板输入有效数量", attention = true)
                         return
                     }
-                    val protectedOrder = try { bracketed(order, quote, capacityFor(order).forOrder(order)) }
+                    val protectedOrder = try { bracketed(order, quote) }
                     catch (error: IllegalArgumentException) {
                         showNotice(error.message ?: "无法计算金额止损止盈", attention = true)
                         return
@@ -1942,7 +1968,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val actions = ChartOrderActions(
                         estimateDraft = { order ->
                             try {
-                                val estimated = bracketed(order, quote, capacityFor(order).forOrder(order))
+                                val estimated = if (nativeDesktop && terms.active && chartDraft != null) {
+                                    // A dragged leg becomes a fixed price. Reprice any untouched relative leg
+                                    // as the entry or risk-sized quantity changes, exactly as on drop.
+                                    val moved = terms.copy(
+                                        sl = if (order.stopLoss != chartDraft.stopLoss) TicketUnit.PRICE else terms.sl,
+                                        tp = if (order.takeProfit != chartDraft.takeProfit) TicketUnit.PRICE else terms.tp)
+                                    moved.price(order,instrument,session.account.currency,quote,savedRule,account,hedging,null)
+                                } else bracketed(order, quote)
                                 estimated to session.preview(estimated).withCapacity(estimated, capacityFor(estimated))
                             } catch (error: IllegalArgumentException) {
                                 (if (sizeByRisk) order.copy(lotsHundredths = 0L) else order) to
@@ -1954,7 +1987,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         draftTargetManaged = brackets.controls(false),
                         onDraftEntry = { price -> onActive { changeDraft(draft.copy(entry = instrument.formatPrice(price))) } },
                         onDraftProtection = { stop, price ->
-                            onActive { changeDraft(draft.withProtectionPrice(stop, instrument.formatPrice(price))) }
+                            onActive {
+                                ticket.terms = if (stop) ticket.terms.copy(sl = TicketUnit.PRICE) else ticket.terms.copy(tp = TicketUnit.PRICE)
+                                changeDraft(draft.withProtectionPrice(stop, instrument.formatPrice(price)))
+                            }
                         },
                         editPending = plugin.capabilities.modifyPendingOrders,
                         estimatePending = displayedSession?.let { target -> target::previewOrderModification } ?: { _, _ -> OrderPreview(null) },
@@ -2047,6 +2083,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             changeDraft(base.withSide(side, instrument, quote))
                             openChartOrderEditor(chartId)
                         } },
+                        paintPreview = if (shownCandles.isEmpty() && !regularSession && rangeBars == null &&
+                            chartFeed is TradovateBroker && sourceMarket.connected)
+                            chartFeed.intradayPreview(shownInstrument.symbol, shownTimeframe) else emptyList(),
                         // The legend's fold is remembered once the user toggles it; until then short phone screens start folded.
                         chrome = ChartChrome(chartCompact, if (desktopStyle) chartPreferences.chartLegendCollapsed[chartId] ?: false else chartPreferences.legendCollapsed ?: (compactShort || chartShort),
                             { folded -> scope.launch { if (desktopStyle) runtime.chartPreferences.setChartLegendCollapsed(chartId, folded) else runtime.chartPreferences.setLegendCollapsed(folded) } },
@@ -2417,7 +2456,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             OrderTicket(instrument, quote, plugin.capabilities, draft, ::changeDraft, preview, busy, {
                                 if (popupVisible) reviewMobileOrder()
-                                else request?.let { reviewTrade(Confirmation.Place(it)); showOrder = false }
+                                else request?.let { reviewTrade(Confirmation.Place(it, ticket = ticketReview)); showOrder = false }
                             }, Modifier.widthIn(max = 420.dp)
                                 .fillMaxHeight(.94f).imePadding().testTag("order-popup"), environment = environment, capacity = capacity,
                                 onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation, onClose = dismissOrder,
@@ -2445,7 +2484,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     target == null || catalog.instruments.any { it.symbol == target }
                 }?.let { action ->
                     val title = when (action) { is Confirmation.Place -> if (action.reversing != null) "确认反手 · 按双倍持仓量下单" else if (localDemo) "确认模拟下单" else "确认 ${plugin.descriptor.environment.label} 下单"; is Confirmation.Close -> "确认平仓"; is Confirmation.Cancel -> "确认撤单"; Confirmation.Reset -> "重置全部模拟数据？" }
-                    val placeOrder = (action as? Confirmation.Place)?.let { runCatching { currentPlaceOrder(it.request) } }
+                    val placeOrder = (action as? Confirmation.Place)?.let { runCatching { currentPlaceOrder(it.request, it.ticket) } }
                     val liveOrder = placeOrder?.getOrNull()
                     val livePreview = liveOrder?.let(::placePreview) ?: placeOrder?.exceptionOrNull()?.let {
                         OrderPreview(null, errors = listOf(it.message ?: "无法计算金额止损止盈"))
@@ -2985,7 +3024,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 }
                                 if (!wide && !tablet) Button({
                                     showDraft = true
-                                    if (!orderDetached()) showOrder = true
+                                    if (nativeDesktop) fullscreenTicket = true
+                                    else if (!orderDetached()) showOrder = true
                                     else { runtime.desktopLayout.setOpen(DesktopPanel.ORDER, true); scope.launch { runtime.desktopLayout.save() } }
                                 }, Modifier.testTag("open-order"), colors = brandButtonColors()) { Text("下单") }
                             } else if (!localDemo) ConnectionStatusControl(statusMarket, compact = true, busy, syncAction, tradingWarning)
@@ -3006,12 +3046,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (compact && !unifiedChartBar) {
                         val showAccountBar = !(chartFirst && (orderOnChart || phoneScreen && phoneChartAccountsCollapsed)) && (!keyboardOpen || popupVisible)
                         val accountBarHeight by animateDpAsState(
-                            if (showAccountBar) { if (denseLandscape) 41.dp else 57.dp } else 0.dp, tween(180), label = "account-bar-height")
+                            if (showAccountBar) { if (denseLandscape) 41.dp else if (phoneScreen) 49.dp else 57.dp } else 0.dp, tween(180), label = "account-bar-height")
                         Box(Modifier.fillMaxWidth().height(accountBarHeight).clipToBounds()) {
                             if (accountBarHeight > 0.dp) Column(Modifier.fillMaxWidth()) {
                                 Row(Modifier.fillMaxWidth().background(colors.Surface).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     AccountContextBar(registry, plugin, accountId, ::chooseBroker, ::chooseAccount,
-                                        Modifier.weight(1f), enabled = !busy && showAccountBar, dense = denseLandscape, aliases = runtime.accountAliases,
+                                        Modifier.weight(1f), enabled = !busy && showAccountBar, dense = denseLandscape, aliases = runtime.accountAliases, phone = phoneScreen,
                                         onRename = { renaming = it })
                                     if (phoneScreen && chartFirst) ActionIcon(AppIcons.ExpandLess, "收起账户栏", "collapse-chart-accounts",
                                         modifier = Modifier.size(40.dp), iconSize = 20.dp) { phoneChartAccountsCollapsed = true }
@@ -3052,7 +3092,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         // current account and draft even when Compose reuses a lambda after switching windows.
                         val submitWorkspaceOrder = rememberUpdatedState<(String) -> Unit> { target ->
                             workInWorkspace(target) {
-                                request?.let { reviewTrade(Confirmation.Place(it)) }
+                                request?.let { reviewTrade(Confirmation.Place(it, ticket = ticketReview)) }
                                     ?: showNotice("订单参数尚未准备好，请检查后重试", attention = true)
                             }
                         }
@@ -3176,12 +3216,28 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         if (desktopStyle && chartFullscreen) {
                             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().testTag("fullscreen-chart-workspace")) {
                                 chart(Modifier.fillMaxSize())
-                                if (fullscreenTicket) FullscreenOrderOverlay(mainSlot?.symbol ?: symbol, { fullscreenTicket = false }, compact = tablet) { m ->
+                                if (fullscreenTicket) FullscreenOrderOverlay(mainSlot?.symbol ?: symbol, { fullscreenTicket = false }, compact = tablet,
+                                    integrated = nativeDesktop && readyForWorkspace(mainTarget) && !savedBrackets.enabled) { m ->
                                     workspaceOrder(mainTarget, m, { fullscreenTicket = false }, floating = true)
                                 }
                             }
                         } else DesktopWorkspace(runtime.desktopLayout, wide || contextOrderSidebar, Modifier.weight(1f).fillMaxWidth(),
                             contextOrderRequest = contextOrderRequest,
+                            floatingOrder = fullscreenTicket,
+                            toggleFloatingOrder = if (nativeDesktop) ({
+                                fullscreenTicket = !fullscreenTicket
+                                if (fullscreenTicket) {
+                                    if (activeChart != mainTarget) activateChart(mainTarget) else showDraft = true
+                                }
+                            }) else null,
+                            ticketOverlay = {
+                                if (nativeDesktop && fullscreenTicket) {
+                                    FullscreenOrderOverlay(mainSlot?.symbol ?: symbol, { fullscreenTicket = false },
+                                        integrated = readyForWorkspace(mainTarget) && !savedBrackets.enabled) { m ->
+                                        workspaceOrder(mainTarget, m, { fullscreenTicket = false }, floating = true)
+                                    }
+                                }
+                            },
                             tablet = tablet,
                             tabletAccountBar = if (tablet) { { m -> AccountStrip(mainAccount, m,
                                 note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
@@ -3304,6 +3360,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         DividerLine()
                                         Box(Modifier.weight(1f).fillMaxWidth()) {
                                             DetachedWorkspace(id,
+                                                floatingOrder = detachedFullscreenTicket[id] == true,
+                                                toggleFloatingOrder = if (nativeDesktop) ({
+                                                    if (detachedFullscreenTicket[id] == true) detachedFullscreenTicket.remove(id)
+                                                    else {
+                                                        detachedFullscreenTicket[id] = true
+                                                        if (activeChart == target) showDraft = true
+                                                    }
+                                                }) else null,
                                                 chart = { m -> workspaceView(id, m, false) },
                                                 market = { m, close -> MarketWatch(plugin, market, childAccount, slot?.symbol ?: symbol,
                                                     { value -> if (!dialogsOpen) { activateDetached(); chooseSymbol(value) } }, m, runtime.marketWatch, panel = true, onClose = close) },
@@ -3321,8 +3385,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                                 orderRequest = detachedOrderRequests[id] ?: 0,
                                                 onDomOpenChange = { open -> if (open) detachedDomOpen[id] = true else detachedDomOpen.remove(id) },
                                                 onActivate = ::activateDetached, fullscreen = childFull)
-                                            if (childFull && detachedFullscreenTicket[id] == true)
-                                                FullscreenOrderOverlay(slot?.symbol.orEmpty(), { detachedFullscreenTicket.remove(id) }, compact = tablet) { m ->
+                                            if ((childFull || nativeDesktop) && detachedFullscreenTicket[id] == true)
+                                                FullscreenOrderOverlay(slot?.symbol.orEmpty(), { detachedFullscreenTicket.remove(id) }, compact = tablet,
+                                                    integrated = nativeDesktop && readyForWorkspace(target) && !savedBrackets.enabled) { m ->
                                                     workspaceOrder(target, m, { detachedFullscreenTicket.remove(id) }, floating = true)
                                                 }
                                         }
@@ -3511,6 +3576,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
             }
         }
+        } // ticket
         } // workspaceRevision
     }
     }

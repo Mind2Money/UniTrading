@@ -208,10 +208,12 @@ class DesktopDetachedWorkspaceUiTest {
         onNodeWithTag("workspace-tab-main").performClick()
         onNode(hasTestTag("quick-account-picker") and main).assertTextContains("主窗口账户", substring = true)
         onNode(hasTestTag("quick-account-picker") and child).assertTextContains("子窗口账户", substring = true)
-        onNode(hasText("主窗口账户", substring = true) and hasAnyAncestor(hasTestTag("desktop-order"))).assertExists()
+        onNodeWithTag("rail-order").performSemanticsAction(SemanticsActions.OnClick)
+        val mainTicket = hasAnyAncestor(hasTestTag("desktop-order")) and !child
+        onNode(hasTestTag("order-platform") and mainTicket).assertExists()
         // Fake windows cover the main test surface. Invoke the main button's action directly so
         // this test exercises its callback rather than clicking the child popup layered over it.
-        onNode(hasTestTag("review-order") and hasAnyAncestor(hasTestTag("desktop-order")))
+        onNode(hasTestTag("review-order") and mainTicket)
             .assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         val notices = onAllNodesWithTag("trade-notice").fetchSemanticsNodes().map { it.config.toString() }
         assertTrue(onAllNodesWithTag("desktop-order-confirmation").fetchSemanticsNodes().isNotEmpty(),

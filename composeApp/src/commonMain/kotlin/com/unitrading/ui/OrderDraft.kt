@@ -93,7 +93,8 @@ internal sealed interface Confirmation {
      * placing it leaves the panel as it is. One asked for by a key ([fromKeys]) can also be confirmed by a key.
      */
     data class Place(val request: OrderRequest, val fromChart: Boolean = false, val fromKeys: Boolean = false,
-        val reversing: Position? = null, val closing: Position? = null) : Confirmation
+        val reversing: Position? = null, val closing: Position? = null,
+        val ticket: com.unitrading.app.TicketReview? = null) : Confirmation
     data class Close(val position: Position) : Confirmation
     data class Cancel(val order: PendingOrder) : Confirmation
     data object Reset : Confirmation

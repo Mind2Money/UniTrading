@@ -339,7 +339,7 @@ class MobileOrderDockTest {
         render()
         val before = session.state.value.positions.size
         compose.onNodeWithTag("open-order").performClick()
-        compose.onNodeWithTag("review-order").assertTextContains("模拟买入")
+        compose.onNodeWithTag("review-order").assertTextEquals("模拟买入 · 0.10 手")
         compose.onNodeWithTag("order-quantity").performTextReplacement("wrong")
         compose.onNodeWithTag("minimize-order").performClick()
         compose.onNodeWithTag("compact-submit-order").assertIsNotEnabled()
@@ -478,10 +478,10 @@ class MobileOrderDockTest {
         compose.onNodeWithTag("close-order").performClick()
         assertEquals(zoomed, viewport())
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").performClick()
+        compose.onNodeWithText("数据表").performClick()
         // Layer choices keep the popup open; dismiss it before interacting with the dock.
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").assertDoesNotExist()
+        compose.onNodeWithText("数据表").assertDoesNotExist()
         compose.onNodeWithTag("ohlc-table").assertExists()
         compose.onNodeWithTag("open-order").performClick()
         compose.onNodeWithTag("minimize-order").performClick()
@@ -489,9 +489,9 @@ class MobileOrderDockTest {
         compose.onNodeWithTag("close-order").performClick()
         compose.onNodeWithTag("ohlc-table").assertExists()
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").performClick()
+        compose.onNodeWithText("数据表").performClick()
         compose.onNodeWithTag("chart-layers").performScrollTo().performClick()
-        compose.onNodeWithTag("layer-3").assertDoesNotExist()
+        compose.onNodeWithText("数据表").assertDoesNotExist()
         assertEquals(zoomed, viewport())
     }
 

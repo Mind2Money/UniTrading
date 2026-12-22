@@ -73,6 +73,7 @@ class SavedTradovateAccounts(
             automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = tradovateHistoryScheduler,
             verifiedFillFeeItemsHost = verifiedFillFeeItemsHost,
             budgetStore = budgetSnapshots?.let { LocalBudgetStore(it, session) })
+        broker.preferLocalIntradayPreload()
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },

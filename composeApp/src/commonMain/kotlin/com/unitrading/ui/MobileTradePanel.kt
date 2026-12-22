@@ -64,6 +64,7 @@ internal enum class MobileOrderPanelState { CLOSED, EDITING, MINIMIZED }
 
 /** Per-symbol session retained while browsing other charts within the same account. */
 internal class MobileOrderSession(instrument: Instrument) {
+    var editor: TicketEditor? = null
     val draft = mutableStateOf(OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10"))
     val panelState = mutableStateOf(MobileOrderPanelState.CLOSED)
 }
@@ -320,14 +321,14 @@ internal fun MobileOrderDockLayout(
             val panelHeight = if (editing) {
                 val fraction = when {
                     keyboardOpen -> .75f
-                    advanced -> .56f
-                    else -> .47f
+                    advanced -> .62f
+                    else -> .535f
                 }
                 val minimum = if (keyboardOpen) 188.dp else 276.dp
                 val chartReserve = if (keyboardOpen) minOf(72.dp.roundToPx(), height / 5) else minOf(155.dp.roundToPx(), height / 2)
                 val target = (height * fraction).toInt().coerceAtLeast(minimum.roundToPx())
-                // Folded, the dock is no taller than its side buttons, quantity, SL / TP switches and "更多设置" need.
-                val preferredHeight = if (!keyboardOpen && !advanced) target.coerceAtMost(376.dp.roundToPx()) else target
+                // Folded, the dock is no taller than its side buttons, quantity, sizing presets, SL / TP switches and "更多设置" need.
+                val preferredHeight = if (!keyboardOpen && !advanced) target.coerceAtMost(436.dp.roundToPx()) else target
                 preferredHeight.coerceAtMost(height - chartReserve)
             } else bottomHeight.roundToPx().coerceAtMost(height)
             val chartHeight = height - panelHeight
@@ -423,7 +424,7 @@ private fun CompactOrderActions(
         val managed = brackets.controls(stop) || requiredStop
         val checked = when {
             managed && reduction -> false
-            requiredStop -> draft.stopLoss.isNotBlank()
+            requiredStop -> draft.stopLoss.isNotBlank() || LocalTicketEditor.current?.terms?.sl == com.unitrading.app.TicketUnit.TICKS
             else -> managed || if (stop) draft.stopLossEnabled else draft.takeProfitEnabled
         }
         val protectionColor = if (stop) colors.Stop else colors.Target

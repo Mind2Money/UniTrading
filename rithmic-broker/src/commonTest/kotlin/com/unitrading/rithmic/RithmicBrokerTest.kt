@@ -12,6 +12,67 @@ private fun credentials(environment: RithmicEnvironment = RithmicEnvironment.TES
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicBrokerTest {
+    @Test fun sameSideReductionShrinksBracketInSequenceWithoutRepeatingNativeEdits() = runTest {
+        val server = FakeRithmicServer().apply {
+            positions += positionRow(5,5500.0)
+            openOrders += limitEntry("S",RithmicEnums.SELL,5,5490.0,originalBasket="E",priceType=RithmicEnums.PRICE_STOP_MARKET)
+            openOrders += limitEntry("T",RithmicEnums.SELL,5,5510.0,originalBasket="E")
+        }
+        val b = ready(server)
+        val account = b.openSession("ACC1")
+        fun edits() = server.requests(Rt.REQUEST_MODIFY_ORDER)
+        fun update(id: String, quantity: Int) = server.notifyOrder(id,"modified") {
+            int32(Rf.QUANTITY,quantity); int64(Rf.QUANTITY_64,quantity.toLong())
+        }
+        server.position(4,5500.0); runCurrent(); server.position(3,5500.0)
+        advanceTimeBy(600); runCurrent()
+        val stop = edits().single()
+        assertEquals("S",stop.str(Rf.BASKET_ID))
+        assertEquals(5490.0,stop.double(Rf.TRIGGER_PRICE))
+        assertEquals(3,stop.int(Rf.QUANTITY))
+        assertEquals(3L,stop.long(Rf.QUANTITY_64))
+        assertEquals(2,stop.int(Rf.MANUAL_OR_AUTO))
+        update("S",5)
+        advanceTimeBy(600); runCurrent()
+        assertEquals(1,edits().size)
+        update("S",3)
+        advanceTimeBy(500); runCurrent()
+        assertEquals(2,edits().size)
+        assertEquals("T",edits().last().str(Rf.BASKET_ID))
+        assertEquals(5510.0,edits().last().double(Rf.PRICE))
+        assertEquals(3,edits().last().int(Rf.QUANTITY))
+        update("T",3); runCurrent()
+        assertTrue(account.state.value.positions.single().protectionEditable)
+        assertTrue(b.market.value.tradingReady)
+        server.position(2,5500.0); update("S",2); update("T",2)
+        advanceTimeBy(600); runCurrent()
+        server.position(1,5500.0); runCurrent(); server.position(-1,5500.0)
+        advanceTimeBy(600); runCurrent()
+        assertEquals(2,edits().size)
+        assertTrue(server.requests(Rt.REQUEST_CANCEL_ORDER).isEmpty())
+    }
+
+    @Test fun reductionOfShortIgnoresOrdinaryOrdersAndKeepsPartialStopFills() = runTest {
+        val server = FakeRithmicServer().apply {
+            positions += positionRow(-5,5500.0)
+            openOrders += limitEntry("S",RithmicEnums.BUY,5,5510.0,originalBasket="E",priceType=RithmicEnums.PRICE_STOP_MARKET)
+            openOrders += limitEntry("independent",RithmicEnums.BUY,5,5470.0)
+        }
+        ready(server)
+        server.notifyOrder("S","partial") { int32(Rf.TOTAL_FILL_SIZE,2) }
+        runCurrent()
+        server.position(-3,5500.0)
+        advanceTimeBy(500); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_MODIFY_ORDER).isEmpty())
+        server.position(-2,5500.0)
+        advanceTimeBy(500); runCurrent()
+        val only = server.requests(Rt.REQUEST_MODIFY_ORDER).single()
+        assertEquals("S",only.str(Rf.BASKET_ID))
+        assertEquals(4,only.int(Rf.QUANTITY))
+        assertEquals(5510.0,only.double(Rf.TRIGGER_PRICE))
+    }
+
+
     /** Drives the actual adapter over its in-memory protocol before and after a seven-minute gap. */
     suspend fun capturePineReconnect(scope: TestScope, symbol: String, anchor: Long,
         capture: (String, BrokerPlugin, Long) -> Unit) = with(scope) {

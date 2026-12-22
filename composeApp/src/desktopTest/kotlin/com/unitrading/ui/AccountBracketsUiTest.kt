@@ -22,10 +22,13 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class)
 class AccountBracketsUiTest {
     /** The desktop workspace: the order ticket stays open beside the chart. */
-    private fun ComposeUiTest.desktop(runtime: TradingRuntime) = setContent {
-        CompositionLocalProvider(LocalDensity provides Density(1f)) {
-            Box(Modifier.requiredSize(1400.dp, 900.dp)) { TradingScreen(runtime) }
+    private fun ComposeUiTest.desktop(runtime: TradingRuntime) {
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(1400.dp, 900.dp)) { TradingScreen(runtime) }
+            }
         }
+        onNodeWithTag("rail-order").performClick()
     }
     private fun runtimeWith(broker: BrokerPlugin, brackets: AccountBrackets) = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply {
         paused.value = true
@@ -44,12 +47,12 @@ class AccountBracketsUiTest {
     }
     /** A click on the plot gives the chart the keyboard focus, which makes the trading keys live. */
     private fun ComposeUiTest.focusChart() {
-        val at = chartPoint(550_500)
+        val at = chartPoint(550_500).let { it.copy(x = it.x * .35f) }
         onNodeWithTag("trading-chart").performMouseInput { moveTo(at); press(); release() }
         waitForIdle()
     }
     private fun ComposeUiTest.rightClickChart(price: Long) {
-        val at = chartPoint(price)
+        val at = chartPoint(price).let { it.copy(x = it.x * .35f) }
         onNodeWithTag("trading-chart").performMouseInput { moveTo(at); press(MouseButton.Secondary); release(MouseButton.Secondary) }
         waitForIdle()
     }
@@ -59,7 +62,7 @@ class AccountBracketsUiTest {
         waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag("review-order") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    @Test fun mobileSettingsApplyBracketsToAReviewedOrder() = runDesktopComposeUiTest(width = 450, height = 850) {
+    @Test fun mobileTicketAppliesCashBracketsOnlyToTheReviewedOrder() = runDesktopComposeUiTest(width = 450, height = 850) {
         val broker = OfflineOrderBroker()
         val runtime = phoneRuntime(broker)
         setContent {
@@ -68,14 +71,18 @@ class AccountBracketsUiTest {
             }
         }
         onNodeWithTag("nav-3").performClick()
-        onNodeWithTag("edit-account-brackets").performScrollTo().performClick()
-        onNodeWithTag("account-bracket-loss").performTextInput("100")
-        onNodeWithTag("account-bracket-profit").performTextInput("200")
-        onNodeWithTag("save-account-brackets").performClick()
-        waitUntil(timeoutMillis = 5_000) { runtime.accountRisk.rule(broker, "100").brackets.enabled }
+        onNodeWithTag("edit-account-brackets").assertDoesNotExist()
         onNodeWithTag("nav-1").performClick()
         onNodeWithTag("open-order").performClick()
-        onNodeWithTag("order-account-brackets").assertTextContains("SL 5480.25", substring = true)
+        onNodeWithTag("order-sl-enabled").assertIsOff()
+        onNodeWithTag("order-tp-enabled").assertIsOff()
+        for ((leg,value) in listOf("sl" to "100","tp" to "200")) {
+            onNodeWithTag("order-$leg-unit").performScrollTo().performClick()
+            onNodeWithTag("order-$leg-CASH").performClick()
+            onNodeWithTag("order-$leg").performScrollTo().performTextReplacement(value)
+        }
+        onNodeWithText("SL 5480.25").assertExists()
+        assertFalse(runtime.accountRisk.rule(broker,"100").brackets.enabled)
         onNodeWithTag("review-order").performClick()
         // The confirmation shows the prices the order will carry, not just the two rows.
         onNodeWithText("5480.25").assertExists()
@@ -90,30 +97,28 @@ class AccountBracketsUiTest {
     @Test fun choosingRiskSizingReplacesBracketsAndRequiresAStopBeforeOrdering() =
         runDesktopComposeUiTest(width = 450, height = 850) {
             val broker = OfflineOrderBroker()
-            val runtime = phoneRuntime(broker)
-            kotlinx.coroutines.runBlocking {
-                assertNull(runtime.accountRisk.configureBrackets(broker, "100", AccountBrackets(loss = 100_000_000, profit = 200_000_000)))
+            val store = MemorySnapshotStore()
+            runBlocking {
+                assertNull(AccountRiskController(store).configureBrackets(broker, "100", AccountBrackets(loss = 100_000_000, profit = 200_000_000)))
             }
+            val runtime = TradingRuntime(store, listOf(broker))
+            runBlocking { assertTrue(runtime.tradingPreferences.setOrderPanelLayout(OrderPanelLayout.DOCKED)) }
+            assertFalse(runtime.accountRisk.rule(broker,"100").brackets.enabled)
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f)) {
                     Box(Modifier.requiredSize(450.dp, 850.dp)) { TradingScreen(runtime) }
                 }
             }
-            onNodeWithTag("nav-3").performClick()
-            onNodeWithTag("edit-account-brackets").performScrollTo().performClick()
-            onNodeWithTag("account-mode-sizing").performClick().assertIsSelected()
-            onNodeWithTag("account-bracket-loss").assertDoesNotExist()
-            onNodeWithTag("account-sizing-risk").performTextInput("99")
-            // The amount cannot be saved alone: without a ceiling a stop next to the entry would size an order without bound.
-            onNodeWithTag("save-account-brackets").assertIsNotEnabled()
-            onNodeWithTag("account-sizing-max-lots").performTextInput("2.5")
-            onNodeWithTag("save-account-brackets").assertIsNotEnabled()
-            onNodeWithTag("account-sizing-max-lots").performTextReplacement("5")
-            onNodeWithTag("save-account-brackets").performClick()
-            waitUntil(timeoutMillis = 5_000) { runtime.accountRisk.rule(broker, "100").brackets == AccountBrackets(sizingRisk = 99_000_000, sizingMaxLots = 500) }
-            onNodeWithTag("edit-account-brackets").assertTextContains("自动计算手数 · 风险 99.00 USD · 单笔最多 5 张")
-            onNodeWithTag("nav-1").performClick()
             onNodeWithTag("open-order").performClick()
+            onNodeWithTag("order-sl-enabled").assertIsOff()
+            onNodeWithTag("ticket-mode-risk").performScrollTo().performClick().assertIsSelected()
+            onNodeWithTag("ticket-risk").performScrollTo().performTextReplacement("99")
+            onNodeWithTag("order-risk-sizing-sl").performScrollTo().performTextReplacement("5497.75")
+            onNodeWithTag("review-order").assertIsNotEnabled()
+            onNodeWithTag("ticket-limit").performScrollTo().performTextReplacement("2.5")
+            onNodeWithTag("review-order").assertIsNotEnabled()
+            onNodeWithTag("ticket-limit").performTextReplacement("5")
+            onNodeWithTag("order-risk-sizing-sl").performScrollTo().performTextClearance()
             onNodeWithTag("review-order").assertIsNotEnabled()
             // Ten ticks under the ask the amount would buy seven contracts: the ceiling holds the order at five, and the form says so.
             onNodeWithTag("order-risk-sizing-sl").performScrollTo().performTextReplacement("5497.75")
@@ -232,6 +237,39 @@ class AccountBracketsUiTest {
         mainClock.advanceTimeBy(1_000)
         onNodeWithTag("compact-sl").assertIsOff().assertIsNotEnabled()
         onNodeWithTag("compact-tp").assertIsOff().assertIsNotEnabled()
+    }
+
+    @Test fun upgradedKeyboardAndChartUseManualLotsWithoutOldProtection() = runDesktopComposeUiTest(width = 1400, height = 900) {
+        val broker = RiskFixture()
+        val store = MemorySnapshotStore()
+        val old = AccountRiskController(store)
+        runBlocking {
+            assertNull(old.configureBrackets(broker, "100", cash))
+            assertNull(old.configureBrackets(broker, "200", AccountBrackets(sizingRisk = 300_000_000, sizingMaxLots = 500)))
+        }
+        val runtime = TradingRuntime(store, listOf(broker)).apply { paused.value = true }
+        assertTrue(broker.events.isEmpty())
+        assertTrue(broker.accounts.none { runtime.accountRisk.rule(broker, it.id).brackets.enabled })
+        runBlocking { assertTrue(runtime.tradingPreferences.setKeyboardTrading(true) && runtime.tradingPreferences.setSkipConfirmation(true)) }
+        desktop(runtime)
+        onNodeWithTag("ticket-mode-size").assertIsSelected()
+        onNodeWithTag("order-sl-enabled").assertIsOff()
+        onNodeWithTag("order-tp-enabled").assertIsOff()
+        focusChart()
+        onAllNodes(isRoot()).onLast().performKeyInput { pressKey(Key.W) }
+        awaitPlaced(broker, 1)
+        assertEquals(broker.request, broker.placed.single())
+        rightClickChart(551_000)
+        onNodeWithTag("plot-menu-SELL-LIMIT").performClick()
+        assertEquals(1, broker.placed.size)
+        onNodeWithTag("review-order").performClick()
+        awaitPlaced(broker, 2)
+        val limit = broker.placed.last()
+        assertEquals(Side.SELL, limit.side)
+        assertEquals(OrderKind.LIMIT, limit.kind)
+        assertEquals(100L, limit.lotsHundredths)
+        assertNull(limit.stopLoss)
+        assertNull(limit.takeProfit)
     }
 
     @Test fun aKeyOrAMenuOrderAgainstThePositionGoesOutWithoutTheBrackets() = runDesktopComposeUiTest(width = 1400, height = 900) {

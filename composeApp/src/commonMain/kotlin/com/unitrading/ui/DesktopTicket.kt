@@ -1,0 +1,505 @@
+package com.unitrading.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import com.unitrading.app.*
+import com.unitrading.broker.*
+import com.unitrading.ui.LocalizedText as Text
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+private class TicketPaint(palette: TradingPalette) {
+    private val dark = palette.Surface.luminance() < .4f
+    val paper = if (dark) palette.Surface else Color.White
+    val fill = if (dark) palette.Raised else Color(0xfff1f4f9)
+    val line = if (dark) palette.Border else Color(0xffdce1e5)
+    val ink = if (dark) palette.Ink else Color(0xff131b25)
+    val grey = if (dark) palette.Muted else Color(0xff536276)
+    val blue = if (dark) Color(0xff91bdff) else Color(0xff1656af)
+    val green = if (dark) Color(0xff6ed8bf) else Color(0xff006c58)
+    val red = if (dark) Color(0xffff939d) else Color(0xffb12b40)
+}
+
+private fun Modifier.panel(fill: Color, radius: Int = 12, edge: Color? = null, stroke: Int = 1): Modifier {
+    val shape = RoundedCornerShape(radius.dp)
+    return clip(shape).background(fill).then(if (edge == null) Modifier else Modifier.border(stroke.dp, edge, shape))
+}
+
+@Composable
+private fun Label(text: String, size: Int, color: Color, modifier: Modifier = Modifier, bold: Boolean = false) {
+    Text(text, modifier, color = color, fontSize = size.sp, lineHeight = (size + 4).sp,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = 0.sp)
+}
+
+@Composable
+private fun TicketPaint.number(value: String, tag: String, enabled: Boolean, modifier: Modifier, size: Int = 19,
+    align: TextAlign = TextAlign.Center, bold: Boolean = true, change: (String) -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    BasicTextField(value, change, modifier.testTag(tag).onFocusChanged { focused = it.isFocused }
+        .then(if (focused) Modifier.border(1.dp, blue, RoundedCornerShape(7.dp)) else Modifier),
+        enabled = enabled, singleLine = true,
+        textStyle = TextStyle(color = ink, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, textAlign = align),
+        cursorBrush = SolidColor(blue), decorationBox = { inner ->
+            Box(Modifier.fillMaxSize().padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty() && !focused) Label(if (tag == "ticket-limit") "填写" else "—", size, grey, Modifier.align(Alignment.Center))
+                inner()
+            }
+        })
+}
+
+@Composable
+private fun RowScope.segment(p: TicketPaint, text: String, selected: Boolean, tag: String, enabled: Boolean, click: () -> Unit) {
+    Box(Modifier.weight(1f).fillMaxHeight().then(if (selected) Modifier.shadow(3.dp, RoundedCornerShape(9.dp))
+        .background(p.paper) else Modifier.clip(RoundedCornerShape(9.dp)))
+        .testTag(tag).selectable(selected, enabled = enabled, role = Role.Tab, onClick = click),
+        contentAlignment = Alignment.Center) {
+        Label(text,18,if (selected) p.blue else p.grey,bold = selected)
+    }
+}
+
+private fun currencyMark(code: String) = when (code) {
+    "USD" -> "$"
+    "EUR" -> "€"
+    "GBP" -> "£"
+    "JPY", "CNY" -> "¥"
+    else -> "$code "
+}
+
+@Composable
+private fun TicketPaint.sizing(editor: TicketEditor, spec: Instrument, draft: OrderDraft, change: (OrderDraft) -> Unit,
+    cap: QuantityCapacityState, busy: Boolean, order: OrderRequest?) {
+    val terms = editor.terms
+    val risk = terms.risk != null
+    val sizing = risk && cap.reducible == null
+    val currency = currencyMark(editor.account.currency)
+    Row(Modifier.fillMaxWidth().height(62.dp).panel(paper, 14, line).padding(start = 14.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (sizing) {
+            Label("单笔风险",18,grey)
+            Label(currency,21,ink,Modifier.padding(start = 6.dp))
+            number(terms.risk.orEmpty(),"ticket-risk",!busy,Modifier.weight(1f).height(44.dp),24,TextAlign.Start) {
+                editor.terms = editor.terms.copy(risk = it)
+            }
+        } else {
+            Label(if (cap.reducible == null) "手数" else "减仓数量",18,grey)
+            for (up in listOf(false,true)) {
+                val limit = listOfNotNull(cap.checkedMaximum,cap.reducible,spec.maxLotsHundredths).minOrNull()
+                val next = draft.steppedQuantity(spec,up,limit)
+                Box(Modifier.size(41.dp).clip(RoundedCornerShape(8.dp))
+                    .testTag(if (up) "quantity-increase" else "quantity-decrease")
+                    .clickable(enabled = !busy && next != null) { next?.let { change(draft.copy(quantity = it)) } },
+                    contentAlignment = Alignment.Center) { Label(if (up) "+" else "−",21,if (next == null) grey else blue) }
+                if (!up) number(draft.quantity,"order-quantity",!busy,Modifier.weight(1f).height(46.dp),23) {
+                    change(draft.copy(quantity = it))
+                }
+            }
+        }
+        Row(Modifier.width(132.dp).height(48.dp).panel(fill).padding(4.dp)) {
+            segment(this@sizing,"手数",!risk,"ticket-mode-size",!busy) { editor.switch(false, spec, draft, order, change) }
+            segment(this@sizing,"风险",risk,"ticket-mode-risk",!busy) { editor.switch(true, spec, draft, order, change) }
+        }
+    }
+    Spacer(Modifier.height(11.dp))
+    if (sizing) {
+        presets(editor,busy,currency)
+    } else {
+        val sizes = if (spec.quantityDecimals == 0) listOf(100L,200L,300L,500L,1000L) else listOf(1L,5L,10L,50L,100L)
+        val choices = sizes.filter { it in spec.minLotsHundredths..spec.maxLotsHundredths && spec.lotStepHundredths > 0 && it % spec.lotStepHundredths == 0L }
+        Row(Modifier.height(40.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            for (n in choices) {
+                val selected = spec.parseQuantity(draft.quantity) == n
+                val enabled = !busy && n <= (cap.checkedMaximum ?: Long.MAX_VALUE) && n <= (cap.reducible ?: Long.MAX_VALUE)
+                Box(Modifier.weight(1f).fillMaxHeight().panel(if (selected) blue.copy(alpha = .09f) else paper,21,if (selected) blue else line)
+                    .testTag("order-quantity-preset-$n").selectable(selected,enabled) { change(draft.copy(quantity = spec.formatQuantity(n))) },
+                    contentAlignment = Alignment.Center) {
+                    Label(spec.formatQuantity(n),16,if (!enabled) grey else if (selected) blue else ink,bold = selected)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TicketPaint.presets(editor: TicketEditor, busy: Boolean, currency: String) {
+    val repo = editor.runtime.ticketPresets
+    val state by repo.state.collectAsState()
+    val values = state[editor.id] ?: listOf("50","100","250","500")
+    var editing by remember(editor) { mutableStateOf<List<String>?>(null) }
+    var saving by remember(editor) { mutableStateOf(false) }
+    var failed by remember(editor) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Row(Modifier.fillMaxWidth().height(40.dp),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        values.forEachIndexed { index, amount ->
+            val selected = riskAmount(editor.terms.risk.orEmpty()) == riskAmount(amount)
+            Box(Modifier.weight(1f).fillMaxHeight().panel(if (selected) blue.copy(alpha = .09f) else paper,21,if (selected) blue else line)
+                .testTag("risk-preset-$index").selectable(selected,!busy) { editor.terms = editor.terms.copy(risk = amount) },
+                contentAlignment = Alignment.Center) {
+                Label(currency + amount,if (amount.length > 7) 13 else 16,if (selected) blue else ink,bold = selected)
+            }
+        }
+        Box(Modifier.width(43.dp).fillMaxHeight().panel(if (editing == null) fill else blue.copy(alpha = .09f),8)
+            .testTag("risk-presets-edit").clickable(enabled = !busy && !saving) {
+                editing = if (editing == null) values else null
+                failed = false
+            },contentAlignment = Alignment.Center) {
+            Icon(AppIcons.Tune,"编辑风险档位",Modifier.size(21.dp),tint = blue)
+        }
+    }
+    editing?.let { input ->
+        val valid = input.mapNotNull(::riskAmount).distinct().size == 4
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.fillMaxWidth().panel(fill).padding(horizontal = 12.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth().height(25.dp),verticalAlignment = Alignment.CenterVertically) {
+                Label("风险快捷档位",17,ink,Modifier.weight(1f),true)
+                Label("当前子账户 · ${editor.account.currency}",15,grey)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.height(44.dp),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                input.forEachIndexed { index, amount ->
+                    Row(Modifier.weight(1f).fillMaxHeight().panel(paper,9,line).padding(start = 9.dp,end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Label(currency,16,grey)
+                        number(amount,"risk-level-$index",!busy && !saving,Modifier.weight(1f).fillMaxHeight(),if (amount.length > 6) 15 else 19) { next ->
+                            editing = input.toMutableList().apply { set(index,next) }
+                            failed = false
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.height(40.dp),verticalAlignment = Alignment.CenterVertically) {
+                Label(when { failed -> "保存失败，请重试"; !valid -> "请输入四个不同的正数"; else -> "仅修改快捷档位" },
+                    15,if (valid && !failed) grey else red,Modifier.weight(1f))
+                Box(Modifier.width(76.dp).fillMaxHeight().clickable(enabled = !saving) { editing = null },contentAlignment = Alignment.Center) {
+                    Label("取消",16,ink)
+                }
+                val enabled = !saving && valid && !busy
+                Box(Modifier.width(90.dp).fillMaxHeight().panel(if (enabled) Color(0xff1657b4) else grey,10)
+                    .testTag("risk-presets-save").clickable(enabled = enabled) {
+                        saving = true
+                        scope.launch {
+                            failed = !repo.save(editor.id,input)
+                            saving = false
+                            if (!failed) editing = null
+                        }
+                    },contentAlignment = Alignment.Center) { Label("保存档位",16,Color.White) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TicketPaint.leg(stop: Boolean, editor: TicketEditor, spec: Instrument, draft: OrderDraft,
+    change: (OrderDraft) -> Unit, quote: Quote?, entry: Long?, price: Long?, busy: Boolean, modifier: Modifier) {
+    val terms = editor.terms
+    val unit = if (stop) terms.sl else terms.tp
+    val required = stop && terms.risk != null
+    val active = required || unit != TicketUnit.PRICE || if (stop) draft.stopLossEnabled else draft.takeProfitEnabled
+    val tag = if (stop) "order-sl" else "order-tp"
+    val value = if (unit == TicketUnit.PRICE) (if (stop) draft.stopLoss else draft.takeProfit)
+        else if (stop) terms.stop else terms.target
+    var menu by remember(editor) { mutableStateOf(false) }
+    fun set(next: TicketUnit, text: String) {
+        editor.terms = if (stop) editor.terms.copy(sl = next, stop = text) else editor.terms.copy(tp = next, target = text)
+    }
+    fun update(text: String) {
+        if (unit == TicketUnit.PRICE) change(draft.withProtectionPrice(stop,text)) else set(unit,text)
+    }
+    fun toggle(on: Boolean) {
+        change(draft.withProtectionEnabled(spec,quote,stop,on))
+        set(TicketUnit.PRICE,"")
+    }
+    fun name(choice: TicketUnit) = if (choice == TicketUnit.TICKS) "跳 (Ticks)" else choice.label
+    Column(modifier.height(132.dp).panel(paper,14,line).padding(horizontal = 12.dp)) {
+        Row(Modifier.fillMaxWidth().height(55.dp),verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).fillMaxHeight().testTag("$tag-enabled")
+                .toggleable(active, enabled = !busy && !required, role = Role.Switch) { toggle(it) },
+                contentAlignment = Alignment.CenterStart) { Label(if (stop) "止损" else "止盈",18,ink) }
+            Box {
+                Row(Modifier.height(44.dp).testTag("$tag-unit").clickable(enabled = !busy) { menu = true },
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Label(if (active) name(unit) else "关闭",16,grey)
+                    Icon(AppIcons.ExpandMore,null,Modifier.size(22.dp),tint = grey)
+                }
+                DropdownMenu(menu, { menu = false },shape = RoundedCornerShape(12.dp),containerColor = paper) {
+                    if (!required) DropdownMenuItem({ Label("关闭",16,grey) }, {
+                        menu = false; toggle(false)
+                    }, Modifier.testTag("$tag-OFF"), enabled = !busy)
+                    TicketUnit.entries.filterNot { stop && (it == TicketUnit.R || required && it == TicketUnit.CASH) }.forEach { next ->
+                        DropdownMenuItem({ Label(name(next),16,if (active && next == unit) blue else ink) }, {
+                            menu = false
+                            if (unit != next || !active) {
+                                change(draft.withProtectionPrice(stop,""))
+                                set(next,if (next == TicketUnit.R) "2" else "")
+                            }
+                        },Modifier.testTag("$tag-${next.name}"),enabled = !busy)
+                    }
+                }
+            }
+        }
+        if (!active) {
+            Box(Modifier.fillMaxWidth().height(40.dp).panel(fill,10).clickable(enabled = !busy) { menu = true },
+                contentAlignment = Alignment.Center) { Label(if (stop) "＋ 添加止损" else "＋ 添加止盈",16,grey) }
+        } else {
+            Row(Modifier.height(40.dp).fillMaxWidth().panel(fill,10),verticalAlignment = Alignment.CenterVertically) {
+                val ticks = unit == TicketUnit.TICKS
+                val n = value.toLongOrNull() ?: 0L
+                if (ticks) stepButton(false,!busy && n > 1,tag) { update((n - 1).toString()) }
+                if (unit == TicketUnit.CASH) Label(currencyMark(spec.currency),18,grey,Modifier.padding(start = 13.dp))
+                number(value,if (required && unit == TicketUnit.PRICE) "order-risk-sizing-sl" else tag,
+                    !busy,Modifier.weight(1f).fillMaxHeight(),20) { update(it) }
+                if (ticks) stepButton(true,!busy && n in 0 until Long.MAX_VALUE,tag) { update((n + 1).toString()) }
+                if (unit == TicketUnit.R) Label("R",16,grey,Modifier.padding(end = 12.dp))
+                if (unit == TicketUnit.CASH) Spacer(Modifier.width(21.dp))
+            }
+            val distance = if (price != null && entry != null && spec.tickSize > 0) abs(price - entry) / spec.tickSize else null
+            val description = if (stop && value.isBlank() && !required && terms.tp != TicketUnit.R) "不带止损"
+            else if (price == null) "—" else when {
+                unit == TicketUnit.TICKS || distance == null -> spec.formatPrice(price)
+                unit == TicketUnit.PRICE -> "$distance 跳"
+                else -> "$distance 跳 · ${spec.formatPrice(price)}"
+            }
+            Box(Modifier.fillMaxWidth().height(31.dp),contentAlignment = Alignment.Center) { Label(description,15,grey) }
+        }
+    }
+}
+
+@Composable
+private fun TicketPaint.stepButton(up: Boolean, enabled: Boolean, tag: String, onClick: () -> Unit) {
+    Box(Modifier.size(40.dp).testTag(tag + if (up) "-plus" else "-minus")
+        .clickable(enabled = enabled, onClick = onClick),contentAlignment = Alignment.Center) {
+        Label(if (up) "+" else "−",22,if (enabled) blue else grey)
+    }
+}
+
+@Composable
+private fun TicketPaint.summary(spec: Instrument, request: OrderRequest?, entry: Long?, risk: Boolean, modifier: Modifier) {
+    val lots = request?.lotsHundredths
+    fun pnl(price: Long?): String {
+        if (price == null || entry == null || request == null) return "—"
+        val n = runCatching { grossPnl(spec,request.side,request.lotsHundredths,entry,price) }.getOrNull() ?: return "—"
+        return (if (n < 0) "−" else "+") + currencyMark(spec.currency) + money(n).removePrefix("-").removeSuffix(".00")
+    }
+    Column(modifier) {
+        HorizontalDivider(color = line)
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.height(28.dp),verticalAlignment = Alignment.CenterVertically) {
+            Label(if (risk) "自动手数" else "下单手数",18,ink,Modifier.weight(1f))
+            Label((lots?.let(spec::formatQuantity) ?: "—") + " " + spec.quantityUnit,18,ink,
+                Modifier.testTag(if (risk) "order-risk-sized-quantity" else "order-summary"),true)
+        }
+        Row(Modifier.height(30.dp),verticalAlignment = Alignment.CenterVertically) {
+            Label("预估盈亏",15,grey,Modifier.weight(1f))
+            Label(pnl(request?.stopLoss),18,red)
+            Spacer(Modifier.width(17.dp))
+            Label(pnl(request?.takeProfit),18,green)
+        }
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(color = line)
+    }
+}
+
+@Composable
+private fun TicketPaint.header(spec: Instrument, env: BrokerEnvironment, close: (() -> Unit)?, accountName: String?, platform: String?) {
+    var info by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().height(56.dp).then(LocalTicketHandle.current),verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Label("新建订单",21,ink,Modifier.semantics { heading() },bold = true)
+            Label(listOfNotNull(spec.symbol,spec.executionSymbol?.takeIf { it != spec.symbol },spec.currency).joinToString("   ·   "),15,grey)
+        }
+        Box {
+            val name = when {
+                env.live -> env.label
+                env == BrokerEnvironment.LOCAL_DEMO -> "模拟预览"
+                else -> platform ?: env.label
+            }
+            Box(Modifier.widthIn(max = 208.dp).height(30.dp).panel(if (env.live) red.copy(alpha = .12f) else fill,7)
+                .testTag("order-platform").clickable { info = true }.padding(horizontal = 10.dp),contentAlignment = Alignment.Center) {
+                Label(name,15,if (env.live) red else grey)
+            }
+            DropdownMenu(info,{ info = false },containerColor = paper) {
+                for (text in listOfNotNull(platform,accountName,env.label).distinct()) {
+                    Label(text,16,ink,Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                }
+            }
+        }
+        if (close != null) Box(Modifier.size(38.dp).testTag("fullscreen-ticket-close").clickable(onClick = close),contentAlignment = Alignment.Center) {
+            Icon(AppIcons.Close,"关闭悬浮下单窗",Modifier.size(23.dp),tint = grey)
+        }
+    }
+}
+
+@Composable
+private fun TicketPaint.quotes(spec: Instrument, quote: Quote?, draft: OrderDraft, change: (OrderDraft) -> Unit, busy: Boolean) {
+    Row(Modifier.height(79.dp).fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+        for (side in listOf(Side.SELL,Side.BUY)) {
+            val selected = side == draft.side
+            val buy = side == Side.BUY
+            val color = if (buy) green else red
+            Column(Modifier.weight(1f).fillMaxHeight().panel(if (selected) color.copy(alpha = .07f) else paper,13,
+                if (selected) color else line,if (selected) 2 else 1).testTag("order-side-${side.name}")
+                .selectable(selected,!busy) { change(draft.withSide(side,spec,quote)) }
+                .padding(horizontal = 14.dp),verticalArrangement = Arrangement.Center) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                    Label(side.label(),18,color,Modifier.weight(1f))
+                    Label(if (buy) "ASK" else "BID",15,grey)
+                }
+                Spacer(Modifier.height(4.dp))
+                Label(quote?.let { spec.formatPrice(if (buy) it.ask else it.bid) } ?: "—",25,ink,bold = true)
+            }
+        }
+    }
+}
+
+/** In-window panel. The workspace owns the order draft, price conversion, review and submission. */
+@Composable
+internal fun DesktopTicket(
+    editor: TicketEditor, spec: Instrument, quote: Quote?, capabilities: BrokerCapabilities, draft: OrderDraft,
+    change: (OrderDraft) -> Unit, preview: OrderPreview?, busy: Boolean, submit: () -> Unit, modifier: Modifier,
+    env: BrokerEnvironment, cap: QuantityCapacityState, refresh: (() -> Unit)?, skip: Boolean,
+    close: (() -> Unit)?, order: OrderRequest?, accountName: String?, platform: String?, market: MarketSessionState?,
+) {
+    cap.panels?.let { panels ->
+        DisposableEffect(panels) { panels.count++; onDispose { panels.count-- } }
+    }
+    val paint = TicketPaint(TradingColors)
+    val focus = LocalFocusManager.current
+    val (error,_,extra) = orderMessages(spec,quote,preview,market)
+    val risk = editor.terms.risk != null && cap.reducible == null
+    val entry = preview?.entryPrice ?: order?.entryPrice ?: if (draft.kind == OrderKind.MARKET)
+        (if (draft.side == Side.BUY) quote?.ask else quote?.bid) else spec.parsePrice(draft.entry)
+    var details by remember(editor) { mutableStateOf(false) }
+    BoxWithConstraints(modifier.testTag("desktop-order")) {
+        val density = LocalDensity.current
+        // Design coordinates of the card excluding its outer shadow.
+        val scale = (maxWidth.value / 520f).coerceIn(.56f,1.1f)
+        CompositionLocalProvider(LocalDensity provides Density(density.density * scale,density.fontScale)) {
+            with(paint) {
+                Column(Modifier.fillMaxWidth().background(paper).padding(horizontal = 21.dp,vertical = 21.dp)) {
+                    header(spec,env,close,accountName,platform)
+                    Spacer(Modifier.height(12.dp))
+                    Column(Modifier.weight(1f,fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("order-fields")) {
+                        Row(Modifier.height(46.dp).fillMaxWidth().panel(fill).padding(3.dp)) {
+                            for (kind in OrderKind.entries.filter { it in capabilities.orderKinds }) {
+                                segment(paint,kind.label(),draft.kind == kind,"order-kind-${kind.name}",!busy) {
+                                    change(draft.withKind(spec,quote,kind))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        quotes(spec,quote,draft,change,busy)
+                        Spacer(Modifier.height(12.dp))
+                        if (draft.kind != OrderKind.MARKET) {
+                            Row(Modifier.fillMaxWidth().height(51.dp).panel(paper,12,line).padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Label(if (draft.kind == OrderKind.LIMIT) "限价" else "突破触发价",17,grey)
+                                number(draft.entry,"order-entry",!busy,Modifier.weight(1f).height(41.dp),20,TextAlign.End) {
+                                    change(draft.copy(entry = it))
+                                }
+                            }
+                            Spacer(Modifier.height(11.dp))
+                        }
+                        sizing(editor,spec,draft,change,cap,busy,order)
+                        Spacer(Modifier.height(11.dp))
+                        if (cap.reducible != null) {
+                            Text("减仓单 · 最多 ${spec.formatQuantity(cap.reducible)} ${spec.quantityUnit}，按输入数量下单，不附加止损",
+                                Modifier.testTag("order-reduction"),color = blue,fontSize = 16.sp)
+                        } else {
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                                leg(true,editor,spec,draft,change,quote,entry,order?.stopLoss,busy,Modifier.weight(1f))
+                                leg(false,editor,spec,draft,change,quote,entry,order?.takeProfit,busy,Modifier.weight(1f))
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        summary(spec,order,entry,risk,Modifier.fillMaxWidth())
+                        if (details) {
+                            Column(Modifier.testTag("order-estimates").padding(vertical = 8.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                EstimateRow("可下单上限 / 步长", "${cap.checkedMaximum?.let(spec::formatQuantity) ?: "未知"} / ${spec.formatQuantity(spec.lotStepHundredths)} ${spec.quantityUnit}")
+                                EstimateRow("点差", quote?.let { spec.formatPrice(it.ask - it.bid) } ?: "—")
+                                EstimateRow("预计保证金",preview?.takeIf { it.marginKnown }?.let { money(it.marginMicros) + " " + spec.currency } ?: "未知 / 服务器校验")
+                                EstimateRow("双边手续费",preview?.takeIf { it.feesKnown }?.let { money(it.feesMicros) + " " + spec.currency } ?: "未知")
+                                val loss = preview?.stopLossPnlMicros
+                                val profit = preview?.takeProfitPnlMicros
+                                EstimateRow("收益 / 风险",if (loss != null && profit != null && loss < 0 && profit > 0)
+                                    formatFixed((profit.toDouble() / -loss * 100).toLong(),2) else "—")
+                            }
+                        }
+                        if (cap.sizedUnder != null) Text("受${cap.sizedUnder}限制",color = blue,fontSize = 15.sp)
+                        if (cap.onDemand && cap.reference?.status != "EMPTY") cap.reference?.message?.let {
+                            Text(it,Modifier.testTag("capacity-reference"),fontSize = 15.sp,color = grey)
+                        }
+                        listOfNotNull(cap.message,cap.countdown?.text()).forEach { Text(it,fontSize = 15.sp,color = grey) }
+                        preview?.warnings?.forEach { Text(it,color = grey,fontSize = 15.sp) }
+                        extra.drop(1).forEach { Text(it,color = red,fontSize = 15.sp) }
+                    }
+                    if (error != null) Text(error,Modifier.fillMaxWidth().heightIn(max = 76.dp)
+                        .verticalScroll(rememberScrollState()).testTag("order-error"),color = red,fontSize = 16.sp)
+                    val checked = cap.checkedMaximum
+                    val maximum = checked ?: cap.maximum
+                    val maximumLabel = when {
+                        checked == null && maximum != null -> "历史参考"
+                        env == BrokerEnvironment.LOCAL_DEMO -> "模拟上限"
+                        else -> "当前最多"
+                    }
+                    if (risk && env.remote && maximum != null) {
+                        Label("$maximumLabel ${spec.formatQuantity(maximum)} ${spec.quantityUnit}",15,grey,
+                            Modifier.testTag("capacity-confirm-status"))
+                    }
+                    Row(Modifier.fillMaxWidth().height(43.dp),verticalAlignment = Alignment.CenterVertically) {
+                        if (risk) {
+                            Label(if (env == BrokerEnvironment.LOCAL_DEMO) "模拟上限" else "单笔上限",15,grey)
+                            number(editor.terms.ceiling,"ticket-limit",!busy,Modifier.width(if (editor.terms.ceiling.length in 1..2) 32.dp else 64.dp)
+                                .height(34.dp).then(if (editor.terms.ceiling.isBlank()) Modifier.panel(fill,7) else Modifier),15,bold = false) {
+                                editor.terms = editor.terms.copy(ceiling = it)
+                            }
+                            Label(spec.quantityUnit,15,grey)
+                            Spacer(Modifier.weight(1f))
+                        } else Label("$maximumLabel ${maximum?.let(spec::formatQuantity) ?: "—"} ${spec.quantityUnit}",15,grey,
+                            Modifier.weight(1f).testTag("capacity-confirm-status"))
+                        if (refresh != null && cap.reducible == null) {
+                            Label(if (cap.loading) "计算中…" else "刷新",15,blue,Modifier.testTag(if (risk) "capacity-confirm" else "capacity-refresh")
+                                .clickable(enabled = !busy && cap.available && !cap.loading,onClick = refresh).padding(8.dp))
+                        }
+                        Label(if (details) "收起合约信息" else "未计费用及滑点",15,grey,
+                            Modifier.testTag("order-estimates-toggle").clickable { details = !details }.padding(vertical = 7.dp))
+                    }
+                    val enabled = !busy && order != null && preview?.valid == true
+                    val action = if (draft.side == Side.BUY) Color(0xff006c56) else Color(0xffb12b40)
+                    Box(Modifier.fillMaxWidth().height(56.dp).panel(if (enabled) action else fill,12)
+                        .testTag("review-order").clickable(enabled = enabled,role = Role.Button) { focus.clearFocus(); submit() },
+                        contentAlignment = Alignment.Center) {
+                        val lots = order?.let { spec.formatQuantity(it.lotsHundredths) } ?: "—"
+                        Label(if (busy) "处理中…" else (if (skip) "" else "检查") + draft.side.label() + " $lots ${spec.quantityUnit}",
+                            19,if (enabled) Color.White else grey,bold = true)
+                    }
+                }
+            }
+        }
+    }
+}

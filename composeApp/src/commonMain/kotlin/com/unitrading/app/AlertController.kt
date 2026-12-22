@@ -63,7 +63,7 @@ private fun readAlertBook(text: String): AlertBook {
 private data class ChartDemand(val feed: BrokerPlugin, val symbols: Set<String>)
 private typealias AlertSeries = Pair<String, Timeframe>
 private data class SeriesDemand(val feed: BrokerPlugin, val series: List<AlertSeries>, val extended: Set<AlertSeries>,
-    val contract: String?, val pine: Set<AlertSeries> = emptySet())
+    val contract: String?, val pine: Set<AlertSeries> = emptySet(), val nativeAlerts: Set<AlertSeries> = emptySet())
 private data class AlertDemand(val symbols: Set<String>, val series: Set<AlertSeries>)
 private fun BrokerPlugin.quotesOnline(market: MarketSnapshot = this.market.value) =
     market.connected && quoteConnection?.value != false
@@ -587,9 +587,9 @@ internal class AlertController(
                     val required = (visible?.series.orEmpty() + request?.series.orEmpty()).distinct()
                     // A real chart or an alert on the same key always keeps its ordinary subscription.
                     val pine = visible?.pine.orEmpty() - request?.series.orEmpty()
-                    val next = SeriesDemand(feed, required, visible?.extended.orEmpty(), visible?.contract, pine)
+                    val next = SeriesDemand(feed, required, visible?.extended.orEmpty(), visible?.contract, pine, request?.series.orEmpty())
                     if ((visible != null || required.isNotEmpty() || feed in series) && series[feed] != next) {
-                        if (feed is TradovateBroker && pine.isNotEmpty()) feed.watchWithPine(required, next.extended, pine)
+                        if (feed is TradovateBroker) feed.watchIntraday(required, next.extended, pine, next.nativeAlerts)
                         else feed.watchAllWithExtendedHistory(required, next.extended)
                         series[feed] = next
                     }

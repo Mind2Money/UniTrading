@@ -20,6 +20,7 @@ import kotlin.time.Clock
 /** Initial history depth and cache window: twice the largest indicator period (1000). */
 const val CHART_BARS = 2500
 
+private const val SWITCH_SETTLE_MS = 32L
 private const val FEE_BURST_MS = 35L
 private const val PENDING_BRACKETS_LOCKED = "该挂单的止损/止盈关联未确认、属于 ATM 或正在处理，暂不可修改"
 private const val REMOVE_BY_CANCEL = "这里不能移除止损/止盈；要去掉一条，请撤销它的挂单"
@@ -360,7 +361,7 @@ class TradovateBroker(
     private val attemptedRecovery = mutableSetOf<String>()
     private data class Awaiting(val account: String, val kind: String, val entity: Long?, val tag: String, val started: Long,
         val baselineVersion: Long = 0, val priceKey: String? = null, val expectedPrice: Long? = null,
-        val baselinePositionId: Long? = null)
+        val baselinePositionId: Long? = null, val resizeTotal: Long? = null)
 
     suspend fun connect(onProgress: (String) -> Unit = {}) = withContext(scope.coroutineContext.minusKey(Job)) {
         check(!stopped)
@@ -387,6 +388,8 @@ class TradovateBroker(
                 ?: throw TradovateRemoteException(0, "服务器账户标识无效")
         }.toSet()
         lock.withLock {
+            minuteTails.clear()
+            previewSymbols().forEach(::discardPreviews)
             // No index from a previous authorization may be used on the replacement connection.
             historyGeneration++
             feeLedger.clear()
@@ -533,6 +536,7 @@ class TradovateBroker(
         lock.withLock {
             check(accountSocket === account && !stopped)
             synchronizing = true
+            protectionResizer.reset()
             riskReader.beginSync(source == ApiSource.CONNECT)
             retireCapacity(null)
             financialGeneration++
@@ -2311,7 +2315,16 @@ class TradovateBroker(
                 val deletedId = if (data.str("eventType").equals("Deleted", true)) (data["entity"] as? JsonObject)?.long("id") else null
                 reconcile(deletedPositionId = deletedId.takeIf { data.str("entityType") == "position" },
                     deletedOrderId = deletedId.takeIf { data.str("entityType") == "order" })
+                val owner = old?.takeIf { type == "position" }?.long("accountId")?.toString()
+                val prior = owner?.let { accountFlows[it]?.value }
                 if (type != "fillFee") rebuild()
+                if (prior != null && connected && !connecting && !stopped) {
+                    val contract = old.long("contractId")
+                    val after = accountFlows[prior.accountId]?.value
+                    if (after != null && contract != null) {
+                        protectionResizer.changed(prior, after, "${prior.accountId}:$contract")
+                    }
+                }
                 if (!stopped) tradeFillTracker.event(book, authorizedAccounts, data).forEach { tradeEvents.tryEmit(it) }
             }
         }
@@ -2482,6 +2495,12 @@ class TradovateBroker(
         val (jobs, oldIds) = lock.withLock {
             dailyCache.clear()
             cacheResetState.value = CacheResetState(true, symbols)
+            minuteTails.keys.removeAll { selected(it.first) }
+            dirtyTails.keys.removeAll { selected(it.first) }
+            dirtyPreviews.keys.removeAll { selected(it.first) }
+            previewSymbols()
+                .filter(::selected).forEach(::discardPreviews)
+            tailStore = freshStore
             val streams = rangeSubscriptions.filterKeys { selected(it.symbol) }.values.toList()
             val allJobs = historyReads.filterKeys { selected(it.symbol) }.values.map { it.task } +
                 rangeReads.filterKeys { selected(it.stream.series.symbol) }.values.map { it.task } +
@@ -2545,7 +2564,7 @@ class TradovateBroker(
             cacheResetState.value = CacheResetState()
             preloadJob = null
             cacheSaveJob = null
-            if (dirtyHistory.isNotEmpty() || regularDirty.isNotEmpty()) scheduleCandleCacheSave()
+            if (dirtyHistory.isNotEmpty() || regularDirty.isNotEmpty() || dirtyTails.isNotEmpty() || dirtyPreviews.isNotEmpty()) scheduleCandleCacheSave()
             publish()
         }
         watched.filter { selected(it.first) }.forEach { startWatch(it, forceRefresh = true) }
@@ -2887,6 +2906,252 @@ class TradovateBroker(
         }
     }
 
+    // Only merge consumers on the same broker, source symbol, session and live feed.
+    // Keep alert-only and indicator-only symbols native unless an ordinary chart already needs M1.
+    private var localPreload = false
+    fun preferLocalIntradayPreload() { localPreload = true }
+
+    private fun speculativeNetwork(key: IntradayKey): Boolean =
+        !localPreload || key.second.isSeconds || key.second.seconds > Timeframe.HOUR
+
+    // A short, closed display tail is isolated from replay, Pine history and native gap anchors.
+    // Retain the original account/contract scope even where native history is device-shared.
+    // Separate from the native and verified-tail stores, including on disk.
+    private val dirtyPreviews = mutableMapOf<IntradayKey, TailWrite>()
+    private val previews = MutableStateFlow<Map<String, MinutePreview>>(emptyMap())
+    private val previewJobs = mutableMapOf<String, Job>()
+    private val reseedPreview = mutableSetOf<String>()
+    private val restoredPreviews = MutableStateFlow<Map<IntradayKey, TailWrite>>(emptyMap())
+
+    /** Read-only paint input while a first native request is pending. */
+    fun intradayPreview(symbol: String, frame: Timeframe): List<Candle> {
+        val key = symbol to frame
+        if (!marketReady || stopped || frame !in MinutePreview.frames || isResetting(symbol) ||
+            (symbol to Timeframe.M1) !in minuteDemand.sources || !history[key].isNullOrEmpty()) return emptyList()
+        val contract = delivery(symbol) ?: return emptyList()
+        val time = now()
+        val ready = previews.value[symbol]
+        if (ready != null) {
+            if (ready.contract != contract || time - ready.end !in -5_000L until 60_000L) return emptyList()
+            return ready.series[frame].orEmpty()
+        }
+        val disk = restoredPreviews.value[key] ?: return emptyList()
+        return disk.bars.takeIf { disk.delivery == contract && it.last().timeMs + frame.millis == time - time % frame.millis }
+            .orEmpty()
+    }
+
+    private fun previewSymbols() = previewJobs.keys + previews.value.keys + restoredPreviews.value.keys.map { it.first }
+
+    private fun discardPreviews(symbol: String) {
+        previewJobs.remove(symbol)?.cancel()
+        previews.value = previews.value - symbol
+        restoredPreviews.value = restoredPreviews.value.filterKeys { it.first != symbol }
+        reseedPreview.remove(symbol)
+    }
+
+    private fun readPreview(key: IntradayKey) {
+        if (key.second !in MinutePreview.frames) return
+        val contract = delivery(key.first) ?: return
+        val store = tailStore ?: return
+        val socket = marketSocket
+        if (key.first in previews.value || !history[key].isNullOrEmpty()) return
+        scope.launch {
+            val bars = tailCache(store, contract, preview = true).read(key, now())
+            if (bars.isEmpty() || bars.any { it.timeMs % key.second.millis != 0L || it.volume == null } ||
+                !bars.zipWithNext().all { it.second.timeMs - it.first.timeMs == key.second.millis }) return@launch
+            lock.withLock {
+                if (!stopped && marketReady && marketSocket === socket && tailStore === store &&
+                    contract == delivery(key.first) && !isResetting(key.first) && key in minuteDemand.targets &&
+                    key.first !in previews.value && history[key].isNullOrEmpty()) {
+                    restoredPreviews.value = restoredPreviews.value + (key to TailWrite(contract, bars))
+                    if (intradayPreview(key.first, key.second).isNotEmpty()) publish()
+                }
+            }
+        }
+    }
+
+    // Only the ordinary, completed M1 load seeds the cache. Coalesce updates by symbol.
+    private fun queuePreview(page: ChartPage, changes: List<Candle>, reset: Boolean) {
+        val symbol = page.series.first
+        if (page.series !in minuteDemand.sources || page.series !in watched || page.load.extended || !marketReady || stopped) return
+        val source = page.load
+        val contract = delivery(symbol) ?: return discardPreviews(symbol)
+        if (source.failed || !source.complete || source.candles.isEmpty()) {
+            discardPreviews(symbol)
+            return
+        }
+        if (reset || changes.any { it.timeMs != source.candles.last().timeMs }) reseedPreview.add(symbol)
+        if (previewJobs[symbol]?.isActive == true) return
+        val socket = marketSocket
+        previewJobs[symbol] = scope.launch {
+            val owner = currentCoroutineContext().job
+            fun valid() = previewJobs[symbol] === owner && marketSocket === socket && !stopped && marketReady &&
+                contract == delivery(symbol) && page.series in minuteDemand.sources && page.series in watched && !isResetting(symbol) &&
+                source.complete && !source.failed && charts.values.any { it.page.load === source && !it.historical }
+            try {
+                while (isActive) {
+                    val (minutes, latestOnly) = lock.withLock {
+                        if (!valid()) return@launch
+                        source.candles to !reseedPreview.remove(symbol)
+                    }
+                    val old = previews.value[symbol]
+                    val next = MinutePreview.build(contract, minutes, minOf(chartCacheCapacity, 65), old, latestOnly)
+                    lock.withLock {
+                        if (!valid()) return@launch
+                        if (source.candles === minutes) {
+                            previews.value = previews.value + (symbol to next)
+                            if (restoredPreviews.value.isNotEmpty())
+                                restoredPreviews.value = restoredPreviews.value.filterKeys { it.first != symbol }
+                            if (tailStore != null && (!latestOnly || old?.end != next.end || old.contract != contract)) {
+                                for ((frame, bars) in next.series) {
+                                    val closed = bars.dropLast(1)
+                                    if (old?.contract == contract && old.series[frame]?.dropLast(1) == closed) continue
+                                    dirtyPreviews[symbol to frame] = TailWrite(contract, closed)
+                                    cacheRevision++
+                                }
+                                if (dirtyPreviews.isNotEmpty()) scheduleCandleCacheSave()
+                            }
+                            previewJobs.remove(symbol)
+                            if (old == null && minuteDemand.targets.any { it.first == symbol && history[it].isNullOrEmpty() }) publish()
+                            return@launch
+                        }
+                        if (!latestOnly) reseedPreview.add(symbol)
+                    }
+                    yield()
+                }
+            } finally {
+                withContext(NonCancellable) { lock.withLock { if (previewJobs[symbol] === owner) previewJobs.remove(symbol) } }
+            }
+        }
+    }
+
+    private var tailStore = candleCacheStore
+    private data class TailWrite(val delivery: String, val bars: List<Candle>)
+    private val dirtyTails = mutableMapOf<IntradayKey, TailWrite>()
+    private fun tailCache(store: CandleCacheStore?, delivery: String, preview: Boolean = false) = CandleCache(store,
+        "tradovate-${if (preview) "preview" else "projection"}-v1-${credentials.environment.wire}-u${credentials.userId}-${delivery.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }}",
+        minOf(chartCacheCapacity, 64))
+    private fun delivery(symbol: String): String? =
+        if (symbol.startsWith("@")) continuousRoutes[symbol]?.spec?.tradeSymbol else symbol
+
+    internal suspend fun projectedHistory(key: IntradayKey): List<Candle> {
+        val contract = delivery(key.first) ?: return emptyList()
+        return tailCache(tailStore, contract).read(key, now())
+    }
+
+    // Only use a preview beyond an identical closed overlap. Never advertise it as a native checkpoint.
+    private fun previewTail(key: IntradayKey, native: List<Candle>) {
+        if (native.size < 2 || !key.second.canProjectMinutes() || !localPreload || tailStore == null) return
+        val contract = delivery(key.first) ?: return
+        val store = tailStore
+        scope.launch {
+            val tail = tailCache(store, contract).read(key, now())
+            val preview = joinedPreview(native, tail, key.second, now(), chartCacheBars) ?: return@launch
+            lock.withLock {
+                if (!stopped && tailStore === store && contract == delivery(key.first) && !isResetting(key.first) &&
+                    history[key] === native && key !in minuteTails && key !in minuteDemand.reserved) {
+                    history = history + (key to preview)
+                    publish()
+                }
+            }
+        }
+    }
+
+    private data class MinuteDemand(
+        val targets: Set<IntradayKey> = emptySet(),
+        val reserved: Set<IntradayKey> = emptySet(),
+        val sources: Set<IntradayKey> = emptySet(),
+    )
+    private var minuteDemand = MinuteDemand()
+    private var switchingDuringRead: Job? = null
+    private class LocalTail(val source: ChartLoad, val bars: IntradayProjection, val delivery: String?)
+    private val minuteTails = mutableMapOf<IntradayKey, LocalTail>()
+
+    fun watchIntraday(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>,
+        indicators: Set<Pair<String, Timeframe>>, alerts: Set<Pair<String, Timeframe>>) {
+        preferLocalIntradayPreload()
+        val consumers = indicators + alerts
+        val sources = series.filter { it !in consumers && (it.second == Timeframe.M1 || it.second.canProjectMinutes()) }
+            .mapTo(mutableSetOf()) { it.first to Timeframe.M1 } - extended
+        val targets = series.filterTo(mutableSetOf()) { key ->
+            key.second.canProjectMinutes() && key !in extended && (key.first to Timeframe.M1) in sources
+        }
+        val needed = series + sources
+        applyWatch(needed, extended, indicators - sources, MinuteDemand(targets, extended + (consumers - targets), sources),
+            singleChart = consumers.isEmpty() && extended.isEmpty() && series.size == 1 && sources.size == 1)
+    }
+
+    // Called with lock held. Do not keep any extra network subscriptions for hidden frames.
+    private fun validTail(key: IntradayKey, tail: LocalTail): Boolean {
+        val source = key.first to Timeframe.M1
+        return marketReady && !stopped && source in watched && key !in minuteDemand.reserved &&
+            (key !in watched || key in minuteDemand.targets) &&
+            tail.delivery == continuousRoutes[key.first]?.spec?.tradeSymbol &&
+            charts.values.any { it.page.series == source && !it.page.historyOnly && it.page.load === tail.source &&
+                !it.historical && it.page.load.complete && !it.page.load.failed }
+    }
+
+    private fun resumeNative(key: IntradayKey) {
+        if (minuteTails.remove(key) == null || key !in watched || stopped || !marketReady) return
+        scope.launch {
+            if (lock.withLock { key in watched && key !in minuteTails && !isResetting(key.first) })
+                startWatch(key, forceRefresh = true)
+        }
+    }
+
+    private fun saveProjected(key: IntradayKey, bars: List<Candle>) {
+        val contract = delivery(key.first) ?: return
+        val end = bars.lastIndex
+        if (end <= 0) return
+        val closed = bars.subList(maxOf(0, end - 64), end).toList()
+        dirtyTails[key] = TailWrite(contract, closed)
+        cacheRevision++
+        scheduleCandleCacheSave()
+    }
+
+    /** Called after the native join. A gap, correction outside retained minutes, or a new source
+     * hands the chart back to the normal native join. No new polling or unbounded replay. */
+    private fun updateMinuteTails(page: ChartPage, incoming: List<Candle>) {
+        val symbol = page.series.first
+        val sourceKey = symbol to Timeframe.M1
+        if (page.series == sourceKey) {
+            for (key in minuteTails.keys.filter { it.first == symbol }) {
+                val tail = minuteTails.getValue(key)
+                if (!validTail(key, tail) || tail.source !== page.load ||
+                    page.load.candles.lastOrNull()?.let { now() - it.timeMs in -5_000L..120_000L } != true ||
+                    !tail.bars.update(page.load.candles, incoming)) {
+                    resumeNative(key)
+                    continue
+                }
+                if (history[key] !== tail.bars.bars) history = history + (key to tail.bars.bars)
+                if (tail.bars.changedClosed) saveProjected(key, tail.bars.bars)
+            }
+        }
+        if (sourceKey !in watched || !marketReady || stopped || !page.load.complete || page.load.failed) return
+        val socket = marketSocket ?: return
+        for (key in minuteDemand.targets) {
+            if (key.first != symbol || key in minuteTails || key !in watched ||
+                (page.series != sourceKey && page.series != key)) continue
+            val source = charts.values.firstOrNull { it.page.series == sourceKey && !it.page.historyOnly && !it.historical }?.page ?: continue
+            val native = charts.values.firstOrNull { it.page.series == key && !it.page.historyOnly && !it.historical }?.page ?: continue
+            if (source.sourceSymbol != native.sourceSymbol || source.load.extended || native.load.extended ||
+                !source.load.complete || !native.load.complete || source.load.failed || native.load.failed) continue
+            if (delivery(symbol) == null || source.load.candles.lastOrNull()?.let { now() - it.timeMs in -5_000L..120_000L } != true) continue
+            val projection = IntradayProjection.attach(key.second, native.load.candles, source.load.candles, chartCacheBars) ?: continue
+            val tail = LocalTail(source.load, projection, continuousRoutes[symbol]?.spec?.tradeSymbol)
+            minuteTails[key] = tail
+            history = history + (key to projection.bars)
+            // The existing native history remains authoritative on disk. Publish only verified
+            // closed local revisions after a boundary, never the initial partial bucket.
+            scope.launch {
+                chartWatchLock.withLock {
+                    if (lock.withLock { marketSocket === socket && minuteTails[key] === tail && validTail(key, tail) })
+                        withContext(NonCancellable) { cancelCharts(socket, page = native) }
+                }
+            }
+        }
+    }
+
     private var extendedHistory = emptySet<Pair<String, Timeframe>>()
     override fun watchAll(series: List<Pair<String, Timeframe>>) = watchAllWithExtendedHistory(series, emptySet())
 
@@ -2894,28 +3159,57 @@ class TradovateBroker(
         watchWithPine(series, extended, emptySet())
 
     fun watchWithPine(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>,
-        indicators: Set<Pair<String, Timeframe>>) {
+        indicators: Set<Pair<String, Timeframe>>) = applyWatch(series, extended, indicators, MinuteDemand())
+
+    private fun applyWatch(series: List<IntradayKey>, extended: Set<IntradayKey>, indicators: Set<IntradayKey>, demand: MinuteDemand,
+        singleChart: Boolean = false) {
         if (stopped) return
+        val lost = minuteDemand.targets - demand.targets
+        minuteDemand = demand
         pineSeries = indicators.intersect(series.toSet())
         val next = series.distinct()
         val nextSeries = next.toSet()
         val previous = watched
+        // Only conflate unsent cold intervals when the user has switched again
+        // during an outstanding read on the same symbol. Never delay the first selection.
+        val burst = singleChart && previous.isNotEmpty() && previous.first().first == next.first().first &&
+            previous.first() != next.first() && (chartWatchLock.isLocked || switchingDuringRead?.isActive == true)
         val nextExtended = extended.intersect(nextSeries)
         val changedDepth = (extendedHistory - nextExtended) + (nextExtended - extendedHistory)
         extendedHistory = nextExtended
         if (previous.firstOrNull()?.first != next.firstOrNull()?.first) { continuousJob?.cancel(); continuousJob = null }
         watched = next
+        scope.launch {
+            lock.withLock {
+                previewSymbols()
+                    .filter { (it to Timeframe.M1) !in minuteDemand.sources }.forEach(::discardPreviews)
+                minuteTails.keys.removeAll { key ->
+                    (key.first to Timeframe.M1) !in watched || key in minuteDemand.reserved ||
+                        (if (key in watched) key !in minuteDemand.targets else key.second !in MinutePreview.frames)
+                }
+                // The allowlist above bounds hidden tails to seven per active 1m source.
+                // A second FIFO cap would freeze an earlier calibrated period on rollover.
+            }
+        }
         val removed = previous - nextSeries
         for (key in removed) {
             watchJobs.remove(key)?.cancel()
             chartBackfillJobs.remove(key)?.cancel()
         }
+        switchingDuringRead?.cancel()
+        // A ready preview lets an ordinary single chart skip short-lived swipe targets.
+        val previewReady = singleChart && previous.firstOrNull() != next.first() &&
+            next.first() in demand.targets && intradayPreview(next.first().first, next.first().second).isNotEmpty()
+        switchingDuringRead = if (burst || previewReady) scope.launch { delay(SWITCH_SETTLE_MS) } else null
         if (removed.isNotEmpty() || nextSeries.size > previous.size) {
             scope.launch { chartWatchLock.withLock { reconcileRetiring(removed) } }
         }
         // Focusing a tab can retry a missing stream. Existing streams and backfills stay attached to their series.
         next.forEachIndexed { index, one ->
-            if (index == 0 || one !in previous || one in changedDepth) startWatch(one, forceRefresh = one in changedDepth)
+            if (index == 0 || one !in previous || one in changedDepth || one in lost) {
+                startWatch(one, forceRefresh = one in changedDepth,
+                    settle = switchingDuringRead?.takeIf { index == 0 && one in demand.targets && history[one].isNullOrEmpty() })
+            }
         }
     }
 
@@ -2969,22 +3263,33 @@ class TradovateBroker(
         }
     }
 
-    private fun startWatch(series: Pair<String, Timeframe>, forceRefresh: Boolean = false, recovery: Boolean = false) {
+    private fun startWatch(series: Pair<String, Timeframe>, forceRefresh: Boolean = false, recovery: Boolean = false,
+        settle: Job? = null) {
         if (isResetting(series.first)) return
         val (symbol, timeframe) = series
         if (!forceRefresh && watchJobs[series]?.isActive == true) return
         watchJobs[series]?.cancel()
         watchJobs[series] = scope.launch(HistoryRequestContext { historyPriority(series, false) }) {
             val owner = currentCoroutineContext().job
+            // Removed consumers cancel this job. Never hold the socket lock while settling.
+            settle?.join()
             chartWatchLock.withLock watchLock@ {
                 if (stopped || series !in watched || isResetting(symbol)) return@launch
                 retiringCharts.remove(series)?.cancel()
+                lock.withLock {
+                    val tail = minuteTails[series]
+                    if (tail != null && !forceRefresh && validTail(series, tail)) return@launch
+                    minuteTails.remove(series)
+                    if (forceRefresh && timeframe == Timeframe.M1)
+                        minuteTails.keys.filter { it.first == symbol }.forEach(::resumeNative)
+                }
                 // The chart reads the series it shows itself; the background read of it would repeat every request.
                 lock.withLock { preloadRunning[series to false]?.cancel() }
                 wakePreload()
                 val socket = marketSocket ?: return@launch
                 if (!marketReady) return@launch
                 val source = symbol
+                if (series in minuteDemand.targets) readPreview(series)
                 val cacheSeries = chartCacheKey(series, source)
                 val deep = series in extendedHistory
                 val cached = if (deep) emptyList() else lock.withLock {
@@ -2994,6 +3299,7 @@ class TradovateBroker(
                 }
                 if (!deep) ApiDiagnostics.cache(HistoryLookup.CHART, cached.isNotEmpty())
                 lock.withLock { if (series !in history) history = history + (series to cached); publish() }
+                if (series in minuteDemand.targets && history[series] === cached) previewTail(series, cached)
                 try {
                     // The leader of the chart being worked on is checked here; the other charts' symbols are checked with the watch list.
                     if (series == watching && symbol in continuousRoutes && continuousJob?.isActive != true) continuousJob = scope.launch {
@@ -3012,7 +3318,15 @@ class TradovateBroker(
                         val load = ChartLoad(cached, if (deep) 0L else chartHistoryFloor(timeframe, now(), chartCacheBars), extended = deep,
                             maxFreshPages = if (deep || chartCacheBars > CHART_BARS) 240 else MAX_FRESH_HISTORY_PAGES,
                             targetBars = chartCacheBars, gapCapacity = minOf(chartCacheCapacity, automaticHistoryLimit))
-                        val firstRange = chartTimeRange(cached, if (deep) chartCacheBars else INITIAL_VISIBLE_BARS)
+                        // Request the existing M1 target once for the whole chart group. Smaller
+                        // broker responses still use the standard history pager and completeness checks.
+                        val initialBars = when {
+                            deep -> chartCacheBars
+                            series in minuteDemand.sources && !recovery ->
+                                chartCacheBars.coerceIn(INITIAL_VISIBLE_BARS, 10_000)
+                            else -> INITIAL_VISIBLE_BARS
+                        }
+                        val firstRange = chartTimeRange(cached, initialBars)
                         val live = ChartPage(series, load, now(), liveOnly = cached.isNotEmpty(), historyOnly = false, sourceSymbol = source)
                         // The existing one-element subscription can itself prove an exact tail overlap.
                         // A stale, partial or expanding cache must still follow the ordinary gap path.
@@ -3259,6 +3573,8 @@ class TradovateBroker(
                 series != null -> it.page.series == series
                 else -> it.page.series !in keep
             } }
+            retired.values.filter { !it.historical && it.page.series.second == Timeframe.M1 && !it.page.historyOnly }
+                .forEach { discardPreviews(it.page.series.first) }
             cancelledChartIds.addAll(retired.keys)
             retired.forEach { (key, channel) -> pendingChartCancellations[key] = channel.wireId; charts.remove(key) }
             earlyCharts.removeAll { chartSubscriptionKey(it["id"]) in cancelledChartIds }
@@ -3511,7 +3827,10 @@ class TradovateBroker(
                 lock.withLock {
                     if (cachedHistory[series] == null) {
                         cachedHistory[series] = bars
-                        if (bars.isNotEmpty() && series !in history) history = history + (series to bars)
+                        if (bars.isNotEmpty() && series !in history) {
+                            history = history + (series to bars)
+                            previewTail(series, bars)
+                        }
                     }
                 }
             }
@@ -3523,15 +3842,15 @@ class TradovateBroker(
                     val foreground = regular.visible.firstOrNull { (it to true) !in preloadRunning && (regularRetryAt[it] ?: 0) <= time }
                     val eth = targets.firstOrNull { series ->
                         val bars = cachedHistory[series]
-                        series !in watched && (series to false) !in preloadRunning && bars != null &&
+                        speculativeNetwork(series) && series !in watched && series !in minuteTails && (series to false) !in preloadRunning && bars != null &&
                             (bars.isEmpty() || bars.last().timeMs <= time - 2 * series.second.millis) &&
                             (preloadRetryAt[series] ?: 0) <= time
                     }
-                    val rth = regular.prefetch.firstOrNull { (it to true) !in preloadRunning && (regularRetryAt[it] ?: 0) <= time }
+                    val rth = regular.prefetch.firstOrNull { speculativeNetwork(it) && (it to true) !in preloadRunning && (regularRetryAt[it] ?: 0) <= time }
                     val primaryRunning = preloadRunning.keys.any { (series, isRegular) -> !isRegular && series in targets && series !in preloadDeepRunning }
                     val deep = if (eth == null && !primaryRunning) targets.firstOrNull { series ->
                         val bars = cachedHistory[series].orEmpty()
-                        series !in watched && (series to false) !in preloadRunning &&
+                        speculativeNetwork(series) && series !in watched && series !in minuteTails && (series to false) !in preloadRunning &&
                             (series in preloadDeepPending || bars.size >= RECENT_GAP_BARS) &&
                             bars.isNotEmpty() && bars.size < chartCacheBars && (preloadDeepRetryAt[series] ?: 0) <= time
                     } else null
@@ -3554,7 +3873,8 @@ class TradovateBroker(
                 start = CoroutineStart.LAZY) { if (isRegular) fillRegular(next) else preloadSeries(next, deep) }
             val owned = lock.withLock {
                 val eligible = (next to isRegular) !in preloadRunning &&
-                    if (isRegular) regularTargets.value == regular && next in regular.all else next !in watched && next in preloadTargets.value
+                    if (isRegular) regularTargets.value == regular && next in regular.all && (next in regular.visible || speculativeNetwork(next))
+                    else speculativeNetwork(next) && next !in watched && next !in minuteTails && next in preloadTargets.value
                 if (eligible) { preloadRunning[next to isRegular] = reader; if (deep) preloadDeepRunning.add(next) }
                 eligible
             }
@@ -3603,7 +3923,7 @@ class TradovateBroker(
                     preloadRetryAt[series] = time + if (bars.lastOrNull()?.timeMs == before.lastOrNull()?.timeMs)
                         PRELOAD_EMPTY_RETRY_MS else maxOf(60_000L, series.second.millis)
                     // Opened meanwhile: the chart has its own load of this series, and shows that.
-                    if (series in watched) return
+                    if (series in watched || series in minuteTails) return
                     val closed = bars.filter { it.timeMs <= replayStarted - series.second.millis }
                         .let { if (before.isEmpty() || deep && before.size <= chartCacheBars) it.takeLast(depth) else it }
                     cachedHistory[series] = closed
@@ -3640,7 +3960,7 @@ class TradovateBroker(
             val before = lock.withLock {
                 if (load.failed) return null
                 load.takeJoinedCheckpoint(series.second, startedAt)?.let { checkpoint ->
-                    if (series !in watched) {
+                    if (series !in watched && series !in minuteTails) {
                         cachedHistory[series] = checkpoint
                         dirtyHistory[series] = checkpoint
                         cacheRevision++
@@ -3765,7 +4085,7 @@ class TradovateBroker(
             saveCandleCache()
             lock.withLock {
                 cacheSaveJob = null
-                if (revision != cacheRevision && (dirtyHistory.isNotEmpty() || regularDirty.isNotEmpty())) scheduleCandleCacheSave()
+                if (revision != cacheRevision && (dirtyHistory.isNotEmpty() || regularDirty.isNotEmpty() || dirtyTails.isNotEmpty() || dirtyPreviews.isNotEmpty())) scheduleCandleCacheSave()
             }
         }
     }
@@ -3773,6 +4093,16 @@ class TradovateBroker(
     private suspend fun saveCandleCache() {
         val (regular, pending, writers) = lock.withLock { Triple(regularDirty.toMap(), dirtyHistory.toMap(), regularCache to candleCache) }
         val (regularWriter, writer) = writers
+        val (pendingTails, pendingPreviews, store) = lock.withLock {
+            Triple(dirtyTails.toMap(), dirtyPreviews.toMap(), tailStore)
+        }
+        for ((key, snapshot) in pendingTails) {
+            try {
+                tailCache(store, snapshot.delivery).write(key, snapshot.bars)
+                lock.withLock { if (dirtyTails[key] === snapshot) dirtyTails.remove(key) }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* The native cache and live data remain usable. */ }
+        }
         for ((series, bars) in regular) {
             try {
                 regularWriter.saveChart(series, bars, now())
@@ -3786,6 +4116,13 @@ class TradovateBroker(
                 lock.withLock { if (dirtyHistory[series] === bars) dirtyHistory.remove(series) }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Disposable cache failure must not interrupt market data. */ }
+        }
+        for ((key, snapshot) in pendingPreviews) {
+            try {
+                tailCache(store, snapshot.delivery, preview = true).write(key, snapshot.bars)
+                lock.withLock { if (dirtyPreviews[key] === snapshot) dirtyPreviews.remove(key) }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* A failed preview write must never block native recovery. */ }
         }
     }
 
@@ -3858,7 +4195,10 @@ class TradovateBroker(
                 quoteSides[spec.symbol] = next
                 // A fresh trade on the verified execution contract is evidence of market activity, not a replacement
                 // for a continuous candle. Recover only a stalled subscription; never synthesize bars from quotes.
-                if (incomingTrade != null && now() - time in -5_000..5_000) recoverStalledContinuousCharts(spec.symbol, time)
+                if (incomingTrade != null && now() - time in -5_000..5_000) {
+                    recoverStalledContinuousCharts(spec.symbol, time)
+                    recoverDatedMinutes(spec.symbol, time)
+                }
                 val bid = next.bid ?: continue
                 val ask = next.ask ?: continue
                 if (ask < bid) continue
@@ -3950,6 +4290,8 @@ class TradovateBroker(
         if (isResetting(page.series.first)) return
         if (page.historyOnly && page.ended) return
         val key = page.series
+        // Already handed off: a late native packet must not overwrite a newer M1 revision.
+        if (!page.historyOnly && key in minuteTails && key in minuteDemand.targets) return
         val incoming = chartBars(chart)
         val eoh = !page.ended && chart.bool("eoh") == true
         val historical = page.historyOnly || (!page.liveOnly && eoh) ||
@@ -3991,16 +4333,46 @@ class TradovateBroker(
         if (!joining && (chart.str("s") != "db" || chart.bool("eoh") == true)) history = history + (key to page.load.visibleCandles())
         if (page.load.complete && bars.isNotEmpty() && !page.load.extended) {
             val cacheKey = chartCacheKey(key, page.sourceSymbol)
-            cachedHistory[cacheKey] = bars
-            dirtyHistory[cacheKey] = bars
+            val confirmed = if (key in minuteDemand.targets) bars.dropLastWhile { it.timeMs + key.second.millis > now() } else bars
+            cachedHistory[cacheKey] = confirmed
+            dirtyHistory[cacheKey] = confirmed
             cacheRevision++
             scheduleCandleCacheSave()
+        }
+        if (key.second == Timeframe.M1 || key in minuteDemand.targets) {
+            if (key.second == Timeframe.M1 && rows != null && (rows !is JsonArray || rows.size != incoming.size)) {
+                minuteTails.keys.filter { it.first == key.first }.forEach(::resumeNative)
+                discardPreviews(key.first)
+            } else {
+                updateMinuteTails(page, incoming)
+                if (key.second == Timeframe.M1 && (endOfHistory || !historical))
+                    queuePreview(page, incoming, endOfHistory)
+            }
         }
         if (!page.ended && chart.bool("eoh") == true) {
             page.ended = true
             if (page.load.failed) problem = "历史补取未接上缓存，已保留原缓存；可重新选择品种或周期重试"
             if (page.historyOnly || !page.liveOnly && page.load.nextPageBefore != null) continueChartHistory(page)
         }
+    }
+
+    /** An M1 channel cannot report its own silence. A fresh trade on this exact
+     * dated contract can reveal a gap. Never manufacture bars from quotes.
+     * Continuous aliases require the existing verified route below. Called under lock. */
+    private fun recoverDatedMinutes(contract: String, tradeTime: Long) {
+        if (minuteTails.isEmpty() || !marketReady || stopped || apiBudget.paused() || isResetting(contract)) return
+        val series = contract to Timeframe.M1
+        if (series !in watched || contract.startsWith("@") || contract in continuousRoutes) return
+        val current = now()
+        if (current < (continuousChartRetryAfter[series] ?: 0L) ||
+            watchJobs[series]?.isActive == true || chartBackfillJobs[series]?.isActive == true) return
+        val active = minuteTails.entries.firstOrNull { (key, tail) ->
+            key.first == contract && key in minuteDemand.targets && validTail(key, tail)
+        } ?: return
+        val latest = active.value.source.candles.lastOrNull()?.timeMs ?: return
+        if (tradeTime - latest < 2 * Timeframe.M1.millis) return
+        continuousChartRetryAfter[series] = current + 60_000L
+        startWatch(series, forceRefresh = true, recovery = true)
     }
 
     /** Called under [lock] when the confirmed dated contract has a fresh trade. */
@@ -4504,7 +4876,7 @@ class TradovateBroker(
             catalog.value.instruments.any { it.symbol == alias && it.tradeSymbol == request.symbol }
     }
 
-    private suspend fun requestCapacity(id: Long, request: OrderRequest, hint: Long?, automatic: Boolean = false): OrderCapacity? {
+    private suspend fun requestCapacity(id: Long, request: OrderRequest, hint: Long?, automatic: Boolean = false, deniedOnly: Boolean = false): OrderCapacity? {
         if (automatic && (apiBudget.paused() || !apiBudget.permits(BudgetWork.AUTO_SEARCH))) {
             apiBudget.defer()
             return null
@@ -4521,10 +4893,11 @@ class TradovateBroker(
             val key = FirstUse(c.owner, c.contractId)
             if (automatic && (accountFlows[id.toString()]?.value?.positions?.any {
                     it.symbol == input.symbol && it.side != input.side && it.lotsHundredths > 0
-                } != false || !riskReader.explicitlyDenied(id, c.contractId, productOf(c.contractId)) ||
+                } != false)) return null
+            if (deniedOnly && (!riskReader.explicitlyDenied(id, c.contractId, productOf(c.contractId)) ||
                     (existing == null && (key in attempted || c.owner in firstAccountSearch ||
                         quotaProfiles[c.owner]?.maximum != null && riskReader.snapshot(id)?.state == RuleState.DENIED)))) return null
-            // One automatic search budget per account and login. Concurrent identical
+            // The first-denial fallback is once per login, independent of ticket edits. Concurrent identical
             // tickets may still join their exact flight. Never share a proof by this key.
             if (automatic || riskReader.explicitlyDenied(id,c.contractId,productOf(c.contractId)))
                 firstAccountSearch += c.owner
@@ -4541,7 +4914,7 @@ class TradovateBroker(
                 val background = MutableStateFlow(automatic)
                 CapacityFlight(c, scope.async(start = CoroutineStart.LAZY) {
                     val context = BudgetContext { if (background.value) BudgetWork.AUTO_SEARCH else BudgetWork.REQUIRED }
-                    withContext(context) { observeCapacity(trace) { searchCapacity(c, hint, trace, automatic) } }
+                    withContext(context) { observeCapacity(trace) { searchCapacity(c, hint, trace) } }
                 }, automatic = background).also { capacityFlights[c] = it }
             }
         }
@@ -4606,14 +4979,14 @@ class TradovateBroker(
             eligible = { activeRead() }, onSend = onDispatch).jsonObject
     }
 
-    private suspend fun searchCapacity(c: CapacityContext, hint: Long?, trace: CapacityTrace?, automatic: Boolean): OrderCapacity = capacityLock.withLock {
+    private suspend fun searchCapacity(c: CapacityContext, hint: Long?, trace: CapacityTrace?): OrderCapacity = capacityLock.withLock {
         trace?.waitingForLock = false
         val id = c.owner.account
         // A cancelled last waiter removes this identity before cancelling its task.
         // A new group with equal input must not receive the old group's dispatch or commit.
         fun activeRead() = capacityFlights[c]?.context === c && currentCapacity(c)
         if (!lock.withLock { activeRead() }) return@withLock changedCapacity()
-        val fallback = automatic || lock.withLock { riskReader.refused(id, c.contractId, productOf(c.contractId)) }
+        val fallback = lock.withLock { riskReader.refused(id, c.contractId, productOf(c.contractId)) }
         if (fallback) trace?.event(Measure.CONFIG_FALLBACK)
         var sent = 0
         var locked = false
@@ -4693,6 +5066,9 @@ class TradovateBroker(
         private val accountKey = id.toString()
 
         override suspend fun firstDeniedCheck(order: OrderRequest, hint: Long?) =
+            if (readOnly) null else requestCapacity(id, order, hint, automatic = true, deniedOnly = true)
+
+        override suspend fun preflight(order: OrderRequest, hint: Long?) =
             if (readOnly) null else requestCapacity(id, order, hint, automatic = true)
 
         override suspend fun check(check: QuantityCheck): QuantityCheckResult {
@@ -5082,6 +5458,45 @@ class TradovateBroker(
         }
     }
 
+    private fun canResize(account: String) = connected && !connecting && !synchronizing && !stopped &&
+        account.toLongOrNull() in authorizedAccounts && accounts.any { it.id == account && !it.readOnly } &&
+        unknownCommands.isEmpty() && awaiting.isEmpty()
+
+    private val protectionResizer: ProtectionResizer = ProtectionResizer(scope, lock,
+        { accountFlows[it]?.value }, { canResize(it) && queuedWrite == null },
+        linked = { account, legs ->
+            val group = legs.first().ocoGroup
+            (legs.size == 1 || group?.startsWith("oco:") == true && legs.all { it.ocoGroup == group }) &&
+                legs.all { leg ->
+                    val id = leg.id.toLong()
+                    val raw = book.item("order", id)
+                    val version = book.orderVersion(id)
+                    leg.ocoGroup?.startsWith("atm:") != true && raw?.long("accountId")?.toString() == account &&
+                        raw.str("ordStatus") == "Working" && version?.long("id") == leg.version &&
+                        version.long("orderQty") == leg.request.lotsHundredths / 100
+                }
+        }, modify = ::resizeProtection, warn = { account, note ->
+            localEvents[account] = (localEvents[account].orEmpty() + ActivityEvent(now(),note)).takeLast(200)
+            rebuild()
+        })
+
+    private suspend fun resizeProtection(change: ProtectionShrink): TradeResult =
+        command(change.account, change.requestId, "resize:${change.order.id}:${change.total}") {
+            val leg = change.order
+            val id = leg.id.toLong()
+            val spec = lock.withLock {
+                require(protectionResizer.valid(change) && canResize(change.account)) { "保护单或仓位已变化" }
+                requireNotNull(contractSpecs[change.position.id.substringAfter(':').toLong()])
+            }
+            val stop = leg.role == OrderRole.STOP_LOSS
+            val price = requireNotNull(leg.request.entryPrice)
+            sendWrite(change.account, change.requestId, "resize", id, "order/modifyorder", buildJsonObject {
+                put("orderId",id); put("orderQty",change.total); put("orderType",if (stop) "Stop" else "Limit")
+                put(if (stop) "stopPrice" else "price",jsonNumber(price,spec.priceDecimals))
+                put("clOrdId",tag(change.requestId)); put("isAutomated",true)
+            }, change)
+        }
+
     private suspend fun command(accountId: String, requestId: String, signature: String, action: suspend () -> TradeResult): TradeResult =
         withContext(tradeQueueContext()) { lockedCommand(accountId, requestId, signature, action) }
 
@@ -5117,7 +5532,7 @@ class TradovateBroker(
         return null
     }
 
-    private suspend fun sendWrite(account: String, requestId: String, kind: String, entity: Long?, route: String, body: JsonObject): TradeResult {
+    private suspend fun sendWrite(account: String, requestId: String, kind: String, entity: Long?, route: String, body: JsonObject, resize: ProtectionShrink? = null): TradeResult {
         val key = "$account/$requestId"
         val execution = currentCoroutineContext()[FlattenExecution]?.takeIf {
             it.broker === this && it.account == account && (kind == "close" || kind == "cancel")
@@ -5127,7 +5542,7 @@ class TradovateBroker(
             entity?.let { book.orderVersion(it)?.long("id") } ?: 0,
             if (body["stopPrice"] != null) "stopPrice" else if (body["price"] != null) "price" else null,
             body.priceValue("stopPrice") ?: body.priceValue("price"),
-            if (kind == "close") book.list("position").firstOrNull { it.long("accountId")?.toString() == account && it.long("contractId") == entity }?.long("id") else null) }
+            if (kind == "close") book.list("position").firstOrNull { it.long("accountId")?.toString() == account && it.long("contractId") == entity }?.long("id") else null, resize?.total) }
         var handedOff = false
         fun registerWrite() {
             handedOff = true
@@ -5175,7 +5590,9 @@ class TradovateBroker(
             // publish() marks the market busy for this very command. Require it
             // to be the only pending write and revalidate inside both REST gates.
             val review = currentCoroutineContext()[ReviewedCapacity]?.takeIf { kind == "place" }
-            val gate: (() -> Boolean)? = review?.let { checked ->
+            val gate: (() -> Boolean)? = if (resize != null) ({
+                queuedWrite == key && canResize(account) && protectionResizer.valid(resize)
+            }) else review?.let { checked ->
                 {
                     val record = evidence.value[account.toLong() to checked.order.capacityInput()]
                     record != null && record.result === checked.proof && record.fresh(now()) &&
@@ -5267,6 +5684,11 @@ class TradovateBroker(
             when (wait.kind) {
                 "place", "protect" -> book.list("order").any { it.long("accountId")?.toString() == wait.account &&
                     (wait.entity != null && it.long("id") == wait.entity || it.str("clOrdId") == wait.tag) }
+                "resize" -> book.item("order", wait.entity ?: 0)?.let { order ->
+                    val version = book.orderVersion(wait.entity ?: 0)
+                    !activeOrder(order) || (order.str("ordStatus") == "Working" && version != null &&
+                        (version.long("id") ?: 0) > wait.baselineVersion && version.long("orderQty") == wait.resizeTotal)
+                } ?: (wait.entity != null && (deletedOrderId == wait.entity || completeAccount))
                 "modify" -> book.item("order", wait.entity ?: 0)?.let { order ->
                     val version = book.orderVersion(wait.entity ?: 0)
                     !activeOrder(order) || order.str("clOrdId") == wait.tag || version != null &&

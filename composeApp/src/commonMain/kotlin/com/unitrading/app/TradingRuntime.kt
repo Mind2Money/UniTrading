@@ -165,6 +165,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     }
     /** Names the user gave logins and accounts on this device. */
     val accountAliases: AccountAliasesController by lazy { AccountAliasesController(store) }
+    internal val ticketPresets by lazy { RiskPresets(store) }
     internal val accountRisk by lazy { AccountRiskController(store) }
     internal val analyticsCache by lazy { AnalyticsTradeCache(store) }
     internal var replayHistoryArchive: ReplayHistoryArchive? = null

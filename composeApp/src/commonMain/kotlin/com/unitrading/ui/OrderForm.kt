@@ -38,6 +38,29 @@ import androidx.compose.ui.unit.sp
 import com.unitrading.app.AccountBrackets
 import com.unitrading.broker.*
 
+internal data class OrderMessages(val error: String?, val closedMessage: Boolean, val visibleErrors: List<String>)
+
+internal fun orderMessages(instrument: Instrument, quote: Quote?, preview: OrderPreview?, marketSession: MarketSessionState?): OrderMessages {
+    val unresolvedContract = instrument.isContinuous && instrument.executionSymbol == null
+    // Presentation only. Never change the broker preview or hide a non-quote rejection.
+    val closed = marketSession == MarketSessionState.CLOSED
+    val errors = preview?.errors.orEmpty()
+    val visibleErrors = if (!closed) errors else errors.filterNot {
+        it == "买价或卖价超过 15 秒未更新，请检查行情连接和系统时间" ||
+            it == "正在等待匹配月份的双边报价" || it == "无可用实时 Bid/Ask 或报价超过 15 秒"
+    }
+    val closedMessage = closed && visibleErrors.isEmpty() &&
+        (unresolvedContract || (preview == null && quote == null) || errors.isNotEmpty())
+    val error = when {
+        closedMessage -> MarketSessionState.CLOSED.label
+        closed && visibleErrors.isNotEmpty() -> visibleErrors.first()
+        unresolvedContract -> "${instrument.executionLabel}，暂不可下单"
+        preview == null -> "请输入有效数量与价格"
+        else -> visibleErrors.firstOrNull()
+    }
+    return OrderMessages(error, closedMessage, visibleErrors)
+}
+
 /**
  * The order form of every layout: its fields scroll and the review button stays below them. The phone sheet and dock
  * show the order kind in their own header, so only the desktop ticket and the popup ask for [showKinds]. The dock
@@ -80,24 +103,9 @@ internal fun OrderForm(
     val colors = TradingColors
     val type = MaterialTheme.typography
     val focus = LocalFocusManager.current
-    var details by remember(instrument.symbol) { mutableStateOf(detailsOpen) }
-    val unresolvedContract = instrument.isContinuous && instrument.executionSymbol == null
-    // Presentation only. Never change the broker preview or hide a non-quote rejection.
-    val closed = marketSession == MarketSessionState.CLOSED
-    val errors = preview?.errors.orEmpty()
-    val visibleErrors = if (!closed) errors else errors.filterNot {
-        it == "买价或卖价超过 15 秒未更新，请检查行情连接和系统时间" ||
-            it == "正在等待匹配月份的双边报价" || it == "无可用实时 Bid/Ask 或报价超过 15 秒"
-    }
-    val closedMessage = closed && visibleErrors.isEmpty() &&
-        (unresolvedContract || (preview == null && quote == null) || errors.isNotEmpty())
-    val error = when {
-        closedMessage -> MarketSessionState.CLOSED.label
-        closed && visibleErrors.isNotEmpty() -> visibleErrors.first()
-        unresolvedContract -> "${instrument.executionLabel}，暂不可下单"
-        preview == null -> "请输入有效数量与价格"
-        else -> visibleErrors.firstOrNull()
-    }
+    val editor = LocalTicketEditor.current
+    var details by remember(instrument.symbol) { mutableStateOf(detailsOpen && editor == null) }
+    val (error, closedMessage, visibleErrors) = orderMessages(instrument, quote, preview, marketSession)
     val sizingRisk = brackets.sizingRisk
     val docked = onDockAdvanced != null
     // Prefer the actual draft sent to preview, including account-managed protection.
@@ -112,7 +120,7 @@ internal fun OrderForm(
     Column(modifier) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).testTag("order-fields")
             .padding(horizontal = if (docked) 12.dp else 16.dp, vertical = if (docked) 2.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(if (docked) 4.dp else 8.dp)) {
+            verticalArrangement = Arrangement.spacedBy(if (docked && !dockAdvanced) 2.dp else if (docked) 4.dp else 8.dp)) {
             if (instrument.isContinuous && !docked) Text("图表 / 指标 ${instrument.symbol} · 下单 / 报价 ${instrument.executionLabel}", color = colors.Accent, style = type.bodySmall)
             if (showKinds && !quoteFirst) OrderKindChoice(instrument, quote, capabilities, draft, onDraft, !busy, Modifier.fillMaxWidth())
             // An account with automatic sizing can only type a quantity for a reduction.
@@ -176,33 +184,28 @@ internal fun OrderForm(
                     }
                 }
             } else separateRows()
+            if (editor != null && reducible == null) {
+                if (!editor.saved.enabled) TicketSizing(editor, instrument, draft, onDraft, capacity, busy, bracketOrder)
+            }
             if (capacity.onDemand && reducible == null) {
-                Text(capacity.reference?.message ?: "等待风险配置",
+                if (capacity.reference?.status != "EMPTY") Text(capacity.reference?.message ?: "等待风险配置",
                     Modifier.testTag("capacity-reference"), color = colors.Muted, style = type.bodySmall)
-                if (sizingRisk == null) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton({ capacity.checkSingle?.invoke() },
-                            enabled = !busy && !capacity.checking && !capacity.loading && capacity.checkSingle != null,
-                            modifier = Modifier.weight(1f).testTag("capacity-single")) {
-                            Text(if (capacity.checking) "正在校验…" else "校验当前数量")
-                        }
-                        TextButton({ onRefreshCapacity?.invoke() },
-                            enabled = !busy && !capacity.loading && !capacity.checking && capacity.available && onRefreshCapacity != null,
-                            modifier = Modifier.weight(1f).testTag("capacity-maximum")) {
-                            Text(if (capacity.loading) "正在查询…" else "查询最大数量")
-                        }
-                    }
-                    capacity.singleText?.let {
-                        Text(it, Modifier.testTag("capacity-single-status"), color = colors.Muted, style = type.bodySmall)
-                    }
-                }
                 val confirmed = capacity.checkedMaximum
                 val status = listOfNotNull(
-                    confirmed?.let { "本次已确认上限 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" },
+                    confirmed?.let { "当前最多 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" }
+                        ?: capacity.maximum?.let { "历史参考 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" },
                     capacity.message, capacity.countdown?.text()
                 ).joinToString(" · ")
-                if (status.isNotEmpty()) Text(status, Modifier.testTag("capacity-confirm-status"),
-                    style = type.bodySmall, color = colors.Muted)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(status, Modifier.weight(1f).testTag("capacity-confirm-status"),
+                        style = type.bodySmall, color = colors.Muted)
+                    if (sizingRisk == null && onRefreshCapacity != null) {
+                        TextButton(onRefreshCapacity, enabled = !busy && !capacity.loading && capacity.available,
+                            modifier = Modifier.testTag("capacity-refresh")) {
+                            Text(if (capacity.loading) "计算中…" else "刷新")
+                        }
+                    }
+                }
             }
             if (sizingRisk != null && reducible == null && capacity.onDemand && onRefreshCapacity != null) {
                 OutlinedButton(onClick = onRefreshCapacity, enabled = !busy && !capacity.loading && capacity.available,
@@ -210,14 +213,14 @@ internal fun OrderForm(
                     Text(if (capacity.loading) "正在确认可下单数量…" else "重新确认可下单数量")
                 }
             }
-            if (!docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity.takeUnless { capacity.onDemand })
+            if (editor == null && !docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity.takeUnless { capacity.onDemand })
             if (draft.kind != OrderKind.MARKET) PriceInput(if (draft.kind == OrderKind.LIMIT) "限价" else "突破触发价",
                 draft.entry, { onDraft(draft.copy(entry = it)) }, "order-entry", enabled = !busy)
             if (reducible != null) {
                 Text("减仓单 · 最多 ${instrument.formatQuantity(reducible)} ${instrument.quantityUnit}，按输入数量下单，不附加止损",
                     Modifier.testTag("order-reduction"), color = colors.Accent, style = type.bodySmall)
             } else if (sizingRisk != null) {
-                PriceInput("止损价 SL（可在图表拖动）", draft.stopLoss, { onDraft(draft.withProtectionPrice(true, it)) },
+                if (editor == null) PriceInput("止损价 SL（可在图表拖动）", draft.stopLoss, { onDraft(draft.withProtectionPrice(true, it)) },
                     "order-risk-sizing-sl", enabled = !busy)
                 val lots = bracketOrder?.lotsHundredths?.let { "${instrument.formatQuantity(it)} ${instrument.quantityUnit}" } ?: "—"
                 Text("自动手数 $lots · 风险 ${money(sizingRisk)} ${instrument.currency}" + (capacity.sizedUnder?.let { " · 受${it}限制" } ?: ""),
@@ -236,10 +239,14 @@ internal fun OrderForm(
             // Stop loss and take profit belong to every order: the docked form shows them without unfolding anything.
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (stop in listOf(true, false)) {
-                    if (!brackets.controls(stop) && (!stop || sizingRisk == null)) OrderProtectionControl(stop, instrument, quote, draft, onDraft, !busy, Modifier.weight(1f))
+                    if (editor != null && reducible == null && !brackets.controls(stop)) {
+                        TicketLeg(stop, editor, instrument, draft, quote, onDraft, stop && sizingRisk != null, !busy, Modifier.weight(1f))
+                    } else if (editor == null && !brackets.controls(stop) && (!stop || sizingRisk == null)) OrderProtectionControl(stop, instrument, quote, draft, onDraft, !busy, Modifier.weight(1f))
                 }
             }
-            if (protection.ticks && (!showEstimates || !details || (docked && !dockAdvanced)) &&
+            if (editor != null && bracketOrder != null && (stopPrice != null || targetPrice != null)) {
+                TicketTotals(instrument, bracketOrder, entryPrice)
+            } else if (protection.ticks && (!showEstimates || !details || (docked && !dockAdvanced)) &&
                 (stopPrice != null || targetPrice != null)) {
                 protection.Estimates(stopPrice, targetPrice, "", "")
             }
@@ -248,11 +255,11 @@ internal fun OrderForm(
             }
             if (!docked || dockAdvanced) {
                 if (docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity.takeUnless { capacity.onDemand })
-                if (!brackets.enabled) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ quote?.let { onDraft(draft.withReferenceProtection(instrument, it)) } },
+                if ((editor == null || docked) && !brackets.enabled) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ quote?.let { editor?.terms = com.unitrading.app.TicketTerms(); onDraft(draft.withReferenceProtection(instrument, it)) } },
                         enabled = quote != null && !busy, modifier = Modifier.testTag("reference-protection")) { Text("设置参考 SL / TP") }
                     Spacer(Modifier.weight(1f))
-                    TextButton({ onDraft(draft.clearProtection()) },
+                    TextButton({ editor?.terms = com.unitrading.app.TicketTerms(); onDraft(draft.clearProtection()) },
                         enabled = !busy && (draft.stopLossEnabled || draft.takeProfitEnabled || draft.stopLoss.isNotBlank() || draft.takeProfit.isNotBlank()),
                         modifier = Modifier.testTag("clear-protection")) { Text("清除") }
                 }
@@ -302,7 +309,8 @@ internal fun OrderForm(
                 enabled = preview?.valid == true && !busy,
                 shape = if (desktopPanel) MaterialTheme.shapes.small else ButtonDefaults.shape,
                 colors = ButtonDefaults.buttonColors(containerColor = sideColor, contentColor = contentOn(sideColor))) {
-                Text(if (busy) "处理中…" else (if (skipConfirmation) "" else "检查并") + (if (environment == BrokerEnvironment.LOCAL_DEMO) "模拟" else "") + draft.side.label())
+                Text(if (busy) "处理中…" else (if (skipConfirmation) "" else "检查并") + (if (environment == BrokerEnvironment.LOCAL_DEMO) "模拟" else "") + draft.side.label() +
+                    (if (editor != null && bracketOrder != null) " · ${instrument.formatQuantity(bracketOrder.lotsHundredths)} ${instrument.quantityUnit}" else ""))
             }
         }
     }

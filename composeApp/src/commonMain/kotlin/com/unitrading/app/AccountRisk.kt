@@ -267,7 +267,25 @@ internal class AccountRiskController(
     private val bulkTargets = mutableSetOf<Pair<String, String>>()
     private val commandMutexes = mutableMapOf<Pair<String, String>, Mutex>()
     private val initial = runCatching {
-        store.read(STORE_KEY)?.let { Json.decodeFromString<Map<String, Map<String, AccountRiskRule>>>(it) }.orEmpty()
+        // Strip only the retired per-child ticket settings. Verify all remaining rules
+        // before committing, and fail closed on unreadable data or a failed migration.
+        val raw = store.read(STORE_KEY)
+        if (raw == null) emptyMap<String, Map<String, AccountRiskRule>>() else {
+            val original = Json.parseToJsonElement(raw) as JsonObject
+            var changed = false
+            val clean = JsonObject(original.mapValues { (_, children) ->
+                JsonObject((children as JsonObject).mapValues { (_, value) ->
+                    val child = value as JsonObject
+                    if ("brackets" in child) {
+                        changed = true
+                        JsonObject(child - "brackets")
+                    } else child
+                })
+            })
+            val result = Json.decodeFromString<Map<String, Map<String, AccountRiskRule>>>(clean.toString())
+            if (changed) store.write(STORE_KEY, clean.toString())
+            result
+        }
     }
     private val mutableRules = MutableStateFlow(initial.getOrDefault(emptyMap()))
     val rules = mutableRules.asStateFlow()
@@ -606,6 +624,25 @@ internal class AccountRiskController(
             val rule = rule(broker, account.id)
             val snapshot = raw.state.value
             val hedging = broker.capabilities.hedging
+            val ticket = currentCoroutineContext()[TicketReview]
+            if (ticket != null) {
+                if (reversing != null || exit != null) return@submit TradeResult(false, "请重新检查订单类型")
+                try {
+                    ticket.checked(request, broker, account, rule, snapshot, broker.market.value.quotes[request.symbol])
+                } catch (error: IllegalArgumentException) {
+                    return@submit TradeResult(false, error.message ?: "保护参数已变化，请重新检查")
+                }
+                val preview = raw.preview(request)
+                if (!preview.valid) return@submit TradeResult(false, preview.errors.firstOrNull() ?: "订单参数无效")
+                if (request.kind == OrderKind.MARKET && !ticket.reducing) {
+                    val latest = broker.market.value.quotes[request.symbol]
+                    val entry = if (request.side == Side.BUY) latest?.ask else latest?.bid
+                    if (entry == null || entry != preview.entryPrice)
+                        return@submit TradeResult(false, "预检报价已变化，请重新检查订单")
+                }
+                // Already recomputed against the command-time quote, including saved brackets.
+                return@submit raw.placeOrder(requestId, request)
+            }
             if (reversing != null) {
                 val instrument = broker.instruments.firstOrNull { it.symbol == (request.sourceSymbol ?: request.symbol) }
                 val expected = instrument?.let { reversalRequest(snapshot, reversing, it, hedging, rule.brackets.sizingRisk != null) }

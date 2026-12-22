@@ -2,225 +2,85 @@
 
 ## 简体中文
 
-- 桌面和平板的 Range K 默认提供 10r、50r、100r、200r 和 1000r。自定义数值应用后保存在本机，可从列表中移除。
-- 手机周期滚轮只切换收藏周期，轻点可浏览全部周期和编辑收藏。浮动滚轮上下渐隐。手机 Pine 图表每个计算窗口最多使用最近 2,000 根 K 线，平板和桌面默认仍为 5,000 根。
-- 在「设置」的「图表显示」中开关历史成交标记。历史成交标记和订单成交音效默认关闭。回放分屏可为每张图独立设置指标。
-- 手机恢复图表时，若后台补历史失败，将在行情连接与接口恢复后自动重试一次。过期提示自动收起，仍可拖动重试。
-- 云布局支持单次立即保存和未保存圆点。Windows 和手机按同一社区账号共享每滚动 60 秒两次立即保存额度。自动保存周期不变。
-- 布局选择后立即进入加载页。支持更新已命名本地布局、图表模板和本机或社区账号绘图模板。社区账号可单独保存、加载子账户别名。请先升级社区服务。
+### 从 v1.9.5 升级前请注意
 
-- Windows 和 Android 直接进入「布局设置」。「打开布局」分组显示云端与本地布局，未登录也能使用本地布局。手机读取云端列表时仍可浏览本地布局。标签页隐藏布局名称，重启、重连和切换券商仍保留原关联。
-- 桌面价格轴设置按原尺寸的 90% 显示，手机和平板尺寸不变。
-- 绘图模板支持 Windows 和 Android 同一社区账号独立同步。旧模板保留在本机，可以逐个上传。命名模板不随布局分享。请先升级社区服务。
-- Windows 导出 Tradovate API 日志时直接保存到用户目录的 UniTrading/Logs 文件夹，完成后显示完整路径。
-- 应用布局时保留相同数据源仍在使用的 K 线和报价订阅。切换数据源或退出图表时释放订阅。
-- 本地保存不上传。登录社区并主动开启云端自动保存后，首次确认同步，之后每 30 分钟检查变更并同步。
-- Windows 布局子菜单和确认框统一样式。新建空白标签无需确认。
-- 「指标 → 社区指标」支持浏览、检查、添加、公开发布和撤回 Pine 指标。发布前需要本机编译通过，其他社区用户可查看源码。需要配套升级社区服务。
+- **旧下单参数会清除。** 读取配置时会清除子账户原有的金额止盈、金额止损、风险定量及其单笔手数上限。新面板默认使用手数模式，止盈和止损均关闭。快捷键和图表下单不再自动套用旧保护参数。如需沿用，请在升级前记录数值，发单前核对订单预览。配置迁移不会修改已有持仓和挂单。
+- **Tradovate 不再执行客户端日盈亏规则。** 原有的本地设置冻结、触发锁定和自动平仓随之停用。独立的持仓和品种限制仍保留。程序不会代为设置券商端风控。
+- **自建社区请先升级服务端。** 云布局、绘图模板、子账户别名与社区指标需要配套服务。本地布局无需登录。
+- 历史成交标记和订单成交音效默认关闭。历史成交标记从图层菜单移至「设置 → 图表显示」。回放不再提供警报，实时行情警报独立运行。
 
-- 「图表显示」可单独设置 K 线实体、边框和影线颜色。图表时区、标签与线条、水印、交易日分割线和 K 线颜色按布局保存，随云布局同步。复制布局后保持未命名。
-- 指标操作栏增加层级菜单，和对象树共用排序。桌面端导出 API 日志时，等点击回调结束后再打开系统文件窗口。
+### 下单与保护单
 
-- Windows 标签栏「+」支持新建空白布局、复制当前布局、打开云布局和从本地模板新建图表。已打开的云布局直接切换到原标签或独立窗口。标签和图表工具栏显示布局名称。
-- 从「+」打开模板时，价格轴设置只作用于新标签。新建云布局标签保留其他图表、当前主题和本机自选列表。
+- 桌面普通窗口、全屏和独立窗口都可使用浮动下单面板。面板打开时仍可拖动图上的入场、止损和止盈预览线。手机面板可滚动，底部保留下单按钮。子账户菜单显示已有快照中的余额、持仓和挂单数量。
+- 手数模式可分别按价格、跳数或金额设置止损和止盈。可不带止损下单，也可只设置止盈。按盈亏比（如 2R）止盈仍需有效止损。
+- 风险模式按风险预算、入场价、止损价或跳数以及手数上限在本地计算数量。四档预算可按登录账号、子账户和币种在本机自定义。从金额止损切换到风险模式时可沿用金额与预览止损价。两种模式共用下单校验，风险试算无需单独向券商确认。
+- Tradovate 下单面板可先显示历史上限作为参考。交易就绪后自动核对，合约、方向、订单类型、委托价、持仓或挂单变化时重新检查，也可手动刷新。历史数值不替代提交前校验。
+- Tradovate 和 Rithmic 在线收到同向减仓回报后，会尝试将能唯一确认的原止损、止盈单各自的未成交量缩至剩余净仓。只减量，保留价格，不撤单重挂。多组保护、策略托管或状态不明时请核对券商订单和活动记录。
+- Tradovate 替换保护前先检查撤单和 OCO 提交限制。已知无法提交新保护时保留原单。受限的旧指令不会在冷却后自动补发。若交易结果未知或保护缺失，请在券商端核实。
 
-- Windows 的布局设置菜单沿用布局和交易时段菜单的圆角样式，浅色、深色和滚动列表均适用。
-- 桌面端可从「设置 → 其他 → 导出 Tradovate API 日志」保存脱敏请求明细、接口汇总和分钟统计。仅保留本次启动以来最近 20,000 条发送记录。
+### 行情与 API
 
-- Windows 和 Android 使用同一社区账号、云布局、收藏和分享码。管理员预建账号，首次登录改密，可退出其他社区设备。布局可恢复最近三个旧版本，需要同步升级社区服务端。
-- 统一开关外观，缩小手机长按图表、订单线和绘图菜单的行距。
+- Tradovate 普通图表复用 1 分钟数据，后台预合成并缓存 2、3、5、10、15、30 分钟和 1 小时图表。切换时可先显示预览，首次打开按需用原生历史校准。半途订阅和断线重连时检查缺口，预览不替代已确认的原生历史。
+- 相同历史区间跨窗口共享读取，Pine 优先复用已确认的历史。手动翻页优先于后台预加载。应用布局时复用同一数据源仍需的行情订阅。连续合约月份核对遇到接口冷却后自动恢复，优先处理当前图表。
+- Tradovate 和 Rithmic 分钟线、小时线和日线按交易周向前加载，秒线和 Range 图按交易日加载。手机恢复图表时，后台补历史失败会在连接和接口恢复后自动重试一次，也可左拖重试。
+- Tradovate 余额和手续费优先按受影响的账户、成交更新，合并重复查询。账户归属不明时仍核对全部授权账户。未核实的盈亏显示为未知。
+- 底栏显示 Tradovate 最近一小时的本地 API 用量，断线后仍会自然回落。用量升高时分级减少后台请求，同一环境和用户每滚动小时最多试算 400 次。券商限流单独生效。
+- 桌面「设置 → 其他 → 导出 Tradovate API 日志」可导出本次启动以来最近 20,000 条脱敏请求、接口汇总和分钟统计。Windows 直接写入用户目录下的 `UniTrading/Logs` 并显示路径。
 
-- Tradovate 断线重连失败后，底部 API 百分比仍按最近一小时滚动更新，不额外请求券商。
-- 平台与子账户菜单分开选择和编辑操作。平仓确认框对齐持仓与挂单数量，多账户列表可滚动，操作按钮保留在底部。
-- 价格轴设置、绘图右键菜单、对象树和图表模板沿用图表右键菜单配色。用勾选标记替代整行蓝色底纹，简化图标和分隔线。
-- 自选行情已保留可用月份时，不再显示“日线核对未完成，保留当前月份”。如有具体失败原因，仍显示原因。
+### 社区、布局与模板
 
-- 桌面图表、订单线、绘图和警报的右键菜单缩至原来的 90%。统一图表工具面板和对象树的标题、边框与选中样式。桌面与平板收紧时间轴留白，价格轴按标签宽度调整。
-- Windows 布局菜单固定在按钮旁，点击菜单外可收起。Android 手机点 K 线样式右侧的文件夹可登录同一社区，手动保存、打开或覆盖云端布局。覆盖时检查云端版本。
+- Windows 和 Android 共用社区账号、云布局、收藏及分享码。管理员预建账号，首次登录需修改临时密码。可退出其他已登录设备，单独保存和加载子账户别名。
+- 「打开布局」分组显示本地和云端布局。默认保存在本地。登录后可单次「立即保存」到云端，同一社区账号跨设备每滚动 60 秒最多两次。主动开启云端自动保存后，每 30 分钟检查变更并同步，独立于手动额度。圆点表示有未保存的修改，可恢复最近三个旧版本。
+- Windows 标签栏「+」可新建空白布局、复制当前布局、打开云布局或使用本地模板。已打开的云布局直接切换到对应标签或独立窗口。标签隐藏布局名，重启、重连和切换券商时保留关联。
+- 每个布局分别保存图表时区、标签与线条、水印、交易日分割线及 K 线颜色。图表模板可覆盖保存及导入导出，文件包含 Pine 源码和参数，不含账户、订单或绘图。命名绘图模板可按社区账号独立同步，不随布局分享。
+- 「指标 → 社区指标」可浏览、添加、发布和撤回 Pine 指标。发布前须在本机编译通过，发布后其他社区用户可查看源码。
 
-- 手机端的周期和 K 线样式可以上下循环滚动，松手后确认选择。收起账户栏时周期按钮保持原位，警报列表和编辑窗口更紧凑。
-- 手机下单面板将卖出、手数调节和买入并排显示，两侧留出间距。窄屏或大字号下如果报价放不下，手数调节会移到下一行。
-- 手机端按住加宽的周期按钮或 K 线样式按钮上下滑动即可预览，松手后切换。轻点可在图表中央滑选，轻点星标即可收藏常用周期，也可添加自定义时间周期。手机不提供 Range。
-- 缩小手机上滑和停靠下单面板中的报价、输入框及标题字号，保留数量调节和下单按钮的触控尺寸。
-- 手机端指标和价格轴面板改为紧凑布局，缩小品种水印。未设置过价格轴时默认开启自动适应屏幕和仅缩放价格图表，可随时手动关闭。
+### 图表、手机与回放
 
-- Pine 指标优先复用已确认的同品种、同周期 Tradovate 原生历史。只补缺少的区间，跨窗口共享相同读取，保留实时更新和默认 5,000 根计算范围。
-
-- 移除 Tradovate 本地日盈亏规则、设置冻结、触发锁定和自动平仓。旧规则不再执行。保留手动平仓、止盈止损、手数与品种限制以及正常账户更新。此变更不会替用户设置券商端风险参数。
-
-- Tradovate 和 Rithmic 秒线与 Range 图达到初始目标后补到最早一根所在交易日的开盘。每次向左翻页只处理一个交易日，单日数据量大时会在日内分页。
-
-- Rithmic 分钟线、小时线和日线与 Tradovate 统一按交易周翻页。到达初始目标后向前补齐最早一周，后续每次左拖读取前一周。电子盘以芝加哥当地周日 17:00 划周，日线按 Rithmic 返回的交易日期处理。仅显示行情源实际返回的 K 线。
-
-- 自选保留交割月份及异常原因，去掉已匹配时的重复状态。图表和下单提示复用 Tradovate 交易时段，休市时显示“已休市”。保留开市后报价超时、交易拒绝及风控提示。
-
-- Tradovate 分钟线、小时线和日线加载到初始目标后，会向前补到最早一根所在交易周的开盘。每次向左翻页读取一个交易周。电子盘按芝加哥当地周日 17:00 划周，夏冬令时自动切换。日线使用交易日期，常规时段保留原有日盘模板。
-- 普通图表向前加载超时、分页异常或区间为空时，可在最左端重新拖动重试。停留在原处不会自动重复请求。
-
-- Tradovate 历史图表按券商返回的有效票据和等待时间重试，支持小数秒。重试成功后立即按常规队列调度。多个窗口同时读取相同的历史区间时共享一次加载，手动向左翻页优先于后台预加载。
-
-- 同一 Tradovate 连接的行情资料 REST 请求最短间隔为 100 毫秒。交易指令、账户查询等其余 REST 请求之间至少间隔 300 毫秒。两类共用 8 个并发名额。连续合约匹配时并发读取参考日线和候选月份日线。券商要求等待时仍须等到期满，同一路径上的有效限制全部到期后才能重试。保留手动绑定和原有月份核对条件。
-
-- Tradovate 自选行情显示月份核对失败原因。遇到行情接口冷却时，应用会等待冷却结束，再优先核对当前图表，逐个恢复其他待确认品种。已手动绑定的月份继续保留。
-
-- Tradovate 替换止损或止盈前会同时检查撤单和 OCO 提交限制。若已知无法提交新保护，将保留原单。排队期间遇到相关券商限制的旧指令不会在冷却结束后补发。仍会提示交易结果未知和保护缺失。
-
-- 修复 Pine 跨周期请求在 CME 电子盘节假日收到额外日线时可能出现的时间倒序错误。被交易日历跳过的日线会在 Pine 日志中提示。
-
-- Tradovate 在底部保证金比例右侧显示本地滚动一小时 API 用量的整数百分比。顶部用量栏、试算倒计时和限流弹窗已移除。3500 次起后台降频，4000 次起暂停预加载、手续费补查和自动数量搜索，4500 次起转红并暂停非必要历史成交明细补查。预警不锁定交易。每个环境和用户共享计数及每滚动小时 400 次的试算上限。券商限流另行处理。出现限制或交易结果未知时，请立即通过官方平台核对持仓和保护单。
-
-- Tradovate 下单面板按账户汇总持仓与开仓挂单，按实际交割合约换算参考余量。多空切换和多个窗口共享首次自动试算机会。实际下单仍需原有方向和价格对应的校验。
-
-- Tradovate 下单面板随账户推送更新可核实的规则参考余量。手动数量可分别校验当前数量或查询最大数量。按风险开仓时可直接重新确认，持仓和挂单变化不再自动反复试算。
-
-- Tradovate 登录后在后台只读查询可用的持仓限制，按需读取相关风险参数。相同上下文的并发数量试算共享一次搜索。历史上限仅作参考，按风险自动计算开仓数量需要当前订单的有效校验。
-
-- 取消 Tradovate 账户连接的主动延迟探测。账户和行情 WebSocket 仍每 2.5 秒发送保活心跳。
-
-- Tradovate 同一子账户排队中的风控余额查询可以合并。完整的风控快照可省去对应的事件补查。已发送后到达的新风控查询仍会独立获取最新数据。
-
-- Tradovate 的持仓、成交和现金变化只刷新可确认受影响的子账户。归属不明时仍核对全部授权账户。余额读取受到限流时显示告警，受影响的当日盈亏保持未知。
-
-- Tradovate 成交手续费按受影响的成交更新。可核实的完整推送可直接更新手续费，待核实期间对应交易的净盈亏显示为未知。
-
-- 新增默认关闭的 Tradovate 请求统计和脱敏限流摘要，分别显示 REST 与 WebSocket 的请求来源及滚动计数。
-
-- 手机图表周期和图表类型支持滚轮选择，价格轴菜单与指标面板更紧凑。工具栏警报移到指标之后。Windows 桌面版统一布局按钮样式，布局操作弹窗在交易窗口居中。
-
-- Windows 桌面版内置社区账户与云布局。在右侧「设置」下方登录「社区」，通过图表工具栏「布局设置」保存、打开、分享和管理云端布局。
-
-- 在「标签与线条样式」里，可分别为最新价格线和卖价线选择实线、虚线或点线，线宽保持不变。
-
-- 回放周期按钮获得焦点后，按空格仍然单步前进，不再弹出周期菜单。回放标签去掉外框。
-- 创建回放时选择自定义时段，RTH 默认使用所选时间和时区，支持跨午夜。切换到 ETH 可查看完整行情。
-
-- 所有图表标签都显示关闭按钮。主窗口只剩一个图表时按钮禁用，仍可弹出。拖动排序后也可关闭最初的标签。
-- 回放弹窗统一使用主题配色和紧凑布局，工具栏突出播放和跳转日期操作。
-
-- 回放手动跳转和自动跨时段后只定位一次，可立即拖动查看历史、滚轮缩放。图表全屏按钮配色跟随工具栏主题。
-- 可在「设置 → 交易 → 自定义快捷键」单独开启「回放 · 按住快进」并改键。默认关闭，开启后短按空格走一步，长按连续推进，松开停止。
-
-- 回放可跳到后续日期，也可按回放时区选择每日时段。快进逐根处理撮合和风控，跳转后图表自动定位到时段起点。时钟和关闭操作移入侧栏，收起侧栏后显示在图表工具栏。
-- 弹出最后一个图表标签时，主窗口自动保留一份相同布局的副本。
-
-- 回放标签可弹出和收回。回放记录列表显示状态、盈亏和备注，支持确认后全部删除。回放不再提供警报，实时行情警报保持独立运行。
-- 内置指标新增成交量，按可见范围在主图底部显示。普通桌面操作提示移到左下角，错误提示保留原位置。
-- 图表模板支持跨设备文件导入和导出，包含主题、图表外观、周期、指标、Pine 源码和参数。文件不包含账户、订单或绘图。请仅与可信的人分享源码。
-- 颜色选择器支持透明度，并保留旧版配色。
-- 桌面端在「创建回放」弹窗加载完成后打开带「回放」标识和品种名称的标签页。切回行情会暂停回放并保留模拟仓位、挂单和进度。关闭已开始的回放或退出软件前会先询问。
-
-- 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
+- 桌面图表右键菜单和价格轴设置缩至原尺寸的 90%。统一开关、布局菜单、对象树和模板样式，收紧手机长按菜单间距。指标旁可直接调整图层顺序。新增主图成交量指标，颜色选择器支持透明度。
+- 手机周期滚轮只切换收藏周期，轻点可浏览全部周期并编辑收藏。滚轮上下渐隐。手机 Pine 默认计算最近 2,000 根 K 线，桌面和平板默认 5,000 根。桌面和平板 Range K 预设为 10R、50R、100R、200R、1000R，支持自定义。手机仍不提供 Range K。
+- 回放标签可弹出和收回，切回实时图表时暂停并保留进度。分屏回放可分别设置指标。支持跳转日期、自定义跨午夜时段和可选的按住快进，修复多品种常规时段遇到提前收盘时卡住的问题。回放记录支持查看盈亏、备注及确认后批量删除。
 
 ## English
 
-- Desktop and tablet Range charts offer 10r, 50r, 100r, 200r and 1000r presets. Applied custom sizes are saved on this device and can be removed from the list.
-- Phone wheels fade at the edges. Swipe through favorite intervals or tap to browse and edit favorites. Phone Pine chart calculations use up to 2,000 recent bars per window. Tablets and desktop retain the 5,000-bar default.
-- Find trade execution markers in Settings under Chart display. Execution markers and fill sounds default to off. Each replay chart has independent indicator settings.
-- On phones, failed background history reads get one retry after the feed and route recover. Stale notices dismiss automatically and dragging still retries.
-- A dot indicates unsaved changes. Manual cloud saves share two attempts per rolling minute across devices per account. Autosave timing is unchanged.
-- Layout selection opens the loading screen immediately. Update existing local layouts, chart templates and private drawing presets. Save and load subaccount aliases separately. Upgrade the community service first.
+### Before upgrading from v1.9.5
 
-- Windows and Android open Layout settings directly. Open layout groups cloud and local layouts. Local layouts remain available when signed out or while the phone loads the cloud list. Tabs hide layout names and keep their associations across restarts, reconnects and broker changes.
-- The desktop price scale menu uses 90% of its previous size. Phone and tablet sizes are unchanged.
-- Sync named drawing templates across Windows and Android using your community account. Upload existing local templates individually. Layout sharing excludes the template library. Update the community service first.
-- Windows now saves redacted Tradovate API logs in UniTrading/Logs under your home directory and displays the full path.
-- Keep shared chart and quote subscriptions active across layout imports. Release them on feed changes and screen exit.
-- Local saves stay on the device. Signed-in users can opt into cloud autosave. After the first confirmed upload, changes sync every 30 minutes.
-- Windows layout controls and confirmations share one style. Blank tabs open without a prompt.
-- Browse, check, add, publish and withdraw public Pine indicators under Community indicators. Publishing requires local compilation and makes source visible to fellow members. Update the community service to enable this feature.
+- **Old order defaults are cleared.** When the app reads your settings, it removes per-account cash stops, cash targets, risk sizing and the associated per-order size cap. The new ticket starts in manual size mode with both exits off. Chart orders and keyboard shortcuts no longer attach those defaults. Record any values you need before upgrading and check the preview before submitting. Migration leaves existing positions and working orders unchanged.
+- **Tradovate no longer enforces the app’s daily P&L rules.** This also removes the associated settings freeze, trading lock and automatic flattening. Independent position and instrument limits remain. The app does not configure broker-side controls for you.
+- **Upgrade self-hosted community servers first** for cloud layouts, drawing templates, subaccount aliases and community indicators. Local layouts work without signing in.
+- Historical execution markers and fill sounds default to off. Execution markers moved from Layers to Settings → Chart Display. Replay alerts have been removed. Live alerts run independently.
 
-- Chart display now includes candle body, border and wick colors. Each cloud layout carries its time zone, label and line styles, watermark, trading day dividers and candle colors. Duplicate tabs start unnamed.
-- Indicator rows offer the same layer controls as the object tree. Desktop API log export opens the system file dialog after the click handler returns.
+### Order entry and protection
 
-- The Windows tab bar's + menu can start a blank chart, duplicate the current layout, open a cloud layout, or apply a local template in a new tab. Already open cloud layouts bring their tab or detached window forward. Tabs and the chart toolbar show the layout name.
-- Templates opened with + keep their price axis settings in the new tab. Opening a cloud layout this way preserves other charts, the local theme and the watchlist.
+- The floating desktop ticket works in normal, full-screen and detached windows. Drag entry, stop and target previews on the chart while the ticket stays open. The phone ticket scrolls with the action button at the bottom. The subaccount menu shows balances and counts of positions and working orders from existing snapshots.
+- Manual sizing supports independent stops and targets in price, ticks or cash. You can leave the stop blank, including on target-only orders. Reward-to-risk targets such as 2R still require a valid stop.
+- Risk mode calculates size locally from the budget, entry, stop price or distance in ticks, and size cap. Customize four local presets per login, subaccount and currency. Switching from a cash stop can carry over its amount and preview price. Both modes share the order checks. Sizing alone needs no separate broker confirmation.
+- The Tradovate ticket can show the previous capacity as a reference. It checks automatically when ready and rechecks changes to the contract, side, order type, price, position or working orders. Manual refresh remains available. Historical values do not replace submission checks.
+- After a live same-side reduction, Tradovate and Rithmic try to shrink the open quantity of each uniquely identified protective leg to the remaining position. Prices stay unchanged. The app never increases the quantity or cancels and recreates orders for this adjustment. Check broker orders and activity for multiple sets, managed strategies or uncertain state.
+- Tradovate checks cancellation and OCO restrictions before replacing protection. Known submission restrictions leave the original orders in place. Blocked commands are not replayed after cooldown. Verify uncertain results or missing protection with the broker.
 
-- On Windows, Layout Settings now uses the rounded menu style of the layout and session selectors in both themes, including when the list scrolls.
-- Desktop users can export redacted Tradovate request details, endpoint totals and per-minute counts from Settings → Other. The log covers the latest 20,000 attempts since launch.
+### Market data and API usage
 
-- Windows and Android share community sign-in, layouts, favorites and share codes. Admin-provisioned users change their temporary password on first sign-in. Manage community sessions and restore the last three layout revisions. Update the community service alongside the clients.
-- Switches use a consistent appearance. Phone chart, order-line and drawing context menus have tighter spacing.
+- Standard Tradovate charts reuse one-minute data for cached 2, 3, 5, 10, 15, 30 and 60-minute previews. Opening a chart can show a preview while native history is checked on demand. Mid-interval subscriptions and reconnects check for gaps. Previews do not replace confirmed native history.
+- Windows share identical history reads. Pine reuses confirmed history, manual paging takes priority over preloading, and applying layouts reuses required subscriptions on the same feed. Contract-month checks resume after cooldown, starting with the active chart.
+- Tradovate and Rithmic page minute, hourly and daily charts by trading week, and second and Range charts by trading day. On phones, a failed background history restore retries once when the connection and API recover. Drag left to retry manually.
+- Tradovate targets affected accounts and fills for balance and commission updates and combines duplicate requests. Unknown ownership still triggers an authorized-account refresh. Unverified P&L remains unknown.
+- The status bar shows local rolling-hour Tradovate usage and continues aging out requests while offline. Background work slows in stages as usage rises. Each environment and user shares a ceiling of 400 dry runs per rolling hour. Broker limits apply separately.
+- Desktop Settings → Other can export the latest 20,000 redacted Tradovate requests from this session with endpoint and minute summaries. Windows writes directly to `UniTrading/Logs` under the user directory and shows the path.
 
-- The Tradovate API percentage keeps rolling over the last hour after reconnect attempts fail, with no additional broker requests.
-- Account menus separate switching from renaming. The flatten confirmation aligns position and order counts and keeps the actions visible while scrolling.
-- Price axis settings, the drawing context menu, the object tree and chart templates now use the chart context menu palette, with checkmarks in place of tinted rows.
-- The watchlist omits the generic daily check notice when the current contract month remains available. Specific errors are still shown.
+### Community, layouts and templates
 
-- Desktop chart, order line, drawing and alert context menus now use 90% of their former scale. Chart menus and the object tree share panel styling. Desktop and tablet charts use a shorter time axis and size the price axis to its labels.
-- The Windows layout menu opens next to its button and closes on an outside click. On Android phones, the folder next to the chart style picker opens community sign-in and cloud layouts. Save, open or replace a layout manually, with revision checks on replacement.
+- Windows and Android share community accounts, cloud layouts, favorites and share codes. Administrators provision accounts. Change the temporary password at first sign-in, sign out other devices and save or load subaccount aliases separately.
+- Open Layout groups local and cloud layouts. Saves default to local storage. After sign-in, Save Now writes to the cloud up to twice per rolling 60 seconds per account across devices. Optional cloud autosave checks for changes every 30 minutes independently. A dot marks unsaved changes. The last three previous versions can be restored.
+- The Windows tab bar’s + menu creates a blank layout, copies the current layout, opens a cloud layout or uses a local template. An open cloud layout activates its existing tab or detached window. Tabs hide layout names and retain associations across restarts, reconnects and broker changes.
+- Each layout stores its time zone, labels and lines, watermark, session dividers and candle colors. Chart templates support overwrite, import and export. Files include Pine source and parameters and exclude accounts, orders and drawings. Named drawing templates sync separately and stay out of layout shares.
+- Browse, add, publish and withdraw scripts under Indicators → Community Indicators. Scripts must compile locally before publication. Other community users can read published source code.
 
-- On phones, scroll through intervals and chart styles in either direction to wrap around. Release to select. The interval button stays in place when you collapse the accounts bar. The alerts list and editor use less screen space.
-- Phone order tickets now place the quantity controls between Sell and Buy, with a gap on each side. The controls move to a separate row when the screen or text size leaves too little room for full quotes.
-- On phones, slide vertically on the wider interval button or the chart style button to preview a choice, then release to apply it. Tap to use the centered wheel. Tap a star to save a favorite or add a custom time interval. Range is unavailable on phones.
-- The phone order sheet and dock use smaller quotes, inputs and titles while retaining the size of quantity and order controls.
-- Phones use smaller indicator and price scale panels and a smaller symbol watermark. An unconfigured phone price scale fits the screen and scales the price chart only by default. Both options can be turned off.
+### Charts, mobile and replay
 
-- Pine indicators reuse verified native Tradovate history for the same symbol and interval, fill missing ranges and share concurrent reads across windows. Live updates and the default 5,000-bar calculation window are unchanged.
-
-- Tradovate now displays daily P&L without enforcing local daily limits. Saved freezes, lockouts and automatic flatten actions are inactive. Manual exits, brackets, quantity and symbol limits, account updates and broker settings remain unchanged.
-
-- Tradovate and Rithmic second and Range charts fill the oldest partial trading day at the initial target. Each pan loads one earlier session, using multiple pages within that session when needed.
-
-- Rithmic minute, hourly and daily charts fill the oldest partial week at the initial history target and load one previous week per pan, like Tradovate. Electronic weeks start Sunday at 17:00 Chicago time. Daily charts use Rithmic trade dates and show only reported bars.
-
-- The watchlist retains the contract month and failure details without duplicate status text. The chart and ticket reuse Tradovate session times to show “Market closed”. Stale quotes during trading hours, order rejections and risk warnings remain visible.
-
-- Tradovate minute, hourly and daily charts extend the initial batch back to the start of its oldest trading week. Pan left to fetch one prior week at a time. Electronic sessions use Sunday at 17:00 Chicago time, including daylight saving changes. Daily bars use trade dates, and regular charts keep their session template.
-- Drag again at the left edge of a regular chart to retry after a history timeout, invalid page or empty window. An idle chart does not repeat failed requests.
-
-- Tradovate historical charts honor fractional broker waits and resume normal scheduling as soon as a ticket succeeds. Windows reading the same historical interval share the work. Manual scrolling takes priority over background preloads.
-
-- Tradovate market metadata REST calls can start every 100 ms. Trades, account reads and other REST calls share a 300 ms minimum interval. Both groups share 8 in-flight slots per connection. Continuous contract checks request reference and candidate daily bars concurrently. Retries respect all active holds on the same route. Manual bindings and month verification rules stay intact.
-
-- Tradovate watch lists explain why month matching failed. When a market data hold ends, pending matches resume one symbol at a time, starting with the focused chart. Manual bindings stay in place.
-
-- Tradovate checks cancellation and OCO limits before replacing a stop or target. A known restriction leaves the original order in place. Commands affected by a broker limit while queued require a fresh review. Warnings for uncertain trades and missing protection remain visible.
-
-- Fixed out-of-order Pine requests when a CME electronic feed includes an extra daily bar on a skipped holiday. Pine logs a warning when it excludes such bars.
-
-- Tradovate shows local hourly API use as a whole percentage next to the margin ratio. The top usage bar, dry-run countdown and rate-limit popups have been removed. Background reads slow at 3,500. Preloads, fee lookups and automatic quantity searches pause at 4,000. At 4,500 the counter turns red and optional trade detail reads pause. Local warnings leave trading available. Each login and environment shares request counts and a separate 400-check rolling hourly limit. If the broker limits requests or a trade result is uncertain, check positions and protective orders on the official platform immediately.
-
-- Tradovate tickets now show an account-wide estimate for supported futures, including open positions and working entries. Both sides and all windows share the initial automatic search. Order checks remain specific to the actual contract, side, order type and price.
-
-- The Tradovate ticket updates supported position-limit estimates from account events. Check a specific entry size or request a maximum separately. Risk-sized entries can be reconfirmed on the ticket. Position and order updates no longer trigger repeated dry runs.
-
-- Tradovate reads available position limits in the background after login and fetches related risk parameters on demand. Identical concurrent quantity checks share one search. Previous limits are for reference only. Risk-based opening size requires a valid check for the current order.
-
-- Removed active latency checks on the Tradovate account connection. Account and market data WebSockets still send a heartbeat every 2.5 seconds.
-
-- Tradovate can combine queued risk checks for the same account. A complete risk snapshot can satisfy a pending balance update. A new risk check after dispatch still requests fresh data.
-
-- Tradovate refreshes balances for affected accounts after position, fill and cash updates. Unresolved ownership still triggers reconciliation across authorized accounts. Rate-limited balance reads show a warning and leave affected daily P&L unknown.
-
-- Tradovate now refreshes fees for affected fills and accepts verified, complete fee updates from the account stream. Net P&L stays unknown while a fee is being confirmed.
-
-- Added opt-in Tradovate request diagnostics with separate REST and WebSocket windows, origins and redacted rate-limit reports.
-
-- Phones use wheels for intervals and chart styles, with more compact price scale and indicator panels. Toolbar alerts follow indicators. The Windows desktop client matches toolbar colors and centers layout prompts on the trading window.
-
-- Windows builds now include community accounts and cloud layouts. Sign in from Community below Settings, then use Layout settings on the chart toolbar to save, open, manage and share layouts.
-
-- Choose solid, dashed or dotted lines independently for the last price and ask in Label and line styles. Line widths stay unchanged.
-
-- Space steps the replay without reopening the interval menu when its button has focus. Removed the replay tab border.
-- Custom replay hours now define RTH in the selected time zone, including overnight sessions. Switch to ETH to see all bars.
-
-- Every chart tab has a close button, including the original tab after reordering. The last docked chart can still be detached, but its close button is disabled.
-- Replay dialogs share a compact themed layout. The toolbar highlights playback and adds a calendar icon for date jumps.
-
-- Manual and automatic replay jumps position the chart once. Pan and zoom immediately after landing. The fullscreen button follows the toolbar theme.
-- Enable or rebind Hold to fast-forward in trading shortcut settings independently of order hotkeys. It defaults to off. Tap Space to step once, hold to advance continuously and release to stop.
-
-- Jump forward by date or select a daily replay session. Fast-forward processes fills and risk rules bar by bar, then refocuses each chart at the session start. The clock and close action move to the chart toolbar when the sidebar is hidden.
-- Detaching the last chart tab leaves a copy of its layout in the main window.
-
-- Detach and dock a replay tab. Review status, P&L and notes in the saved replay list, or delete all records after confirmation. Alerts are removed from replay. Live alerts continue independently.
-- Add built-in volume bars along the bottom of the price chart. Desktop receipts move to the lower left while errors keep their previous position.
-- Transfer chart templates between devices with themes, chart appearance, intervals, indicators, Pine source and inputs. Files exclude accounts, orders and drawings. Share scripts only with trusted recipients.
-- Color pickers support transparency and preserve existing colors.
-- Desktop replay now opens in a dedicated tab with a Replay badge and the active symbol after setup. Switching to a live chart pauses playback and keeps the simulated positions, orders and clock. Closing a started replay or quitting the app prompts for confirmation.
-
-- Fixed multi-product replay getting stuck at the end of the first day after switching to regular trading hours (RTH). The shared clock skips overnight gaps and scheduled closures. RTH candles and simulated fills stop at each product’s scheduled early close.
+- Desktop chart context menus and price-axis settings use 90% of their former size. Switches, layout menus, the object tree and templates share a consistent style. Phone long-press menus are more compact. Reorder indicators from their toolbars, display volume on the main chart and adjust color opacity.
+- The phone interval wheel scrolls through favorites only. Tap to browse all intervals and manage favorites. The wheel fades at both ends. Pine defaults to 2,000 bars on phones and 5,000 on desktop and tablets. Desktop and tablet Range charts offer 10R, 50R, 100R, 200R and 1000R plus custom sizes. Range remains unavailable on phones.
+- Detach and reattach replay tabs. Returning to a live chart pauses replay and preserves progress. Configure indicators independently per pane, jump to dates, choose sessions spanning midnight and optionally hold to fast-forward. Multi-instrument regular-hours replay now handles early closes. Review P&L and notes, or clear replay records after confirmation.
 
 # v1.9.5
 

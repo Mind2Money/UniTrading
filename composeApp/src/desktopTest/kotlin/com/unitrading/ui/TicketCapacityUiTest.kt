@@ -52,7 +52,7 @@ class TicketCapacityUiTest {
         assertEquals(3,clicks)
     }
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun mountedTicketExercisesBothManualActionsAndIndependentSizing() {
+    @Test fun mountedTicketPreflightsAndRefreshesWithIndependentSizing() {
         val scope = TestScope()
         val fake = MockTradovateWire()
         val broker = TradovateBroker(TradovateSession(TradovateEnvironment.DEMO,
@@ -81,8 +81,9 @@ class TicketCapacityUiTest {
             var draft by mutableStateOf(OrderDraft(quantity="1"))
             var state = QuantityCapacityState()
             var shown by mutableStateOf(false)
+            var account by mutableStateOf(session.state.value)
             compose.setContent {
-                val (current,refresh) = rememberQuantityCapacity(cache,id,session,spec,draft,session.state.value,true,false,requirePanel=true)
+                val (current,refresh) = rememberQuantityCapacity(cache,id,session,spec,draft,account,true,false,requirePanel=true)
                 state = current
                 if (shown) TradingTheme { Box(Modifier.requiredSize(440.dp,760.dp)) {
                     OrderForm(spec,null,broker.capabilities,draft,{ draft = it },OrderPreview(1),false,
@@ -96,35 +97,94 @@ class TicketCapacityUiTest {
                 scope.runCurrent()
                 compose.waitForIdle()
             }
-            fun click(tag: String, count: Int) {
-                compose.onNodeWithTag(tag).assertIsEnabled().performClick()
-                compose.mainClock.advanceTimeBy(450)
+            fun awaitMaximum(count: Int) {
+                compose.mainClock.advanceTimeBy(500)
                 compose.waitUntil(5000) {
                     scope.advanceTimeBy(25)
-                    probes.size >= count && !state.loading && !state.checking
+                    probes.size >= count && !state.loading
                 }
                 compose.waitForIdle()
-                assertEquals(count,probes.size)
+                assertEquals(count, probes.size)
+                assertEquals(500L, state.checkedMaximum)
             }
             drive(1000)
             assertTrue(probes.isEmpty())
+            // The two manual buttons were removed. Keep acceptance, rejection and
+            // isolation coverage at the actual broker entry point.
+            fun single(lots: Long, expected: QuantityDecision) {
+                val job = scope.async {
+                    session.quantityChecks!!.check(QuantityCheck(OrderRequest("MESZ6",Side.BUY,OrderKind.MARKET,lots)))
+                }
+                scope.advanceTimeBy(2000)
+                scope.runCurrent()
+                assertEquals(expected, runBlocking { job.await() }.decision)
+                assertNull(state.checkedMaximum)
+            }
+            single(100,QuantityDecision.ACCEPTED)
+            single(1000,QuantityDecision.REJECTED)
+            assertEquals(listOf(1L,10L),probes)
             compose.runOnIdle { shown = true }
-            drive(1000)
-            assertTrue(probes.isEmpty())
-            click("capacity-single",1)
+            drive(100)
             assertNull(state.checkedMaximum)
-            compose.onNodeWithTag("capacity-single-status").assertTextContains("通过",substring=true)
-            compose.runOnIdle { draft = draft.copy(quantity="10") }
-            compose.onNodeWithTag("capacity-single-status").assertDoesNotExist()
-            click("capacity-single",2)
-            assertNull(state.checkedMaximum)
-            compose.onNodeWithTag("capacity-single-status").assertTextContains("拒绝",substring=true)
-            click("capacity-maximum",4)
-            assertEquals(500L,state.checkedMaximum)
+            compose.onNodeWithTag("capacity-confirm-status").assertTextContains("历史参考",substring=true)
+            compose.onNodeWithTag("capacity-single").assertDoesNotExist()
+            compose.onNodeWithTag("capacity-maximum").assertDoesNotExist()
+            awaitMaximum(4)
+            compose.onNodeWithTag("capacity-confirm-status").assertTextContains("当前最多",substring=true)
+            compose.runOnIdle { draft = draft.copy(quantity="10",stopLoss="5499") }
+            drive(2000)
+            assertEquals(4,probes.size)
             compose.runOnIdle { sized = true; draft = draft.copy(quantity="",stopLoss="5499") }
-            click("capacity-confirm",6)
-            assertEquals(500L,state.checkedMaximum)
+            compose.onNodeWithTag("capacity-confirm").assertIsEnabled().performClick()
+            awaitMaximum(6)
             assertEquals(listOf(1L,10L,5L,6L,5L,6L),probes)
+            compose.runOnIdle {
+                sized = false
+                draft = draft.copy(quantity="1")
+                account = account.copy(positions=listOf(Position("p","MESZ6",Side.BUY,100L,5500000000,0,marginMicros=0)))
+            }
+            drive(100)
+            assertNull(state.checkedMaximum)
+            awaitMaximum(8)
+            repeat(5) { i ->
+                compose.runOnIdle {
+                    account = account.copy(orders=listOf(PendingOrder("o",OrderRequest("MESZ6",Side.BUY,
+                        OrderKind.LIMIT,100L*(i+1),5500000000),0)))
+                }
+                drive(50)
+            }
+            awaitMaximum(10)
+            drive(16000)
+            assertNull(state.checkedMaximum)
+            assertEquals(10,probes.size)
+            compose.onNodeWithTag("capacity-refresh").assertIsEnabled().performClick()
+            awaitMaximum(12)
+            compose.runOnIdle { shown = false }
+            drive(300)
+            compose.runOnIdle { account = account.copy(orders=emptyList()) }
+            drive(2000)
+            assertEquals(12,probes.size)
+            compose.runOnIdle { shown = true }
+            awaitMaximum(14)
+            assertEquals(listOf(1L,10L) + List(6) { listOf(5L,6L) }.flatten(), probes)
+            compose.runOnIdle { draft = draft.copy(kind=OrderKind.LIMIT,entry="") }
+            drive(1000)
+            assertNull(state.checkedMaximum)
+            assertEquals(14,probes.size)
+            for (entry in listOf("5500", "5501", "5502")) {
+                compose.runOnIdle { draft = draft.copy(entry=entry) }
+                drive(60)
+            }
+            awaitMaximum(16)
+            assertEquals(5502000000L,state.verification?.input?.entryPrice)
+            compose.runOnIdle { draft = draft.copy(side=Side.SELL) }
+            drive(1000)
+            assertNull(state.checkedMaximum)
+            assertEquals(16,probes.size, "No opening search for a reduction")
+            runBlocking { cache.put(OrderCapacityCache.key(id,"100","MESZ6",Side.SELL),CachedCapacity(500)) }
+            compose.runOnIdle { account = account.copy(positions=emptyList()) }
+            awaitMaximum(18)
+            assertEquals(Side.SELL,state.verification?.input?.side)
             assertTrue(fake.requests.none { it.path.startsWith("order/") && it.path != "order/dryrun" })
             println("MOUNTED dryrun=$probes rest=${fake.requests.groupingBy { it.path.substringBefore('?') }.eachCount()}")
         } finally {

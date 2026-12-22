@@ -8,15 +8,14 @@ import com.unitrading.tradovate.ApiDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 
 /** TradingScreen also exists with every order panel closed. Count actual mounted tickets. */
 internal class TicketPanels {
     var count by mutableIntStateOf(0)
 }
 
-private data class SingleAnswer(val input: OrderRequest, val result: QuantityCheckResult, val version: Any)
-
-/** This effect observes read-only metadata. Position and order pushes never enqueue a search. */
+/** Mounted tickets preflight the maximum. Quantity edits only update the local reference. */
 @Composable
 internal fun rememberTicketCapacity(
     cache: OrderCapacityCache, brokerId: String, session: AccountSession, checks: QuantityChecks,
@@ -24,7 +23,8 @@ internal fun rememberTicketCapacity(
     requirePanel: Boolean, onLocalLimit: (String, CapacityCountdown) -> Unit,
 ): Pair<QuantityCapacityState, () -> Unit> {
     val panels = remember(session) { TicketPanels() }
-    val visible = !requirePanel || panels.count > 0
+    val mounted = panels.count > 0
+    val visible = !requirePanel || mounted
     val symbol = instrument.executionSymbol
     val price = if (draft.kind == OrderKind.MARKET) null else instrument.parsePrice(draft.entry)
     val input = symbol?.let {
@@ -63,14 +63,13 @@ internal fun rememberTicketCapacity(
         account.orders.map { listOf(it.id, it.version, it.request, it.filledLotsHundredths, it.role, it.reduceOnly, it.ocoGroup) }
     val version = remember(holdings) { Any() }
     var previous by remember(context) { mutableStateOf(cache.entries.value[key.orEmpty()]) }
-    var verifiedOn by remember(context) { mutableStateOf<Any?>(null) }
-    var proof by remember(context) { mutableStateOf<CapacityVerification?>(null) }
-    var single by remember(context, order) { mutableStateOf<SingleAnswer?>(null) }
-    var manual by remember(context, visible) { mutableIntStateOf(0) }
-    var singleRequest by remember(context, order, visible) { mutableIntStateOf(0) }
-    var loading by remember(context, visible) { mutableStateOf(false) }
-    var checking by remember(context, order, visible) { mutableStateOf(false) }
-    var error by remember(context) { mutableStateOf<String?>(null) }
+    var verifiedOn by remember(context, visible) { mutableStateOf<Any?>(null) }
+    var proof by remember(context, visible) { mutableStateOf<CapacityVerification?>(null) }
+    // A manual refresh applies to this exact input only. Subsequent pushes must
+    // never inherit manual priority or bypass the automatic request budget.
+    var manual by remember(context, mounted, version) { mutableIntStateOf(0) }
+    var loading by remember(context, mounted, manual, version) { mutableStateOf(false) }
+    var error by remember(context, mounted, version) { mutableStateOf<String?>(null) }
     var writeFailed by remember(context) { mutableStateOf(false) }
     val triggers = remember { CapacityTriggers(ApiDiagnostics::capacityCause) }
     LaunchedEffect(context, manual) {
@@ -83,29 +82,44 @@ internal fun rememberTicketCapacity(
         if (ApiDiagnostics.enabled) triggers.holdings(holdings)
     }
 
-    // Two independent actions. No dependency on incoming pushes, configuration revisions,
-    // quote ticks or the expiry notification. Never turn a single check into a search.
     val reduction = account.positions.any { it.symbol == symbol && it.side != draft.side && it.lotsHundredths > 0 }
-    val refused = reference?.explicitDenial == true
-    // A push that happens to close an opposing position must never start a
-    // background search on its own. Only sample eligibility on ticket use.
+    // Non-panel callers keep their one-time rule-denial fallback only.
     val initialReduction = remember(context, visible) { reduction }
-    val automatic = manual == 0 && singleRequest == 0 && refused && !initialReduction
+    val fallback = !mounted && manual == 0 && reference?.explicitDenial == true && !initialReduction
     val latestVersion by rememberUpdatedState(version)
-    LaunchedEffect(context, visible, manual, automatic) {
-        if (!visible || !valid || input == null || key == null || (manual == 0 && !automatic)) return@LaunchedEffect
-        if (automatic && reduction) return@LaunchedEffect
-        if (!automatic) {
-            proof = null
-            loading = true
-            delay(400)
-        }
+    val automatic = manual == 0
+    LaunchedEffect(context, visible, mounted, manual, fallback, if (mounted) version else null) {
+        if (!visible || !valid || input == null || key == null) return@LaunchedEffect
+        if (automatic && (reduction || (!mounted && !fallback))) return@LaunchedEffect
         val basis = latestVersion
-        val hint = cache.hint(brokerId, session.account.id, input.symbol, draft.side)
+        proof = null
+        error = null
+        loading = true
         try {
-            loading = true
-            val result = if (automatic) checks.firstDeniedCheck(input, hint) ?: return@LaunchedEffect
-                else session.orderCapacity(input, hint)
+            if (!fallback) delay(400)
+            if (mounted && automatic) {
+                // Wait for initial risk metadata so it cannot invalidate an in-flight search.
+                // Later rule, quote and proof-expiry notifications do not restart this effect.
+                val metadata = kotlinx.coroutines.withTimeoutOrNull(5000) {
+                    snapshotFlow { reference }.first { it != null && it.status != "LOADING" }
+                }
+                if (metadata == null || metadata.status in setOf("COOLDOWN", "THROTTLED", "PENALTY", "CAPTCHA", "LOCKED",
+                        "UNAUTHORIZED", "UNAVAILABLE", "ROUTE", "METADATA")) {
+                    error = "暂未确认上限，请稍后刷新"
+                    return@LaunchedEffect
+                }
+            }
+            if (latestVersion !== basis) return@LaunchedEffect
+            val hint = cache.hint(brokerId, session.account.id, input.symbol, draft.side)
+            val result = when {
+                !automatic -> session.orderCapacity(input, hint)
+                fallback -> checks.firstDeniedCheck(input, hint)
+                else -> checks.preflight(input, hint)
+            } ?: run {
+                if (mounted) error = "自动核对暂停，请稍后刷新"
+                return@LaunchedEffect
+            }
+            if (latestVersion !== basis) return@LaunchedEffect
             quota(result.localQuota, result.message)
             val maximum = result.maximumLotsHundredths
             if (maximum != null) {
@@ -124,21 +138,6 @@ internal fun rememberTicketCapacity(
         finally { loading = false }
     }
 
-    LaunchedEffect(context, visible, order, singleRequest) {
-        if (!visible || !valid || order == null || singleRequest == 0) return@LaunchedEffect
-        checking = true
-        single = null
-        val basis = latestVersion
-        try {
-            val result = checks.check(QuantityCheck(order))
-            quota(result.quota, result.message)
-            if (basis === latestVersion) single = SingleAnswer(order, result, basis)
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { single = SingleAnswer(order, QuantityCheckResult(QuantityDecision.UNKNOWN,
-            order.lotsHundredths, "该数量校验未完成"), basis) }
-        finally { checking = false }
-    }
-
     // The broker timestamps reception, so storage latency consumes part of the 15 seconds.
     // A single, cancellable notification updates presentation without touching the network.
     val verified = proof?.takeIf { verifiedOn === version }
@@ -148,42 +147,25 @@ internal fun rememberTicketCapacity(
             if (proof === verified) proof = null
         }
     }
-    val answer = single?.takeIf { it.version === version }
-    var expired by remember(answer) { mutableStateOf(false) }
-    LaunchedEffect(answer) {
-        if (answer != null && answer.result.decision !in listOf(QuantityDecision.NOT_SENT, QuantityDecision.UNKNOWN)) {
-            delay(checks.remainingMs(answer.input, answer.result))
-            expired = true
-        }
-    }
-
     val live = verified?.takeIf { it.matches(it.input) && checks.remainingMs(it.input, it.result) > 0 }
     val cached = previous
-    val history = cached?.let { "历史参考 ${instrument.formatQuantity(it.maximum)} ${instrument.quantityUnit}，需重新确认" }
     val message = when {
         !ready -> "账户或行情尚未就绪"
         session.account.readOnly -> "当前账户只读"
         symbol == null -> "执行合约待确认"
         !valid -> "请先输入有效的订单价格"
         loading -> "正在核对券商上限"
-        error != null -> listOfNotNull(error, history).joinToString(" · ")
-        live == null -> history ?: "尚未确认最大数量"
+        error != null -> error
+        reduction && live == null -> "减仓不套用开仓上限"
+        live == null && cached != null -> "上限仅供参考，可刷新"
+        live == null -> "尚未确认最大数量"
         writeFailed -> "缓存写入失败，仅本次会话可用"
         else -> live.result.message
     }
-    val singleText = answer?.let {
-        if (expired || (it.result.decision !in listOf(QuantityDecision.NOT_SENT, QuantityDecision.UNKNOWN) &&
-                checks.remainingMs(it.input, it.result) == 0L)) "该数量的校验已失效"
-        else if (it.result.quota != null) "本次未确认交易数量，可使用右上角的平仓功能。"
-        else it.result.message
-    }
-    val canCheck = order != null && order.lotsHundredths in instrument.minLotsHundredths..instrument.maxLotsHundredths &&
-        order.lotsHundredths % instrument.lotStepHundredths == 0L
     return QuantityCapacityState(
         maximum = live?.result?.maximumLotsHundredths ?: cached?.maximum, message = message,
         loading = loading, referenceOnly = live == null, verification = live,
         onDemand = true, panels = panels, available = valid,
-        reference = reference, singleText = singleText, checking = checking,
-        checkSingle = if (canCheck && valid) ({ singleRequest++ }) else null,
+        reference = reference, countdown = timer,
     ) to { if (valid) manual++ }
 }

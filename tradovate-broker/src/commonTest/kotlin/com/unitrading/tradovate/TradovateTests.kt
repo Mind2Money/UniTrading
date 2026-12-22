@@ -127,6 +127,74 @@ class MockTradovateWire : TradovateWire {
 }
 
 class TradovateTests {
+    @Test fun reductionResizesBothOcoLegsOnlyAfterQuantityAcknowledgement() = runTest {
+        val (broker, wire) = ready()
+        val session = broker.openSession("100")
+        suspend fun position(n: Int) = wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":$n,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        suspend fun version(id: Int, leg: Int, qty: Int) {
+            val price = if (leg == 701) """"orderType":"Stop","stopPrice":5490""" else """"orderType":"Limit","price":5510"""
+            wire.account.entity("orderVersion",obj("""{"id":$id,"orderId":$leg,"orderQty":$qty,$price}"""))
+        }
+        fun writes() = wire.requests.filter { it.path.startsWith("order/") }
+        position(5)
+        for (leg in 701..702) {
+            wire.account.entity("order", obj("""{"id":$leg,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Working","parentId":700,"ocoId":${1403-leg},"timestamp":"$TEST_INSTANT"}"""))
+            version(1000+leg,leg,5)
+        }
+        runCurrent()
+        assertTrue(session.state.value.positions.single().protectionEditable)
+        position(4); runCurrent(); position(3); position(3)
+        advanceTimeBy(1000); runCurrent()
+        val first = writes().single()
+        assertEquals("order/modifyorder", first.path)
+        assertEquals(701L, first.body!!.long("orderId"))
+        assertEquals(3L, first.body!!.long("orderQty"))
+        assertEquals(5_490_000_000L, first.body!!.priceValue("stopPrice"))
+        assertTrue(first.body!!.bool("isAutomated") == true)
+        version(1703,701,5)
+        advanceTimeBy(600); runCurrent()
+        assertEquals(1,writes().size)
+        version(1704,701,3)
+        advanceTimeBy(1000); runCurrent()
+        val second = writes().last()
+        assertEquals(2,writes().size)
+        assertEquals(702L, second.body!!.long("orderId"))
+        assertEquals(3L, second.body!!.long("orderQty"))
+        assertEquals(5_510_000_000L, second.body!!.priceValue("price"))
+        version(1705,702,3)
+        advanceTimeBy(500); runCurrent()
+        assertTrue(session.state.value.positions.single().protectionEditable)
+        assertTrue(broker.market.value.tradingReady)
+        position(2); version(1706,701,2); version(1707,702,2)
+        advanceTimeBy(1000); runCurrent()
+        position(1); runCurrent(); position(0)
+        advanceTimeBy(1000); runCurrent()
+        assertEquals(2,writes().size)
+    }
+
+    @Test fun shortPartialTargetKeepsFillsAndDoesNotTouchOrdinaryOrders() = runTest {
+        val (_, wire) = ready()
+        suspend fun position(net: Int) = wire.account.entity("position",obj("""{"id":900,"accountId":100,"contractId":200,"netPos":$net,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        position(-5)
+        for (id in 701..702) {
+            wire.account.entity("order",obj("""{"id":$id,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working"}"""))
+            val text = if (id == 701) "UT-P-single" else "unrelated"
+            wire.account.entity("orderVersion",obj("""{"id":${1000+id},"orderId":$id,"orderQty":5,"orderType":"Limit","price":5490,"text":"$text"}"""))
+        }
+        wire.account.entity("fill",obj("""{"id":7010,"orderId":701,"contractId":200,"action":"Buy","qty":2,"price":5490,"active":true,"timestamp":"$TEST_INSTANT"}"""))
+        position(-3)
+        advanceTimeBy(1000); runCurrent()
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+        position(-1)
+        advanceTimeBy(1000); runCurrent()
+        val write = wire.requests.single { it.path.startsWith("order/") }
+        assertEquals(701L,write.body!!.long("orderId"))
+        assertEquals(3L,write.body!!.long("orderQty"))
+        advanceTimeBy(2000); runCurrent()
+        assertEquals(1,wire.requests.count { it.path.startsWith("order/") })
+    }
+
+
     @Test fun nearExpiryRestorationRenewsBeforeDiscoveryAndNotifiesPersistence() = runTest {
         val wire = MockTradovateWire()
         var saved: TradovateSession? = null

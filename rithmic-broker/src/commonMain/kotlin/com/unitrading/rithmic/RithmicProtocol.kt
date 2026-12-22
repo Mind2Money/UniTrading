@@ -301,6 +301,7 @@ internal object RithmicEnums {
     const val PRICE_STOP_LIMIT = 3
     const val PRICE_STOP_MARKET = 4
     const val PLACEMENT_MANUAL = 1
+    const val PLACEMENT_AUTO = 2
     const val USER_TYPE_TRADER = 3
     const val SEARCH_FUTURE = 1
     const val PATTERN_CONTAINS = 2

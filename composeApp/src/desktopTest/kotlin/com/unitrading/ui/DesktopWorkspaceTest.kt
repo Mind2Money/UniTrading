@@ -36,6 +36,7 @@ class DesktopWorkspaceTest {
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) {
             Box(Modifier.requiredSize(width, height)) { TradingScreen(runtime) }
         } }
+        if (compose.onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithText("跳过").performClick()
     }
     private fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
     private fun drag(tag: String, delta: Offset) = compose.onNodeWithTag(tag).performTouchInput { swipe(center, center + delta) }
@@ -46,7 +47,7 @@ class DesktopWorkspaceTest {
     /** Every panel names itself at one size and one inset, and says so to screen readers. */
     @Test fun panelTitlesShareOneSizeAndInset() {
         render()
-        mapOf("新建订单" to "desktop-order", "行情" to "desktop-sidebar", "交易" to "desktop-terminal").forEach { (title, panel) ->
+        mapOf("行情" to "desktop-sidebar", "交易" to "desktop-terminal").forEach { (title, panel) ->
             val node = compose.onNode(hasText(title) and hasAnyAncestor(hasTestTag(panel)) and isHeading(), useUnmergedTree = true).fetchSemanticsNode()
             val layout = mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
             assertEquals(16.sp, layout.layoutInput.style.fontSize, title)
@@ -62,12 +63,11 @@ class DesktopWorkspaceTest {
         val session = plugin.openSession(plugin.accounts.first().id)
         val account = session.state.value
         val sidebar = bounds("desktop-sidebar").width
-        val order = bounds("desktop-order").width
+        compose.onNodeWithTag("desktop-order").assertDoesNotExist()
         val terminal = bounds("desktop-terminal").height
         drag("resize-sidebar", Offset(-54f, 0f))
         assertTrue(bounds("desktop-sidebar").width > sidebar + 30f)
-        drag("resize-order", Offset(-54f, 0f))
-        assertTrue(bounds("desktop-order").width > order + 30f)
+        compose.onNodeWithTag("resize-order").assertDoesNotExist()
         drag("resize-terminal", Offset(0f, -54f))
         assertTrue(bounds("desktop-terminal").height > terminal + 30f)
         assertTrue(bounds("desktop-chart").width >= 320f * .6f - 1f)
@@ -77,26 +77,28 @@ class DesktopWorkspaceTest {
         target.parentFile.mkdirs()
         ImageIO.write(compose.onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", target)
         compose.onNodeWithTag("reset-desktop-layout").performClick()
+        compose.onNodeWithTag("confirm-reset-desktop-layout").performClick()
         assertEquals(DesktopLayoutPreferences(), runtime.desktopLayout.preferences.value)
         awaitSaved()
         assertEquals(sidebar, bounds("desktop-sidebar").width)
-        assertEquals(order, bounds("desktop-order").width)
+        compose.onNodeWithTag("desktop-order").assertDoesNotExist()
     }
 
     @Test fun panelsFollowTradingViewsArrangement() {
         render()
         val chart = bounds("desktop-chart")
         val terminal = bounds("desktop-terminal")
+        compose.onNodeWithTag("rail-order").performClick()
         val order = bounds("desktop-order")
         val sidebar = bounds("desktop-sidebar")
         val rail = bounds("desktop-panel-rail")
         assertTrue(terminal.top >= chart.bottom, "The trade list sits under the chart")
         assertEquals(chart.left, terminal.left)
         assertEquals(chart.right, terminal.right, "and only as wide as the chart")
-        assertTrue(chart.right <= order.left && order.right <= sidebar.left && sidebar.right <= rail.left, "Then the order panel, the market panel and the icons")
-        assertEquals(chart.top, order.top)
-        assertEquals(terminal.bottom, order.bottom, "The order panel runs the full height")
-        assertEquals(order.bottom, sidebar.bottom)
+        assertTrue(chart.right <= sidebar.left && sidebar.right <= rail.left)
+        assertTrue(order.overlaps(chart), "The floating order must overlay the chart")
+        assertEquals(chart,bounds("desktop-chart"))
+        assertEquals(terminal.bottom, sidebar.bottom)
         compose.onNodeWithTag("quick-login-picker").assertExists()
         assertTrue(bounds("desktop-market-minimize").right > sidebar.center.x, "Its fold button is in the panel's top right corner")
         val target = File("../artifacts/desktop-panels-open.png")
@@ -119,9 +121,12 @@ class DesktopWorkspaceTest {
         compose.onNodeWithTag("rail-market").performClick()
         compose.onNodeWithTag("desktop-sidebar").assertExists()
         assertFolds("desktop-market-minimize", "desktop-sidebar", wider)
-        assertFolds("rail-order", "desktop-order", wider)
-        compose.onNodeWithTag("rail-order").performClick()
-        assertFolds("desktop-order-minimize", "desktop-order", wider)
+        val stable = { a: androidx.compose.ui.geometry.Rect, b: androidx.compose.ui.geometry.Rect -> a == b }
+        for (close in listOf("rail-order", "fullscreen-ticket-close")) {
+            compose.onNodeWithTag("rail-order").performClick()
+            compose.onNodeWithTag("desktop-order").assertExists()
+            assertFolds(close, "desktop-order", stable)
+        }
         assertFolds("rail-terminal", "trade-terminal", taller)
         compose.onNodeWithTag("desktop-terminal-bar").assertExists()
         compose.onNodeWithTag("resize-terminal").assertDoesNotExist()
@@ -130,24 +135,25 @@ class DesktopWorkspaceTest {
         assertFolds("desktop-terminal-toggle", "trade-terminal", taller)
         awaitSaved()
         val saved = DesktopLayoutController(store).preferences.value
-        assertFalse(saved.marketOpen || saved.orderOpen || saved.terminalOpen)
+        assertFalse(saved.marketOpen || saved.terminalOpen)
+        assertEquals(DesktopLayoutPreferences().orderOpen, saved.orderOpen)
         val target = File("../artifacts/desktop-panels-folded.png")
         target.parentFile.mkdirs()
         ImageIO.write(compose.onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", target)
         compose.onNodeWithTag("reset-desktop-layout").performClick()
+        compose.onNodeWithTag("confirm-reset-desktop-layout").performClick()
         compose.onNodeWithTag("desktop-sidebar").assertExists()
-        compose.onNodeWithTag("desktop-order").assertExists()
+        compose.onNodeWithTag("desktop-order").assertDoesNotExist()
         compose.onNodeWithTag("trade-terminal").assertExists()
     }
 
-    @Test fun theLegendOpensAFoldedOrderPanelAndNarrowWindowsHaveNoOrderSwitch() {
+    @Test fun theLegendOpensAFloatingOrderAndNarrowWindowsKeepTheSwitch() {
         render()
-        compose.onNodeWithTag("rail-order").performClick()
         compose.onNodeWithTag("desktop-order").assertDoesNotExist()
         compose.onNodeWithTag("legend-buy").performClick()
         compose.onNodeWithTag("desktop-order").assertExists()
         compose.runOnIdle { width = 1000.dp }
-        compose.onNodeWithTag("rail-order").assertDoesNotExist()
+        compose.onNodeWithTag("rail-order").assertExists()
         compose.onNodeWithTag("rail-market").assertExists()
     }
 
@@ -155,6 +161,7 @@ class DesktopWorkspaceTest {
         val custom = DesktopLayoutPreferences(400f, 480f, 340f)
         runtime.desktopLayout.update(custom)
         render()
+        compose.onNodeWithTag("rail-order").performClick()
         val original = bounds("desktop-order").width
         compose.runOnIdle { width = 1240.dp; height = 700.dp }
         assertTrue(bounds("desktop-chart").width >= 320f * .6f - 1f)
@@ -166,6 +173,7 @@ class DesktopWorkspaceTest {
         compose.onNodeWithTag("desktop-workspace").assertDoesNotExist()
         compose.onNodeWithTag("mobile-navigation").assertExists()
         compose.runOnIdle { width = 1500.dp; height = 1000.dp }
+        compose.onNodeWithTag("rail-order").performClick()
         assertEquals(original, bounds("desktop-order").width)
         assertEquals(custom, runtime.desktopLayout.preferences.value)
     }

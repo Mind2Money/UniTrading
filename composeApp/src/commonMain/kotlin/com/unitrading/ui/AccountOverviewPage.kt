@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unitrading.app.AccountAliasesController
 import com.unitrading.app.overviewTotals
 import com.unitrading.app.HyperpropChartBroker
@@ -40,7 +41,7 @@ internal fun AccountContextBar(
     modifier: Modifier = Modifier, enabled: Boolean = true, dense: Boolean = false,
     aliases: AccountAliasesController? = null,
     emphasize: Boolean = false, inline: Boolean = false, inlineLoginLabel: String = "登录", allowLoginSwitch: Boolean = true,
-    onRename: (AliasEdit) -> Unit = {},
+    onRename: (AliasEdit) -> Unit = {}, phone: Boolean = false,
 ) {
     val brokers by registry.state.collectAsState()
     val catalog by key(plugin) { plugin.catalog.collectAsState() }
@@ -52,19 +53,19 @@ internal fun AccountContextBar(
         containerColor = if (emphasize) TradingColors.Surface else Color.Transparent,
         contentColor = if (emphasize) TradingColors.Ink else MaterialTheme.colorScheme.primary)
     val pickerBorder = if (emphasize) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, pickerShape) else Modifier
-    Row(modifier.heightIn(min = if (dense) 40.dp else 56.dp).guideAnchor(GuideTarget.ACCOUNT), verticalAlignment = Alignment.CenterVertically,
+    Row(modifier.heightIn(min = if (dense) 40.dp else if (phone) 48.dp else 56.dp).guideAnchor(GuideTarget.ACCOUNT), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) {
             TextButton({ loginMenu = true }, Modifier.fillMaxWidth().then(pickerBorder).testTag("quick-login-picker"), enabled = enabled && allowLoginSwitch,
-                shape = pickerShape, colors = pickerColors, contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (emphasize) 3.dp else 6.dp)) {
+                shape = pickerShape, colors = pickerColors, contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (phone) 1.dp else if (emphasize) 3.dp else 6.dp)) {
                 if (inline) {
-                    Text(inlineLoginLabel, style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
+                    Text(inlineLoginLabel, style = if (phone) MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp) else MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
                     Spacer(Modifier.width(4.dp))
                     androidx.compose.material3.Text(names.login(plugin.descriptor), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        style = if (phone) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 } else Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-                    if (!dense || emphasize) Text("登录账户", style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
-                    androidx.compose.material3.Text(names.login(plugin.descriptor), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
+                    if (!dense || emphasize) Text("登录账户", style = if (phone) MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp) else MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
+                    androidx.compose.material3.Text(names.login(plugin.descriptor), maxLines = 1, overflow = TextOverflow.Ellipsis, style = if (phone) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                         fontWeight = if (emphasize) FontWeight.SemiBold else FontWeight.Normal)
                 }
                 Icon(if (allowLoginSwitch) AppIcons.ExpandMore else AppIcons.Lock,
@@ -80,26 +81,26 @@ internal fun AccountContextBar(
         if (!emphasize) Box(Modifier.width(1.dp).height(24.dp).background(TradingColors.Border))
         Box(Modifier.weight(1f)) {
             TextButton({ childMenu = true }, Modifier.fillMaxWidth().then(pickerBorder).testTag("quick-account-picker"), enabled = enabled && catalog.accounts.isNotEmpty(),
-                shape = pickerShape, colors = pickerColors, contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (emphasize) 3.dp else 6.dp)) {
+                shape = pickerShape, colors = pickerColors, contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (phone) 1.dp else if (emphasize) 3.dp else 6.dp)) {
                 if (inline) {
-                    Text("子账户", style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
+                    Text("子账户", style = if (phone) MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp) else MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
                     Spacer(Modifier.width(4.dp))
                     Text(catalog.accounts.firstOrNull { it.id == accountId }?.let { names.account(plugin.descriptor.id, it) } ?: "选择子账户",
                         Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        style = if (phone) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 } else Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-                    if (!dense || emphasize) Text("交易子账户", style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
+                    if (!dense || emphasize) Text("交易子账户", style = if (phone) MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp) else MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
                     Text(catalog.accounts.firstOrNull { it.id == accountId }?.let { names.account(plugin.descriptor.id, it) } ?: "选择子账户", maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
+                        overflow = TextOverflow.Ellipsis, style = if (phone) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                         fontWeight = if (emphasize) FontWeight.SemiBold else FontWeight.Normal)
                 }
                 Icon(AppIcons.ExpandMore, null, Modifier.size(18.dp))
             }
             DropdownMenu(childMenu && enabled, { childMenu = false },
-                Modifier.width(354.dp).heightIn(max = 460.dp).testTag("quick-account-menu"),
+                Modifier.width(if (phone) 304.dp else 370.dp).heightIn(max = if (phone) 358.dp else 460.dp).testTag("quick-account-menu"),
                 shape = RoundedCornerShape(12.dp), containerColor = TradingColors.Surface, tonalElevation = 0.dp,
                 shadowElevation = 8.dp, border = BorderStroke(1.dp, TradingColors.Border)) {
-                AccountChoices(catalog.accounts, plugin, accountId, aliases, { childMenu = false }, onAccount, onRename)
+                AccountChoices(catalog.accounts, plugin, accountId, aliases, { childMenu = false }, onAccount, onRename, phone)
             }
         }
     }
@@ -154,19 +155,71 @@ internal fun LoginChoices(
     }
 }
 
+internal data class PickerBalance(val amount: String, val positions: Int?, val orders: Int?)
+
+internal fun pickerBalance(snapshot: AccountSnapshot?, child: AccountInfo, connected: Boolean): PickerBalance {
+    val data = snapshot?.takeIf { connected && it.accountId == child.id }
+    val amount = if (data?.balanceKnown == true) money(data.balanceMicros) else "—"
+    val known = data?.takeIf { it.holdingsComplete }
+    return PickerBalance(amount, known?.positions?.count { it.lotsHundredths != 0L }, known?.orders?.size)
+}
+
+@Composable
+private fun ChildSummary(plugin: BrokerPlugin, child: AccountInfo, label: String, active: Boolean, phone: Boolean,
+    connected: Boolean, onSelect: () -> Unit) {
+    // Both broker adapters expose existing StateFlows. Never request a balance or start a watch here.
+    val session = remember(plugin, child) { runCatching { plugin.openSession(child.id) }.getOrNull() }
+    val snapshot = session?.state?.collectAsState()?.value
+    val state = pickerBalance(snapshot, child, connected)
+    val colors = TradingColors
+    val big = if (phone) 13.sp else 14.sp
+    val small = if (phone) 11.sp else 12.sp
+    val source = remember { MutableInteractionSource() }
+    val hovered by source.collectIsHoveredAsState()
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
+        .background(if (active || hovered) colors.Selection else Color.Transparent)
+        .testTag("quick-account-${child.id}").semantics { selected = active }
+        .clickable(source, null, role = Role.Button, onClick = onSelect)
+        .heightIn(min = if (phone) 48.dp else 53.dp).padding(horizontal = 8.dp, vertical = if (phone) 4.dp else 6.dp),
+        verticalArrangement = Arrangement.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (active) Icon(AppIcons.Check, "当前交易子账户", Modifier.size(15.dp), tint = colors.Accent)
+            androidx.compose.material3.Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = colors.Ink, fontWeight = FontWeight.SemiBold, fontSize = big, lineHeight = 18.sp)
+            androidx.compose.material3.Text("${state.amount} ${child.currency}", fontSize = big, lineHeight = 18.sp,
+                color = colors.Ink, fontWeight = FontWeight.Medium, modifier = Modifier.testTag("account-balance-${child.id}"))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            val detail = listOfNotNull("只读".takeIf { child.readOnly }, child.id, child.name.takeIf { it != label }).joinToString(" · ")
+            Text(detail, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = small, lineHeight = 16.sp, color = colors.Muted)
+            if (state.positions == null || state.orders == null)
+                Text("待同步", fontSize = small, lineHeight = 16.sp, color = colors.Muted)
+            else if (state.positions == 0 && state.orders == 0)
+                Text("空仓 · 无挂单", fontSize = small, lineHeight = 16.sp, color = colors.Muted)
+            else for ((text, count, tint) in listOf(Triple("持仓", state.positions, colors.Up), Triple("挂单", state.orders, colors.Accent))) {
+                if (count > 0) Text("$text $count", fontSize = small, lineHeight = 16.sp, color = tint,
+                    modifier = Modifier.background(tint.copy(alpha = .09f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
+            }
+        }
+    }
+}
+
 @Composable
 internal fun AccountChoices(
     accounts: List<AccountInfo>, plugin: BrokerPlugin, accountId: String, aliases: AccountAliasesController?,
-    close: () -> Unit, onAccount: (String) -> Unit, onRename: (AliasEdit) -> Unit,
+    close: () -> Unit, onAccount: (String) -> Unit, onRename: (AliasEdit) -> Unit, phone: Boolean = false,
 ) {
     val names = LocalAccountAliases.current
     val login = plugin.descriptor.id
+    val market by plugin.market.collectAsState()
+    val connected by remember(plugin) { derivedStateOf { market.connected && market.tradingReady } }
     accounts.forEachIndexed { index, child ->
         val label = names.account(login, child)
         if (index > 0) DividerLine(Modifier.padding(horizontal = 15.dp))
-        AccountChoiceRow("quick-account-${child.id}", label,
-            listOfNotNull(child.name.takeIf { it != label }, child.id, child.currency, "只读".takeIf { child.readOnly }).joinToString(" · "),
-            child.id == accountId, "当前交易子账户", { close(); onAccount(child.id) }) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                ChildSummary(plugin, child, label, child.id == accountId, phone, connected) { close(); onAccount(child.id) }
+            }
             if (aliases != null) RenameButton("修改 $label 的别名", "rename-account-${child.id}") {
                 close()
                 onRename(AliasEdit("交易子账户别名", child.name, aliases.aliases.value.accounts[login]?.get(child.id),

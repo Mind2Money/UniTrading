@@ -23,8 +23,7 @@ internal data class QuantityCapacityState(
     val reducible: Long? = null, val sizedUnder: String? = null,
     val countdown: CapacityCountdown? = null,
     val onDemand: Boolean = false, val panels: TicketPanels? = null, val available: Boolean = true,
-    val reference: CapacityReference? = null, val singleText: String? = null,
-    val checking: Boolean = false, val checkSingle: (() -> Unit)? = null,
+    val reference: CapacityReference? = null,
     val referenceOnly: Boolean = false, val verification: CapacityVerification? = null,
 ) {
     val checkedMaximum: Long? get() = when {
@@ -58,7 +57,7 @@ internal class CapacityCountdown(val quota: CapacityQuota, clock: TimeSource = T
 private data class CapacitySnapshot(val rows: List<*>, val version: Any?)
 
 /**
- * Opted-in Tradovate sessions use the on-demand ticket. For legacy implementations only:
+ * Tradovate runs this workflow only with a mounted ticket and adds proof expiry and budget guards.
  * Cache then network: the last limit the server gave for this account, contract and side shows at once, and a check runs
  * behind it. Only a different answer from the server replaces it; a failed check changes nothing. The check runs when the
  * order context or the account's positions and orders change, never on a quantity or protection edit or a balance update.

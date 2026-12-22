@@ -372,7 +372,6 @@ internal fun SettingsPage(
                         CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
                             AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                             AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
-                            AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                         }
                     }
                 }
@@ -446,7 +445,7 @@ internal fun SettingsPage(
         else Box(Modifier.fillMaxSize().testTag("settings-page")) {
             when (detail) {
                 SettingsDetail.SHORTCUTS -> ShortcutEditor(runtime.tradingPreferences, navigation)
-                SettingsDetail.RISK, SettingsDetail.LIMITS, SettingsDetail.BRACKETS -> {
+                SettingsDetail.RISK, SettingsDetail.LIMITS -> {
                     val original = remember { plugin to accountId }
                     if (tradingChild == null || plugin !== original.first || accountId != original.second) {
                         LaunchedEffect(Unit) { navigation.finish() }
@@ -454,7 +453,6 @@ internal fun SettingsPage(
                         when (detail) {
                             SettingsDetail.RISK -> AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                             SettingsDetail.LIMITS -> AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
-                            else -> AccountBracketSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                         }
                     }
                 }

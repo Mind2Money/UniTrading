@@ -111,6 +111,13 @@ internal fun OrderTicket(
     market: MarketSnapshot? = null,
     platformName: String? = null,
 ) = DesktopPanelTheme {
+    val editor = LocalTicketEditor.current
+    if (floating && desktopPanel && !compactFloating && editor != null && !editor.saved.enabled) {
+        DesktopTicket(editor, instrument, quote, capabilities, draft, onDraft, preview, busy, onSubmit, modifier,
+            environment, capacity, onRefreshCapacity, skipConfirmation, onClose, bracketOrder, accountName, platformName,
+            rememberOrderMarketSession(instrument, market, environment))
+        return@DesktopPanelTheme
+    }
     var advanced by remember(instrument.symbol) { mutableStateOf(false) }
     Column(if (desktopPanel) modifier.background(TradingColors.Surface) else modifier) {
         if (!floating) PanelHeader("新建订单", subtitle = listOfNotNull(accountName, instrument.symbol, "${instrument.currency} 结算").joinToString(" · ")) {

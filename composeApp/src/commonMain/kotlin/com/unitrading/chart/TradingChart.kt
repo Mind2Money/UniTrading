@@ -128,6 +128,7 @@ fun TradingChart(
     indicators: List<IndicatorConfig> = emptyList(),
     onIndicators: (() -> Unit)? = null,
     indicatorPaneFractions: Map<String, Float> = emptyMap(),
+    paintPreview: List<Candle> = emptyList(),
     onIndicatorPaneFractions: (Map<String, Float>) -> Unit = {},
 ) {
     val colors = TradingColors
@@ -898,7 +899,25 @@ fun TradingChart(
             val waiting = chrome.sessionNotice ?: "等待交易商提供历史 K 线。"
             val message = if (axis.showCountdown && countdown != null) "$waiting 距离收线 $countdown" else waiting
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                EmptyState("暂无行情", message, icon = com.unitrading.ui.AppIcons.Candlestick)
+                // Keep unverified bars out of gestures, saved views, orders, history paging and Pine.
+                var expired by remember(marketDataSource, viewKey) { mutableStateOf(false) }
+                if (paintPreview.isNotEmpty() && !expired) {
+                    LaunchedEffect(marketDataSource, viewKey) { delay(1500); expired = true }
+                    val sample = paintPreview.takeLast(viewport.count.toInt().coerceAtLeast(2))
+                    val painted = if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) HeikinAshiCache().update(sample) else sample
+                    Canvas(Modifier.fillMaxSize().testTag("intraday-preview")) {
+                        val floor = (size.height - bottomMargin).coerceAtLeast(top + 1f)
+                        val fittedPreview = PriceScale.from(painted, emptyList(), top, floor)
+                        val previewScale = fittedPreview.copy(inverted = axis.inverted,
+                            logarithmic = axis.mode == PriceScaleMode.LOGARITHMIC && fittedPreview.low > 0)
+                        val dx = (size.width - priceColumn).coerceAtLeast(1f) / viewport.count.toFloat().coerceAtLeast(2f)
+                        val edge = size.width - if (axis.left) 0f else priceColumn
+                        paintBars(sample, painted, 0, chrome.chartStyle, colors, previewScale, floor, dx, candleWidths(dx, density.density),
+                            { i -> edge - (painted.size - i - .5).toFloat() * dx }) { null }
+                    }
+                    Text(if (chinese) "预览" else "Preview", Modifier.align(Alignment.TopEnd).padding(8.dp),
+                        color = colors.Muted, style = MaterialTheme.typography.labelSmall)
+                } else EmptyState("暂无行情", message, icon = com.unitrading.ui.AppIcons.Candlestick)
                 ChartIndicatorControls(configuredIndicators, emptyList(), 0, instrument, chrome, compact || chrome.tabletCompactAxis,
                     timeframe, indicatorListCollapsed, 80.dp, Modifier.align(Alignment.TopStart).padding(8.dp), moveIndicator, toggleIndicatorList)
             }
@@ -1474,70 +1493,8 @@ fun TradingChart(
                         }
                     }
                     paintPriceObjects(true)
-                    val largestVolume = visible.mapNotNull { it.volume?.takeIf { amount -> amount > 0 } }.maxOrNull()
-                    val baseline = visible.firstOrNull()?.open
-                    displayVisible.forEachIndexed { index, candle ->
-                        val barIndex = range.first + index
-                        val center = barX(barIndex.toDouble())
-                        val tint = pineCandleTints.firstNotNullOfOrNull { it.candleColor(barIndex) }
-                        val volume = candle.volume
-                        val width = if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && largestVolume != null && volume != null) {
-                            candleWidth.body * (.2f + .8f * (volume.toDouble() / largestVolume).coerceIn(0.0, 1.0).toFloat())
-                        } else candleWidth.body
-                        val rising = candle.close >= candle.open
-                        val color = tint ?: if (rising) colors.UpBody else colors.DownBody
-                        val border = tint ?: if (rising) colors.UpBorder else colors.DownBorder
-                        val wick = tint ?: if (rising) colors.UpWick else colors.DownWick
-                        val y = minOf(scale.y(candle.open), scale.y(candle.close))
-                        val height = maxOf(abs(scale.y(candle.open) - scale.y(candle.close)), 1.6f)
-                        when (chrome.chartStyle) {
-                            ChartStyle.CANDLES, ChartStyle.HOLLOW, ChartStyle.VOLUME_CANDLES, ChartStyle.HEIKIN_ASHI -> {
-                                drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
-                                val hollow = chrome.chartStyle == ChartStyle.HOLLOW && rising && step >= 2f
-                                if (!hollow) drawRect(if (step < 2f) border else color, Offset(center - width / 2, y), Size(width, height))
-                                if (step >= 2f) drawRect(border, Offset(center - width / 2, y), Size(width, height),
-                                    style = Stroke(width = minOf(density.density, width, (step - width) * .5f)))
-                            }
-                            ChartStyle.BARS -> {
-                                drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
-                                drawLine(border, Offset(center - width / 2, scale.y(candle.open)), Offset(center, scale.y(candle.open)), candleWidth.wick)
-                                drawLine(border, Offset(center, scale.y(candle.close)), Offset(center + width / 2, scale.y(candle.close)), candleWidth.wick)
-                            }
-                            ChartStyle.HIGH_LOW -> drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), maxOf(candleWidth.wick, width * .35f))
-                            ChartStyle.COLUMNS -> {
-                                val closeY = scale.y(candle.close)
-                                drawRect(color, Offset(center - width / 2, closeY), Size(width, (plotBottom - closeY).coerceAtLeast(1f)))
-                            }
-                            else -> {
-                                val previous = visible.getOrNull(index - 1)
-                                if (previous != null) {
-                                    val previousX = barX((barIndex - 1).toDouble())
-                                    val previousY = scale.y(previous.close)
-                                    val closeY = scale.y(candle.close)
-                                    val lineColor = if (candle.close >= if (chrome.chartStyle == ChartStyle.BASELINE) (baseline ?: previous.close) else previous.close)
-                                        colors.UpBorder else colors.DownBorder
-                                    if (chrome.chartStyle == ChartStyle.STEP) {
-                                        drawLine(lineColor, Offset(previousX, previousY), Offset(center, previousY), 1.5f)
-                                        drawLine(lineColor, Offset(center, previousY), Offset(center, closeY), 1.5f)
-                                    } else {
-                                        if (chrome.chartStyle == ChartStyle.AREA || chrome.chartStyle == ChartStyle.BASELINE) {
-                                            val floor = if (chrome.chartStyle == ChartStyle.BASELINE && baseline != null) scale.y(baseline) else plotBottom
-                                            val area = Path().apply { moveTo(previousX, previousY); lineTo(center, closeY); lineTo(center, floor); lineTo(previousX, floor); close() }
-                                            drawPath(area, lineColor.copy(alpha = .14f))
-                                        }
-                                        if (chrome.chartStyle == ChartStyle.HLC_AREA) {
-                                            val area = Path().apply { moveTo(previousX, scale.y(previous.high)); lineTo(center, scale.y(candle.high)); lineTo(center, scale.y(candle.low)); lineTo(previousX, scale.y(previous.low)); close() }
-                                            drawPath(area, lineColor.copy(alpha = .14f))
-                                            drawLine(lineColor.copy(alpha = .65f), Offset(previousX, scale.y(previous.high)), Offset(center, scale.y(candle.high)), 1f)
-                                            drawLine(lineColor.copy(alpha = .65f), Offset(previousX, scale.y(previous.low)), Offset(center, scale.y(candle.low)), 1f)
-                                        }
-                                        drawLine(lineColor, Offset(previousX, previousY), Offset(center, closeY), 1.5f)
-                                    }
-                                }
-                                if (chrome.chartStyle == ChartStyle.MARKED_LINE) drawCircle(border, 2.5f, Offset(center, scale.y(candle.close)))
-                            }
-                        }
-                    }
+                    paintBars(visible, displayVisible, range.first, chrome.chartStyle, colors, scale, plotBottom, step,
+                        candleWidth, ::barX) { index -> pineCandleTints.firstNotNullOfOrNull { it.candleColor(index) } }
                     paintPriceObjects(false)
                     computedIndicators.forEach { indicator ->
                         val pane = indicator.pine ?: return@forEach
@@ -2129,3 +2086,76 @@ fun crosshairTimeLabel(timeMs: Long, timeframe: Timeframe, zoneId: String = "Asi
 }
 
 
+
+
+// The pending preview uses exactly the same renderer. It has no interaction or indicator inputs.
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.paintBars(
+    visible: List<Candle>, displayVisible: List<Candle>, first: Int, style: ChartStyle,
+    colors: com.unitrading.ui.TradingPalette, scale: PriceScale, plotBottom: Float, step: Float,
+    candleWidth: CandleWidths, barX: (Double) -> Float, tintAt: (Int) -> Color?,
+) {
+    val largestVolume = visible.mapNotNull { it.volume?.takeIf { amount -> amount > 0 } }.maxOrNull()
+    val baseline = visible.firstOrNull()?.open
+    displayVisible.forEachIndexed { index, candle ->
+        val barIndex = first + index
+        val center = barX(barIndex.toDouble())
+        val tint = tintAt(barIndex)
+        val volume = candle.volume
+        val width = if (style == ChartStyle.VOLUME_CANDLES && largestVolume != null && volume != null) {
+            candleWidth.body * (.2f + .8f * (volume.toDouble() / largestVolume).coerceIn(0.0, 1.0).toFloat())
+        } else candleWidth.body
+        val rising = candle.close >= candle.open
+        val color = tint ?: if (rising) colors.UpBody else colors.DownBody
+        val border = tint ?: if (rising) colors.UpBorder else colors.DownBorder
+        val wick = tint ?: if (rising) colors.UpWick else colors.DownWick
+        val y = minOf(scale.y(candle.open), scale.y(candle.close))
+        val height = maxOf(abs(scale.y(candle.open) - scale.y(candle.close)), 1.6f)
+        when (style) {
+            ChartStyle.CANDLES, ChartStyle.HOLLOW, ChartStyle.VOLUME_CANDLES, ChartStyle.HEIKIN_ASHI -> {
+                drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
+                val hollow = style == ChartStyle.HOLLOW && rising && step >= 2f
+                if (!hollow) drawRect(if (step < 2f) border else color, Offset(center - width / 2, y), Size(width, height))
+                if (step >= 2f) drawRect(border, Offset(center - width / 2, y), Size(width, height),
+                    style = Stroke(width = minOf(density, width, (step - width) * .5f)))
+            }
+            ChartStyle.BARS -> {
+                drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
+                drawLine(border, Offset(center - width / 2, scale.y(candle.open)), Offset(center, scale.y(candle.open)), candleWidth.wick)
+                drawLine(border, Offset(center, scale.y(candle.close)), Offset(center + width / 2, scale.y(candle.close)), candleWidth.wick)
+            }
+            ChartStyle.HIGH_LOW -> drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), maxOf(candleWidth.wick, width * .35f))
+            ChartStyle.COLUMNS -> {
+                val closeY = scale.y(candle.close)
+                drawRect(color, Offset(center - width / 2, closeY), Size(width, (plotBottom - closeY).coerceAtLeast(1f)))
+            }
+            else -> {
+                val previous = visible.getOrNull(index - 1)
+                if (previous != null) {
+                    val previousX = barX((barIndex - 1).toDouble())
+                    val previousY = scale.y(previous.close)
+                    val closeY = scale.y(candle.close)
+                    val lineColor = if (candle.close >= if (style == ChartStyle.BASELINE) (baseline ?: previous.close) else previous.close)
+                        colors.UpBorder else colors.DownBorder
+                    if (style == ChartStyle.STEP) {
+                        drawLine(lineColor, Offset(previousX, previousY), Offset(center, previousY), 1.5f)
+                        drawLine(lineColor, Offset(center, previousY), Offset(center, closeY), 1.5f)
+                    } else {
+                        if (style == ChartStyle.AREA || style == ChartStyle.BASELINE) {
+                            val floor = if (style == ChartStyle.BASELINE && baseline != null) scale.y(baseline) else plotBottom
+                            val area = Path().apply { moveTo(previousX, previousY); lineTo(center, closeY); lineTo(center, floor); lineTo(previousX, floor); close() }
+                            drawPath(area, lineColor.copy(alpha = .14f))
+                        }
+                        if (style == ChartStyle.HLC_AREA) {
+                            val area = Path().apply { moveTo(previousX, scale.y(previous.high)); lineTo(center, scale.y(candle.high)); lineTo(center, scale.y(candle.low)); lineTo(previousX, scale.y(previous.low)); close() }
+                            drawPath(area, lineColor.copy(alpha = .14f))
+                            drawLine(lineColor.copy(alpha = .65f), Offset(previousX, scale.y(previous.high)), Offset(center, scale.y(candle.high)), 1f)
+                            drawLine(lineColor.copy(alpha = .65f), Offset(previousX, scale.y(previous.low)), Offset(center, scale.y(candle.low)), 1f)
+                        }
+                        drawLine(lineColor, Offset(previousX, previousY), Offset(center, closeY), 1.5f)
+                    }
+                }
+                if (style == ChartStyle.MARKED_LINE) drawCircle(border, 2.5f, Offset(center, scale.y(candle.close)))
+            }
+        }
+    }
+}

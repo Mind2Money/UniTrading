@@ -64,4 +64,24 @@ class ChartStyleColorUiTest {
             assertTrue(hasConfiguredColor, "$style should render with configured candle colors")
         }
     }
+
+    @Test fun localPreviewHasNoTradingSurfaceAndYieldsToNative() {
+        val bars = List(20) { i -> Candle(i * 300_000L, 9800, 9820, 9790, 9810, 12) }
+        val ready = mutableStateOf(false)
+        val instrument = Instrument("TEST", "测试", "期货", 2, tickValueMicrosPerLot = 500_000)
+        val actions = ChartOrderActions({ error("unused") }, {}, { _, _ -> }, false, { _, _ -> error("unused") }, { _, _ -> },
+            false, { _, _, _ -> error("unused") }, { _, _, _ -> }, { _, _, _ -> })
+        compose.setContent {
+            TradingTheme {
+                TradingChart("demo", instrument, null, if (ready.value) bars else emptyList(), Timeframe.M5, {},
+                    emptyList(), emptyList(), null, null, null, null, emptyList(), actions, Modifier.requiredSize(390.dp, 620.dp),
+                    chrome = ChartChrome(compact = true), paintPreview = bars)
+            }
+        }
+        compose.onNodeWithTag("intraday-preview").assertExists()
+        compose.onNodeWithTag("trading-chart").assertDoesNotExist()
+        compose.runOnIdle { ready.value = true }
+        compose.onNodeWithTag("intraday-preview").assertDoesNotExist()
+        compose.onNodeWithTag("trading-chart").assertExists()
+    }
 }
