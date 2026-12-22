@@ -1,3 +1,13 @@
+# Unreleased
+
+## 简体中文
+
+- TDV 在同向净持仓增减后，按券商确认的净数量调整已核实的整仓保护单，保留原价。先核对止损回报，再处理止盈。原本仅覆盖部分仓位的保护单不会因加仓自动放大。关联不清或回报缺失时请在券商端核对。
+
+## English
+
+- After a same-side net position changes, Tradovate resizes verified full-position protection at the original prices. The stop is confirmed before the target is adjusted. Adding to a position does not enlarge partial protection. Check the broker if links or confirmations are missing.
+
 # v1.9.6
 
 ## 简体中文

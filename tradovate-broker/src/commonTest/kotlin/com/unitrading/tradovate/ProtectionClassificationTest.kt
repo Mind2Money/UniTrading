@@ -240,7 +240,7 @@ class ProtectionClassificationTest {
 class ProtectionBrokerIntegrationTest {
     private fun TestScope.broker(wire: MockTradovateWire) = TradovateBroker(
         TradovateSession(TradovateEnvironment.DEMO, "offline-token-not-used-on-network", null, 42, "offline", 4_102_444_800_000),
-        wire, backgroundScope, now = { AT })
+        wire, backgroundScope, now = { AT }, budgets = TradovateRequestBudgets(testScheduler.timeSource))
     private suspend fun inject(wire: MockTradovateWire) {
         wire.account.entity("position", position())
         wire.account.entity("order", json("""{"id":700,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Filled","timestamp":"$stamp"}"""))
@@ -402,6 +402,65 @@ class ProtectionBrokerIntegrationTest {
         assertEquals("700", after.stopLossOrderId); assertEquals(5_490_000_000, after.stopLoss); assertTrue(after.protectionEditable)
         assertEquals(OrderRole.STOP_LOSS, session.state.value.orders.single().role)
     }
+    @Test fun receiptBackedAddedPairTracksBothDirections() = addedPairSync()
+    @Test fun noReceiptMatchForAnotherProtectionTag() = addedPairSync(wrongTag = true)
+    @Test fun loneChildOfNewPairMustWait() = addedPairSync(incomplete = true)
+    private fun addedPairSync(wrongTag: Boolean = false, incomplete: Boolean = false) = runTest {
+        val wire = MockTradovateWire()
+        val session = bare(wire)
+        val p = session.state.value.positions.single()
+        val result = session.modifyProtection("paired", p.id, p.version, 5_490_000_000, 5_510_000_000)
+        assertTrue(result.accepted, result.message)
+        for ((id, type) in listOf(711L to "Stop", 712L to "Limit")) {
+            if (incomplete && id == 712L) continue
+            val label = if (wrongTag && id == 712L) "other" else "paired"
+            val (row, version) = tagged(id, type, tag = PROTECTION_TAG_PREFIX + label)
+            wire.account.entity("order", row)
+            wire.account.entity("orderVersion", version)
+        }
+        runCurrent()
+        fun writes() = wire.requests.filter { it.path == "order/modifyorder" }.map { it.body!! }
+        var revision = 4000
+        for (qty in listOf(2L, 1L)) {
+            wire.account.entity("position", position(qty))
+            // A queued risk read can consume the first 300 ms standard REST slot after placeoco.
+            advanceTimeBy(900); runCurrent()
+            if (incomplete || wrongTag) {
+                advanceTimeBy(12000); runCurrent()
+                assertTrue(writes().isEmpty())
+                return@runTest
+            }
+            for ((id, type) in listOf(711L to "Stop", 712L to "Limit")) {
+                val sent = writes().lastOrNull() ?: fail("No resize within 900 ms of the simulated net change")
+                assertEquals(id, sent.long("orderId"))
+                assertEquals(qty, sent.long("orderQty"))
+                val updated = order(id, type, quantity = qty).second
+                wire.account.entity("orderVersion", JsonObject(updated + ("id" to JsonPrimitive(++revision))))
+                advanceTimeBy(500); runCurrent()
+            }
+        }
+        assertEquals(listOf(711L,712L,711L,712L), writes().map { it.long("orderId") })
+        assertEquals(1, orderPaths(wire).count { it == "order/placeoco" })
+        assertFalse("order/cancelorder" in orderPaths(wire))
+    }
+
+    @Test fun singleStopOrTargetTracksGrowthWithoutAddingTheMissingLeg() = runTest {
+        for (kind in listOf("Stop", "Limit")) {
+            val wire = MockTradovateWire()
+            val session = bare(wire)
+            val (raw, version) = tagged(711L, kind)
+            wire.account.entity("order", raw); wire.account.entity("orderVersion", version)
+            runCurrent()
+            wire.account.entity("position", position(3))
+            advanceTimeBy(800); runCurrent()
+            val sent = wire.requests.single { it.path == "order/modifyorder" }.body!!
+            assertEquals(711L, sent.long("orderId")); assertEquals(kind, sent.str("orderType"))
+            assertEquals(3L, sent.long("orderQty"))
+            assertEquals(1, session.state.value.orders.size)
+            assertEquals(listOf("order/modifyorder"), orderPaths(wire))
+        }
+    }
+
     @Test fun aStopAndTargetAddedTogetherAreOneOcoPair() = runTest {
         val wire = MockTradovateWire()
         val session = bare(wire)
