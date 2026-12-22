@@ -45,7 +45,7 @@ class ReplayFullscreenUiTest {
                 val width = image.width - 84
                 val background = image[width / 2, bottom + 3]
                 val ink = (width / 4 until width - 4).filter { x ->
-                    (bottom + 7..bottom + 26).count { y -> image[x, y] != background } >= 2
+                    (bottom + 7..minOf(bottom + 26, image.height - 1)).count { y -> image[x, y] != background } >= 2
                 }
                 assertTrue(ink.size >= 16 && ink.last() - ink.first() > width / 6, "Missing time ticks in $stage")
             }
@@ -214,7 +214,9 @@ class ReplayFullscreenUiTest {
         onNode(hasTestTag("order-side-SELL") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
         onNode(hasTestTag("order-kind-LIMIT") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
         onNode(hasTestTag("order-quantity") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).performScrollTo().performTextReplacement("2")
-        onNode(hasTestTag("reference-protection") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).performScrollTo().performClick()
+        for (leg in listOf("order-sl-enabled", "order-tp-enabled")) {
+            onNode(hasTestTag(leg) and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsOff().performClick()
+        }
         val stop = onNode(hasTestTag("order-sl") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         val target = onNode(hasTestTag("order-tp") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         assertTrue(stop.isNotBlank() && target.isNotBlank())

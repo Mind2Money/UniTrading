@@ -51,6 +51,9 @@ class ChartContextMenuUiTest {
         return Offset(chart().fetchSemanticsNode().size.width * .7f, scale.y(price))
     }
     private fun rightClick(price: Long) {
+        if (compose.onAllNodesWithTag("fullscreen-ticket-close").fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNodeWithTag("fullscreen-ticket-close").performClick()
+        }
         val at = pointAt(price)
         chart().performMouseInput { moveTo(at); press(MouseButton.Secondary); release(MouseButton.Secondary) }
         compose.waitForIdle()
@@ -150,9 +153,11 @@ class ChartContextMenuUiTest {
         assertTrue(broker.placed.isEmpty(), "The order-risk mode must prevent creation")
     }
 
-    @Test fun chartMenuReopensTheRightHandTicketAndPrefillsTheOrder() {
+    @Test fun chartMenuReopensTheFloatingTicketAndPrefillsTheOrder() {
         render(skipConfirmation = true)
         compose.onNodeWithTag("rail-order").performClick()
+        compose.onNodeWithTag("desktop-order").assertIsDisplayed()
+        compose.onNodeWithTag("fullscreen-ticket-close").performClick()
         compose.onNodeWithTag("desktop-order").assertDoesNotExist()
         rightClick(549_000)
         item("BUY-LIMIT").performClick()
@@ -523,6 +528,7 @@ class ChartContextMenuUiTest {
         render()
         rightClick(549_000)
         item("BUY-LIMIT").performClick()
+        compose.onNodeWithTag("fullscreen-ticket-close").performClick()
         clickDraftButton("编辑下单数量")
         compose.onNodeWithTag("chart-draft-quantity").performTextReplacement("2")
         compose.onNodeWithContentDescription("关闭数量编辑").performClick()
@@ -538,6 +544,7 @@ class ChartContextMenuUiTest {
         render(skipConfirmation = true)
         rightClick(549_000)
         item("BUY-LIMIT").performClick()
+        compose.onNodeWithTag("fullscreen-ticket-close").performClick()
         clickDraftButton("编辑下单数量")
         val input = compose.onNodeWithTag("chart-draft-quantity")
         input.performTextReplacement("0")
@@ -580,6 +587,7 @@ class ChartContextMenuUiTest {
 
     @Test fun aboveTheAskBothLimitsAreOfferedAndABuyStopStillUsesThePanelQuantity() {
         render(skipConfirmation = true)
+        compose.onNodeWithTag("rail-order").performClick()
         compose.onNodeWithTag("order-quantity").performTextReplacement("3")
         compose.waitForIdle()
         rightClick(551_000)
@@ -607,6 +615,7 @@ class ChartContextMenuUiTest {
 
     @Test fun aQuantityThatDoesNotParseLeavesTheLabelsWithoutItAndStopsTheOrder() {
         render(skipConfirmation = true)
+        compose.onNodeWithTag("rail-order").performClick()
         compose.onNodeWithTag("order-quantity").performTextReplacement("")
         compose.waitForIdle()
         rightClick(549_000)
