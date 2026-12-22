@@ -27,7 +27,7 @@ class TradovateWithoutDailyLockTest {
         val wire = object : TradovateWire by f {
             override suspend fun request(hosts: TradovateHosts, token: String, method: String,
                                          path: String, body: JsonObject?): JsonElement {
-                if (!path.startsWith("cashBalance") || body?.long("accountId") != 100L)
+                if (!path.startsWith("cashBalance") || (body?.get("accountId") as? JsonPrimitive)?.longOrNull != 100L)
                     return f.request(hosts,token,method,path,body)
                 reads.add(t.currentTime)
                 val reply = obj("""{"totalCashValue":25000,"netLiq":25000,"initialMargin":0,"totalPnL":$pnl,"realizedPnL":${pnl-open},"openPnL":$open}""")
