@@ -157,8 +157,14 @@ public final class Layouts extends JDialog {
                     if(!permitted(id,b,key,epoch))continue;
                     try{
                         var data=Tab.pack(b.flags,id);
-                        sendIfChanged(id,b,key,epoch,data,(item,bytes)->sendPacked(item,key,bytes,()->permitted(id,b,key,epoch)));
+                        sendIfChanged(id,b,key,epoch,data,(item,bytes)->{
+                            Live.localHost().layoutSaving(id,item.title,epoch,"saving");
+                            var next=sendPacked(item,key,bytes,()->permitted(id,b,key,epoch));
+                            Live.localHost().layoutSaving(id,item.title,epoch,"");
+                            return next;
+                        });
                     }catch(Exception failure){
+                        if(permitted(id,b,key,epoch))Live.localHost().layoutSaving(id,b.item.title,epoch,"failed");
                         if(permitted(id,b,key,epoch))bound.replace(id,b,new Binding(b.item,b.flags,false));
                     }
                 }
@@ -270,6 +276,7 @@ public final class Layouts extends JDialog {
             message="云端已更新，请重新打开或另存";renderMenu();return;
         }
         busy=true;message="正在保存…";renderMenu();
+        Live.localHost().layoutSaving(tab,b.item.title,epoch,"saving");
         new SwingWorker<java.util.Map.Entry<Item,String>,Void>(){
             boolean valid(){return epoch==LayoutTabs.activeSession()&&token.equals(Community.token)&&bound.get(tab)==b&&Live.id().equals(tab);}
             protected java.util.Map.Entry<Item,String> doInBackground()throws Exception{
@@ -286,6 +293,7 @@ public final class Layouts extends JDialog {
                 if(epoch!=LayoutTabs.activeSession()||!token.equals(Community.token))return;
                 try{
                     var result=get();Item saved=result.getKey();
+                    Live.localHost().layoutSaving(tab,b.item.title,epoch,"");
                     if(!bound.replace(tab,b,new Binding(saved,b.flags,b.auto)))return;
                     hashes.put(tab,result.getValue());
                     Live.linksChanged();
@@ -295,6 +303,7 @@ public final class Layouts extends JDialog {
                 }catch(Exception ex){
                     var cause=ex.getCause();
                     message=cause instanceof IOException?cause.getMessage():"保存失败，请重试";
+                    Live.localHost().layoutSaving(tab,b.item.title,epoch,"failed");
                 }
                 if(isDisplayable())renderMenu();
             }

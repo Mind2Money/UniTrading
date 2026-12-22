@@ -1,7 +1,7 @@
 name: Android release activation and chart
 on:
   push:
-    branches: ['feat/phase4a-community', 'verify/android-1.9.6']
+    branches: ['feat/phase4a-community', 'verify/android-1.9.6', 'verify/android-1.9.7']
 permissions:
   contents: read
 jobs:

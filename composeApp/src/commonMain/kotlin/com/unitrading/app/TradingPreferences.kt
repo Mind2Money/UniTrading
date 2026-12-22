@@ -69,6 +69,8 @@ data class TradingPreferences(
     val effectiveShortcuts get() = shortcuts ?: TradingShortcuts.from(tradingKeys)
 }
 
+enum class DesktopOrderMode { FLOATING, RIGHT }
+
 /** Device-wide trading interaction preferences, independent of account snapshots. */
 class TradingPreferencesController(private val store: SnapshotStore) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -82,10 +84,30 @@ class TradingPreferencesController(private val store: SnapshotStore) {
         TradingPreferences()
     })
     val preferences = current.asStateFlow()
+    private val panelKey = "device-order-panel-v1"
+    private val mode = MutableStateFlow(runCatching {
+        DesktopOrderMode.valueOf(store.read(panelKey).orEmpty())
+    }.getOrDefault(DesktopOrderMode.RIGHT))
+    val desktopOrderMode = mode.asStateFlow()
+
+    suspend fun setDesktopOrderMode(value: DesktopOrderMode): Boolean = mutex.withLock {
+        saving.value = true
+        try {
+            withContext(Dispatchers.Default) { store.write(panelKey, value.name) }
+            mode.value = value
+            error.value = null
+            true
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { error.value = "交易设置保存失败，设置未变更。"; false }
+        finally { saving.value = false }
+    }
 
     suspend fun setFontSize(size: UiFontSize): Boolean = update { it.copy(fontPercent = size.percent) }
     suspend fun setLanguage(language: UiLanguage): Boolean = update { it.copy(language = language) }
     suspend fun setFloatingUnit(unit: FloatingUnit): Boolean = update { it.copy(floatingUnit = unit) }
+    suspend fun toggleFloatingUnit(): Boolean = update {
+        it.copy(floatingUnit = if (it.floatingUnit == FloatingUnit.MONEY) FloatingUnit.TICKS else FloatingUnit.MONEY)
+    }
     suspend fun setSkipConfirmation(enabled: Boolean): Boolean = update { it.copy(skipConfirmation = enabled) }
     suspend fun setKeyboardTrading(enabled: Boolean): Boolean = update { it.copy(keyboardTrading = enabled) }
     suspend fun setOrderPanelLayout(layout: OrderPanelLayout): Boolean = update { it.copy(orderPanelLayout = layout) }

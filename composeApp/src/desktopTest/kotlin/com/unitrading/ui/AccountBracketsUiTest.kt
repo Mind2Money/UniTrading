@@ -446,7 +446,7 @@ class AccountBracketsUiTest {
             onNodeWithTag("settings-language-CHINESE").performScrollTo().assertIsSelected()
             onNodeWithTag("settings-language-ENGLISH").performScrollTo().performClick()
             waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.language == UiLanguage.ENGLISH }
-            onNodeWithTag("settings-nav-SETTINGS_TRADING").assertTextContains("Trading").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_TRADING").assertTextContains("Trading & risk").performClick()
             onNodeWithTag("settings-floating-MONEY").performScrollTo().assertIsSelected().assertTextContains("Money")
             onNodeWithTag("settings-floating-TICKS").performClick()
             waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.floatingUnit == FloatingUnit.TICKS }
@@ -459,7 +459,7 @@ class AccountBracketsUiTest {
             onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
             onNodeWithTag("settings-language-CHINESE").performScrollTo().performClick()
             waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.language == UiLanguage.CHINESE }
-            onNodeWithTag("settings-nav-SETTINGS_TRADING").assertTextContains("交易").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_TRADING").assertTextContains("交易与风控").performClick()
             onNodeWithTag("settings-floating-TICKS").performScrollTo().assertIsSelected()
             onNodeWithTag("close-settings").performClick()
             rightClickChart(549_000)

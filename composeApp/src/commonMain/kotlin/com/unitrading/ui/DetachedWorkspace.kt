@@ -35,7 +35,10 @@ internal fun DetachedWorkspace(
 ) {
     var side by remember(id) { mutableStateOf<DetachedSidePanel?>(DetachedSidePanel.MARKET) }
     var tradeOpen by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(orderRequest) { if (orderRequest > 0) side = DetachedSidePanel.ORDER }
+    LaunchedEffect(toggleFloatingOrder != null) {
+        if (toggleFloatingOrder != null && side == DetachedSidePanel.ORDER) side = null
+    }
+    LaunchedEffect(orderRequest) { if (orderRequest > 0 && toggleFloatingOrder == null) side = DetachedSidePanel.ORDER }
     val latestDomChange by rememberUpdatedState(onDomOpenChange)
     LaunchedEffect(side) { latestDomChange(side == DetachedSidePanel.DOM) }
     DisposableEffect(id) { onDispose { latestDomChange(false) } }

@@ -1,5 +1,6 @@
 package com.unitrading.ui
 
+import com.unitrading.app.DesktopOrderMode
 import com.unitrading.app.UiLanguage
 import com.unitrading.app.AxisColors
 import com.unitrading.app.UiFontSize
@@ -181,10 +182,11 @@ internal fun SettingsPage(
     var clearingCandles by remember { mutableStateOf(false) }
 
     val showRisk = riskUnreadable || tradingChild != null
+    val tradingTitle = "交易与风控"
     val settingsGuideSteps = buildList {
         add(settingsGuideStep("账户与连接", "添加或重新连接 Tradovate、Rithmic，查看当前登录与子账户状态。", GuideTarget.SETTINGS_ACCOUNT))
         if (runtime.savedLogins.available) add(settingsGuideStep("已保存的登录", "查看和管理本机保存的账户登录。", GuideTarget.SETTINGS_LOGINS))
-        add(settingsGuideStep("交易", if (phone) "管理交易确认与成交音效。" else "管理交易确认、键盘快捷键与成交音效。", GuideTarget.SETTINGS_TRADING))
+        add(settingsGuideStep(tradingTitle, if (phone) "管理交易确认与成交音效。" else "管理交易确认、键盘快捷键与成交音效。", GuideTarget.SETTINGS_TRADING))
         if (showRisk) add(settingsGuideStep("子账户风控", "查看并管理所选子账户的风控规则。", GuideTarget.SETTINGS_RISK))
         add(settingsGuideStep("外观与图表", "更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。" +
             if (showReplayCache) "回放 K 线缓存有独立的保留和清理设置。" else "", GuideTarget.SETTINGS_APPEARANCE))
@@ -282,6 +284,13 @@ internal fun SettingsPage(
                     color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             }
             SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f)) {
+                if (phone) LocalCommunity.current?.let { community ->
+                    Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        color = scheme.primaryContainer.copy(alpha = .45f), shape = RoundedCornerShape(14.dp)) {
+                        SettingsRow("社区账户", "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
+                            "open-community", community.account, navigates = true)
+                    }
+                }
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
@@ -316,7 +325,14 @@ internal fun SettingsPage(
                     SavedLoginControls(runtime, grouped = true, onForgotten = onForgotten)
                 }
 
-                SettingsSection("交易", GuideTarget.SETTINGS_TRADING, Modifier.testTag("settings-trading-section")) {
+                SettingsSection(tradingTitle, GuideTarget.SETTINGS_TRADING, Modifier.testTag("settings-trading-section")) {
+                    if (!phone && !showOrderLayout) {
+                        val mode by runtime.tradingPreferences.desktopOrderMode.collectAsState()
+                        DisplaySetting("下单面板", AppIcons.ViewQuilt, DesktopOrderMode.entries, mode,
+                            "settings-order-mode", !savingTradingPreferences,
+                            label = { if (it == DesktopOrderMode.FLOATING) "浮动窗口" else "右侧展开" },
+                            onSelect = { preferenceScope.launch { runtime.tradingPreferences.setDesktopOrderMode(it) } })
+                    }
                     if (showOrderLayout) SettingsRow("下单界面", orderLayout.label, AppIcons.ViewQuilt, "settings-order-layout",
                         { navigation.detail = SettingsDetail.ORDER_LAYOUT }, enabled = !busy, navigates = true)
                     if (phone) chartSession()
@@ -733,6 +749,7 @@ private fun <T : Enum<T>> DisplaySetting(
 // The guide can point at individual sections even when they share a navigation entry.
 private val GuideTarget.settingsPage: GuideTarget get() = when (this) {
     GuideTarget.SETTINGS_LOGINS -> GuideTarget.SETTINGS_ACCOUNT
+    GuideTarget.SETTINGS_RISK -> GuideTarget.SETTINGS_TRADING
     GuideTarget.SETTINGS_LAYOUT -> GuideTarget.SETTINGS_APPEARANCE
     else -> this
 }
@@ -767,7 +784,6 @@ private fun SettingsLayout(
                         val icon = when (target) {
                             GuideTarget.SETTINGS_ACCOUNT -> AppIcons.AccountCircle
                             GuideTarget.SETTINGS_TRADING -> AppIcons.OrderEntry
-                            GuideTarget.SETTINGS_RISK -> AppIcons.Lock
                             GuideTarget.SETTINGS_APPEARANCE -> AppIcons.Palette
                             GuideTarget.SETTINGS_UPDATES -> AppIcons.Info
                             GuideTarget.SETTINGS_NOTIFICATIONS -> AppIcons.Notifications

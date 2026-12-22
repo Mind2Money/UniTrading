@@ -53,25 +53,83 @@ public final class Community {
         window.setVisible(true);
         if(token!=null) refresh();
     }
+    static JLabel expiry;
+    static void field(Look palette, JPanel panel, JTextField input, String title) {
+        palette.label(panel,title,13,palette.fg,25).setLabelFor(input);
+        input.setForeground(palette.fg);
+        input.setFont(Look.font(15,false));
+        input.setCaretColor(palette.accent);
+        input.setBackground(palette.bg);
+        input.setOpaque(false);
+        input.setBorder(BorderFactory.createEmptyBorder(0,12,0,12));
+        var frame=new JPanel(new BorderLayout()){
+            protected void paintComponent(Graphics gr){
+                var g=Look.canvas(gr);
+                g.setColor(input.isEditable()?palette.bg:palette.hover);
+                g.fillRoundRect(1,1,getWidth()-2,getHeight()-2,16,16);
+                g.setColor(input.isFocusOwner()?palette.accent:palette.edge);
+                g.setStroke(new BasicStroke(input.isFocusOwner()?2f:1f));
+                g.drawRoundRect(1,1,getWidth()-3,getHeight()-3,16,16);
+                g.dispose();
+            }
+        };
+        input.addFocusListener(new java.awt.event.FocusAdapter(){
+            public void focusGained(java.awt.event.FocusEvent e){frame.repaint();}
+            public void focusLost(java.awt.event.FocusEvent e){frame.repaint();}
+        });
+        frame.setOpaque(false);frame.add(input);palette.add(panel,frame,42);
+        panel.add(Box.createVerticalStrut(7));
+    }
+    static String localExpiry(long seconds){
+        return Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd  HH:mm:ss"));
+    }
     static JPanel form(){
         boolean logged=token!=null;
         Look ui=new Look();
         JPanel panel=ui.box();
-        panel.setBorder(BorderFactory.createEmptyBorder(18,25,22,25));
-        ui.label(panel,"UniTrading    /    社区",13,ui.accent,24);
-        ui.label(panel,logged?account:changing?"首次登录 · 修改密码":"登录社区",23,ui.fg,43);
-        ui.label(panel,logged?"软件授权与有效期":"使用管理员提供的社区账号，请勿输入交易密码",13,ui.muted,27);
-        panel.add(Box.createVerticalStrut(10));ui.line(panel);panel.add(Box.createVerticalStrut(10));
+        panel.setBorder(BorderFactory.createEmptyBorder(20,24,20,24));
+        var header=new JPanel(new BorderLayout(13,0));header.setOpaque(false);
+        var mark=new JLabel(new Icon(){
+            public int getIconWidth(){return 44;}
+            public int getIconHeight(){return 44;}
+            public void paintIcon(Component c,Graphics gr,int x,int y){
+                var g=Look.canvas(gr);g.translate(x,y);
+                g.setColor(ui.accent);g.fillRoundRect(0,0,44,44,22,22);g.setColor(Color.WHITE);
+                for(int i=0;i<3;i++){
+                    int a=10+9*i,b=23-5*i;
+                    g.drawLine(a+3,b-4,a+3,b+14);g.fillRoundRect(a,b,6,10,3,3);
+                }
+                g.dispose();
+            }
+        });
+        header.add(mark,BorderLayout.WEST);
+        var titles=ui.box();
+        ui.label(titles,"UniTrading   /   社区",12,ui.accent,20);
+        ui.label(titles,logged?account:changing?"首次登录 · 修改密码":"登录社区",21,ui.fg,32);
+        header.add(titles,BorderLayout.CENTER);ui.add(panel,header,54);
+        panel.add(Box.createVerticalStrut(12));
+        expiry=null;
+        if(logged){
+            var card=ui.box();card.setBackground(ui.hover);
+            card.setBorder(BorderFactory.createEmptyBorder(9,14,9,14));
+            ui.label(card,"软件授权  ·  到期时间（本地）",12,ui.muted,21);
+            expiry=ui.label(card,"正在核对授权…",15,ui.fg,26);
+            expiry.setFont(Look.font(15,true));ui.add(panel,ui.menuFrame(card),80);
+        }else{
+            ui.label(panel,changing?"请重新输入临时密码，再设置社区专用的新密码。":"请使用社区账号登录，请勿输入交易密码。",13,ui.muted,24);
+        }
+        panel.add(Box.createVerticalStrut(12));
         JTextField name=new JTextField(account==null?"":account);
         JPasswordField password=new JPasswordField(),next=new JPasswordField(),confirm=new JPasswordField();
         JCheckBox remember=ui.option("自动登录",true);
         if(!logged){
-            ui.field(panel,name,"社区账号");
+            field(ui,panel,name,"社区账号");
             name.setEditable(!changing);
-            ui.field(panel,password,changing?"临时密码":"密码");
+            field(ui,panel,password,changing?"临时密码":"密码");
             if(changing){
-                ui.field(panel,next,"新密码    12–128 个字符");
-                ui.field(panel,confirm,"再次输入新密码");
+                field(ui,panel,next,"新密码（12–128 个字符）");
+                field(ui,panel,confirm,"再次输入新密码");
             }
             var options=new JPanel(new BorderLayout());options.setOpaque(false);
             JCheckBox visible=ui.option("显示密码",false);
@@ -85,17 +143,10 @@ public final class Community {
         }else{
             var devices=ui.button("管理登录设备",false);
             devices.addActionListener(e->showDevices());
-            ui.add(panel,devices,36);
+            ui.add(panel,devices,40);
             panel.add(Box.createVerticalStrut(6));
-            var aliases=new JPanel(new GridLayout(1,2,8,0));aliases.setOpaque(false);
-            for(boolean save:new boolean[]{true,false}){
-                var button=ui.button(save?"保存子账户别名":"加载子账户别名",false);
-                button.addActionListener(e->syncAliases(save,aliases));
-                aliases.add(button);
-            }
-            ui.add(panel,aliases,36);
         }
-        notice=ui.label(panel," ",13,ui.muted,34);
+        notice=ui.label(panel," ",13,ui.muted,38);
         primary=ui.button(logged?"刷新授权":changing?"改密并登录":"登录",true);
         secondary=ui.button(logged?"退出登录":changing?"返回登录":"取消",false);
         JPanel actions=new JPanel(new GridLayout(1,2,10,0));actions.setOpaque(false);
@@ -141,23 +192,6 @@ public final class Community {
         });
         return panel;
     }
-    static void syncAliases(boolean save,JPanel buttons){
-        long epoch=LayoutTabs.activeSession();
-        if(epoch<0 || !LayoutSheet.ask(window,"子账户别名",save?
-                "将已连接 TDV、Rithmic 和 TL 的非空子账户别名保存到本社区账号。覆盖同一子账户的云端别名。":
-                "用云端别名更新当前已连接的匹配子账户，其他别名保持不变。",null,false,save?"保存":"加载"))return;
-        for(var b:buttons.getComponents())b.setEnabled(false);
-        var label=notice;
-        new SwingWorker<Integer,Void>(){
-            protected Integer doInBackground()throws Exception{return Live.localHost().aliases(save,epoch);}
-            protected void done(){
-                for(var b:buttons.getComponents())b.setEnabled(true);
-                if(epoch!=LayoutTabs.activeSession())return;
-                try{int n=get();label.setText(n==0?"没有可同步的子账户别名":(save?"已保存 ":"已加载 ")+n+" 个子账户别名");}
-                catch(Exception ex){label.setText("别名同步失败，请检查登录和服务版本");}
-            }
-        }.execute();
-    }
     record Device(String id,String label,boolean current){
         public String toString(){return label;}
     }
@@ -198,13 +232,15 @@ public final class Community {
     static void draw(){
         JPanel panel=form();
         window.setContentPane(panel);window.getRootPane().setDefaultButton(primary);
-        window.pack();window.setSize(420,window.getHeight());window.setLocationRelativeTo(window.getOwner());
+        window.pack();window.setSize(448,window.getHeight());window.setLocationRelativeTo(window.getOwner());
         window.validate();window.repaint();
     }
     static void refresh(){
+        if(expiry!=null)expiry.setText("等待授权确认");
         request("check","",token,value->{
             long end=Long.parseLong(value);
-            notice.setText("已授权   ·   有效至 "+Instant.ofEpochSecond(end).atZone(ZoneId.systemDefault()).toLocalDateTime());
+            if(expiry!=null)expiry.setText("已授权    "+localExpiry(end));
+            notice.setText(" ");
         });
     }
     static void request(String op,String form,String key,java.util.function.Consumer<String> success){
@@ -220,6 +256,7 @@ public final class Community {
                     Throwable c=ex.getCause();
                     String message=c!=null && c.getClass()==IOException.class?c.getMessage():"连接失败，请检查网络和社区服务";
                     if(key!=null && message.contains("登录已失效")){token=null;Session.clear();Layouts.reset();draw();}
+                    if(op.equals("check") && expiry!=null)expiry.setText("授权未确认");
                     notice.setText(message);
                 }
             }

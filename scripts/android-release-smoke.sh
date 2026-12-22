@@ -9,10 +9,19 @@ package=com.unitrading.demo.credentialtest
 adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
 adb logcat -b crash -c
 trap 'adb logcat -b crash -d' EXIT
-for test in freshActivationEntersLoginAndRestoresOnRelaunch restoredActivationOpensBrokerLogin releaseChartSurvivesLoginReturnAndRecreation; do
+failed=0
+for test in firstLaunchStaysOnActivationScreen freshActivationEntersLoginAndRestoresOnRelaunch restoredActivationOpensBrokerLogin releaseChartSurvivesLoginReturnAndRecreation; do
   echo "Running $test"
+  adb shell am force-stop "$package"
   adb shell am instrument -w -e class "com.unitrading.android.AppearanceUiTest#$test" "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee /tmp/phone-result.txt
-  grep -Fq 'OK (1 test)' /tmp/phone-result.txt
+  if ! grep -Fq 'OK (1 test)' /tmp/phone-result.txt; then
+    echo "FAIL: $test"
+    failed=1
+    continue
+  fi
+  echo "PASS: $test"
 done
 adb logcat -b crash -d > /tmp/phone-crash.txt
 if grep -Fq "$package" /tmp/phone-crash.txt; then exit 1; fi
+[ "$failed" = 0 ]
+echo "PASS: no app crash in Android crash buffer"

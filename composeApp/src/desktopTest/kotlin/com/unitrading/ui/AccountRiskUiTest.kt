@@ -387,7 +387,7 @@ class AccountRiskUiTest {
         show(runtime, width = width)
         if (width < 600) onNodeWithTag("nav-3").performClick() else {
             onNodeWithTag("open-settings").performClick()
-            onNodeWithTag("settings-nav-SETTINGS_RISK").performScrollTo().performClick()
+            onNodeWithTag("settings-nav-SETTINGS_TRADING").performScrollTo().performClick()
         }
         onNodeWithTag("edit-account-risk").assertDoesNotExist()
         onNodeWithTag("risk-freeze-day").assertDoesNotExist()

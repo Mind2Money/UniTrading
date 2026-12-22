@@ -50,6 +50,25 @@ class LicenseGateTest {
         ImageIO.write(compose.onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", target)
     }
 
+    @Test fun activationFitsAboveTheKeyboard() {
+        val runtime = TradingRuntime(MemorySnapshotStore())
+        val license = license(TestLicenseStore())
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(360.dp, 300.dp)) {
+                    LicenseGate(license, runtime.theme, runtime.tradingPreferences) {
+                        Text("Activated", Modifier.testTag("test-activated"))
+                    }
+                }
+            }
+        }
+        compose.waitUntil(5_000) { license.state.value.status == LicenseStatus.REQUIRED }
+        compose.onNodeWithTag("license-key").assertIsDisplayed().performTextInput("ui-test-key-123")
+        compose.onNodeWithTag("license-submit").assertIsDisplayed().assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { license.state.value.status == LicenseStatus.ACTIVE }
+        compose.onNodeWithTag("test-activated").assertIsDisplayed()
+    }
+
     @Test fun activationAndSignInShareLanguageWithoutResettingTheCodeOrOpeningALogin() {
         val store = MemorySnapshotStore()
         val saved = SavedLogins()

@@ -1,11 +1,29 @@
-# Unreleased
+# v1.9.7
 
 ## 简体中文
 
+- 修复 Android 验证授权后加载交易界面时可能闪退的问题，键盘弹出时为激活按钮留出空间。Windows 托盘菜单优先使用支持中文的字体，缺少中文字形时显示英文。
+- 桌面和平板可在“交易与风控”中选择浮动下单窗口或右侧展开，默认右侧展开，已有设置保持不变。手机设置顶部新增社区账户入口。
+- 绘图设置中的“模板”菜单按工具列出云端和本机模板。可预览、另存、重命名或设置默认样式。
+- 统一布局名称字体。云布局有改动时显示橙色铅笔，保存时显示进度圈，失败时显示红色感叹号。子账户别名同步移至子账户菜单的“别名管理”，加载时可预览并勾选要更新的子账户。
+- 点击图表持仓、止损或止盈标签的盈亏数值，可在金额与 Ticks 之间来回切换，和设置中的盈亏显示同步。
+- TDV 平仓回报不明确时，提示会跟随原子账户的状态更新。仍有同合约挂单、交易暂停或数据不完整时保留提醒。
+- 全部平仓窗口汇总待处理的子账户、持仓与挂单。更新重置布局、Hyperprop 连接、社区登录、首次改密与授权信息界面。
+- 设置中的“交易”更名为“交易与风控”。在同一页的“子账户风控”区域管理当前子账户的规则和限制。
+- 图表订单线的手数编辑框改为左减右加，数量居中显示，标题旁显示合约单位。保留键盘输入和滚轮调节。
 - TDV 在同向净持仓增减后，按券商确认的净数量调整已核实的整仓保护单，保留原价。先核对止损回报，再处理止盈。原本仅覆盖部分仓位的保护单不会因加仓自动放大。关联不清或回报缺失时请在券商端核对。
 
 ## English
 
+- Fixed an Android crash when loading the trading screen after activation and made the activation form more compact when the keyboard is open. The Windows tray menu selects a font with Chinese glyphs and falls back to English if none is installed.
+- Desktop and tablet users can choose a floating or right-side order panel in Trading & risk. The default is the right panel. Existing choices are retained. On phones the community account is at the top of Settings.
+- The drawing settings menu lists cloud and local templates for the current tool. Preview, save, rename or set a default style.
+- Layout names use regular text. An amber pencil indicates edits, a spinner shows saving and a red warning indicates failure. Manage aliases in the subaccount picker and review changes before loading selected aliases.
+- Click a position, stop or target P&L value on the chart to switch between money and ticks. This updates the P&L display setting.
+- Uncertain Tradovate close notices now track the original subaccount. Warnings remain when related orders are open, trading is paused or data is incomplete.
+- The flatten dialog summarizes accounts, positions and working orders. Updated layout reset, Hyperprop connection, community sign-in, password change and license screens.
+- Settings now groups trading preferences and subaccount risk controls under Trading & risk.
+- The chart order size editor now centers the quantity between minus and plus buttons and shows the unit beside the title. Typing and mouse-wheel adjustments still work.
 - After a same-side net position changes, Tradovate resizes verified full-position protection at the original prices. The stop is confirmed before the target is adjusted. Adding to a position does not enlarge partial protection. Check the broker if links or confirmations are missing.
 
 # v1.9.6

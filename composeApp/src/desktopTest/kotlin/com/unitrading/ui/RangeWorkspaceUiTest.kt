@@ -345,7 +345,7 @@ class RangeWorkspaceUiTest {
         onNodeWithTag("interval-group-range").performClick()
         onNodeWithTag("range-diagnostics").performClick()
         onNodeWithTag("range-diagnostic-report").assertTextContains("5509.25", substring = true)
-        onNodeWithText("关闭").performClick()
+        onNode(hasText("关闭") and hasAnyAncestor(isDialog())).performClick()
         onNodeWithTag("workspace-tab-c1").performClick()
         onNodeWithTag("range-interval-active").assertTextContains("8r")
         onNodeWithText("5509.25", useUnmergedTree = true).assertExists()

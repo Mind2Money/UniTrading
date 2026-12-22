@@ -201,11 +201,21 @@ private fun desktopApplication(args: Array<String>) = application {
     val windowTitle = preferences.language.render(if (localDemo) "UniTrading · 本地模拟 · 不连接真实账户" else "UniTrading · 交易终端")
     if (trayAvailable) {
         fun restore() { inTray = false; windowState.isMinimized = false }
+        val windows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+        val style = remember(preferences.language) { trayMenuStyle(preferences.language, windows) }
         Tray(rememberVectorPainter(AppIcons.LogoTile), tray, windowTitle, onAction = ::restore) {
-            Item(preferences.language.render("显示主窗口"), onClick = ::restore)
-            Item(preferences.language.render("最小化到托盘"), onClick = { inTray = true })
+            Item(style.labels[0], onClick = ::restore)
+            Item(style.labels[1], onClick = { inTray = true })
             Separator()
-            Item(preferences.language.render("退出"), onClick = ::requestClose)
+            Item(style.labels[2], onClick = ::requestClose)
+        }
+        if (windows) LaunchedEffect(windowTitle, style) {
+            // Compose attaches its AWT popup during composition. Update it on the
+            // next event loop turn, including after an in-app language change.
+            java.awt.EventQueue.invokeLater {
+                java.awt.SystemTray.getSystemTray().trayIcons.firstOrNull { it.toolTip == windowTitle }
+                    ?.popupMenu?.let { applyTrayFont(it, style.font) }
+            }
         }
     }
     Window(onCloseRequest = ::requestClose, visible = !inTray, title = windowTitle, state = windowState, undecorated = customTitle,

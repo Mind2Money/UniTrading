@@ -227,6 +227,12 @@ internal fun AccountChoices(
             }
         }
     }
+    LocalCommunity.current?.takeIf { aliases != null && it.aliasSync != null }?.let { community ->
+        DividerLine()
+        androidx.compose.material3.DropdownMenuItem(text = { Text("别名管理") },
+            leadingIcon = { Icon(AppIcons.Sync, null) }, modifier = Modifier.testTag("alias-management"),
+            onClick = { close(); community.manageAliases = true })
+    }
 }
 
 /**

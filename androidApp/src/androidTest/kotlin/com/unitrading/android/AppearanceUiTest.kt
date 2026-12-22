@@ -44,6 +44,31 @@ class AppearanceUiTest {
     private val uiTimeoutMs = 60_000L
     private fun idle() { instrumentation.waitForIdleSync(); automation.waitForIdle(300, 5000) }
 
+    private fun awaitActivationButton(scenario: ActivityScenario<MainActivity>) {
+        // Some emulator keyboards cover most of the display. Dismiss the IME
+        // if needed, then require the visible button and use its actual tap target.
+        if (node("验证并进入") == null) {
+            scenario.onActivity { activity ->
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    activity.window.insetsController?.hide(android.view.WindowInsets.Type.ime())
+                }
+            }
+            idle()
+        }
+        awaitText("验证并进入")
+    }
+
+    @Test fun firstLaunchStaysOnActivationScreen() {
+        check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitText("输入授权码")
+            SystemClock.sleep(5000)
+            idle()
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            awaitActivationButton(scenario)
+        }
+    }
+
     // Exercise the real gate and verifier with a test-only entitlement in the instrumentation APK.
     @Test fun freshActivationEntersLoginAndRestoresOnRelaunch() {
         val context = instrumentation.targetContext
@@ -71,10 +96,13 @@ class AppearanceUiTest {
                         idle()
                         assertNull(node("登录交易账户"))
                         setTestQuantity("android-ui-fixture")
+                        SystemClock.sleep(1500)
+                        assertEquals(Lifecycle.State.RESUMED, scenario.state)
+                        awaitActivationButton(scenario)
                         tap("验证并进入")
                     }
                     awaitText("登录交易账户")
-                    SystemClock.sleep(2500)
+                    SystemClock.sleep(5000)
                     idle()
                     assertNull(node("输入授权码"))
                     assertEquals(Lifecycle.State.RESUMED, scenario.state)
@@ -365,7 +393,7 @@ class AppearanceUiTest {
             SystemClock.sleep(5000)
             idle()
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
-            assertNotNull(node("手数"))
+            awaitText("手数")
         }
     }
 

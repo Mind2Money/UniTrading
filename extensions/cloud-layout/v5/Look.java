@@ -120,7 +120,7 @@ class Look{
                 g.setColor(ink);
                 if(!icon.isEmpty())glyph(g,icon,10,y-9);
                 boolean recent=icon.equals("recent");
-                g.setFont(font(recent?15:14,recent));int start=icon.isEmpty()||recent?10:39;
+                g.setFont(font(14,false));int start=icon.isEmpty()||recent?10:39;
                 var clip=g.getClip();g.clipRect(start,0,w-start-(toggle!=null?60:recent?42:note.isEmpty()?6:74),h);
                 g.drawString(caption,start,recent?21:y+5);g.setClip(clip);
                 if(recent){

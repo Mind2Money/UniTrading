@@ -40,6 +40,10 @@ internal class WindowsCommunity(
         runCatching { links.forget(tab) }.onFailure { actions.linkWarning = true }
     }
     val actions = CommunityActions(Live::openCommunity, Live::openLayouts).apply {
+        aliasSync = { epoch, save, select ->
+            com.unitrading.cloud.syncSelectedAliases(runtime,LayoutTabs.owner(),save,
+                { epoch >= 0 && LayoutTabs.activeSession() == epoch }, select) { LayoutTabs.aliases(epoch,it) }
+        }
         observe = { tab, notify -> session.marks.observe(tab, { LayoutTabs.owner() }, notify) }
         localNames = device.links()
         pine = com.unitrading.ui.CommunityPine({ LayoutTabs.activeSession().takeIf { it >= 0 } }) { epoch, op, bytes ->
@@ -88,6 +92,9 @@ internal class WindowsCommunity(
     }
 
     override fun focusTab(tab: String) = actions.focusTab?.invoke(tab) == true
+    override fun layoutSaving(tab: String, title: String, epoch: Long, status: String) {
+        actions.layoutSaving(tab,title,epoch,status)
+    }
     override fun layoutNames(labels: Map<String,String>) { actions.names = labels.toMap() }
     fun start() = Live.start(this)
     fun stop() = Live.stop()

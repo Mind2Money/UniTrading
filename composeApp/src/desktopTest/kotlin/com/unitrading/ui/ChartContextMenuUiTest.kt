@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.app.DesktopOrderMode
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
 import com.unitrading.chart.PriceScale
@@ -33,8 +34,9 @@ class ChartContextMenuUiTest {
     private val broker = OfflineOrderBroker()
     private lateinit var runtime: TradingRuntime
 
-    private fun render(skipConfirmation: Boolean = false) {
+    private fun render(skipConfirmation: Boolean = false, panel: DesktopOrderMode? = null) {
         runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
+        if (panel != null) runBlocking { assertTrue(runtime.tradingPreferences.setDesktopOrderMode(panel)) }
         if (skipConfirmation) runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
         compose.onNodeWithTag("quick-login-picker").performClick()
@@ -133,7 +135,10 @@ class ChartContextMenuUiTest {
         val at = pointAt(549_000)
         chart().performMouseInput { click(at) }
         compose.waitUntil(5_000) { runtime.drawings.selected?.tool == com.unitrading.chart.drawing.DrawingTool.LONG_POSITION }
-        rightClick(549_000)
+        // Wait for the drawing to be painted, then click inside its entry line, away from the drag handle.
+        val entry = pointAt(549_000) + Offset(24f, 0f)
+        compose.waitUntil(5_000) { runtime.drawings.hitAt(entry, 4.8f, 7.2f) != null }
+        chart().performMouseInput { moveTo(entry); press(MouseButton.Secondary); release(MouseButton.Secondary) }
         compose.onNodeWithTag("drawing-menu-create-order").performScrollTo().performClick()
     }
 
@@ -154,7 +159,7 @@ class ChartContextMenuUiTest {
     }
 
     @Test fun chartMenuReopensTheFloatingTicketAndPrefillsTheOrder() {
-        render(skipConfirmation = true)
+        render(skipConfirmation = true, panel = DesktopOrderMode.FLOATING)
         compose.onNodeWithTag("rail-order").performClick()
         compose.onNodeWithTag("desktop-order").assertIsDisplayed()
         compose.onNodeWithTag("fullscreen-ticket-close").performClick()
@@ -547,6 +552,12 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("fullscreen-ticket-close").performClick()
         clickDraftButton("编辑下单数量")
         val input = compose.onNodeWithTag("chart-draft-quantity")
+        input.performTextReplacement("2")
+        compose.onNodeWithTag("chart-quantity-down").performClick()
+        input.assertTextContains("1")
+        compose.onNodeWithTag("chart-quantity-up").performClick()
+        input.assertTextContains("2")
+        assertTrue(broker.placed.isEmpty())
         input.performTextReplacement("0")
         compose.onNodeWithText("请输入大于零且符合合约步长的数量").assertExists()
         input.performTextReplacement("1")
@@ -587,7 +598,7 @@ class ChartContextMenuUiTest {
 
     @Test fun aboveTheAskBothLimitsAreOfferedAndABuyStopStillUsesThePanelQuantity() {
         render(skipConfirmation = true)
-        compose.onNodeWithTag("rail-order").performClick()
+        compose.onNodeWithTag("desktop-order").assertIsDisplayed()
         compose.onNodeWithTag("order-quantity").performTextReplacement("3")
         compose.waitForIdle()
         rightClick(551_000)
@@ -615,7 +626,7 @@ class ChartContextMenuUiTest {
 
     @Test fun aQuantityThatDoesNotParseLeavesTheLabelsWithoutItAndStopsTheOrder() {
         render(skipConfirmation = true)
-        compose.onNodeWithTag("rail-order").performClick()
+        compose.onNodeWithTag("desktop-order").assertIsDisplayed()
         compose.onNodeWithTag("order-quantity").performTextReplacement("")
         compose.waitForIdle()
         rightClick(549_000)
