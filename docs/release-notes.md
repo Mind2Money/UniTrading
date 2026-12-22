@@ -1,47 +1,69 @@
-# Unreleased
+# v1.9.6
 
 ## 简体中文
 
-### 从 v1.9.5 升级前请注意
+**UniTrading 更新说明｜相比 v1.9.5｜4C R3.8**
 
-- **旧下单参数会清除。** 读取配置时会清除子账户原有的金额止盈、金额止损、风险定量及其单笔手数上限。新面板默认使用手数模式，止盈和止损均关闭。快捷键和图表下单不再自动套用旧保护参数。如需沿用，请在升级前记录数值，发单前核对订单预览。配置迁移不会修改已有持仓和挂单。
-- **Tradovate 不再执行客户端日盈亏规则。** 原有的本地设置冻结、触发锁定和自动平仓随之停用。独立的持仓和品种限制仍保留。程序不会代为设置券商端风控。
-- **自建社区请先升级服务端。** 云布局、绘图模板、子账户别名与社区指标需要配套服务。本地布局无需登录。
-- 历史成交标记和订单成交音效默认关闭。历史成交标记从图层菜单移至「设置 → 图表显示」。回放不再提供警报，实时行情警报独立运行。
+### ⚠️ 升级重要说明
 
-### 下单与保护单
+- **升级前请记录原有下单参数。** 新版会清除旧版金额止盈止损、风险计算手数及相关单笔数量上限设置。已有持仓和挂单不因配置迁移而改变。
+- **默认使用手数模式，止盈、止损均关闭。** 快捷键下单不再自动套用旧保护参数。首次下单前，请重新设置并核对订单预览。
+- **移除 TDV 客户端日盈亏限制、触发锁定及自动平仓机制。** 如依赖这些功能，请先核对券商端风控设置。
+- 自建社区需同步升级服务端。公开发布的 Pine 指标源码可被其他社区用户查看。
 
-- 桌面普通窗口、全屏和独立窗口都可使用浮动下单面板。面板打开时仍可拖动图上的入场、止损和止盈预览线。手机面板可滚动，底部保留下单按钮。子账户菜单显示已有快照中的余额、持仓和挂单数量。
-- 手数模式可分别按价格、跳数或金额设置止损和止盈。可不带止损下单，也可只设置止盈。按盈亏比（如 2R）止盈仍需有效止损。
-- 风险模式按风险预算、入场价、止损价或跳数以及手数上限在本地计算数量。四档预算可按登录账号、子账户和币种在本机自定义。从金额止损切换到风险模式时可沿用金额与预览止损价。两种模式共用下单校验，风险试算无需单独向券商确认。
-- Tradovate 下单面板可先显示历史上限作为参考。交易就绪后自动核对，合约、方向、订单类型、委托价、持仓或挂单变化时重新检查，也可手动刷新。历史数值不替代提交前校验。
-- Tradovate 和 Rithmic 在线收到同向减仓回报后，会尝试将能唯一确认的原止损、止盈单各自的未成交量缩至剩余净仓。只减量，保留价格，不撤单重挂。多组保护、策略托管或状态不明时请核对券商订单和活动记录。
-- Tradovate 替换保护前先检查撤单和 OCO 提交限制。已知无法提交新保护时保留原单。受限的旧指令不会在冷却后自动补发。若交易结果未知或保护缺失，请在券商端核实。
+### 一、全新下单面板
 
-### 行情与 API
+- 桌面端支持移动浮动下单窗口。面板打开时可拖动图表上的入场、止损和止盈预览线。
+- 新增手数、风险两种模式。四档自定义风险金额按子账户独立保存。风险手数在本地计算，与普通手数共用下单流程。
+- 止盈、止损可按价格、Ticks 或金额设置。止盈还支持按盈亏比 R 设置。
+- 恢复 TDV 自动核对可下单数量。子账户菜单增加余额、持仓和挂单信息。
+- 优化手机端下单面板与触控操作。
 
-- Tradovate 普通图表复用 1 分钟数据，后台预合成并缓存 2、3、5、10、15、30 分钟和 1 小时图表。切换时可先显示预览，首次打开按需用原生历史校准。半途订阅和断线重连时检查缺口，预览不替代已确认的原生历史。
-- 相同历史区间跨窗口共享读取，Pine 优先复用已确认的历史。手动翻页优先于后台预加载。应用布局时复用同一数据源仍需的行情订阅。连续合约月份核对遇到接口冷却后自动恢复，优先处理当前图表。
-- Tradovate 和 Rithmic 分钟线、小时线和日线按交易周向前加载，秒线和 Range 图按交易日加载。手机恢复图表时，后台补历史失败会在连接和接口恢复后自动重试一次，也可左拖重试。
-- Tradovate 余额和手续费优先按受影响的账户、成交更新，合并重复查询。账户归属不明时仍核对全部授权账户。未核实的盈亏显示为未知。
-- 底栏显示 Tradovate 最近一小时的本地 API 用量，断线后仍会自然回落。用量升高时分级减少后台请求，同一环境和用户每滚动小时最多试算 400 次。券商限流单独生效。
-- 桌面「设置 → 其他 → 导出 Tradovate API 日志」可导出本次启动以来最近 20,000 条脱敏请求、接口汇总和分钟统计。Windows 直接写入用户目录下的 `UniTrading/Logs` 并显示路径。
+### 二、交易保护机制
 
-### 社区、布局与模板
+- TDV、Rithmic 收到减仓回报后，会尝试将可明确关联的止损、止盈单分别缩减至剩余持仓数量，保留原价格。
+- 例如，持仓从 5 张减至 3 张，原来各 5 张的止损单和止盈单会分别尝试调整为 3 张。只减量，不增加数量。多组保护、策略托管或关联不明确时，请人工核对。
+- 手数模式允许不设止损直接下单，也可只设止盈。风险定量和按盈亏比止盈仍需有效止损。
+- 优化接口限流期间的保护单替换。已知无法提交新保护时保留原单。若结果不明，请到券商端核实。
 
-- Windows 和 Android 共用社区账号、云布局、收藏及分享码。管理员预建账号，首次登录需修改临时密码。可退出其他已登录设备，单独保存和加载子账户别名。
-- 「打开布局」分组显示本地和云端布局。默认保存在本地。登录后可单次「立即保存」到云端，同一社区账号跨设备每滚动 60 秒最多两次。主动开启云端自动保存后，每 30 分钟检查变更并同步，独立于手动额度。圆点表示有未保存的修改，可恢复最近三个旧版本。
-- Windows 标签栏「+」可新建空白布局、复制当前布局、打开云布局或使用本地模板。已打开的云布局直接切换到对应标签或独立窗口。标签隐藏布局名，重启、重连和切换券商时保留关联。
-- 每个布局分别保存图表时区、标签与线条、水印、交易日分割线及 K 线颜色。图表模板可覆盖保存及导入导出，文件包含 Pine 源码和参数，不含账户、订单或绘图。命名绘图模板可按社区账号独立同步，不随布局分享。
-- 「指标 → 社区指标」可浏览、添加、发布和撤回 Pine 指标。发布前须在本机编译通过，发布后其他社区用户可查看源码。
+### 三、行情性能与 API 优化
 
-### 图表、手机与回放
+- TDV 共享 1 分钟 K 线，在本地后台预合成 2m、3m、5m、10m、15m、30m 和 1h。切换周期优先显示缓存，按需用原生历史数据校准。
+- 优化半途订阅、断线重连及历史缺口补齐。多窗口共享相同历史行情请求。
+- 优化余额刷新和手续费查询，减少重复请求。接口冷却结束后自动恢复合约月份核对。
+- 新增滚动一小时 API 用量监控。支持导出脱敏 API 日志，修复 Windows 导出时的闪退问题。
 
-- 桌面图表右键菜单和价格轴设置缩至原尺寸的 90%。统一开关、布局菜单、对象树和模板样式，收紧手机长按菜单间距。指标旁可直接调整图层顺序。新增主图成交量指标，颜色选择器支持透明度。
-- 手机周期滚轮只切换收藏周期，轻点可浏览全部周期并编辑收藏。滚轮上下渐隐。手机 Pine 默认计算最近 2,000 根 K 线，桌面和平板默认 5,000 根。桌面和平板 Range K 预设为 10R、50R、100R、200R、1000R，支持自定义。手机仍不提供 Range K。
-- 回放标签可弹出和收回，切回实时图表时暂停并保留进度。分屏回放可分别设置指标。支持跳转日期、自定义跨午夜时段和可选的按住快进，修复多品种常规时段遇到提前收盘时卡住的问题。回放记录支持查看盈亏、备注及确认后批量删除。
+### 四、社区与云布局
+
+- Windows、Android 社区账户互通。支持设备管理、首次登录改密、云布局收藏、分享及版本恢复。
+- 绘图模板可独立云同步。支持同步 TDV、Rithmic、TL 子账户别名。
+- 支持上传、浏览及使用社区 Pine 指标。发布前须通过本地编译。
+- 布局默认保存在本地，登录社区后可主动上传。「立即保存」每个账号跨设备每滚动 60 秒最多两次。开启自动保存后，每 30 分钟检查变更。
+- 圆点提示未保存的修改。重启、重连和切换行情源后保留布局关联。
+
+### 五、图表与界面
+
+- 统一右键菜单、对象树、模板和设置界面风格。桌面右键菜单及价格轴设置缩小至原尺寸的 90%。
+- 指标旁可直接调整图层顺序。支持覆盖保存图表模板。
+- 不同布局可独立设置时区、水印、K 线颜色、标签与线条及交易日分割线。
+- 新增成交量指标及颜色透明度设置。历史成交标记移至「设置 → 图表显示」。历史成交标记与订单成交音效默认关闭。
+
+### 六、移动端优化
+
+- 手机时间周期滚轮仅显示收藏周期，K 线选择滚轮采用透明渐变。手机 Pine 默认计算最近 2,000 根 K 线。
+- 优化云布局加载和历史加载失败后的恢复。缩小账户菜单、指标面板和长按菜单间距。
+- 桌面和平板 Range K 默认提供 10R、50R、100R、200R、1000R，支持自定义添加。手机仍不开放 Range K。
+
+### 七、回放功能
+
+- 支持独立回放窗口，多图表回放可分别配置指标。
+- 支持日期跳转、按住快进、自定义交易时段及回放记录管理。
+- 优化多品种回放和提前休市处理。
+
 
 ## English
+
+**UniTrading 4C R3.8 | Changes since v1.9.5**
 
 ### Before upgrading from v1.9.5
 
@@ -56,7 +78,7 @@
 - Manual sizing supports independent stops and targets in price, ticks or cash. You can leave the stop blank, including on target-only orders. Reward-to-risk targets such as 2R still require a valid stop.
 - Risk mode calculates size locally from the budget, entry, stop price or distance in ticks, and size cap. Customize four local presets per login, subaccount and currency. Switching from a cash stop can carry over its amount and preview price. Both modes share the order checks. Sizing alone needs no separate broker confirmation.
 - The Tradovate ticket can show the previous capacity as a reference. It checks automatically when ready and rechecks changes to the contract, side, order type, price, position or working orders. Manual refresh remains available. Historical values do not replace submission checks.
-- After a live same-side reduction, Tradovate and Rithmic try to shrink the open quantity of each uniquely identified protective leg to the remaining position. Prices stay unchanged. The app never increases the quantity or cancels and recreates orders for this adjustment. Check broker orders and activity for multiple sets, managed strategies or uncertain state.
+- After a live same-side reduction, Tradovate and Rithmic try to shrink the open quantity of each uniquely identified protective leg to the remaining position. For example, reducing a five-contract position to three can reduce each five-contract stop and target to three at its original price. The app never increases the quantity or cancels and recreates orders for this adjustment. Check broker orders and activity for multiple sets, managed strategies or uncertain state.
 - Tradovate checks cancellation and OCO restrictions before replacing protection. Known submission restrictions leave the original orders in place. Blocked commands are not replayed after cooldown. Verify uncertain results or missing protection with the broker.
 
 ### Market data and API usage
@@ -70,7 +92,7 @@
 
 ### Community, layouts and templates
 
-- Windows and Android share community accounts, cloud layouts, favorites and share codes. Administrators provision accounts. Change the temporary password at first sign-in, sign out other devices and save or load subaccount aliases separately.
+- Windows and Android share community accounts, cloud layouts, favorites and share codes. Administrators provision accounts. Change the temporary password at first sign-in, sign out other devices and save or load subaccount aliases for TDV, Rithmic and TL separately.
 - Open Layout groups local and cloud layouts. Saves default to local storage. After sign-in, Save Now writes to the cloud up to twice per rolling 60 seconds per account across devices. Optional cloud autosave checks for changes every 30 minutes independently. A dot marks unsaved changes. The last three previous versions can be restored.
 - The Windows tab bar’s + menu creates a blank layout, copies the current layout, opens a cloud layout or uses a local template. An open cloud layout activates its existing tab or detached window. Tabs hide layout names and retain associations across restarts, reconnects and broker changes.
 - Each layout stores its time zone, labels and lines, watermark, session dividers and candle colors. Chart templates support overwrite, import and export. Files include Pine source and parameters and exclude accounts, orders and drawings. Named drawing templates sync separately and stay out of layout shares.

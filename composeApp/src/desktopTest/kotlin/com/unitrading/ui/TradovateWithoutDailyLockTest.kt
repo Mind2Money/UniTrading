@@ -270,7 +270,7 @@ class TradovateWithoutDailyLockTest {
         noWrites()
     }
 
-    @Test fun orderLimitsAndBracketsSurviveMigrationAndStillApply() = checkRig {
+    @Test fun orderLimitsSurviveMigrationAndLegacyBracketsAreCleared() = checkRig {
         val old = AccountRiskRule(
             limits = RiskLimits(loss = 100000000),
             frozenUntil = kotlinx.datetime.LocalDate.parse("2099-01-01"),
@@ -281,12 +281,12 @@ class TradovateWithoutDailyLockTest {
         store.write("account-risk-v1", Json.encodeToString(mapOf(b.descriptor.id to mapOf("100" to old))))
         val restored = AccountRiskController(store, clock, StandardTestDispatcher(t.testScheduler))
         assertFalse(restored.storageUnreadable.value)
-        assertEquals(old.copy(limits = null, frozenUntil = null, trigger = null), restored.rule(b, "100"))
+        assertEquals(old.copy(limits = null, frozenUntil = null, trigger = null, brackets = AccountBrackets()), restored.rule(b, "100"))
         assertNotNull(restored.refusal(b, session, RiskCheck.Place(order)))
         assertNotEquals(CommandOutcome.ACCEPTED, restored.guard(b, session).placeOrder("blocked", order).outcome)
         assertNull(restored.configureOrders(b, "100", old.orderLimits.copy(blockedSymbols = emptySet())))
         val next = AccountRiskController(store, clock, StandardTestDispatcher(t.testScheduler))
-        assertEquals(old.brackets, next.rule(b, "100").brackets)
+        assertEquals(AccountBrackets(), next.rule(b, "100").brackets)
         assertEquals(100L, next.rule(b, "100").orderLimits.maxLots)
         assertNull(next.rule(b, "100").trigger)
         assertNull(next.rules.value[b.descriptor.id]?.get("100")?.limits)
