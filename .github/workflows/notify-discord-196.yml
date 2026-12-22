@@ -1,0 +1,32 @@
+name: Discord announcement for v1.9.6
+on:
+  push:
+    branches: [notify-discord-v1.9.6]
+permissions:
+  contents: read
+  statuses: write
+concurrency: discord-announcement-196
+jobs:
+  announce:
+    if: github.repository == 'Mind2Money/UniTrading' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: refs/tags/v1.9.6
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify public release and uploaded assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 126e3af51a32b159aa202e6d500949350c507d3a
+          test "$(git rev-parse 'v1.9.6^{commit}')" = "$(git rev-parse HEAD)"
+          gh api repos/Mind2Money/UniTrading/releases/tags/v1.9.6 | jq -e '.draft == false and .prerelease == false and ([.assets[] | select(.state == "uploaded") | .id] | sort) == [919935218,919935219,919935220,919935224]'
+      - name: Announce once using the original release notes and receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+        run: python3 scripts/release-discord.py v1.9.6
