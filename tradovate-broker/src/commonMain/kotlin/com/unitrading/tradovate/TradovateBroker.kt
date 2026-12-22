@@ -537,6 +537,8 @@ class TradovateBroker(
             check(accountSocket === account && !stopped)
             synchronizing = true
             protectionResizer.reset()
+            osoReceipts.clear()
+            ocoReceipts.clear()
             riskReader.beginSync(source == ApiSource.CONNECT)
             retireCapacity(null)
             financialGeneration++
@@ -2322,7 +2324,7 @@ class TradovateBroker(
                     val contract = old.long("contractId")
                     val after = accountFlows[prior.accountId]?.value
                     if (after != null && contract != null) {
-                        protectionResizer.changed(prior, after, "${prior.accountId}:$contract")
+                        protectionResizer.changed(prior, after, "${prior.accountId}:$contract", followGrowth = true)
                     }
                 }
                 if (!stopped) tradeFillTracker.event(book, authorizedAccounts, data).forEach { tradeEvents.tryEmit(it) }
@@ -5462,11 +5464,87 @@ class TradovateBroker(
         account.toLongOrNull() in authorizedAccounts && accounts.any { it.id == account && !it.readOnly } &&
         unknownCommands.isEmpty() && awaiting.isEmpty()
 
+    // Scope this fallback to one acknowledged two-child OSO in this connection. The
+    // receipt is only evidence for resizing these IDs, never for inferring mutual
+    // cancellation, editing prices, or assigning a role to an unknown order.
+    private data class OsoReceipt(val symbol: String, val action: String, val children: Set<Long>)
+    private val osoReceipts = linkedMapOf<Pair<String, Long>, OsoReceipt>()
+
+    private fun rememberOso(account: String, body: JsonObject, response: JsonObject) {
+        if (body["bracket1"] !is JsonObject || body["bracket2"] !is JsonObject) return
+        val parent = response.long("orderId") ?: return
+        val first = response.long("oso1Id") ?: return
+        val second = response.long("oso2Id") ?: return
+        if (minOf(parent, first, second) <= 0 || setOf(parent, first, second).size != 3) return
+        osoReceipts[account to parent] = OsoReceipt(body.str("symbol") ?: return,
+            body.str("action") ?: return, setOf(first, second))
+        if (osoReceipts.size > 256) osoReceipts.remove(osoReceipts.keys.first())
+    }
+
+    // A pair added after entry has no parent. Require the exact two IDs returned by
+    // placeoco AND matching protection tags, even if both ocoId fields arrive late.
+    private data class OcoReceipt(val symbol: String, val action: String, val tag: String)
+    private val ocoReceipts = linkedMapOf<Pair<String, Set<Long>>, OcoReceipt>()
+
+    private fun rememberOco(account: String, body: JsonObject, response: JsonObject) {
+        val other = body["other"] as? JsonObject ?: return
+        val text = body.str("text") ?: return
+        if (!text.startsWith(PROTECTION_TAG_PREFIX) || text != other.str("text")) return
+        val ids = setOf(response.long("orderId") ?: return, response.long("ocoId") ?: return)
+        if (ids.size != 2 || ids.any { it <= 0 }) return
+        ocoReceipts[account to ids] = OcoReceipt(body.str("symbol") ?: return, body.str("action") ?: return, text)
+        if (ocoReceipts.size > 256) ocoReceipts.remove(ocoReceipts.keys.first())
+    }
+
+    private fun singleResizeCandidate(account: String, leg: PendingOrder): Boolean {
+        val id = leg.id.toLong()
+        val parent = book.item("order", id)?.long("parentId")
+        // A partially delivered pair must not be treated as a single-leg bracket.
+        if (parent != null && (account to parent) in osoReceipts) return false
+        return ocoReceipts.keys.none { it.first == account && id in it.second }
+    }
+
+    private fun confirmedAddedPair(account: String, legs: List<PendingOrder>): Boolean {
+        if (legs.size != 2 || legs.any { it.ocoGroup != null }) return false
+        val ids = legs.map { it.id.toLong() }.toSet()
+        val receipt = ocoReceipts[account to ids] ?: return false
+        val contract = legs.first().positionId?.substringAfter(':')?.toLongOrNull() ?: return false
+        if (legs.any { it.request.symbol != receipt.symbol }) return false
+        val exits = book.list("order").filter { it.long("accountId")?.toString() == account &&
+            it.long("contractId") == contract && it.str("action") == receipt.action && activeOrder(it) }
+        if (exits.map { it.long("id") }.toSet() != ids ||
+            exits.any { (it.long("parentId") ?: 0) > 0 || (it.long("ocoId") ?: 0) > 0 }) return false
+        if (book.list("orderStrategyLink").any { it.long("orderId") in ids }) return false
+        return book.list("orderVersion").filter { it.str("text") == receipt.tag }
+            .mapNotNull { it.long("orderId") }.toSet() == ids
+    }
+
+    private fun confirmedOsoPair(account: String, legs: List<PendingOrder>): Boolean {
+        if (legs.size != 2 || legs.any { it.ocoGroup != null } ||
+            legs.map { it.role }.toSet() != setOf(OrderRole.STOP_LOSS, OrderRole.TAKE_PROFIT)) return false
+        val ids = legs.map { it.id.toLong() }.toSet()
+        val children = ids.map { book.item("order", it) ?: return false }
+        val parentId = children.first().long("parentId") ?: return false
+        val receipt = osoReceipts[account to parentId] ?: return false
+        if (receipt.children != ids || legs.any { it.request.symbol != receipt.symbol }) return false
+        val parent = book.item("order", parentId) ?: return false
+        val contract = parent.long("contractId") ?: return false
+        if (parent.long("accountId")?.toString() != account || parent.str("action") != receipt.action ||
+            parent.str("ordStatus") !in setOf("Filled", "Completed")) return false
+        if (children.any { it.long("parentId") != parentId || it.long("contractId") != contract ||
+                (it.long("ocoId") ?: 0) != 0L || it.str("action") != (if (receipt.action == "Buy") "Sell" else "Buy") }) return false
+        if (book.list("orderStrategyLink").any { it.long("orderId") in ids }) return false
+        return book.list("order").none { activeOrder(it) && it.long("accountId")?.toString() == account &&
+            it.long("contractId") == contract && it.str("action") != receipt.action && it.long("id") !in ids }
+    }
+
     private val protectionResizer: ProtectionResizer = ProtectionResizer(scope, lock,
         { accountFlows[it]?.value }, { canResize(it) && queuedWrite == null },
         linked = { account, legs ->
             val group = legs.first().ocoGroup
-            (legs.size == 1 || group?.startsWith("oco:") == true && legs.all { it.ocoGroup == group }) &&
+            (if (legs.size == 1) singleResizeCandidate(account, legs.single())
+            else group?.startsWith("oco:") == true && legs.all { it.ocoGroup == group } ||
+                confirmedOsoPair(account, legs) || confirmedAddedPair(account, legs)) &&
                 legs.all { leg ->
                     val id = leg.id.toLong()
                     val raw = book.item("order", id)
@@ -5549,6 +5627,7 @@ class TradovateBroker(
             queuedWrite = null
             wait = wait.copy(started = now())
             awaiting[key] = wait
+            if (resize != null) protectionResizer.dispatched(resize)
             if (kind == "place") {
                 val contract = contractSpecs.entries.firstOrNull { it.value.symbol == body.str("symbol") }?.key
                 if (contract != null) tradeFillTracker.prepareEntry(book, account.toLong(), contract,
@@ -5633,6 +5712,8 @@ class TradovateBroker(
                 // placeOCO answers with the second order's id as ocoId; without it the other leg is not confirmed.
                 if (route == "order/placeoco" && (response.long("ocoId") ?: 0) <= 0) throw TradovateRemoteException(0, "缺少 OCO 另一条订单的回执 ID，无法确认结果")
                 lock.withLock {
+                    if (route == "order/placeoso") rememberOso(account, body, response)
+                    if (route == "order/placeoco") rememberOco(account, body, response)
                     if (placing) awaiting[key] = wait.copy(entity = response.long("orderId"))
                     if (kind == "place") {
                         tradeFillTracker.acceptEntry(account.toLong(), wait.tag, response.long("orderId")!!)

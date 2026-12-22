@@ -23,6 +23,7 @@ class MockTradovateWire : TradovateWire {
     val account = MockSocket(false)
     val market = MockSocket(true)
     var explicitRiskRefusal = false
+    var marketOrderId: Long? = null
     var failWrite = false
     var rejectWrite = false
     var rejectMarket = false
@@ -72,6 +73,7 @@ class MockTradovateWire : TradovateWire {
             if (failWrite) throw TradovateRemoteException(0, "timeout")
             if (rejectWrite) return obj("""{"failureReason":"Unauthorized","failureText":"Trading disabled"}""")
             onOrder(path, body)
+            if (path == "order/placeorder") marketOrderId?.let { return obj("""{"orderId":$it}""") }
             if (path == "order/placeoco") return obj("""{"orderId":711,"ocoId":712}""")
             return obj("""{"orderId":700,"oso1Id":701,"oso2Id":702}""")
         }
@@ -127,6 +129,167 @@ class MockTradovateWire : TradovateWire {
 }
 
 class TradovateTests {
+    @Test fun marketAddWithOco() = marketSync(long = true, oco = true)
+    @Test fun marketAddWithOsoReceipt() = marketSync(long = true, oco = false)
+    @Test fun shortAddAndReduce() = marketSync(long = false, oco = true)
+    @Test fun shortAddAndReduceByReceipt() = marketSync(long = false, oco = false)
+    @Test fun staleAddAckAfterReduction() = marketSync(long = true, oco = true, reverseEarly = true)
+    @Test fun staleReductionAckAfterAdd() = marketSync(long = true, oco = false, reverseEarly = true, reduceFirst = true)
+    @Test fun addWithNativeResizeIsNotDuplicated() = marketSync(long = true, oco = true, native = true)
+    @Test fun addDoesNotEnlargeManualPartialProtection() = marketSync(long = true, oco = true, manual = true)
+    @Test fun addDoesNotTouchAnotherOppositeOrder() = marketSync(long = true, oco = true, unrelated = true)
+    @Test fun addDoesNotRetryAfterRefusal() = marketSync(long = true, oco = true, refuse = true)
+    @Test fun addDoesNotSendTargetBeforeStopAcknowledgement() = marketSync(long = true, oco = true, missingAck = true)
+
+    private fun marketSync(long: Boolean, oco: Boolean, reverseEarly: Boolean = false, reduceFirst: Boolean = false,
+        native: Boolean = false, manual: Boolean = false, unrelated: Boolean = false,
+        refuse: Boolean = false, missingAck: Boolean = false) = runTest {
+        val (broker, wire) = ready()
+        val session = broker.openSession("100")
+        val direction = if (long) Side.BUY else Side.SELL
+        val entry = if (long) "Buy" else "Sell"
+        val exit = if (long) "Sell" else "Buy"
+        val stop = if (long) 5490 else 5510
+        val target = if (long) 5510 else 5490
+        val firstNet = if (reduceFirst) 1 else 3
+        var revision = 2000
+        suspend fun push(type: String, data: String) = wire.account.entity(type, obj(data))
+        suspend fun position(qty: Int) = push("position", """{"id":900,"accountId":100,"contractId":200,"netPos":${if(long) qty else -qty},"netPrice":5500,"timestamp":"$TEST_INSTANT"}""")
+        suspend fun version(id: Int, qty: Int) {
+            val terms = if (id == 701) """"orderType":"Stop","stopPrice":$stop""" else """"orderType":"Limit","price":$target"""
+            push("orderVersion", """{"id":${++revision},"orderId":$id,"orderQty":$qty,$terms}""")
+        }
+        fun writes() = wire.requests.filter { it.path == "order/modifyorder" }.map { it.body!! }
+        fun verify(vararg expected: Pair<Long, Long>) {
+            assertEquals(expected.toList(), writes().map { it.long("orderId") to it.long("orderQty") })
+            writes().forEach {
+                if (it.long("orderId") == 701L) assertEquals(stop * 1_000_000L, it.priceValue("stopPrice"))
+                else assertEquals(target * 1_000_000L, it.priceValue("price"))
+            }
+            assertTrue(wire.requests.none { it.path == "order/cancelorder" || it.path == "order/placeoco" })
+        }
+        val opened = session.placeOrder("open-two", OrderRequest("MESZ6", direction, OrderKind.MARKET, 200,
+            stopLoss = stop * 1_000_000L, takeProfit = target * 1_000_000L))
+        assertTrue(opened.accepted, opened.message)
+        push("order", """{"id":700,"accountId":100,"contractId":200,"action":"$entry","ordStatus":"Filled","clOrdId":"UT-open-two"}""")
+        position(2)
+        for (id in 701..702) {
+            val peer = if (oco) ""","ocoId":${1403-id}""" else ""
+            push("order", """{"id":$id,"accountId":100,"contractId":200,"action":"$exit","ordStatus":"Working","parentId":700$peer}""")
+            version(id, if (manual) 1 else 2)
+        }
+        if (unrelated) {
+            push("order", """{"id":730,"accountId":100,"contractId":200,"action":"$exit","ordStatus":"Working"}""")
+            version(730, 1)
+        }
+        runCurrent()
+        val action = if (reduceFirst) exit else entry
+        wire.marketOrderId = 710
+        val placed = session.placeOrder("one", OrderRequest("MESZ6", if(action=="Buy") Side.BUY else Side.SELL, OrderKind.MARKET, 100))
+        assertTrue(placed.accepted, placed.message)
+        push("order", """{"id":710,"accountId":100,"contractId":200,"action":"$action","ordStatus":"Filled","clOrdId":"UT-one"}""")
+        push("fill", """{"id":510,"orderId":710,"contractId":200,"action":"$action","qty":1,"price":5500,"active":true,"timestamp":"$TEST_INSTANT"}""")
+        advanceTimeBy(400); runCurrent()
+        verify()
+        position(firstNet); position(firstNet)
+        wire.rejectWrite = refuse
+        if (native) { version(701, firstNet); version(702, firstNet) }
+        advanceTimeBy(800); runCurrent()
+        if (native || manual || unrelated) {
+            advanceTimeBy(12000); runCurrent(); verify()
+            return@runTest
+        }
+        val initial = 701L to firstNet.toLong()
+        verify(initial)
+        if (refuse || missingAck) {
+            advanceTimeBy(12000); runCurrent(); verify(initial)
+            return@runTest
+        }
+        if (reverseEarly) position(2)
+        version(701, firstNet)
+        advanceTimeBy(800); runCurrent()
+        if (reverseEarly) {
+            verify(initial, 701L to 2L)
+            version(701, 2)
+            advanceTimeBy(2000); runCurrent()
+            verify(initial, 701L to 2L)
+        } else {
+            verify(initial, 702L to 3L)
+            version(702, 3); advanceTimeBy(500); runCurrent()
+            assertEquals(2, session.state.value.orders.count { it.request.lotsHundredths == 300L })
+            position(1); advanceTimeBy(700); runCurrent()
+            version(701, 1); advanceTimeBy(700); runCurrent()
+            version(702, 1); advanceTimeBy(700); runCurrent()
+            verify(initial, 702L to 3L, 701L to 1L, 702L to 1L)
+            assertEquals(2, session.state.value.orders.count { it.request.lotsHundredths == 100L })
+        }
+    }
+
+    @Test fun marketReductionWithExplicitOco() = marketReduction(oco = true)
+    @Test fun marketReductionWithConfirmedOsoChildren() = marketReduction(oco = false)
+    @Test fun marketReductionWithUnverifiedParentDoesNotWrite() = marketReduction(oco = false, placedHere = false)
+
+    @Test fun marketReductionRejectsMismatchedOsoIds() = marketReduction(oco = false, target = 703)
+    @Test fun marketReductionWaitsForBothOsoChildren() = marketReduction(oco = false, target = null)
+    @Test fun marketReductionRejectsExtraExitInReceiptFallback() = marketReduction(oco = false, extraExit = true)
+
+    private fun marketReduction(oco: Boolean, placedHere: Boolean = true, target: Int? = 702,
+        extraExit: Boolean = false) = runTest {
+        val (broker, wire) = ready()
+        val account = broker.openSession("100")
+        suspend fun push(type: String, row: String) = wire.account.entity(type, obj(row))
+        suspend fun position(qty: Int) = push("position", """{"id":900,"accountId":100,"contractId":200,"netPos":$qty,"netPrice":5500,"timestamp":"$TEST_INSTANT"}""")
+        suspend fun version(id: Int, qty: Int) {
+            val terms = if (id == 701) """"orderType":"Stop","stopPrice":5490""" else """"orderType":"Limit","price":5510"""
+            push("orderVersion", """{"id":${id + (3-qty)*1000},"orderId":$id,"orderQty":$qty,$terms}""")
+        }
+        if (placedHere) {
+            val open = account.placeOrder("open-two", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 200,
+                stopLoss = 5_490_000_000, takeProfit = 5_510_000_000))
+            assertTrue(open.accepted, open.message)
+        }
+        push("order", """{"id":700,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Filled","clOrdId":"UT-open-two"}""")
+        position(2)
+        for (id in listOfNotNull(701, target)) {
+            val peer = if (oco) ""","ocoId":${1403-id}""" else ""
+            push("order", """{"id":$id,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Working","parentId":700$peer}""")
+            version(id, 2)
+        }
+        if (extraExit) {
+            push("order", """{"id":720,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Working"}""")
+            version(720, 1)
+        }
+        runCurrent()
+        assertEquals(if (target == null) 1 else 2, account.state.value.orders.count { it.request.lotsHundredths == 200L })
+        wire.marketOrderId = 710
+        val sell = account.placeOrder("reduce-one", OrderRequest("MESZ6", Side.SELL, OrderKind.MARKET, 100))
+        assertTrue(sell.accepted, sell.message)
+        push("order", """{"id":710,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Filled","clOrdId":"UT-reduce-one"}""")
+        push("fill", """{"id":7100,"orderId":710,"contractId":200,"action":"Sell","qty":1,"price":5500,"active":true,"timestamp":"$TEST_INSTANT"}""")
+        runCurrent()
+        fun writes() = wire.requests.filter { it.path == "order/modifyorder" }.map { it.body!! }
+        assertTrue(writes().isEmpty())
+        position(1)
+        advanceTimeBy(900); runCurrent()
+        assertEquals(100L, account.state.value.positions.single().lotsHundredths)
+        if (!placedHere || target != 702 || extraExit) {
+            advanceTimeBy(11000); runCurrent()
+            assertTrue(writes().isEmpty())
+            return@runTest
+        }
+        assertEquals(listOf(701L), writes().map { it.long("orderId") }, "SL first after 2 -> 1")
+        assertEquals(5_490_000_000L, writes().first().priceValue("stopPrice"))
+        version(701, 1)
+        advanceTimeBy(700); runCurrent()
+        assertEquals(listOf(701L,702L), writes().map { it.long("orderId") })
+        assertEquals(5_510_000_000L, writes().last().priceValue("price"))
+        assertTrue(writes().all { it.long("orderQty") == 1L })
+        version(702, 1)
+        advanceTimeBy(11000); runCurrent()
+        assertEquals(2, account.state.value.orders.count { it.request.lotsHundredths == 100L })
+        assertEquals(2, writes().size)
+    }
+
     @Test fun reductionResizesBothOcoLegsOnlyAfterQuantityAcknowledgement() = runTest {
         val (broker, wire) = ready()
         val session = broker.openSession("100")
