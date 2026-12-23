@@ -355,7 +355,12 @@ internal class PineSecurityContext(
             targetCache?.plan(origin.script, expressionSite, ::createPlan) ?: createPlan()
         }
         if (plan.nested) usesNestedRequests = true
-        val incremental = plan.incremental && barsCount == 0 && !completeOnly && scopeKey == "root"
+        val peer = cross && target == origin.resolution && target.isIntraday
+        val peerResume = peer && plan.peerIncremental && alternateFeed == null && !heikinAshi &&
+            targetRegular == regular && !completeOnly && barsCount == 0 && depth == 0
+        // One unsafe site is enough to invalidate the shared chart prefix for this frame.
+        if (peer && !peerResume) historyUsesDeveloping.add(source)
+        val incremental = peerResume || (plan.incremental && barsCount == 0 && !completeOnly && scopeKey == "root")
         fun evaluate(prior: PineTargetEvaluation? = null, retainTicks: Boolean = false) =
             evaluateTarget(plan.script, call, scopeKey, instrument, target, expression, foreground,
                 background, inputs, checkCancelled, data, barsCount, supplied != null, origin, depth, targetRegular, prior, retainTicks, incremental, heikinAshi)
@@ -369,7 +374,7 @@ internal class PineSecurityContext(
                 val signature = PineTargetSignature(origin.script, instrument, targetRegular, electronic, confirmed,
                     foreground, background, inputs, replay,
                     mainTickerId = origin.instrument.symbol, mainPeriod = origin.resolution.period, alertCalculation = alertCalculation)
-                targetCache.series(site, signature, data.candles, asOf, checkpointLost = {
+                targetCache.series(site, signature, data.candles, asOf, peer = peerResume, checkpointLost = {
                     targetWarnings.add("跨周期盘中状态超过缓存预算或已淘汰，后续更新会从可用历史重建 varip 状态。")
                 }) { previous ->
                     evaluate(previous, retainTicks = (plan.intrabar || incremental) && !replay && asOf != null)
@@ -587,7 +592,16 @@ private fun pineSecurityScript(
     val dependencies = PineSecurityDependencies(script)
     capture?.values?.forEach { dependencies.visit(it.expression, it.scope, it.locals) }
     dependencies.visit(expression, scopeKey, capture?.locals.orEmpty())
-    return dependencies.plan(call.line)
+    // A conditional site may have its own scope but must not close over caller state.
+    val isolated = capture == null || (!capture.unsupported && capture.values.isEmpty())
+    return dependencies.plan(call.line, isolated && script.securityTypes["$scopeKey:${call.id}"].isNumericTarget())
+}
+
+private fun PineSecurityType?.isNumericTarget(): Boolean = when (this) {
+    is PineSecurityType.Value -> kind == "int" || kind == "float"
+    is PineSecurityType.Tuple -> items.all { it.isNumericTarget() }
+    PineSecurityType.BooleanValue -> true
+    null -> false
 }
 
 private class PineSecurityDependencies(private val script: PineScript) {
@@ -605,10 +619,13 @@ private class PineSecurityDependencies(private val script: PineScript) {
     private val pendingNames = mutableListOf<String>()
     private var nested = false
     private var intrabar = false
-    // Only deterministic, forward-only numeric work can reuse a confirmed prefix. Unknown
-    // functions, bar state, clocks, drawings, custom code and context-dependent names opt out.
+    // The original numeric TA path and the same-frame peer path share a dependency walk.
+    // The latter also handles local state inside deterministic functions.
     private var incremental = true
     private var hasTa = false
+    // A request may keep mutable state inside its own rollback snapshot. Only scalar
+    // outputs can escape and every called function and record initializer is visited.
+    private var peerSafe = true
 
     private fun reference(path: String, locals: Set<String>) {
         val name = path.substringBefore('.')
@@ -619,6 +636,10 @@ private class PineSecurityDependencies(private val script: PineScript) {
         when (expr) {
             is PineExpr.Name -> {
                 if (expr.path !in stableValues && expr.path !in declarations) incremental = false
+                if (expr.path !in stableValues && expr.path != "time_close" &&
+                    expr.path.substringBefore('.') !in locals && expr.path.substringBefore('.') !in declarations) {
+                    peerSafe = false
+                }
                 reference(expr.path, locals)
             }
             is PineExpr.Call -> {
@@ -627,6 +648,11 @@ private class PineSecurityDependencies(private val script: PineScript) {
                 if (binding?.function != null || expr.isMethod) incremental = false
                 else if (name in incrementalTa) hasTa = true
                 else if (name !in pineConstCalls && name !in pineInputSignatures && name != "nz" && name != "na") incremental = false
+                if (binding?.function == null && name !in incrementalTa && name !in pineConstCalls &&
+                    name !in pineInputSignatures && name !in peerCalls && !name.startsWith("array.new<") &&
+                    !(name.endsWith(".new") && name.removeSuffix(".new") in script.userTypes)) {
+                    peerSafe = false
+                }
                 if (!expr.isMethod && name == "request.footprint")
                     throw PineException("跨周期表达式暂不支持足迹请求", expr.line)
                 if (!expr.isMethod && name in pineRequestSignatures) {
@@ -724,7 +750,7 @@ private class PineSecurityDependencies(private val script: PineScript) {
         }
     }
 
-    fun plan(line: Int): PineTargetPlan {
+    fun plan(line: Int, numericPeer: Boolean): PineTargetPlan {
         while (pendingNames.isNotEmpty()) {
             val statement = declarations.getValue(pendingNames.removeAt(pendingNames.lastIndex))
             if (selected.add(statement)) visitStatement(statement, "root", emptySet())
@@ -746,12 +772,17 @@ private class PineSecurityDependencies(private val script: PineScript) {
         if (changed.isNotEmpty()) throw PineException("跨周期表达式暂不支持引用重新赋值的全局变量：${changed.first()}", line)
         return PineTargetPlan(script.copy(program = script.program.copy(
             statements = script.program.statements.filter { it in selected })), nested, intrabar,
-            incremental = incremental && hasTa && !nested && !intrabar && !script.program.usesRightEdge)
+            incremental = incremental && hasTa && !nested && !intrabar && !script.program.usesRightEdge,
+            peerIncremental = numericPeer && peerSafe && !nested && !intrabar &&
+                !script.program.usesRightEdge && !script.usesWallClock)
     }
 
     private companion object {
         val stableValues = setOf("open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4",
             "time", "bar_index", "na", "syminfo.mintick")
+        val peerCalls = setOf("nz", "na", "ta.pivothigh", "ta.pivotlow", "ta.cum", "ta.barssince", "ta.valuewhen",
+            "array.get", "array.set", "array.push", "array.pop", "array.shift", "array.unshift", "array.remove",
+            "array.size", "array.clear", "array.sum", "array.avg", "array.min", "array.max")
         val incrementalTa = setOf("ta.ema", "ta.sma", "ta.wma", "ta.rma", "ta.rsi", "ta.atr", "ta.tr", "ta.macd",
             "ta.hma", "ta.bb", "ta.bbw", "ta.kc", "ta.kcw", "ta.dmi", "ta.supertrend", "ta.stdev", "ta.variance",
             "ta.highest", "ta.lowest", "ta.change", "ta.roc", "ta.mom", "ta.crossover", "ta.crossunder", "ta.cross")

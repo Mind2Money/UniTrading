@@ -6,7 +6,7 @@ import com.unitrading.broker.Instrument
 internal typealias PineTargetSeries = Pair<List<PineSecurityWindow>, List<Any?>>
 
 internal data class PineTargetPlan(val script: PineScript, val nested: Boolean, val intrabar: Boolean,
-    val incremental: Boolean = false)
+    val incremental: Boolean = false, val peerIncremental: Boolean = false)
 
 internal data class PineTargetCheckpoint(val runtime: PineRuntime, val nextBar: Int, val seeds: PineIntrabarState,
     val estimatedBytes: Long,
@@ -28,9 +28,12 @@ internal data class PineTargetSignature(
 )
 
 /** A single chart script owns this cache, and accesses it from its sequential background worker. */
-internal class PineTargetCache(private val checkpointBudgetBytes: Long = 8L * 1024 * 1024) {
+internal class PineTargetCache(
+    private val checkpointBudgetBytes: Long = DEFAULT_BUDGET,
+    private val peerBudgetBytes: Long = checkpointBudgetBytes,
+) {
     private data class Entry(val signature: PineTargetSignature, val candles: List<Candle>, val evaluation: PineTargetEvaluation,
-        val cost: Long, val clock: Long?, val lostCheckpoint: Boolean)
+        val cost: Long, val clock: Long?, val lostCheckpoint: Boolean, val peer: Boolean)
     private val entries = linkedMapOf<PineTargetSite, Entry>()
     private var used = 0L
     var checkpointBytes = 0L
@@ -64,7 +67,7 @@ internal class PineTargetCache(private val checkpointBudgetBytes: Long = 8L * 10
     }
 
     fun series(site: PineTargetSite, signature: PineTargetSignature, candles: List<Candle>, asOf: Long?,
-        checkpointLost: () -> Unit,
+        peer: Boolean = false, checkpointLost: () -> Unit,
         compute: (PineTargetEvaluation?) -> PineTargetEvaluation): PineTargetSeries {
         val current = entries[site]
         val savedClock = current?.clock
@@ -102,18 +105,21 @@ internal class PineTargetCache(private val checkpointBudgetBytes: Long = 8L * 10
         val checkpoint = result.checkpoint
         val snapshot = checkpoint?.calculationFeed
         val optional = snapshot != null
-        val oversized = checkpoint != null && checkpoint.estimatedBytes > checkpointBudgetBytes
+        val peerState = optional && peer
+        val budget = if (peerState) peerBudgetBytes else checkpointBudgetBytes
+        val oversized = checkpoint != null && checkpoint.estimatedBytes > budget
         // A shared feed is already charged in parkTargetState. Count a separate copy only when needed.
         val shared = snapshot?.takeUnless { oversized }
         val cost = (if (shared == null) candles.size.toLong() else 0L) + result.series.second.sumOf(::pineSecurityValueCost)
-        val lost = !optional && checkpoint != null && (cost > CELL_LIMIT || oversized)
+        val cellLimit = if (peerState) PEER_CELL_LIMIT else CELL_LIMIT
+        val lost = !optional && checkpoint != null && (cost > cellLimit || oversized)
         if (lost) checkpointLost()
-        if (cost <= CELL_LIMIT) {
+        if (cost <= cellLimit) {
             val saved = if (oversized) result.copy(checkpoint = null) else result
-            entries[site] = Entry(signature, shared ?: candles.toList(), saved, cost, asOf, lost)
+            entries[site] = Entry(signature, shared ?: candles.toList(), saved, cost, asOf, lost, peerState)
             used += cost
             checkpointBytes += saved.checkpoint?.estimatedBytes ?: 0L
-            while (used > CELL_LIMIT || entries.size > 8 || checkpointBytes > checkpointBudgetBytes) {
+            while (entries.size > 8 || exceedsBudget()) {
                 val discard = entries.entries.firstOrNull { it.value.evaluation.checkpoint?.calculationFeed != null }
                 val evicted = entries.remove(discard?.key ?: entries.keys.first()) ?: error("Missing cache entry")
                 used -= evicted.cost
@@ -127,7 +133,23 @@ internal class PineTargetCache(private val checkpointBudgetBytes: Long = 8L * 10
         return result.series
     }
 
-    private companion object { const val CELL_LIMIT = 24_000L }
+    // Keep the original limit on ordinary requests and varip even in a mixed script.
+    // The larger allowance is shared by all disposable peer snapshots, never per symbol.
+    private fun exceedsBudget(): Boolean {
+        if (used > PEER_CELL_LIMIT || used > CELL_LIMIT && entries.values.sumOf { if (it.peer) 0L else it.cost } > CELL_LIMIT)
+            return true
+        if (checkpointBytes <= checkpointBudgetBytes) return false
+        if (checkpointBytes > peerBudgetBytes) return true
+        return entries.values.sumOf { if (it.peer) 0L else it.evaluation.checkpoint?.estimatedBytes ?: 0L } > checkpointBudgetBytes
+    }
+
+    companion object {
+        private const val DEFAULT_BUDGET = 8L * 1024 * 1024
+        private const val CELL_LIMIT = 24_000L
+        // Numeric tuples share a bounded allowance across all peers in a chart script.
+        private const val PEER_CELL_LIMIT = 32_768L
+        fun forChart(phone: Boolean) = PineTargetCache(peerBudgetBytes = (if (phone) 20L else 48L) * 1024 * 1024)
+    }
 }
 
 internal fun PineIntrabarState.checkpointBytes(): Long {

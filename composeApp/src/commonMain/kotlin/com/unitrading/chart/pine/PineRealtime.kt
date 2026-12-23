@@ -52,6 +52,9 @@ internal class PineRealtimeSession(
     private var priorFootprintFeeds: Map<Timeframe, List<Candle>> = emptyMap()
     private var priorFootprintTape: OrderFlowSnapshot? = null
     private var priorFootprintClock: Long? = null
+    // Advancing a live bar can preserve realtime-only state on the preceding bar.
+    // Reuse a same-frame prefix only when it was built from historical bars.
+    private var historicalPrefix = false
 
     fun update(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext? = null,
         executionWindows: List<PineSecurityWindow>? = null, chart: PineChartContext = PineChartContext.wholeFeed(candles)): PineResult? {
@@ -147,6 +150,7 @@ internal class PineRealtimeSession(
         if (replayPrefix != null && lastConfirmed && reusableReplay(security))
             return advanceReplay(sample, lastConfirmed, security, windows)
         if (!realtime || replayPrefix != null) return rebuild(sample, realtime, lastConfirmed, security, windows)
+        historicalPrefix = false
         // A new candle is evidence the previous one closed, even if no separate closing update arrived.
         var base = requireNotNull(committed)
         var carriedSeeds = seeds
@@ -233,18 +237,23 @@ internal class PineRealtimeSession(
             val frame = key.second
             if (!live || !open || !realtime || next.replay || usesLower || previous.usesNestedRequests ||
                 usesFootprint || script.usesWallClock || executionFrame != null || sample.size != bars.size ||
-                sample.last().timeMs != bars.last().timeMs || frame.seconds <= timeframe.seconds || frame.isDaily ||
+                sample.last().timeMs != bars.last().timeMs || frame.seconds < timeframe.seconds || frame.isDaily ||
                 previous.previousBarsCanSeeDeveloping(frame) || before.isNullOrEmpty() || after.isNullOrEmpty() ||
                 before.size != after.size || before.last().timeMs != after.last().timeMs ||
                 (0 until before.lastIndex).any { before[it] != after[it] }) return SecurityUpdate.HISTORY
             val beforeClock = previous.asOf ?: return SecurityUpdate.HISTORY
             val now = next.asOf ?: return SecurityUpdate.HISTORY
             val changed = pineSecurityWindow(after.last(), frame, targetInstrument, next.regular, next.electronic)
-            // The final target candle must have already started and remain open in both snapshots.
-            // Confirmed chart values cannot depend on this changed candle with historical lookahead off.
-            if (beforeClock < changed.start || now < beforeClock || now >= changed.end ||
-                sample.size > 1 && changed.end <= next.chartWindow(sample, sample.lastIndex - 1, timeframe, instrument).end)
-                return SecurityUpdate.HISTORY
+            // A same-frame tick, including the closing tick, can only affect the current
+            // chart bar when both feeds cover exactly the same non-overlapping interval.
+            if (beforeClock < changed.start || now < beforeClock) return SecurityUpdate.HISTORY
+            if (frame == timeframe) {
+                val current = next.chartWindow(sample, sample.lastIndex, timeframe, instrument)
+                if (!historicalPrefix || current != changed || beforeClock >= changed.end || now > changed.end ||
+                    sample.size > 1 && next.chartWindow(sample, sample.lastIndex - 1, timeframe, instrument).end > changed.start)
+                    return SecurityUpdate.HISTORY
+            } else if (now >= changed.end || sample.size > 1 &&
+                changed.end <= next.chartWindow(sample, sample.lastIndex - 1, timeframe, instrument).end) return SecurityUpdate.HISTORY
             update = SecurityUpdate.OPEN_BAR
         }
         for (frame in lastRequested) {
@@ -362,6 +371,7 @@ internal class PineRealtimeSession(
         live = realtime
         open = isOpen
         replayPrefix = base.takeIf { retainReplay && reusableReplay(security) }
+        historicalPrefix = isOpen
         committed = if (replayPrefix != null) null else if (isOpen) base else resultRuntime
         seeds = nextSeeds
         lastResult = result

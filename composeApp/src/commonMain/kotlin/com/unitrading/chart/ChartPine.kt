@@ -236,7 +236,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
             return
         }
         val limit = session.historyLimit
-        val targetCache = PineTargetCache()
+        val targetCache = PineTargetCache.forChart(context.phone)
         val worker = Worker(limit, session.usesFootprint)
         var firstNanos: Long? = null
         var latestNanos: Long? = null

@@ -160,19 +160,48 @@ internal class PineRuntime(
     private var regex: PineRegex? = null
     private object NoBranch
     private class Scope(val parent: Scope?, val key: String, val numbers: Set<String>, val historyVariables: Set<String>) {
-        val variables = mutableMapOf<String, Series>()
+        private val locals = mutableMapOf<String, Series>()
+        val variables: Map<String, Series> get() = locals
+        // A slot only represents this lexical scope. Never cache a parent lookup:
+        // an initializer can see an outer variable before a local declaration shadows it.
+        private val slots = arrayOfNulls<Series>(if (parent == null) 256 else 16)
+
+        private fun local(name: String, hash: Int): Series? {
+            val slot = slots[hash and slots.lastIndex] ?: return null
+            return if (slot.name == name) slot else locals[name]
+        }
+
+        fun install(name: String, series: Series) {
+            series.name = name
+            locals[name] = series
+            slots[name.hashCode() and slots.lastIndex] = series
+        }
+
+        inline fun declare(name: String, create: () -> Series): Series =
+            local(name, name.hashCode()) ?: create().also { install(name, it) }
+
         val children = mutableMapOf<String, Scope>()
         val histories = mutableMapOf<Int, Series>()
         val calls = mutableMapOf<Int, CallBinding>()
+        private var callSlots: Array<CallBinding?>? = null
+
+        inline fun binding(id: Int, create: () -> CallBinding): CallBinding {
+            val cache = callSlots ?: arrayOfNulls<CallBinding>(if (parent == null) 128 else 16).also { callSlots = it }
+            val index = id and cache.lastIndex
+            val found = cache[index]
+            if (found != null && found.plan.id == id) return found
+            return calls.getOrPut(id, create).also { cache[index] = it }
+        }
         var entry = 0
         var onceFired = false
 
         fun enter() { entry++ }
         fun define(series: Series) { series.scopeEntry = entry }
         fun variable(name: String): Series? {
+            val hash = name.hashCode()
             var owner: Scope? = this
             while (owner != null) {
-                val series = owner.variables[name]
+                val series = owner.local(name, hash)
                 if (series != null && series.scopeEntry == owner.entry) return series
                 owner = owner.parent
             }
@@ -184,6 +213,7 @@ internal class PineRuntime(
     private enum class Builtin { INPUT, FUNCTION, TABLE, DRAWING, FOOTPRINT, COLLECTION, ARRAY, NEW_ARRAY, NEW_COLLECTION, VISUAL }
 
     private class CallPlan(
+        val id: Int,
         val name: String,
         val arguments: PineArgumentLayout,
         val function: PineStmt.Function?,
@@ -202,7 +232,8 @@ internal class PineRuntime(
         // These hot paths never need the date, logging, formatting or symbol handlers.
         val special = when (builtin) {
             Builtin.INPUT, Builtin.ARRAY, Builtin.NEW_ARRAY -> false
-            Builtin.FUNCTION -> !name.startsWith("ta.") && !name.startsWith("math.")
+            Builtin.FUNCTION -> name != "na" && name != "nz" && name != "fixnan" &&
+                !name.startsWith("ta.") && !name.startsWith("math.")
             else -> true
         }
     }
@@ -273,6 +304,7 @@ internal class PineRuntime(
         private val pages = arrayOfNulls<Page>(pageCount(capacity))
         private var localValue: Any? = null
         private var localNumber = missingNumber
+        var name: String? = null
         var scopeEntry = -1
         var last = -1
             private set
@@ -718,7 +750,7 @@ internal class PineRuntime(
         if (capture != null) for (binding in capture.values) {
             val owner = find(binding.owner)
             val value = eval(binding.expression, find(binding.scope))
-            val series = owner.variables.getOrPut(binding.name) {
+            val series = owner.declare(binding.name) {
                 newSeries(carry = binding.name in owner.historyVariables, isBoolean = binding.boolean,
                     numeric = binding.name in owner.numbers)
             }
@@ -765,7 +797,7 @@ internal class PineRuntime(
             target.entry = original.entry
             target.onceFired = original.onceFired
             original.variables.forEach { (name, series) ->
-                target.variables[name] = series.checkpoint(nextCandles.size, references, copy.reserveHistoryPage)
+                target.install(name, series.checkpoint(nextCandles.size, references, copy.reserveHistoryPage))
             }
             original.histories.forEach { (id, series) ->
                 target.histories[id] = series.checkpoint(nextCandles.size, references, copy.reserveHistoryPage)
@@ -1073,7 +1105,7 @@ internal class PineRuntime(
                 is PineStmt.Declare -> {
                     val initializer = statement.initializer
                     val temporaryArray = initializer is PineExpr.Call && initializer.id in script.temporaryArrayCalls
-                    val series = scope.variables.getOrPut(statement.name) {
+                    val series = scope.declare(statement.name) {
                         newSeries(statement.persistent || statement.name in scope.historyVariables, statement.intrabar,
                             statement.declaredType == "bool", localOnly = temporaryArray ||
                                 !statement.persistent && !statement.intrabar && scope.currentNumberOnly(statement.name),
@@ -1150,7 +1182,7 @@ internal class PineRuntime(
                     if (tuple.values.size != statement.names.size) throw PineException("元组变量数量与返回值数量不一致", statement.line)
                     statement.names.forEachIndexed { index, name ->
                         if (name != "_") {
-                            val variable = scope.variables.getOrPut(name) {
+                            val variable = scope.declare(name) {
                                 newSeries(carry = name in scope.historyVariables,
                                     isBoolean = types?.items?.getOrNull(index) == PineSecurityType.BooleanValue,
                                     numeric = name in scope.numbers)
@@ -1248,7 +1280,7 @@ internal class PineRuntime(
             throw PineException("for 需要有效整数起止值与正步长", statement.line)
         }
         val scope = childScope(parent, statement.scopeKey)
-        val variable = scope.variables.getOrPut(statement.variable) {
+        val variable = scope.declare(statement.variable) {
             val keepHistory = statement.variable in scope.historyVariables
             newSeries(carry = keepHistory, localOnly = !keepHistory, numeric = true)
         }
@@ -1289,9 +1321,9 @@ internal class PineRuntime(
             throw PineException("for … in 需要有效的数组、矩阵或映射", statement.line)
         val keys = map?.let { collections.loopKeys(it, statement.line, charge) }
         val scope = childScope(parent, statement.scopeKey)
-        val variable = scope.variables.getOrPut(statement.variable) { newSeries(carry = statement.variable in scope.historyVariables) }
+        val variable = scope.declare(statement.variable) { newSeries(carry = statement.variable in scope.historyVariables) }
         val indexVariable = statement.indexVariable?.takeIf { it != "_" }?.let {
-            scope.variables.getOrPut(it) { newSeries(carry = it in scope.historyVariables) }
+            scope.declare(it) { newSeries(carry = it in scope.historyVariables) }
         }
         var index = 0
         var result: Any? = NoBranch
@@ -1848,7 +1880,7 @@ internal class PineRuntime(
                 else -> Builtin.VISUAL
             }
         }
-        return CallBinding(CallPlan(name, PineArgumentLayout(names), function, if (function == null) "" else "call:${call.id}",
+        return CallBinding(CallPlan(call.id, name, PineArgumentLayout(names), function, if (function == null) "" else "call:${call.id}",
             script.program.version >= 6 && site in script.booleanCallSites,
             script.userTypes[name.substringBeforeLast('.', "")], name.endsWith(".copy"),
             script.arrayConstructTypes[site], name in pineArrayReaders, builtin,
@@ -1862,7 +1894,7 @@ internal class PineRuntime(
     private fun call(call: PineExpr.Call, scope: Scope, temporaryArray: Boolean): Any? {
         if (!call.isMethod && call.name == "indicator") return null
         if (call.request) return security(call, scope)
-        val binding = scope.calls.getOrPut(call.id) { bindCall(call, scope) }
+        val binding = scope.binding(call.id) { bindCall(call, scope) }
         val plan = binding.plan
         // Only literal arguments are side-effect free. Preserve per-bar work accounting and stay
         // within this runtime's input overrides. Source inputs must read the current candle every time.
@@ -2043,7 +2075,7 @@ internal class PineRuntime(
             val value = if (args.has(parameter.name)) args[parameter.name]
                 else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", line), this.scope)
             validateParameter(parameter.name, parameter.type, value, line)
-            val variable = local.variables.getOrPut(parameter.name) {
+            val variable = local.declare(parameter.name) {
                 newSeries(carry = parameter.name in local.historyVariables, isBoolean = parameter.type == "bool",
                     localOnly = local.currentNumberOnly(parameter.name), numeric = parameter.name in local.numbers)
             }
@@ -2230,20 +2262,19 @@ internal class PineRuntime(
             val spec = script.inputs.firstOrNull { it.callId == id }
             return if (spec?.kind == PineInputKind.SOURCE) market(value as String, bar) else value
         }
-        val kind = name.removePrefix("input.")
-        return when (kind) {
-            "bool" -> args.bool("defval")
-            "string", "text_area", "timeframe", "symbol" -> args.text("defval")
-            "session" -> args.text("defval").trim().also {
+        return when (name) {
+            "input.bool" -> args.bool("defval")
+            "input.string", "input.text_area", "input.timeframe", "input.symbol" -> args.text("defval")
+            "input.session" -> args.text("defval").trim().also {
                 if (session(it) == null) args.error("input.session 的默认交易时段无效")
             }
-            "color" -> args.color("defval")?.let(::PineColor)
-            "enum" -> args["defval"] as? PineEnumValue ?: args.error("input.enum 需要枚举默认值")
-            "time" -> args.number("defval").also { if (pineInputTimeMillis(it) == null) args.error("input.time 需要有效的时间戳") }
-            "price" -> args.number("defval").also { if (!it.isFinite()) args.error("input.price 需要有限数值") }
-            "int", "float", "source" -> {
+            "input.color" -> args.color("defval")?.let(::PineColor)
+            "input.enum" -> args["defval"] as? PineEnumValue ?: args.error("input.enum 需要枚举默认值")
+            "input.time" -> args.number("defval").also { if (pineInputTimeMillis(it) == null) args.error("input.time 需要有效的时间戳") }
+            "input.price" -> args.number("defval").also { if (!it.isFinite()) args.error("input.price 需要有限数值") }
+            "input.int", "input.float", "input.source" -> {
                 val value = args.number("defval")
-                if (kind == "int" && value.isFinite() && value % 1.0 != 0.0) args.error("input.int 需要整数默认值")
+                if (name == "input.int" && value.isFinite() && value % 1.0 != 0.0) args.error("input.int 需要整数默认值")
                 if ((args.has("minval") && value < args.number("minval")) || (args.has("maxval") && value > args.number("maxval"))) {
                     args.error("输入默认值超出 minval 或 maxval")
                 }
