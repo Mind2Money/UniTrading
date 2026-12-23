@@ -37,6 +37,8 @@ import kotlin.math.roundToLong
 internal class AlertEntry(val feed: String, val chart: String, val spec: Instrument, val frame: Timeframe,
     val quote: Quote?, val price: Long? = null, val drawing: Drawing? = null, val editId: String? = null,
     val signal: IndicatorSignal? = null, val pine: List<Pair<String, String>> = emptyList(), val copyId: String? = null) {
+    val fromBell get() = price == null && drawing == null && signal == null && editId == null && copyId == null
+
     fun newRule(): AlertRule {
         val level = price ?: drawing?.points?.firstOrNull()?.price?.roundToLong() ?: quote?.lastTrade ?: quote?.bid ?: 0
         val base = AlertRule(alertId(), feed, spec.symbol, spec.priceDecimals, spec.tickSize, frame,

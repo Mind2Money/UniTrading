@@ -2442,8 +2442,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (notice.tone == NoticeTone.ATTENTION) Modifier.align(Alignment.Center).padding(horizontal = 12.dp).widthIn(max = 420.dp)
                     else Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
                         .widthIn(max = 420.dp)
+                // Keep the log tab clickable even while a new trigger notification is on screen.
+                val alertsAtRight = nativeDesktop && (alertDockOpen && !chartFullscreen && activeWindow == null ||
+                    alertEntry?.fromBell == true)
                 val notices: @Composable BoxScope.(top: Dp, limit: Dp, end: Boolean) -> Unit = { top, limit, end ->
-                Column(Modifier.align(if (end) Alignment.TopEnd else Alignment.TopCenter)
+                Column(Modifier.align(when {
+                    alertsAtRight -> Alignment.TopStart
+                    end -> Alignment.TopEnd
+                    else -> Alignment.TopCenter
+                })
                     .padding(start = 12.dp, end = 12.dp, top = top)
                     .widthIn(max = 420.dp).fillMaxWidth().heightIn(max = limit)
                     .verticalScroll(rememberScrollState()).testTag("notification-overlay"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2473,9 +2480,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val tradeDialogs: @Composable () -> Unit = {
                 alertEntry?.let { entry ->
                     val indicators by runtime.indicatorsForChart(entry.chart).settings.collectAsState()
-                    val fromBell = entry.price == null && entry.drawing == null && entry.signal == null &&
-                        entry.editId == null && entry.copyId == null
-                    if (nativeDesktop && fromBell) {
+                    if (nativeDesktop && entry.fromBell) {
                         // Full-screen and detached charts have no rail.
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
                             AlertDockFrame(Modifier.width(380.dp).fillMaxHeight()) {

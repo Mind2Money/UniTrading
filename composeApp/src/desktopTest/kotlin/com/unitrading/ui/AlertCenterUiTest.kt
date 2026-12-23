@@ -130,6 +130,19 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
+    @Test fun fullscreenBellOpensTheLogOnTheRight() {
+        show()
+        node("chart-fullscreen").performScrollTo().performClick()
+        node("fullscreen-chart-workspace").assertIsDisplayed()
+        node("open-alerts").performScrollTo().performClick()
+        node("desktop-alerts").assertIsDisplayed()
+        tap("alert-history")
+        node("alert-history").assertIsSelected()
+        tap("alert-close")
+        node("desktop-alerts").assertDoesNotExist()
+        node("fullscreen-chart-workspace").assertIsDisplayed()
+    }
+
     @Test fun createFirePauseEditAndDelete() {
         show()
         tap("open-alerts")
@@ -156,10 +169,11 @@ class AlertCenterUiTest {
         node("alert-notice").assertExists()
         assertFalse(list().single().enabled)
         node("chart-alert-550100").assertDoesNotExist()
-        tap("dismiss-alert-notice")
         tap("open-alerts")
+        node("alert-notice").assertIsDisplayed()
         tap("alert-history")
-        compose.onNodeWithText("Breakout").assertExists()
+        compose.onNode(hasText("Breakout") and hasAnyAncestor(hasTestTag("alert-events"))).assertIsDisplayed()
+        tap("dismiss-alert-notice")
         val event = runtime.alerts.book.value.history.single()
         compose.onNodeWithText(alertTime(event.time).substringBefore(' ')).assertIsDisplayed()
         tap("alert-event-${event.id}")
