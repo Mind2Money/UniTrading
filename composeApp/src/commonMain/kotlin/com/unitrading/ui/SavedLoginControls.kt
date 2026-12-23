@@ -20,7 +20,12 @@ import kotlinx.coroutines.withContext
 internal fun SavedLoginControls(runtime: TradingRuntime, grouped: Boolean = false, onForgotten: () -> Unit) {
     val saved = runtime.savedLogins
     if (!saved.available) return
-    val message by saved.message.collectAsState()
+    val rawMessage by saved.message.collectAsState()
+    val english = LocalLanguage.current == com.unitrading.app.UiLanguage.ENGLISH
+    val browser = saved.hasBrowserDataControl
+    val message = if (english && rawMessage == com.unitrading.app.BROWSER_CLEAR_FAILED)
+        "Could not clear Tradovate browser data. Close the sign-in window and retry. App logins are still saved."
+    else rawMessage
     val restoring by saved.restoring.collectAsState()
     val count by saved.savedCount.collectAsState()
     val scope = rememberCoroutineScope()
@@ -31,7 +36,9 @@ internal fun SavedLoginControls(runtime: TradingRuntime, grouped: Boolean = fals
         SettingsRow("恢复已保存登录", if (restoring || busy) "正在处理…" else "本机已保存 $count 个登录",
             AppIcons.Sync, "settings-restore-logins", retry, enabled = !restoring && !busy)
         message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted) }
-        SettingsRow("清除已保存登录", "删除本机登录状态并断开连接", AppIcons.DeleteSweep, "forget-saved-logins",
+        SettingsRow("清除已保存登录", if (!browser) "删除本机登录状态并断开连接"
+            else if (english) "Disconnect and clear saved logins and Tradovate browser data"
+            else "断开并清除本机登录，含 Tradovate 网页记录", AppIcons.DeleteSweep, "forget-saved-logins",
             { confirm = true }, enabled = !restoring && !busy, destructive = true)
     } else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("本机已保存 $count 个登录", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
@@ -43,16 +50,25 @@ internal fun SavedLoginControls(runtime: TradingRuntime, grouped: Boolean = fals
         }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("清除已保存登录？") },
-        text = { Text("清除后将断开本机已保存的 Tradovate、Rithmic 和 Hyperprop 连接，并删除保存的登录状态、API 密钥和本机缓存的交易分析平仓记录。浏览器密码、服务器订单和仓位不受影响。") },
+        text = { Text(when {
+            browser && english -> "Disconnect saved Tradovate, Rithmic and Hyperprop accounts. Remove saved sign-ins, API keys and cached closed trades, including saved passwords, form entries and site data in both Tradovate sign-in windows (Demo and Live). External browsers, orders and positions are unaffected."
+            browser -> "将断开本机已保存的 Tradovate、Rithmic 和 Hyperprop 连接，删除登录状态、API 密钥和本机缓存的平仓记录。\n\n同时清除 Tradovate 模拟和实盘登录窗口中的所有账号、密码和网站数据。外部浏览器、服务器订单和仓位不受影响。"
+            else -> "清除后将断开本机已保存的 Tradovate、Rithmic 和 Hyperprop 连接，并删除保存的登录状态、API 密钥和本机缓存的交易分析平仓记录。浏览器密码、服务器订单和仓位不受影响。"
+        }) },
         confirmButton = { TextButton({
             confirm = false
-            scope.launch { busy = true; try {
-                if (saved.forgetAll()) {
-                    onForgotten()
-                    // These controls leave the page once the logins are gone, which cancels this scope; the cached trades are deleted all the same.
-                    withContext(NonCancellable) { runtime.analyticsCache.clear() }
-                }
-            } finally { busy = false } }
+            busy = true
+            scope.launch {
+                try {
+                    // Finish the confirmed cleanup even when disconnecting removes this page.
+                    withContext(NonCancellable) {
+                        if (saved.forgetAll()) {
+                            onForgotten()
+                            runtime.analyticsCache.clear()
+                        }
+                    }
+                } finally { busy = false }
+            }
         }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("确认清除") } },
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }

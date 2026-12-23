@@ -1,6 +1,9 @@
 package com.unitrading
 
+import com.unitrading.app.CredentialStore
+import com.unitrading.app.TradovateBrowserData
 import com.unitrading.app.UiLanguage
+import java.util.concurrent.TimeUnit
 import com.unitrading.tradovate.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -16,6 +19,33 @@ internal fun startLoginWindow(command: List<String>, language: UiLanguage): Proc
         environment()["UNITRADING_LANGUAGE"] = language.name
     }.redirectError(ProcessBuilder.Redirect.DISCARD).start()
 
+private fun loginHost(executableOverride: Path? = null): Path {
+    val host = if (isMacOs) "UniTrading.TradovateLogin" else "UniTrading.TradovateLogin.exe"
+    return listOfNotNull(
+        executableOverride,
+        System.getProperty("compose.application.resources.dir")?.let { Path.of(it, "tradovate-login", "1.1.1", host) },
+        Path.of("native-auth", "build", "1.1.1", host),
+        Path.of("..", "native-auth", "build", "1.1.1", host),
+    ).firstOrNull { Files.isRegularFile(it) } ?: error("登录组件未构建，请运行 buildTradovateLoginHost")
+}
+
+// Install only on the Windows broker vault, never on license, alert, or community stores.
+internal class WindowsLoginStore(
+    vault: CredentialStore,
+    private val host: () -> Path = { loginHost() },
+    private val start: (List<String>) -> Process = { startLoginWindow(it, UiLanguage.CHINESE) },
+) : CredentialStore by vault, TradovateBrowserData {
+    override suspend fun clearProfiles(environment: TradovateEnvironment?) = withContext(Dispatchers.IO) {
+        val process = start(listOf(host().toAbsolutePath().toString(), "--clear-login-data", environment?.wire ?: "all"))
+        try {
+            check(process.waitFor(45, TimeUnit.SECONDS) && process.exitValue() == 0)
+            check(process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readLine() } == "CLEARED")
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+        }
+    }
+}
+
 class DesktopTradovateLogin(
     private val launch: (List<String>) -> Process = { startLoginWindow(it, UiLanguage.CHINESE) },
     private val executableOverride: Path? = null,
@@ -24,13 +54,7 @@ class DesktopTradovateLogin(
     override suspend fun signIn(environment: TradovateEnvironment, onProgress: (String) -> Unit): TradovateSession {
         require(isWindows || isMacOs) { "当前桌面网页登录组件仅支持 Windows 和 macOS" }
         val root = profileOverride ?: userDataRoot().resolve("UniTrading").resolve("browser")
-        val host = if (isMacOs) "UniTrading.TradovateLogin" else "UniTrading.TradovateLogin.exe"
-        val executable = listOfNotNull(
-            executableOverride,
-            System.getProperty("compose.application.resources.dir")?.let { Path.of(it, "tradovate-login", "1.1.1", host) },
-            Path.of("native-auth", "build", "1.1.1", host),
-            Path.of("..", "native-auth", "build", "1.1.1", host),
-        ).firstOrNull { Files.isRegularFile(it) } ?: error("登录组件未构建，请运行 buildTradovateLoginHost")
+        val executable = loginHost(executableOverride)
         val script = withContext(Dispatchers.IO) {
             Files.createDirectories(root)
             Files.createTempFile(root, "login-bridge-", ".js").also { Files.writeString(it, TradovateLoginScript.forEnvironment(environment)) }

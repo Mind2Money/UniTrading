@@ -56,6 +56,8 @@ DONE
 
 `IsPasswordAutosaveEnabled` 和 `IsGeneralAutofillEnabled` 均开启。在 trader.tradovate.com 顶层登录页，host 仅为可明确识别且缺少提示的登录字段补充 `username` 和 `current-password` 自动填充属性。表单明确关闭自动填充时保留原设置。保存、更新与填充由 WebView2 按环境管理，host 不读取或保存密码，不访问密码库文件，也不使用历史交接标记。
 
+Windows 的 `--clear-login-data demo|live|all` 只面向本机 UniTrading 内嵌登录窗口。它与正常登录使用同一组文件锁，先锁定所选环境，再通过 WebView2 的 `ClearBrowsingDataAsync(AllProfile)` 清除已保存的密码、自动填充和站点数据。清理进程不加载登录脚本或网页，不接受外部目录。仅当所有目标均处理成功才返回 `CLEARED` 和退出码 0。清除中途失败可重试。
+
 顶层导航允许 `trader.tradovate.com`、`auth.tradovate.com` 和 `login.tradovate.com`；外部 URI、下载、任意新窗口与特权资源访问被阻止。官方同域的新窗口请求在原窗口打开。DevTools、host objects 和默认浏览器快捷键关闭；证书失败不忽略。
 
 第三方 SSO、外部账户恢复页面或未来变更的登录域名可能需要显式新增、审核白名单。当前实现不会自动放宽此限制，也不会绕过 MFA/验证码。连接、市场数据和交易权限必须仍由 Tradovate 服务端验证；网页登录成功并不保证 API 可用。

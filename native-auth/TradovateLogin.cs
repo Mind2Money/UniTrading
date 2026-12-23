@@ -545,6 +545,7 @@ namespace UniTrading.NativeAuth
             if (args.Length == 1 && args[0] == "--self-test") return SelfTest();
             try
             {
+                if (args.Length == 2 && args[0] == "--clear-login-data") return ClearLoginData(args[1]);
                 var options = ParseArguments(args);
                 var environment = options["--environment"];
                 if (!LoginPolicy.IsEnvironment(environment)) throw new ArgumentException();
@@ -553,13 +554,17 @@ namespace UniTrading.NativeAuth
                 var file = new FileInfo(scriptPath);
                 if (!file.Exists || file.Length == 0 || file.Length > 512 * 1024) throw new ArgumentException();
                 var script = File.ReadAllText(scriptPath, new UTF8Encoding(false, true));
-                Directory.CreateDirectory(profile);
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                using (var window = new LoginWindow(environment, profile, script))
+                Directory.CreateDirectory(Path.GetDirectoryName(profile));
+                using (var lease = ProfileLease(Path.GetDirectoryName(profile), environment, false))
                 {
-                    Application.Run(window);
-                    return window.ExitResult;
+                    Directory.CreateDirectory(profile);
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    using (var window = new LoginWindow(environment, profile, script))
+                    {
+                        Application.Run(window);
+                        return window.ExitResult;
+                    }
                 }
             }
             catch (Exception)
@@ -567,6 +572,85 @@ namespace UniTrading.NativeAuth
                 PipeOutput.Write("ERROR invalid_configuration_or_browser_failure");
                 return 3;
             }
+        }
+
+        private static string[] Targets(string scope)
+        {
+            if (scope == "all") return new[] { "demo", "live" };
+            if (LoginPolicy.IsEnvironment(scope)) return new[] { scope };
+            throw new ArgumentException();
+        }
+
+        // Sign-in windows can share a profile, but clearing it needs exclusive access.
+        private static FileStream ProfileLease(string root, string environment, bool exclusive)
+        {
+            return new FileStream(Path.Combine(root, environment + ".login.lock"),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, exclusive ? FileShare.None : FileShare.ReadWrite);
+        }
+
+        private static bool IsProfileDirectory(string path)
+        {
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(path); }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (FileNotFoundException) { return false; }
+            if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != FileAttributes.Directory)
+                throw new IOException();
+            return true;
+        }
+
+        private static int ClearLoginData(string scope)
+        {
+            var targets = Targets(scope);
+            // Do not accept a caller-supplied cleanup path or a WebView2 profile override.
+            var local = System.Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (String.IsNullOrEmpty(local) || !Path.IsPathRooted(local)) throw new IOException();
+            var app = Path.Combine(local, "UniTrading");
+            var root = Path.Combine(app, "browser");
+            if (IsProfileDirectory(app) && IsProfileDirectory(root))
+            {
+                var leases = new List<FileStream>();
+                try
+                {
+                    foreach (var target in targets) leases.Add(ProfileLease(root, target, true));
+                    var profiles = targets.Select(name => Path.Combine(root, name)).Where(IsProfileDirectory).ToArray();
+                    if (profiles.Length > 0 && !RunProfileCleanup(profiles)) return 3;
+                }
+                finally { foreach (var lease in leases) lease.Dispose(); }
+            }
+            return PipeOutput.Write("CLEARED") ? 0 : 3;
+        }
+
+        // WebView2 needs an STA message pump. Never navigate to a website or load the login bridge.
+        private static bool RunProfileCleanup(string[] profiles)
+        {
+            var success = false;
+            using (var form = new Form { ShowInTaskbar = false, Opacity = 0, Width = 1, Height = 1 })
+            {
+                form.Shown += async delegate
+                {
+                    try
+                    {
+                        foreach (var path in profiles)
+                        {
+                            var env = await CoreWebView2Environment.CreateAsync(null, path, null);
+                            if (!String.Equals(Path.GetFullPath(env.UserDataFolder).TrimEnd(Path.DirectorySeparatorChar),
+                                Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) throw new IOException();
+                            using (var view = new WebView2())
+                            {
+                                form.Controls.Add(view);
+                                await view.EnsureCoreWebView2Async(env);
+                                await view.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
+                            }
+                        }
+                        success = true;
+                    }
+                    catch (Exception) { success = false; }
+                    finally { form.Close(); }
+                };
+                Application.Run(form);
+            }
+            return success;
         }
 
         private static Dictionary<string, string> ParseArguments(string[] args)
@@ -593,6 +677,22 @@ namespace UniTrading.NativeAuth
                 const string endpoint = "https://demo.tradovateapi.com/v1/auth/accesstokenrequest";
                 const string token = "fake.session.token_for_offline_test_123456";
                 var message = "{\"kind\":\"auth\",\"environment\":\"demo\",\"accessToken\":\"" + token + "\",\"userId\":123}";
+                check(Targets("demo").SequenceEqual(new[] { "demo" }));
+                check(Targets("live").SequenceEqual(new[] { "live" }));
+                check(Targets("all").SequenceEqual(new[] { "demo", "live" }));
+                try { Targets("../other"); check(false); } catch (ArgumentException) { check(true); }
+                var temp = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+                try
+                {
+                    using (ProfileLease(temp.FullName, "demo", false))
+                    using (ProfileLease(temp.FullName, "live", true))
+                    {
+                        try { using (ProfileLease(temp.FullName, "demo", true)) check(false); }
+                        catch (IOException) { check(true); }
+                    }
+                    using (ProfileLease(temp.FullName, "demo", true)) check(true);
+                }
+                finally { temp.Delete(true); }
                 check(LoginPolicy.IsAllowedNavigation(trader));
                 check(LoginPolicy.IsAllowedNavigation("https://auth.tradovate.com/login"));
                 check(!LoginPolicy.IsAllowedNavigation("https://tradovate.com.attacker.test/"));

@@ -13,6 +13,57 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SavedTradovateAccountsTest {
+    private class BrowserStore(val vault: Store = Store()) : CredentialStore by vault, TradovateBrowserData {
+        val cleared = mutableListOf<TradovateEnvironment?>()
+        var windowOpen = false
+        override suspend fun clearProfiles(environment: TradovateEnvironment?) {
+            check(!windowOpen)
+            cleared += environment
+        }
+    }
+
+    @Test fun clearingOnlyTheLoginPageKeepsTheSessionAndConnection() = runTest {
+        val store = BrowserStore()
+        val brokers = BrokerRegistry(emptyList())
+        val accounts = manager(brokers, store)
+        accounts.signIn(session()) {}
+        val before = assertNotNull(store.vault.value)
+        assertTrue(accounts.hasBrowserDataControl)
+        assertTrue(accounts.clearLoginPage(TradovateEnvironment.LIVE))
+        assertEquals(TradovateEnvironment.LIVE, store.cleared.single())
+        assertTrue(accounts.clearLoginPage(TradovateEnvironment.DEMO))
+        assertEquals(TradovateEnvironment.DEMO, store.cleared.last())
+        assertEquals(before, store.vault.value)
+        assertEquals(1, brokers.plugins.size)
+        assertTrue(accounts.saved(session().brokerId))
+    }
+
+    @Test fun forgetAllIncludesBothProfilesEvenWithNoSavedSession() = runTest {
+        val store = BrowserStore()
+        val accounts = manager(registry(), store)
+        assertEquals(0, accounts.savedCount.value)
+        assertTrue(accounts.forgetAll())
+        assertNull(store.cleared.single())
+        assertFalse(manager(registry(), Store()).hasBrowserDataControl)
+    }
+
+    @Test fun failedBrowserClearDoesNotDisconnectOrClaimSuccessAndCanBeRetried() = runTest {
+        val store = BrowserStore()
+        val brokers = BrokerRegistry(emptyList())
+        val accounts = manager(brokers, store)
+        accounts.signIn(session()) {}
+        store.windowOpen = true
+        assertFalse(accounts.forgetAll())
+        assertEquals(BROWSER_CLEAR_FAILED, accounts.message.value)
+        assertNotNull(store.vault.value)
+        assertEquals(1, brokers.plugins.size)
+        store.windowOpen = false
+        assertTrue(accounts.forgetAll())
+        assertNull(store.cleared.single())
+        assertNull(store.vault.value)
+        assertNull(accounts.message.value)
+        assertTrue(brokers.plugins.isEmpty())
+    }
     @Test fun lastRemoteLoginCanBeForgottenWithoutADefaultBroker() = runTest {
         val store = Store()
         val brokers = BrokerRegistry(emptyList())
@@ -38,7 +89,7 @@ class SavedTradovateAccountsTest {
     private fun plugin(session: TradovateSession): BrokerPlugin = object : BrokerPlugin by DemoBroker(DemoConfigs.all.first()) {
         override val descriptor = BrokerDescriptor(session.brokerId, "Saved test", "", true, BrokerEnvironment.REMOTE_DEMO)
     }
-    private fun manager(registry: BrokerRegistry, store: Store) = SavedTradovateAccounts(registry, store, { now }) { s, _, _ -> plugin(s) }
+    private fun manager(registry: BrokerRegistry, store: CredentialStore) = SavedTradovateAccounts(registry, store, { now }) { s, _, _ -> plugin(s) }
     private fun rithmic(user: String = "trader@example.com", environment: RithmicEnvironment = RithmicEnvironment.TEST) =
         RithmicCredentials(environment, "wss://rituz00100.rithmic.com:443", environment.defaultSystemName, user, "secret-password-1")
     private fun rithmicPlugin(credentials: RithmicCredentials): BrokerPlugin = object : BrokerPlugin by DemoBroker(DemoConfigs.all.first()) {

@@ -152,7 +152,9 @@ private fun desktopApplication(args: Array<String>) = application {
         }
         else {
             val cacheDirectory = defaultDataDirectory().resolve("replay-candles-v1")
-            TradingRuntime(workspaceStore, alertPlatform = alerts, credentialStore = DesktopCredentialStore(), chartCacheBars = 10_000,
+            val loginVault = DesktopCredentialStore()
+            TradingRuntime(workspaceStore, alertPlatform = alerts,
+                credentialStore = if (isWindows) WindowsLoginStore(loginVault) else loginVault, chartCacheBars = 10_000,
                 chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000,
                 verifiedFillFeeItemsHost = System.getenv("UNITRADING_TDV_FILL_FEE_ITEMS_HOST")?.trim()?.lowercase(),
                 replayStore = jvmReplayCache(cacheDirectory.toFile(), DesktopSnapshotStore(cacheDirectory))).apply {
