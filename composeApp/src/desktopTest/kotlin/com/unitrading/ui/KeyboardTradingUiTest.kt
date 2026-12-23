@@ -36,8 +36,9 @@ class KeyboardTradingUiTest {
             if (skipConfirmation) assertTrue(runtime.tradingPreferences.setSkipConfirmation(true))
         }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
         compose.waitForIdle()
     }
     private fun chart() = compose.onNodeWithTag("trading-chart")

@@ -206,7 +206,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var manuallySelected by remember { mutableStateOf(false) }
         LaunchedEffect(runtime) { runtime.savedLogins.restore() }
         LaunchedEffect(restoredBrokerId) { if (!manuallySelected) restoredBrokerId?.let { brokerId = it } }
+        // A picker selection carries the login and child together. Persisting the choice can take
+        // longer than a recomposition, so never initialise the new ticket from the old saved child.
+        var requestedChild by remember { mutableStateOf<Pair<BrokerPlugin, String>?>(null) }
         fun selectBroker(id: String) {
+            requestedChild = null
             manuallySelected = true
             brokerId = id
             loginScope.launch { runtime.savedLogins.select(id) }
@@ -308,7 +312,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             }
             return@TradingTheme
         }
-        var chosenAccountId by remember(plugin) { mutableStateOf(runtime.savedLogins.selectedAccount(plugin.descriptor.id) ?: catalog.accounts.first().id) }
+        var chosenAccountId by remember(plugin) {
+            mutableStateOf(requestedChild?.takeIf { it.first === plugin }?.second
+                ?: runtime.savedLogins.selectedAccount(plugin.descriptor.id) ?: catalog.accounts.first().id)
+        }
+        if (requestedChild != null) SideEffect { requestedChild = null }
         // Detached workspaces may select a different subaccount without replacing the main window's selection.
         var activeChart by remember(plugin) { mutableStateOf(MAIN_CHART) }
         val supportsDetachedAccounts = LocalChartPlatform.current == ChartPlatform.DESKTOP && LocalPanelWindowHost.current != null
@@ -1235,6 +1243,24 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             activeWindow = chartWindowKey(workspace)
             activateChart(workspaceSelected[workspace] ?: workspace)
         }
+        fun chooseDesktopAccount(target: BrokerPlugin, child: String) {
+            if (accountOperationPending() || registry.plugins.none { it === target } ||
+                target.catalog.value.accounts.none { it.id == child } ||
+                (registry.plugins.firstOrNull { it.descriptor.id == brokerId } ?: registry.plugins.firstOrNull()) !== plugin) return
+            if (target === plugin) return chooseAccount(child)
+            clearAccountEditors()
+            val id = target.descriptor.id
+            if (id == HYPERPROP_BROKER_ID) {
+                pendingHyperpropAccount = child
+                hyperpropSourceError = null
+                showHyperpropSource = true
+                return
+            }
+            manuallySelected = true
+            requestedChild = target to child
+            brokerId = id
+            loginScope.launch { runtime.savedLogins.select(id, child) }
+        }
         /** An account switch in another window can precede this window's next recomposition. */
         fun accountContextCurrent(): Boolean {
             val currentBroker = plugins.firstOrNull { it.descriptor.id == brokerId } ?: plugins.firstOrNull()
@@ -1461,7 +1487,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val wide = desktop && maxWidth >= 1240.dp
                 val compact = !desktop
                 val accountPickerWidth = if (maxWidth >= 1200.dp) 320.dp else 240.dp
-                val desktopPickerWidth = if (tablet) 264.dp else if (maxWidth >= 1200.dp) 340.dp else 280.dp
                 val tabletWorkspaces = tablet
                 SideEffect { tabletWorkspaceTabsVisible = tabletWorkspaces }
                 val chartWindowsShown = (nativeDesktop && desktop && panelWindows) || tabletWorkspaces
@@ -2926,6 +2951,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 DisposableEffect(titleBarSlot, nativeDesktop, desktop, titleOwner) {
                     onDispose { titleBarSlot?.clear(titleOwner) }
                 }
+                val accountPicker: @Composable (String?, String, Modifier, Boolean) -> Unit = { workspace, child, m, enabled ->
+                    DesktopAccountPicker(registry, plugin, child, runtime.accountAliases, m, enabled, workspace == null,
+                        onSelect = { target, id ->
+                            if (workspace == null) chooseDesktopAccount(target, id)
+                            else if (target === plugin) chooseDetachedAccount(workspace, id)
+                        },
+                        onConnect = { if (!accountOperationPending()) showConnection = true },
+                        onRithmic = connectRithmic, onHyperprop = { showHyperpropConnection = true })
+                }
                 val desktopControls: @Composable (String?, Boolean, Boolean) -> Unit = { workspace, showFlatten, showAccounts ->
                     val selectedId = when {
                         workspace == null -> mainAccountId
@@ -2949,7 +2983,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     }
                     val accountActionsReady = !accountOperationPending()
                     val flattenButtons: @Composable () -> Unit = {
-                        // Keep destructive actions distinct from the two account selectors; both still open their original confirmations.
+                        // Keep destructive actions distinct from the account selector; both still open their original confirmations.
                         Row(Modifier.testTag("desktop-flatten-actions"), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(if (tablet) 8.dp else 12.dp)) {
                             val actionColors = ButtonDefaults.outlinedButtonColors(
@@ -2981,12 +3015,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                     }
                     val accountSelectors: @Composable () -> Unit = {
-                        AccountContextBar(registry, plugin, selectedId,
-                            { value -> if (workspace == null) chooseBroker(value) },
-                            { value -> if (workspace == null) chooseAccount(value) else chooseDetachedAccount(workspace, value) },
-                            Modifier.width(desktopPickerWidth).testTag("desktop-trade-accounts"), enabled = accountActionsReady,
-                            dense = true, aliases = runtime.accountAliases.takeIf { workspace == null }, emphasize = true, inline = true,
-                            inlineLoginLabel = "平台", allowLoginSwitch = workspace == null, onRename = { renaming = it })
+                        accountPicker(workspace, selectedId, Modifier.testTag("desktop-trade-accounts"), accountActionsReady)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (showFlatten) flattenButtons()
@@ -3090,7 +3119,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         Box(Modifier.fillMaxWidth().height(accountBarHeight).clipToBounds()) {
                             if (accountBarHeight > 0.dp) Column(Modifier.fillMaxWidth()) {
                                 Row(Modifier.fillMaxWidth().background(colors.Surface).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    AccountContextBar(registry, plugin, accountId, ::chooseBroker, ::chooseAccount,
+                                    if (nativeDesktop) accountPicker(null, mainAccountId, Modifier.weight(1f, fill = false), !accountOperationPending() && showAccountBar)
+                                    else AccountContextBar(registry, plugin, accountId, ::chooseBroker, ::chooseAccount,
                                         Modifier.weight(1f), enabled = !busy && showAccountBar, dense = denseLandscape, aliases = runtime.accountAliases, phone = phoneScreen,
                                         onRename = { renaming = it })
                                     if (phoneScreen && chartFirst) ActionIcon(AppIcons.ExpandLess, "收起账户栏", "collapse-chart-accounts",

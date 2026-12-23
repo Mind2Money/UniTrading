@@ -156,9 +156,9 @@ class DesktopWorkspaceTabsUiTest {
         compose.runOnIdle { runBlocking { runtime.theme.apply(com.unitrading.app.ThemeSettings(com.unitrading.app.ThemePreset.LIGHT)) } }
         compose.waitForIdle()
         ImageIO.write(compose.onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", File(out.parentFile, "folded-accounts-light.png"))
-        compose.onNodeWithTag("quick-login-picker").assertIsDisplayed().performClick()
-        compose.onNodeWithTag("quick-login-${broker.descriptor.id}").assertExists().performClick()
         compose.onNodeWithTag("quick-account-picker").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("picker-firms").assertDoesNotExist()
+        compose.onNodeWithTag("quick-account-menu").assertIsDisplayed()
         compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").assertExists().performClick()
         compose.onNodeWithTag("flatten-all-accounts").assertIsDisplayed().performClick()
         compose.onNodeWithText("平仓全部子账户？").assertExists()

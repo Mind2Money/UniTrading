@@ -449,8 +449,9 @@ class HistoricalReplayUiTest {
         val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         compose.setContent { TradingScreen(runtime) }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
         compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
         compose.onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         awaitReplay()
@@ -501,8 +502,9 @@ class HistoricalReplayUiTest {
         val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         compose.setContent { TradingScreen(runtime) }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
         compose.onNodeWithTag("open-historical-replay").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithTag("replay-begin").assertIsDisplayed().assertTextContains("开始回放").performClick()
         awaitReplay()

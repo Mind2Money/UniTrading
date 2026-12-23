@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 桌面端将登录和子账户合并为一个入口，宽度随名称自动调整。展开后可置顶公司、跨公司搜索和行内改名。点击公司只筛选列表，选择子账户才切换交易账户。列表底部可直接保存或加载云端子账户别名，加载后可撤销。
+
 - Pine v6 支持用 `ticker.heikinashi` 请求平均 K 线，可在脚本中区分图表与独立警报的运行模式，并能识别 `display.pine_screener` 显示标志。合成价格仅用于脚本计算，报价和下单沿用原始行情。
 - Pine 设置可搜索参数和分组、记住折叠状态，也可仅看已修改项。编辑源码出错时保留上次有效的参数，图表区分加载、等待行情和脚本错误。点图例旁的性能图标可查看各指标计算耗时、历史根数和跨周期请求。
 - 加快 Pine 复杂指标加载，减少数组循环和固定输入的重复处理。实时跨周期均线、RSI、ATR 等计算可复用已确认的历史，历史行情修正后自动重算。平移和缩放时减少长折线及稀疏曲线的绘制开销。
@@ -33,6 +35,8 @@
 - 优化 K 线实体、影线、十字光标、网格和订单线的像素对齐，调整坐标轴文字位置和 Pine 实线转折处的绘制。密集 K 线保留原有子像素绘制。
 
 ## English
+
+- The desktop account picker combines logins and subaccounts and fits the displayed names. Pin firms, search across logins and rename accounts inline. Browsing a firm only filters the list. Choose a child to switch accounts. Save and load cloud aliases directly from the footer, with undo after loading.
 
 - Pine v6 scripts can request Heikin-Ashi prices with `ticker.heikinashi`, distinguish chart and alert calculations, and combine the `display.pine_screener` flag with other display options. Quotes and orders continue to use market prices.
 - Pine settings now support search, remember collapsed groups and can show only modified entries. Script errors preserve the last valid inputs. The chart distinguishes loading, pending data and errors. Open Pine performance beside the legend to see each indicator’s timings, bar count and timeframe requests.

@@ -79,12 +79,13 @@ class AccountAliasUiTest {
         onNodeWithTag("quick-account-picker").performClick()
         onNodeWithTag("rename-account-${account.id}").performClick()
         onNodeWithTag("alias-field").performTextReplacement("日内 50K")
-        capture("account-alias-dialog")
+        capture("account-alias-inline")
         onNodeWithTag("alias-save").performClick()
+        waitUntil(timeoutMillis = 5000) { runtime.accountAliases.aliases.value.account(plugin.descriptor.id, account) == "日内 50K" }
         onNodeWithTag("quick-account-picker").assertTextContains("日内 50K")
         assertEquals("日内 50K", AccountAliasesController(store).aliases.value.account(plugin.descriptor.id, account), "saved on this device")
 
-        onNodeWithTag("quick-account-picker").performClick()
+        onNodeWithTag("quick-account-menu").assertIsDisplayed()
         onNodeWithTag("quick-account-${account.id}").assertTextContains("日内 50K").assertTextContains(account.name, substring = true)
         capture("account-alias-picker")
         onNodeWithTag("quick-account-${account.id}").performClick()
@@ -93,18 +94,20 @@ class AccountAliasUiTest {
 
         onNodeWithTag("quick-account-picker").performClick()
         onNodeWithTag("rename-account-${account.id}").performClick()
-        onNodeWithTag("alias-reset").performClick()
+        onNodeWithTag("alias-field").performTextClearance()
+        onNodeWithTag("alias-save").performClick()
+        waitUntil(timeoutMillis = 5000) { runtime.accountAliases.aliases.value.account(plugin.descriptor.id, account) == account.name }
         onNodeWithTag("quick-account-picker").assertTextContains(account.name)
         onNodeWithText("${plugin.descriptor.name} · ${account.name}").assertExists()
     }
 
     @Test fun aLoginAliasNamesTheLoginInThePickerAndInSettings() = runDesktopComposeUiTest(width = 400, height = 800) {
         render()
-        rename("quick-login-picker", "rename-login-${plugin.descriptor.id}", "练习号")
-        onNodeWithTag("quick-login-picker").assertTextContains("练习号")
-        onNodeWithTag("quick-login-picker").performClick()
-        onNodeWithTag("quick-login-${plugin.descriptor.id}").assertTextContains("练习号").assertTextContains(plugin.descriptor.name, substring = true)
-        onNodeWithTag("quick-login-${plugin.descriptor.id}").performClick()
+        rename("quick-account-picker", "rename-login-${plugin.descriptor.id}", "练习号")
+        waitUntil(timeoutMillis = 5000) { runtime.accountAliases.aliases.value.login(plugin.descriptor) == "练习号" }
+        onNodeWithTag("quick-account-picker").assertTextContains("练习号")
+        onNodeWithTag("quick-login-${plugin.descriptor.id}").assertTextContains("练习号")
+        onNodeWithTag("picker-close").performClick()
         onNodeWithTag("nav-3").performClick()
         onNodeWithTag("settings-account").assertTextContains("练习号 · ${account.currency}")
     }
@@ -152,7 +155,7 @@ class AccountAliasUiTest {
         verifyPlatform(plugin.descriptor.name)
     }
 
-    @Test fun anAliasThatCannotBeSavedKeepsTheDialogOpenWithTheReason() = runDesktopComposeUiTest(width = 400, height = 800) {
+    @Test fun anAliasThatCannotBeSavedKeepsTheEditorOpenWithTheReason() = runDesktopComposeUiTest(width = 400, height = 800) {
         val failing = object : SnapshotStore by store {
             override fun write(key: String, value: String) { if (key == AccountAliasesController.KEY) error("disk full") else store.write(key, value) }
         }
@@ -160,6 +163,7 @@ class AccountAliasUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) { Box(Modifier.requiredSize(400.dp, 800.dp)) { TradingScreen(local) } } }
         rename("quick-account-picker", "rename-account-${account.id}", "日内")
         onNodeWithTag("alias-field").assertExists()
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithTag("picker-alias-status").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("账户别名保存失败，别名未变更。").assertExists()
         onNodeWithTag("alias-cancel").performClick()
         onNodeWithTag("quick-account-picker").assertTextContains(account.name)

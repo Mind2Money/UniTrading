@@ -170,8 +170,9 @@ class TradingScreenTest {
     }
     @Test fun switchingBrokerChangesCatalog() {
         render()
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${runtime.registry.plugins[1].descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-${runtime.registry.plugins[1].accounts.first().id}").performClick()
         compose.onNodeWithTag("symbol-BTCUSD").assertExists()
         compose.onNodeWithTag("symbol-EURUSD").assertDoesNotExist()
         compose.onNodeWithTag("order-quantity").assertTextContains("0.10")

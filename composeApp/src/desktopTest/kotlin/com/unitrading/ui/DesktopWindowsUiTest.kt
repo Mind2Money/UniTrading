@@ -171,8 +171,9 @@ class DesktopWindowsUiTest {
 
     @Test fun tradingFromADetachedChartAsksAndConfirmsLikeTheMainWindow() {
         render()
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
         toggle(WorkspacePanel.CHART, WorkspacePanel.ORDER)
         val chart = inWindow(WorkspacePanel.CHART, "trading-chart")
         val size = chart.fetchSemanticsNode().size
