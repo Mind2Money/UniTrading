@@ -47,9 +47,9 @@ DONE
 - 只接受来源与当前顶层文档均为 **HTTPS `trader.tradovate.com`、443 端口** 的消息；认证响应来源限定 live/demo/tv/tv-demo 的 `tradovateapi.com` 主机，不接受任意域名。
 - 认证响应的 `apiHosts` 只转交 `demo`、`live`、`mdDemo`、`mdLive` 四项，非字符串或过长的值标记为 `<invalid>`。是否接受由应用的 `TradovateHosts.kt` 判断，host 不做连接。
 - 输入最多 128 KiB，token 长度为 20 至 32768 且不允许空白/控制字符；未知字段不转发。环境不符、失败/挑战响应和非法消息被忽略。
-- 收到账户 token 后自动进入交接，不等待独立行情 token。手动登录每次最多保留 60 秒供浏览器提示保存或更新密码。仅续期会话约 1.5 秒后返回。后续续期消息不缩短手动登录的等待。
-- “立即返回”可跳过等待；登录后直接关闭窗口也完成交接。明确点击“取消登录”仍丢弃会话。
-- 管道 `STATUS WAITING_BROWSER/SESSION_CAPTURED/PASSWORD_SAVE <秒数>/RETURNING` 只含阶段，不含凭据；主程序按这些阶段显示登录进度。
+- 收到有效账户会话后立即隐藏登录窗口。手动登录和续期都在后台保留约 1.5 秒接收补充信息，重复消息不重置计时。无需单独的行情 token。
+- 登录前取消会放弃本次连接。窗口隐藏后不等待浏览器密码提示。
+- 管道 `STATUS WAITING_BROWSER/SESSION_CAPTURED/RETURNING` 只含阶段，不含凭据；主程序按这些阶段显示登录进度。
 - `DONE` 且退出码 0 表示交接成功。取消退出码 2；配置/初始化/管道失败退出码 3。错误行只有固定错误码，不包含异常文本、认证响应或敏感 URL。
 
 ## 浏览器与密码

@@ -228,26 +228,20 @@ namespace UniTrading.NativeAuth
     {
         private long? capturedAt;
         internal bool Captured { get { return capturedAt.HasValue; } }
-        internal bool RenewalOnly { get; private set; }
 
-        // Neither a previous handoff nor browser database writes prove the user saved
-        // this account. Only a session renewal can skip the password prompt window.
-        internal void Capture(long now, bool renewal)
+        // Return focus immediately on the first account session. Only the background
+        // handoff stays alive briefly for related messages, never for password prompts.
+        internal bool Capture(long now)
         {
-            if (!Captured)
-            {
-                capturedAt = now;
-                RenewalOnly = renewal;
-            }
-            else if (RenewalOnly && !renewal)
-            {
-                capturedAt = now;
-                RenewalOnly = false;
-            }
+            if (Captured) return false;
+            capturedAt = now;
+            return true;
         }
-        private long Deadline { get { return capturedAt.GetValueOrDefault() + (RenewalOnly ? 1500L : 60000L); } }
-        internal bool ShouldComplete(long now) { return Captured && now >= Deadline; }
-        internal int SecondsRemaining(long now) { return Captured ? (int)Math.Max(0, (Deadline - now + 999) / 1000) : 0; }
+
+        internal bool ShouldComplete(long now)
+        {
+            return Captured && now - capturedAt.Value >= 1500L;
+        }
     }
 
     internal sealed class LoginWindow : Form
@@ -263,16 +257,13 @@ namespace UniTrading.NativeAuth
         private readonly WebView2 browser;
         private readonly ToolStripLabel originLabel;
         private readonly ToolStripLabel statusLabel;
-        private readonly ToolStripButton finishButton;
         private readonly ToolStripButton reloadButton;
-        private bool hasAccessToken;
         private bool completed;
         private bool closing;
         private bool cancelled;
         private readonly LoginCompletion completion = new LoginCompletion();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly System.Windows.Forms.Timer completionTimer = new System.Windows.Forms.Timer { Interval = 250 };
-        private int reportedRemaining = -1;
         private long navigationGeneration;
         internal int ExitResult { get; private set; }
 
@@ -293,8 +284,6 @@ namespace UniTrading.NativeAuth
             toolbar.Items.Add(originLabel);
             toolbar.Items.Add(new ToolStripSeparator());
             toolbar.Items.Add(new ToolStripLabel(environment == "live" ? Caption("Live 实盘", "Live") : Caption("Demo 模拟", "Demo")));
-            finishButton = new ToolStripButton(Caption("立即返回", "Return now")) { Enabled = false };
-            finishButton.Click += delegate { FinishLogin(); };
             var cancelButton = new ToolStripButton(Caption("取消登录", "Cancel sign-in"));
             cancelButton.Click += delegate { cancelled = true; Close(); };
             completionTimer.Tick += delegate { AdvanceCompletion(); };
@@ -302,7 +291,6 @@ namespace UniTrading.NativeAuth
             reloadButton.Click += delegate { if (browser.CoreWebView2 != null) browser.CoreWebView2.Reload(); };
             toolbar.Items.Add(reloadButton);
             toolbar.Items.Add(cancelButton);
-            toolbar.Items.Add(finishButton);
 
             var status = new StatusStrip { Dock = DockStyle.Bottom };
             statusLabel = new ToolStripStatusLabel(Caption("正在初始化浏览器。账号密码只在官方网页内输入。", "Starting browser. Enter your credentials only on the official website.")) { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -314,7 +302,7 @@ namespace UniTrading.NativeAuth
             Shown += async delegate { await InitializeBrowser(); };
             FormClosing += delegate
             {
-                if (!completed && hasAccessToken && !cancelled && ExitResult == 2) CompleteHandoff();
+                if (!completed && completion.Captured && !cancelled && ExitResult == 2) CompleteHandoff();
                 closing = true;
                 completionTimer.Stop();
                 completionTimer.Dispose();
@@ -420,7 +408,7 @@ namespace UniTrading.NativeAuth
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
                 if (closing) return;
                 reloadButton.Enabled = true;
-                statusLabel.Text = Caption("请在官方网页登录。如需记住密码，请在浏览器提示中选择保存或更新。", "Sign in on the official page. Choose Save or Update if the browser prompts you.");
+                statusLabel.Text = Caption("请在 Tradovate 官方页面登录，成功后自动返回 UniTrading。", "Sign in with Tradovate. You will return to UniTrading automatically.");
                 PipeOutput.Write("STATUS WAITING_BROWSER");
                 core.Navigate("https://trader.tradovate.com/welcome");
             }
@@ -430,7 +418,6 @@ namespace UniTrading.NativeAuth
                 ExitResult = 3;
                 PipeOutput.Write("ERROR browser_initialization_failed");
                 statusLabel.Text = Caption("无法启动登录浏览器。请确认 Microsoft Edge WebView2 Runtime 可用。", "Cannot open the sign-in browser. Check that Microsoft Edge WebView2 Runtime is available.");
-                finishButton.Enabled = false;
             }
         }
 
@@ -487,51 +474,28 @@ namespace UniTrading.NativeAuth
             }
             if (!result.ContainsKey("accessToken"))
             {
-                if (!hasAccessToken) statusLabel.Text = Caption("正在等待官方认证响应。", "Waiting for Tradovate to authenticate.");
+                if (!completion.Captured) statusLabel.Text = Caption("正在等待官方认证响应。", "Waiting for Tradovate to authenticate.");
                 return;
             }
-            hasAccessToken = true;
-            finishButton.Enabled = true;
-            if (!completion.Captured) PipeOutput.Write("STATUS SESSION_CAPTURED");
-            object source;
-            var renewing = result.TryGetValue("authSource", out source) && Object.Equals(source, "renewal");
-            completion.Capture(clock.ElapsedMilliseconds, renewing);
+            if (!completion.Capture(clock.ElapsedMilliseconds)) return;
             completionTimer.Start();
-            AdvanceCompletion();
+            Hide();
+            PipeOutput.Write("STATUS SESSION_CAPTURED");
         }
 
         private void AdvanceCompletion()
         {
-            if (closing || cancelled || !hasAccessToken) return;
-            var now = clock.ElapsedMilliseconds;
-            if (completion.ShouldComplete(now)) { FinishLogin(); return; }
-            if (completion.RenewalOnly)
-            {
-                statusLabel.Text = Caption("会话已续期，正在返回。", "Session renewed. Returning to UniTrading.");
-                return;
-            }
-            var remaining = completion.SecondsRemaining(now);
-            statusLabel.Text = Caption("登录成功。如有密码提示，请选择保存或更新。", "Signed in. Choose Save or Update if prompted. Returning in ") + remaining + Caption(" 秒后自动返回，也可点“立即返回”。", " s. You can also select Return now.");
-            if (remaining != reportedRemaining)
-            {
-                reportedRemaining = remaining;
-                if (!PipeOutput.Write("STATUS PASSWORD_SAVE " + remaining)) { ExitResult = 3; Close(); }
-            }
+            if (closing || cancelled || !completion.ShouldComplete(clock.ElapsedMilliseconds)) return;
+            CompleteHandoff();
+            Close();
         }
 
         private void CompleteHandoff()
         {
-            if (completed || !hasAccessToken || cancelled) return;
+            if (completed || !completion.Captured || cancelled) return;
             PipeOutput.Write("STATUS RETURNING");
             completed = PipeOutput.Write("DONE");
             ExitResult = completed ? 0 : 3;
-        }
-
-        private void FinishLogin()
-        {
-            if (!hasAccessToken || closing || cancelled) return;
-            CompleteHandoff();
-            Close();
         }
     }
 
@@ -761,28 +725,14 @@ namespace UniTrading.NativeAuth
                     check(unrouted != null && !unrouted.ContainsKey("apiHosts"));
                 }
                 var first = new LoginCompletion();
-                check(!first.ShouldComplete(999999));
-                first.Capture(100, false);
-                check(first.SecondsRemaining(100) == 60);
-                first.Capture(30000, false);
-                check(!first.ShouldComplete(60099));
-                check(first.ShouldComplete(60100));
+                check(!first.Captured && !first.ShouldComplete(999999));
+                check(first.Capture(100) && first.Captured);
+                check(!first.Capture(900)); // Follow-up messages must not restart the handoff.
+                check(!first.ShouldComplete(1599));
+                check(first.ShouldComplete(1600));
+                check(!first.Capture(2000) && first.ShouldComplete(2000));
                 var nextLogin = new LoginCompletion();
-                nextLogin.Capture(0, false);
-                nextLogin.Capture(500, true);
-                check(!nextLogin.RenewalOnly && !nextLogin.ShouldComplete(2000));
-                check(nextLogin.ShouldComplete(60000));
-                check(nextLogin.SecondsRemaining(61000) == 0);
-                var renewal = new LoginCompletion();
-                renewal.Capture(0, true);
-                renewal.Capture(1000, true);
-                check(renewal.RenewalOnly && !renewal.ShouldComplete(1499));
-                check(renewal.ShouldComplete(1500));
-                var mixed = new LoginCompletion();
-                mixed.Capture(0, true);
-                mixed.Capture(900, false);
-                check(!mixed.RenewalOnly && !mixed.ShouldComplete(1500));
-                check(!mixed.ShouldComplete(60899) && mixed.ShouldComplete(60900));
+                check(nextLogin.Capture(0) && nextLogin.ShouldComplete(1500));
                 PipeOutput.Write("SELF_TEST PASS " + tests.ToString(CultureInfo.InvariantCulture));
                 return 0;
             }

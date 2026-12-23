@@ -36,8 +36,8 @@ internal fun TradovateConnectionDialog(runtime: TradingRuntime, login: Tradovate
                 { if (!busy && !clearing) { environment = it; error = null } }, Modifier.fillMaxWidth(), enabled = !busy && !clearing,
                 activeColor = { env -> liveColor.takeIf { env == TradovateEnvironment.LIVE } })
             if (desktopReview) ReviewNote(if (english)
-                "Sign in on the official page. Choose Save or Update if prompted. Connecting does not submit an order."
-                else "请在官方网页登录。如需记住密码，请在浏览器提示中选择保存或更新。连接不会自动下单。")
+                "Sign in with Tradovate. You will return to UniTrading automatically. Connecting does not submit an order."
+                else "在 Tradovate 官方窗口登录后将自动返回 UniTrading。连接不会自动下单。")
             else Text(
                 if (english)
                     "Sign in on the official page. If your browser or device offers to save or update your password, choose it before returning."

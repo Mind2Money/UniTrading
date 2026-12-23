@@ -291,14 +291,14 @@ class RemoteWorkbenchTest {
         var dismissed = false
         val login = object : TradovateLogin {
             override suspend fun signIn(environment: TradovateEnvironment, onProgress: (String) -> Unit): TradovateSession {
-                onProgress("网页登录已成功，正在等待保存密码")
+                onProgress("登录成功，正在将账户信息传回应用…")
                 try { awaitCancellation() } finally { cancelled = true }
             }
         }
         compose.setContent { TradingTheme { TradovateConnectionDialog(runtime, login, {}, { dismissed = true }) } }
         compose.onNodeWithText("打开官方登录页").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("网页登录已成功，正在等待保存密码").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("login-progress").assertTextEquals("网页登录已成功，正在等待保存密码")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("登录成功，正在将账户信息传回应用…").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("login-progress").assertTextEquals("登录成功，正在将账户信息传回应用…")
         compose.onNodeWithTag("cancel-login").assertIsEnabled().performClick()
         compose.waitUntil(5_000) { cancelled && dismissed }
     }

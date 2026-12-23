@@ -40,7 +40,6 @@ class DesktopLoginHandoffTest {
         console.log('STATUS WAITING_BROWSER');
         console.log('TOKEN ' + JSON.stringify({kind:'auth',environment:'demo',accessToken:token,userId:42}));
         console.log('STATUS SESSION_CAPTURED');
-        console.log('STATUS PASSWORD_SAVE 1');
     """.trimIndent()
 
     private fun files(body: String): Pair<Path, Path> {
@@ -63,7 +62,8 @@ class DesktopLoginHandoffTest {
             assertEquals(TradovateEnvironment.DEMO, session.environment)
             assertNull(session.mdAccessToken)
             assertTrue(phases.any { it.contains("网页登录成功") })
-            assertTrue(phases.any { it.contains("1 秒后自动返回") })
+            assertTrue(phases.any { it.contains("正在将账户信息传回应用") })
+            assertFalse(phases.any { it.contains("保存密码") || it.contains("立即返回") })
             assertFalse(phases.any { it.contains(session.accessToken) })
         } finally { remove(directory) }
     }
