@@ -129,7 +129,7 @@ class HistoricalReplayUiTest {
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         compose.setContent { TradingScreen(runtime) }
         compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
-        compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         awaitReplay()
         compose.onNodeWithTag("replay-next").performClick()
         val replayMenu = hasTestTag("interval-menu") and hasAnyAncestor(hasTestTag("historical-replay"))
@@ -452,7 +452,7 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("quick-login-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
         compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
-        compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         awaitReplay()
         // A single flat replay bar can snap the drawing to the current quote, filling it
         // immediately. Advance into the second 5m bar to place a genuinely resting order.
@@ -504,7 +504,7 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("quick-login-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
         compose.onNodeWithTag("open-historical-replay").performScrollTo().assertIsDisplayed().performClick()
-        compose.onNodeWithTag("replay-begin").performScrollTo().assertTextContains("开始回放").performClick()
+        compose.onNodeWithTag("replay-begin").assertIsDisplayed().assertTextContains("开始回放").performClick()
         awaitReplay()
         compose.onNodeWithTag("replay-next").performClick()
         compose.onNodeWithTag("replay-setup").assertDoesNotExist()
@@ -553,7 +553,7 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-select-OTHRZ6").assertDoesNotExist()
         compose.onNodeWithTag("replay-select-@TEST").assertDoesNotExist()
         compose.onNodeWithTag("replay-select-${broker.other.symbol}").performScrollTo().performClick()
-        compose.onNodeWithTag("replay-begin").performScrollTo().assertTextContains("开始回放").performClick()
+        compose.onNodeWithTag("replay-begin").assertIsDisplayed().assertTextContains("开始回放").performClick()
         awaitReplay()
         compose.onNodeWithTag("replay-chart-main").assertContentDescriptionEquals("回放 ${broker.spec.symbol} 5分钟")
         compose.onNode(hasTestTag("chart-layers") and hasAnyAncestor(hasTestTag("historical-replay"))).assertDoesNotExist()

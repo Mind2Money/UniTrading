@@ -271,7 +271,7 @@ class RangeWorkspaceUiTest {
         }
         onNodeWithTag("range-inline-menu").assertExists()
         onNodeWithTag("open-historical-replay").performScrollTo().performClick()
-        onNodeWithTag("replay-begin").performScrollTo().performClick()
+        onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("historical-replay").fetchSemanticsNodes().isNotEmpty() }
         onNode(hasTestTag("interval-menu") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
         onNodeWithTag("interval-group-range").assertDoesNotExist()

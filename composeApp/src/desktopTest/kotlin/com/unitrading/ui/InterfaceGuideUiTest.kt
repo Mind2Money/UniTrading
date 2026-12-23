@@ -357,7 +357,7 @@ class InterfaceGuideUiTest {
             onNodeWithTag(setup).assertDoesNotExist()
             val controls = "replay-controls-guide"
             onNodeWithTag(controls).assertDoesNotExist()
-            onNodeWithTag("replay-begin").performScrollTo().performClick()
+            onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
             waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag(controls).fetchSemanticsNodes().isNotEmpty() }
             fun next() { onNodeWithTag("$controls-next").performClick() }
             fun check(title: String, target: GuideTarget) = guideBounds(controls, title, target, "historical-replay")
