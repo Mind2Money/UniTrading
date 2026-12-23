@@ -85,7 +85,7 @@ class OrderFlowUiTest {
         } }
         onNodeWithTag("order-flow-panel").assertIsDisplayed()
         onNodeWithTag("close-order-flow").assertIsDisplayed()
-        for (tool in listOf("FOOTPRINT", "PROFILE", "DELTA", "TAPE", "DOM")) {
+        for (tool in listOf("FOOTPRINT", "PROFILE", "DELTA", "TAPE")) {
             onNodeWithTag("flow-tab-$tool").performScrollTo().performClick()
             if (tool == "FOOTPRINT") {
                 onNodeWithTag("orderflow-footprint-bars").performTouchInput { swipeLeft() }
@@ -127,7 +127,7 @@ class OrderFlowUiTest {
         onAllNodesWithTag("trading-chart").assertCountEquals(4)
     }
 
-    @Test fun domIsOpenedFromChartLayersAndClosingItStopsTheSubscription() = runDesktopComposeUiTest(width = 412, height = 860) {
+    @Test fun chartLayersDoNotExposeRetiredDepthPanel() = runDesktopComposeUiTest(width = 412, height = 860) {
         val spec = source.instruments.first()
         val watched = mutableListOf<String?>()
         val broker = plugin(MutableStateFlow(snapshot(spec))) { watched += it }
@@ -136,47 +136,12 @@ class OrderFlowUiTest {
             Box(Modifier.requiredSize(412.dp, 860.dp)) { TradingScreen(runtime) }
         } }
         onNodeWithTag("chart-layers").performScrollTo().performClick()
-        onNodeWithText("DOM 盘口").performClick()
-        onNodeWithTag("dom-panel").assertIsDisplayed()
-        onNodeWithTag("dom-prices").assertIsDisplayed()
-        capture("dom-mobile-chart")
-        onNodeWithTag("close-dom").performClick()
+        onNodeWithText("DOM 盘口").assertDoesNotExist()
         waitUntil(timeoutMillis = 5_000L) { watched.lastOrNull() == null }
         onNodeWithTag("dom-panel").assertDoesNotExist()
     }
 
-    @Test fun desktopDomFollowsSelectedChartAndRejectsOldContractData() = runDesktopComposeUiTest(width = 1600, height = 1000) {
-        val sourceBroker = OfflineOrderBroker()
-        val feed = MutableStateFlow(OrderFlowSnapshot(symbol = "TESTZ6", bids = listOf(DepthLevel(550000, 7)),
-            asks = listOf(DepthLevel(550025, 8)), bestBid = DepthLevel(550000, 7), bestAsk = DepthLevel(550025, 8),
-            depthStatus = DepthStatus.AVAILABLE, connected = true))
-        val watched = mutableListOf<String?>()
-        val broker = object : BrokerPlugin by sourceBroker {
-            override val orderFlow = feed
-            override fun watchOrderFlow(symbol: String?) { watched += symbol }
-        }
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
-        setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
-            Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
-        } }
-        onNodeWithTag("chart-layout-menu").performClick()
-        onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
-        onNodeWithTag("rail-dom").performClick()
-        onNodeWithTag("desktop-dom").assertIsDisplayed()
-        onNodeWithTag("dom-prices").assertExists()
-        val plot = onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("chart-view-split1")))
-        val size = plot.fetchSemanticsNode().size
-        plot.performMouseInput { moveTo(Offset(size.width * .7f, size.height * .8f)); press(); release() }
-        onNodeWithTag("chart-symbol").performClick()
-        onNodeWithTag("symbol-option-OTHRZ6").performClick()
-        waitUntil(timeoutMillis = 5_000L) { watched.lastOrNull() == "OTHRZ6" }
-        onNodeWithTag("dom-prices").assertDoesNotExist()
-        onNode(hasText("OTHRZ6") and hasAnyAncestor(hasTestTag("dom-panel")), useUnmergedTree = true).assertExists()
-        runOnIdle { feed.value = feed.value.copy(symbol = "OTHRZ6") }
-        onNodeWithTag("dom-prices").assertExists()
-    }
-
-    @Test fun domSitsBesideDesktopChart() = runDesktopComposeUiTest(width = 1440, height = 900) {
+    @Test fun desktopDoesNotReserveDepthPanel() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val spec = source.instruments.first()
         val broker = plugin(MutableStateFlow(snapshot(spec)))
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
@@ -186,13 +151,7 @@ class OrderFlowUiTest {
         onNodeWithTag("chart-layers").performClick()
         onNodeWithText("DOM 盘口").assertDoesNotExist()
         onNodeWithTag("chart-layers").performClick()
-        onNodeWithTag("rail-dom").performClick()
-        onNodeWithTag("dom-panel").assertIsDisplayed()
-        onNodeWithTag("desktop-dom").assertIsDisplayed()
-        onNodeWithTag("desktop-sidebar").assertIsDisplayed()
-        onNodeWithTag("resize-dom").assertExists()
-        onNodeWithTag("dom-prices").assertIsDisplayed()
-        capture("dom-desktop-chart")
+        onNodeWithTag("rail-dom").assertDoesNotExist()
     }
 
     @Test fun closingAnalysisAndLeavingMobileChartStopTheSubscription() = runDesktopComposeUiTest(width = 412, height = 860) {
@@ -386,17 +345,14 @@ class OrderFlowUiTest {
         onNodeWithTag("order-flow-panel").assertDoesNotExist()
     }
 
-    @Test fun unavailableDepthShowsOnlyRealBboAndDisconnectClearsTheTape() = runDesktopComposeUiTest(width = 412, height = 780) {
+    @Test fun disconnectClearsTheTapeWithoutDepthTab() = runDesktopComposeUiTest(width = 412, height = 780) {
         val flow = MutableStateFlow(snapshot().copy(depthStatus = DepthStatus.UNAVAILABLE, bids = emptyList(), asks = emptyList(),
             statusMessage = "L2 深度不可用，请检查行情权限"))
         val broker = plugin(flow)
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             TradingTheme { Box(Modifier.requiredSize(412.dp, 780.dp)) { OrderFlowPanel(broker, mes, Timeframe.M1, onClose = {}) } }
         } }
-        onNodeWithTag("flow-tab-DOM").performScrollTo().performClick()
-        onNodeWithTag("orderflow-dom-mode").assertTextContains("仅买一 / 卖一", substring = true)
-        onNodeWithText("L2 深度不可用，请检查行情权限").assertIsDisplayed()
-        capture("phone-dom-unavailable")
+        onNodeWithTag("flow-tab-DOM").assertDoesNotExist()
         runOnIdle { flow.value = OrderFlowSnapshot(statusMessage = "连接中断，逐笔窗口已清空") }
         onNodeWithTag("orderflow-status").assertTextContains("连接中断", substring = true)
         onNodeWithTag("flow-tab-TAPE").performScrollTo().performClick()

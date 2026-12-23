@@ -155,13 +155,13 @@ fun UniTradingApp(store: SnapshotStore, login: TradovateLogin? = null) {
 
 @Composable
 fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundPlayer: TradeSoundPlayer? = null, updates: AppUpdates? = null) {
-    val player = remember(soundPlayer) { soundPlayer ?: platformTradeSoundPlayer() }
+    val player = soundPlayer ?: rememberTradeSoundPlayer()
     LaunchedEffect(runtime, player) {
         runtime.alerts.run(runtime.registry, player) { runtime.tradingPreferences.preferences.value.language.render(it) }
     }
     LaunchedEffect(runtime, player) {
         val enabled = runtime.tradingPreferences.preferences.map { it.tradeSounds }.stateIn(this)
-        TradeSoundController(player, enabled = enabled).run(runtime.registry)
+        TradeSoundController(player, enabled = enabled, settings = runtime.tradingPreferences).run(runtime.registry)
     }
     // Automatic flattens that ended unconfirmed or were cut off, each kept until it is dismissed, whichever page shows
     // meanwhile. The controller keeps them, so a screen built again (Android recreates it for dark mode, font size or
@@ -186,7 +186,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     val desktopFont = if (LocalChartPlatform.current == ChartPlatform.DESKTOP) display.fontSize else UiFontSize.STANDARD
     CompositionLocalProvider(LocalDensity provides scaledDensity(desktopFont),
         LocalAxisPreferences provides runtime.chartPreferences,
-        LocalAccountAliases provides aliases, LocalLanguage provides display.language,
+        LocalAccountAliases provides aliases, LocalLanguage provides display.language, LocalSpreadDisplay provides display.spreadDisplay,
         LocalFloatingUnit provides display.floatingUnit, LocalToggleFloatingUnit provides toggleFloatingUnit) {
     TradingTheme(theme) {
         // The account toolbar can leave composition when the IME opens or the layout changes.
@@ -215,7 +215,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         if (showTheme) ThemeSettingsDialog(runtime.theme) { showTheme = false }
         var alertEntry by remember { mutableStateOf<AlertEntry?>(null) }
         // Display only. Keep the alert controller, rule evaluation and delivery running.
-        val phoneAlertMarkers = rememberSaveable { mutableStateOf(true) }
         var showIndicators by remember { mutableStateOf(false) }
         var showConnection by remember { mutableStateOf(false) }
         if (showConnection) TradovateConnectionDialog(runtime, login, ::selectBroker, { showConnection = false })
@@ -569,13 +568,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             showSettings = true
         }
         var showOrder by remember { mutableStateOf(false) }
-        val domSupported = plugin.orderFlow != null
-        val orderFlowSupported = domSupported && chartFeed.descriptor.environment !in setOf(BrokerEnvironment.REMOTE_DEMO, BrokerEnvironment.LIVE)
+        val orderFlowSupported = plugin.orderFlow != null && chartFeed.descriptor.environment !in setOf(BrokerEnvironment.REMOTE_DEMO, BrokerEnvironment.LIVE)
         var showOrderFlow by remember(plugin) { mutableStateOf(false) }
-        var showDom by remember(plugin) { mutableStateOf(false) }
-        // A broker currently exposes one depth stream. Each detached window may open DOM,
-        // but the stream follows the focused window and never displays another symbol's book.
-        val detachedDomOpen = remember(plugin) { mutableStateMapOf<String, Boolean>() }
         val detachedOrderRequests = remember(plugin) { mutableStateMapOf<String, Int>() }
         var orderPanelState by orderSession.panelState
         // The docked order bar's "更多设置" fold. It opens at once and is saved, so the next order and the next start find it as it was left.
@@ -850,11 +844,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             }
         }
         val focusedDetached = detachedWorkspaces.firstOrNull { chartWindowKey(it) == activeWindow }
-        val detachedDomActive = focusedDetached?.let { detachedDomOpen[it] == true && workspaceOf(activeChart) == it } == true
-        val mainDomActive = focusedDetached == null && (showOrderFlow || showDom)
+        val flowActive = focusedDetached == null && showOrderFlow
         val pineActiveTape = pineFootprintCharts[activeChart] == true
-        LaunchedEffect(chartFeed, symbol, executionSymbol, mainDomActive, detachedDomActive, mobileTab, pineActiveTape) {
-            chartFeed.watchOrderFlow(symbol.takeIf { mainDomActive || detachedDomActive || pineActiveTape })
+        LaunchedEffect(chartFeed, symbol, executionSymbol, flowActive, mobileTab, pineActiveTape) {
+            chartFeed.watchOrderFlow(symbol.takeIf { flowActive || pineActiveTape })
         }
         DisposableEffect(chartFeed) { onDispose { chartFeed.watchOrderFlow(null) } }
         LaunchedEffect(symbol, executionSymbol) {
@@ -1534,7 +1527,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (mobileTab != tab) {
                         focusManager.clearFocus()
                         showActivity = false
-                        showDom = false
                     }
                     showOrderFlow = false
                     mobileTab = tab
@@ -1613,7 +1605,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         contextOrderSidebar = true
                         contextOrderRequest++
                         showOrder = false
-                        showDom = false
                         runtime.desktopLayout.setDetached(WorkspacePanel.ORDER, false)
                         runtime.desktopLayout.setOpen(DesktopPanel.MARKET, false)
                         runtime.desktopLayout.setOpen(DesktopPanel.ORDER, true)
@@ -1866,8 +1857,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
                     isBackEnabled = compact && showOrderFlow, onBackCompleted = { showOrderFlow = false })
                 NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
-                    isBackEnabled = compact && showDom, onBackCompleted = { showDom = false })
-                NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
                     isBackEnabled = tablet && chartFullscreen && !keyboardOpen,
                     onBackCompleted = { chartFullscreen = false; fullscreenTicket = false })
                 // The popup put away with its draft on the chart: back drops the draft, as back on a minimized sheet or dock does.
@@ -1882,8 +1871,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 // instrument of the previous one would show a wrong chart for a frame and drop its view.
                 val workingChart = activeChart
                 val shownCharts = parkedCharts + (workingChart to ChartSlot(workingChart, symbol, timeframe))
-                val showAlertMarkers = !phoneScreen || phoneAlertMarkers.value
-                val activeAlerts = if (showAlertMarkers) activeChartAlerts(runtime.alerts) else emptyList()
+                val activeAlerts = activeChartAlerts(runtime.alerts)
                 val layerStates = remember(plugin) { mutableMapOf<String, ChartLayerState>() }
                 fun layersFor(id: String) = layerStates.getOrPut(id) { ChartLayerState() }
                 // A normal desktop/tablet window has one alerts entry on its right rail.
@@ -2230,7 +2218,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onAlerts = if (!hasAlertRail(chartWorkspace))
                                 ({ alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote) }) else null,
                             alertLevels = liveChartLevels(activeAlerts, runtime, chartFeed, shownInstrument, shownQuote, sourceMarket.revision),
-                            alertHits = if (showAlertMarkers) liveAlertHits(runtime.alerts, chartFeed, shownInstrument) else emptyList(),
+                            alertHits = liveAlertHits(runtime.alerts, chartFeed, shownInstrument),
                             alertActions = ChartAlertActions(
                                 move = runtime.alerts::moveLevel,
                                 pause = { id -> scope.launch { runtime.alerts.pause(id) } },
@@ -2254,8 +2242,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 showDraft = true
                                 openChartOrderEditor(chartId)
                             } },
-                            domVisible = active && showDom,
-                            onDomToggle = if (!desktop && active && domSupported) ({ showDom = !showDom }) else null,
                             locked = chartPreferences.chartLocked && !chartCompact,
                             onLocked = if (chartCompact) null else { locked: Boolean -> scope.launch { runtime.chartPreferences.setChartLocked(locked) }; Unit }, toolbarEnd = {
                                 val endSlot = if (narrowCloud) Modifier.widthIn(max = 32.dp) else Modifier
@@ -2274,11 +2260,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }))
                     }
 
-                    }
-                    if (!desktop && active && showDom) {
-                        DomPanel(plugin, shownInstrument, account.orders.filter { it.request.symbol == shownExecution },
-                            Modifier.align(Alignment.CenterEnd).padding(top = 48.dp, bottom = 8.dp, end = 4.dp)
-                                .fillMaxHeight(.83f).fillMaxWidth(.74f).widthIn(max = 320.dp)) { showDom = false }
                     }
                     }
                     }
@@ -2332,7 +2313,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             ChartToggle("仓位", currentLayers.showPositions) { currentLayers.showPositions = !currentLayers.showPositions },
                             ChartToggle("挂单", currentLayers.showOrders) { currentLayers.showOrders = !currentLayers.showOrders },
                             ChartToggle("数据表", currentLayers.showData) { currentLayers.showData = !currentLayers.showData },
-                        ) + listOfNotNull(if (!desktop && domSupported) ChartToggle("DOM 盘口", showDom) { showDom = !showDom } else null),
+                        ),
                         ChartToggle(if (indicatorSettings.indicators.isEmpty()) "指标" else "指标 ${indicatorSettings.indicators.size}",
                             indicatorSettings.indicators.any { it.visible }) { work { indicatorChartId = target; editingIndicator = null; showIndicators = true } },
                         modifier, compact = compact && !singleLine, trailing = { phoneAccountRestore() },
@@ -2488,19 +2469,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
                             AlertDockFrame(Modifier.width(380.dp).fillMaxHeight()) {
                                 AlertCenter(runtime.alerts, entry, player, indicators.indicators,
-                                    indicatorLibrarySettings.scripts, docked = true, phoneMarkers = null) { alertEntry = null }
+                                    indicatorLibrarySettings.scripts, docked = true, phone = false) { alertEntry = null }
                             }
                         }
                     } else if (phoneScreen) {
                         PhoneAlertSheet(onClose = { alertEntry = null }) {
                             AlertCenter(runtime.alerts, entry, player, indicators.indicators,
-                                indicatorLibrarySettings.scripts, docked = true, phoneMarkers = phoneAlertMarkers) {
+                                indicatorLibrarySettings.scripts, docked = true, phone = true) {
                                 alertEntry = null
                             }
                         }
                     } else {
                         AlertCenter(runtime.alerts, entry, player, indicators.indicators, indicatorLibrarySettings.scripts,
-                            phoneMarkers = null, editorOnly = nativeDesktop && alertDockOpen && hasAlertRail(workspaceOf(entry.chart))) {
+                            phone = false, editorOnly = nativeDesktop && alertDockOpen && hasAlertRail(workspaceOf(entry.chart))) {
                             alertEntry = null
                         }
                     }
@@ -3309,7 +3290,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 contextOrderSidebar = true
                                 contextOrderRequest++
                                 showOrder = false
-                                showDom = false
                                 runtime.desktopLayout.setOpen(DesktopPanel.MARKET, false)
                                 runtime.desktopLayout.setOpen(DesktopPanel.ORDER, true)
                                 scope.launch { runtime.desktopLayout.save() }
@@ -3320,9 +3300,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             order = { m, minimize -> workspaceOrder(mainTarget, m, minimize) },
                             terminal = { m -> workspaceTerminal(mainTarget, m) }, terminalSummary = "持仓 ${mainAccount.positions.size} · 挂单 ${terminalOrders(mainAccount).rows.size}",
                             orderFlow = if (orderFlowSupported) { { m -> OrderFlowPanel(plugin, instrument, timeframe, m) { showOrderFlow = false } } } else null,
-                            dom = if (domSupported && mainInstrument != null) { { m, minimize -> DomPanel(plugin, mainInstrument,
-                                mainAccount.orders.filter { it.request.symbol == mainInstrument.executionSymbol }, m, minimize) } } else null,
-                            domOpen = showDom, onDomOpenChange = { showDom = it },
                             orderFlowOpen = showOrderFlow, onOrderFlowOpenChange = { showOrderFlow = it }, windowOverlay = windowOverlay,
                             analytics = if (desktopStyle) { { m, close ->
                                 Column(m.background(colors.Shell)) {
@@ -3349,7 +3326,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 val indicators by runtime.indicatorsForChart(mainTarget).settings.collectAsState()
                                 AlertDockFrame(modifier) {
                                     AlertCenter(runtime.alerts, entry, player, indicators.indicators,
-                                        indicatorLibrarySettings.scripts, docked = true, phoneMarkers = null) { alertDockOpen = false }
+                                        indicatorLibrarySettings.scripts, docked = true, phone = false) { alertDockOpen = false }
                                 }
                             } } else null,
                             onOpenSettings = if (desktopStyle) ({ openChartSettings(primaryWorkspace) }) else null,
@@ -3448,16 +3425,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                                 order = { m, close -> workspaceOrder(target, m, close) },
                                                 terminal = { m -> workspaceTerminal(target, m) },
                                                 terminalSummary = "持仓 ${childAccount.positions.size} · 挂单 ${terminalOrders(childAccount).rows.size}",
-                                                dom = if (domSupported && detachedInstrument != null) { { m, close ->
-                                                    Column(m.background(colors.Surface)) {
-                                                        DomPanel(plugin, detachedInstrument, childAccount.orders.filter { it.request.symbol == detachedInstrument.executionSymbol },
-                                                            Modifier.weight(1f).fillMaxWidth(), close)
-                                                        Text("盘口随当前活动窗口切换", Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                            .testTag("detached-dom-scope-$id"), color = colors.Muted, style = MaterialTheme.typography.labelSmall)
-                                                    }
-                                                } } else null,
                                                 orderRequest = detachedOrderRequests[id] ?: 0,
-                                                onDomOpenChange = { open -> if (open) detachedDomOpen[id] = true else detachedDomOpen.remove(id) },
                                                 onActivate = ::activateDetached, fullscreen = childFull)
                                             if ((childFull || floatingMode) && detachedFullscreenTicket[id] == true)
                                                 FullscreenOrderOverlay(slot?.symbol.orEmpty(), { detachedFullscreenTicket.remove(id) }, compact = tablet,

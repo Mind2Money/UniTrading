@@ -95,7 +95,21 @@ internal class TradeFillTracker {
             notifiedOrders.add(orderId)
             seenFills.add(id)
             pending.remove(id)
-            result.add(TradeFill(account.toString(), orderId.toString(), id.toString(), role))
+            val version = book.orderVersion(orderId)
+            val symbol = order.long("contractId")?.let { book.item("contract", it)?.str("name") }
+            val side = when (fill.str("action")) { "Buy" -> Side.BUY; "Sell" -> Side.SELL; else -> null }
+            val kind = when (version?.str("orderType")) {
+                "Limit" -> OrderKind.LIMIT
+                "Market" -> OrderKind.MARKET
+                "Stop", "StopLimit" -> OrderKind.STOP
+                else -> null
+            }
+            val total = version?.long("orderQty")?.takeIf { it > 0 }
+            val partial = if (order.str("ordStatus") == "Filled") false
+                else total?.let { classifiers.getValue(account).filledQuantity(orderId) < it }
+            result.add(TradeFill(account.toString(), orderId.toString(), id.toString(), role,
+                symbol, side, kind, opensPosition = role == OrderRole.ENTRY && (opening || strategyEntry || cached == OrderRole.ENTRY),
+                partial = partial))
         }
         return result
     }

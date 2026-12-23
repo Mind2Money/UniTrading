@@ -209,7 +209,7 @@ private fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
             layers.forEachIndexed { index, layer ->
                 ChartToolItem(
                     text = { Text(layer.label, color = if (layer.active) colors.Ink else colors.Muted) },
-                    onClick = { layer.onToggle(); if (layer.label == "DOM 盘口") expanded = false },
+                    onClick = layer.onToggle,
                     trailingIcon = { if (layer.active) Icon(AppIcons.Check, contentDescription = "已显示", tint = colors.Accent) },
                     modifier = Modifier.testTag("layer-$index"),
                 )

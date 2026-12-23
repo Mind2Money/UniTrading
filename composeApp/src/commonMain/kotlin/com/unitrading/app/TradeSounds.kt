@@ -24,9 +24,12 @@ internal object TradeSounds {
 /** Returns after one playback; cancellation must stop and release the native player. */
 interface TradeSoundPlayer {
     suspend fun play(resourcePath: String)
+    suspend fun playClip(bytes: ByteArray, volume: Int) { error("Audio clips unavailable") }
+    suspend fun speak(text: String, english: Boolean, volume: Int) { error("Speech unavailable") }
 }
 
-internal expect fun platformTradeSoundPlayer(): TradeSoundPlayer
+@androidx.compose.runtime.Composable
+internal expect fun rememberTradeSoundPlayer(): TradeSoundPlayer
 
 /**
  * One listener per plugin, independent of the displayed account, chart and recompositions. While [enabled] is off
@@ -36,6 +39,7 @@ internal class TradeSoundController(
     private val player: TradeSoundPlayer,
     private val random: Random = Random.Default,
     private val enabled: StateFlow<Boolean> = MutableStateFlow(true),
+    private val settings: TradingPreferencesController? = null,
 ) {
     suspend fun run(registry: BrokerRegistry): Unit = coroutineScope {
         data class Queued(val plugin: BrokerPlugin, val fill: TradeFill)
@@ -51,7 +55,13 @@ internal class TradeSoundController(
                 }
                 for ((plugin, fill) in queue) {
                     if (registry.plugins.none { it === plugin }) continue
-                    try { withTimeoutOrNull(10_000) { player.play(TradeSounds.select(fill.role, random)) } }
+                    try {
+                        withTimeoutOrNull(10_000) {
+                            val prefs = settings?.preferences?.value
+                            if (prefs == null) player.play(TradeSounds.select(fill.role, random))
+                            else if (prefs.tradeSounds) playFillAudio(player, prefs, settings.audioFiles, fill, random)
+                        }
+                    }
                     catch (cancel: CancellationException) { throw cancel }
                     catch (_: Exception) { /* A missing device or resource must not interrupt trading. */ }
                 }

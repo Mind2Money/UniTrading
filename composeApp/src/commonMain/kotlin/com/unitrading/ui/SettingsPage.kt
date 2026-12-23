@@ -213,6 +213,7 @@ internal fun SettingsPage(
                     feature("settings-sync", "同步账户 刷新 sync refresh")
                     feature("settings-disconnect", "断开连接 退出 disconnect")
                 }
+                feature("settings-add-connection", "添加连接 add connection")
                 feature("settings-connect", "连接 Tradovate TDV 登录 模拟 实盘 login demo live")
                 if (onConnectRithmic != null) feature("settings-connect-rithmic", "连接 Rithmic 登录 login")
                 if (onConnectHyperprop != null) feature("settings-connect-hyperprop", "连接 Hyperprop 登录 API 密钥 TL")
@@ -228,7 +229,8 @@ internal fun SettingsPage(
                 feature("settings-skip-confirmation", "跳过交易确认 下单确认 skip confirmation")
                 feature("settings-keyboard-trading", "启用快捷键 键盘下单 热键 enable hotkeys keyboard shortcuts")
                 feature("settings-shortcuts", "自定义快捷键 快捷键设置 键盘绑定 热键 数量预设 custom hotkeys keyboard shortcuts")
-                feature("settings-trade-sounds", "成交音效 声音 搞笑 trade sounds")
+                feature("settings-trade-sounds", "成交音效 声音 搞笑 经典 自定义 音量 品种语音 成交播报 trade sounds voice volume audio")
+                feature("settings-spread", "点差 跳数 价格差 spread ticks")
                 feature("settings-floating", "盈亏显示 金额 跳数 ticks floating P&L")
             }
             if (showRisk) group("子账户风控") {
@@ -366,20 +368,12 @@ internal fun SettingsPage(
                     color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             }
             SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f), findFeatures) {
-                if ((phone || desktopReview) && showFeature("open-community")) LocalCommunity.current?.let { community ->
-                    if (phone || LocalSettingsPage.current == null || LocalSettingsPage.current == GuideTarget.SETTINGS_ACCOUNT)
-                    Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = scheme.primaryContainer.copy(alpha = .45f), shape = RoundedCornerShape(14.dp)) {
-                        SettingsRow("社区账户", "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
-                            "open-community", community.account, navigates = true)
-                    }
-                }
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
                         else if (!market.connected) "已断开" else if (ready) "已连接" else "交易未就绪"
                     if (showFeature("settings-account")) PreferenceRow(
-                        headlineContent = { androidx.compose.material3.Text(accountName ?: accountId) },
+                        headlineContent = { androidx.compose.material3.Text(accountName ?: accountId, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium) },
                         supportingContent = {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(listOfNotNull(account?.name?.takeIf { it != accountName }, loginName, account?.currency).joinToString(" · "))
@@ -395,17 +389,72 @@ internal fun SettingsPage(
                             .semantics { stateDescription = language.render(if (accountsExpanded) "已展开账户列表" else "已收起账户列表") }.testTag("settings-account"),
                     )
                     if (accountsExpanded && showFeature("settings-account")) BrokerAccountChooser(runtime.registry, plugin, accountId, onBroker, { onAccount(it); accountsExpanded = false })
-                    if (!localDemo) SettingsRow("同步账户", if (busy) "正在同步…" else market.statusMessage.ifBlank { "刷新服务器账户状态" }, AppIcons.Sync, "settings-sync",
-                        onSync, enabled = plugin.capabilities.resynchronize && market.connected && !busy)
-                    SettingsRow("连接 Tradovate", "添加或重新登录 Demo / Live 账户", AppIcons.Add, "settings-connect", onConnect)
-                    if (onConnectRithmic != null) SettingsRow("连接 Rithmic", "登录 Test / Paper / Live 系统", AppIcons.Add, "settings-connect-rithmic", onConnectRithmic)
-                    if (onConnectHyperprop != null) SettingsRow("连接 Hyperprop", "使用个人 API 密钥连接 Traders Launch 等账户", AppIcons.Add, "settings-connect-hyperprop", onConnectHyperprop, enabled = !busy)
+                    val searching = LocalFeatureMatches.current != null
+                    if (!localDemo) {
+                        var more by remember(plugin) { mutableStateOf(false) }
+                        var confirmDisconnect by remember(plugin) { mutableStateOf(false) }
+                        val details = if (loginSaved) "断开当前连接，保留本机登录" else "断开当前连接；这个登录未保存，本机分析缓存一并清除"
+                        if (showFeature("settings-sync") || showFeature("settings-disconnect")) {
+                            HorizontalDivider(color = colors.Border)
+                            Row(Modifier.fillMaxWidth().background(colors.Accent.copy(alpha = .035f)).padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                if (showFeature("settings-sync")) {
+                                    Text(if (busy) "正在同步…" else market.statusMessage.ifBlank { "刷新服务器账户状态" },
+                                        Modifier.weight(1f), color = colors.Muted, style = MaterialTheme.typography.bodySmall)
+                                    TextButton(onSync, Modifier.testTag("settings-sync"),
+                                        enabled = plugin.capabilities.resynchronize && market.connected && !busy) {
+                                        Icon(AppIcons.Sync, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("同步账户")
+                                    }
+                                }
+                                if (!searching) IconButton({ more = !more }, Modifier.testTag("settings-account-more")) {
+                                    Text("•••", color = colors.Muted)
+                                }
+                            }
+                        }
+                        if (more || searching) SettingsRow("断开 $loginName", details, AppIcons.Logout, "settings-disconnect",
+                            { confirmDisconnect = true }, enabled = !busy, destructive = true)
+                        if (confirmDisconnect) AlertDialog(onDismissRequest = { confirmDisconnect = false },
+                            title = { Text(reviewText("断开连接？", "Disconnect account?")) },
+                            text = { Column { Text(loginName); Text(details) } },
+                            confirmButton = { TextButton({ confirmDisconnect = false; onDisconnect() },
+                                Modifier.testTag("confirm-disconnect"), enabled = !busy) {
+                                Text(reviewText("确认断开", "Disconnect"), color = colors.Loss)
+                            } },
+                            dismissButton = { TextButton({ confirmDisconnect = false }) { Text("取消") } })
+                    }
                     if (onChooseHyperpropSource != null) SettingsRow("切换行情数据源", "选择已登录的 Tradovate 或 Rithmic", AppIcons.Sync, "settings-hyperprop-source", onChooseHyperpropSource)
-                    if (!localDemo) SettingsRow("断开 $loginName", if (loginSaved) "断开当前连接，保留本机登录" else "断开当前连接；这个登录未保存，本机分析缓存一并清除", AppIcons.Logout, "settings-disconnect", onDisconnect, destructive = true)
+                    var connectionList by rememberSaveable { mutableStateOf(false) }
+                    if (!searching || showFeature("settings-add-connection")) {
+                        HorizontalDivider(color = colors.Border)
+                        PreferenceRow(headlineContent = { Text(reviewText("添加连接", "Add connection")) },
+                            supportingContent = { Text(listOfNotNull("Tradovate", if (onConnectRithmic != null) "Rithmic" else null,
+                                if (onConnectHyperprop != null) "Hyperprop" else null).joinToString("  ·  ")) },
+                            leadingContent = { Icon(AppIcons.Add, null, tint = scheme.primary) },
+                            trailingContent = { Icon(if (connectionList) AppIcons.ExpandLess else AppIcons.ExpandMore, null) },
+                            modifier = Modifier.clickable { connectionList = !connectionList }.testTag("settings-add-connection"))
+                    }
+                    if (connectionList || searching) {
+                        // A search for a specific broker goes straight to the matching action.
+                        val filters = if (connectionList && showFeature("settings-add-connection")) null else LocalFeatureMatches.current
+                        CompositionLocalProvider(LocalFeatureMatches provides filters) {
+                            SettingsRow("连接 Tradovate", "添加或重新登录 Demo / Live 账户", AppIcons.Add, "settings-connect", onConnect)
+                            if (onConnectRithmic != null) SettingsRow("连接 Rithmic", "登录 Test / Paper / Live 系统", AppIcons.Add, "settings-connect-rithmic", onConnectRithmic)
+                            if (onConnectHyperprop != null) SettingsRow("连接 Hyperprop", "使用个人 API 密钥连接 Traders Launch 等账户", AppIcons.Add, "settings-connect-hyperprop", onConnectHyperprop, enabled = !busy)
+                        }
+                    }
                 }
 
                 if (runtime.savedLogins.available) SettingsSection("已保存的登录", GuideTarget.SETTINGS_LOGINS) {
                     SavedLoginControls(runtime, grouped = true, onForgotten = onForgotten)
+                }
+
+                if ((phone || desktopReview) && showFeature("open-community")) LocalCommunity.current?.let { community ->
+                    SettingsSection("社区", GuideTarget.SETTINGS_ACCOUNT, anchor = false) {
+                        SettingsRow("社区账户", "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
+                            "open-community", community.account, navigates = true)
+                    }
                 }
 
                 SettingsSection(tradingTitle, GuideTarget.SETTINGS_TRADING, Modifier.testTag("settings-trading-section")) {
@@ -418,6 +467,15 @@ internal fun SettingsPage(
                     }
                     if (showOrderLayout) SettingsRow("下单界面", orderLayout.label, AppIcons.ViewQuilt, "settings-order-layout",
                         { navigation.detail = SettingsDetail.ORDER_LAYOUT }, enabled = !busy, navigates = true)
+                    DisplaySetting(reviewText("点差显示", "Spread"), AppIcons.Tune,
+                        com.unitrading.app.SpreadDisplay.entries, tradingPreferences.spreadDisplay, "settings-spread", !savingTradingPreferences,
+                        label = { when (it) {
+                            com.unitrading.app.SpreadDisplay.BOTH -> if (language == UiLanguage.ENGLISH) "Both" else "双单位"
+                            com.unitrading.app.SpreadDisplay.TICKS -> if (language == UiLanguage.ENGLISH) "Ticks" else "跳数"
+                            com.unitrading.app.SpreadDisplay.PRICE -> if (language == UiLanguage.ENGLISH) "Price" else "价格差"
+                            com.unitrading.app.SpreadDisplay.OFF -> if (language == UiLanguage.ENGLISH) "Off" else "关闭"
+                        } },
+                        onSelect = { value -> preferenceScope.launch { runtime.tradingPreferences.setSpreadDisplay(value) } })
                     if (phone) chartSession()
                     // What a key does depends on the selected sub-account: its cash amounts add protection, and its sizing takes the keys' orders away.
                     val riskRules by runtime.accountRisk.rules.collectAsState()
@@ -446,14 +504,14 @@ internal fun SettingsPage(
                     }
                     if (showFeature("settings-trade-sounds")) PreferenceRow(
                         headlineContent = { Text("成交音效") },
-                        // The clips are a joke feature, and the row says so.
-                        supportingContent = { Text("搞笑功能：入场、止盈、止损成交时各播放一段搞笑音效，不想听可以关闭。") },
+                        supportingContent = { Text(fillModeLabel(tradingPreferences.fillAudio.mode)) },
                         leadingContent = { Icon(AppIcons.VolumeUp, contentDescription = null) },
                         trailingContent = { CompactSwitch(tradingPreferences.tradeSounds, onCheckedChange = null, enabled = !savingTradingPreferences) },
                         modifier = Modifier.toggleable(tradingPreferences.tradeSounds, enabled = !savingTradingPreferences, role = Role.Switch,
                             onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setTradeSounds(enabled) } })
                             .testTag("settings-trade-sounds"),
                     )
+                    if (showFeature("settings-trade-sounds")) FillAudioSettings(runtime.tradingPreferences, tradingPreferences, savingTradingPreferences)
                     DisplaySetting("盈亏显示", AppIcons.TrendingUp,
                         FloatingUnit.entries, tradingPreferences.floatingUnit, "settings-floating", !savingTradingPreferences,
                         hint = if (tradingPreferences.floatingUnit == FloatingUnit.TICKS)
@@ -955,7 +1013,7 @@ private val GuideTarget.settingsPage: GuideTarget get() = when (this) {
     else -> this
 }
 private fun searchKey(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
-    .replace("品控", "品种").replace("快捷鍵", "快捷键").replace("手數", "手数").replace("品種", "品种")
+    .replace("快捷鍵", "快捷键").replace("手數", "手数").replace("品種", "品种")
 
 private class FeatureMatches(input: String, private val language: UiLanguage) {
     private val terms = input.split(Regex("""\s+""")).map(::searchKey).filter(String::isNotEmpty)

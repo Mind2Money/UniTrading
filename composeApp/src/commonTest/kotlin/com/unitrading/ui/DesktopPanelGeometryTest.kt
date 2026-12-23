@@ -20,12 +20,12 @@ class DesktopPanelGeometryTest {
         val narrow = desktopPanelGeometry(800f, 700f, true, custom, analyticsOpen = true, railWidth = 65f, tablet = true)
         assertTrue(800f - 65f - 2 * PANEL_DIVIDER - narrow.sidebar.value - narrow.order.value >= 320f)
     }
-    @Test fun analyticsFitsBesideDomAndRestoresMarketWidth() {
-        val pref = DesktopLayoutPreferences(sidebarWidth = 320f, analyticsWidth = 640f, domWidth = 300f)
-        val analysis = desktopPanelGeometry(1800f, 900f, true, pref, domOpen = true, analyticsOpen = true)
+    @Test fun analyticsFitsAndRestoresMarketWidth() {
+        val pref = DesktopLayoutPreferences(sidebarWidth = 320f, analyticsWidth = 640f)
+        val analysis = desktopPanelGeometry(1800f, 900f, true, pref, analyticsOpen = true)
         assertTrue(analysis.sidebar.value in analysis.sidebar.min..analysis.sidebar.max)
-        assertTrue(1800f - PANEL_RAIL - 3 * PANEL_DIVIDER - analysis.dom.value - analysis.sidebar.value - analysis.order.value >= 320f)
-        val market = desktopPanelGeometry(1800f, 900f, true, pref, domOpen = true)
+        assertTrue(1800f - PANEL_RAIL - 2 * PANEL_DIVIDER - analysis.sidebar.value - analysis.order.value >= 320f)
+        val market = desktopPanelGeometry(1800f, 900f, true, pref)
         assertEquals(320f, market.sidebar.value)
     }
     @Test fun orderFlowStartsAtHalfOfTheContentWidthAndKeepsADraggableRange() {
@@ -75,14 +75,10 @@ class DesktopPanelGeometryTest {
         }
     }
 
-    @Test fun domFitsWithOtherPanelsAndRestoresItsPreferredWidth() {
-        val preferred = DesktopLayoutPreferences(domWidth = 340f)
-        val large = desktopPanelGeometry(1800f, 900f, true, preferred, domOpen = true)
-        assertEquals(340f, large.dom.value)
-        val narrow = desktopPanelGeometry(1240f, 900f, true, preferred, domOpen = true)
-        assertTrue(narrow.dom.value in narrow.dom.min..narrow.dom.max)
-        assertTrue(1240f - PANEL_RAIL - 3 * PANEL_DIVIDER - narrow.dom.value - narrow.sidebar.value - narrow.order.value >= 320f)
-        assertEquals(0f, desktopPanelGeometry(1800f, 900f, true, preferred).dom.value)
+    @Test fun retiredDepthPanelIsIgnoredWithoutResettingOtherPreferences() {
+        val layout = com.unitrading.app.decodeDesktopLayout("""{"domWidth":340,"sidebarWidth":354,"detached":["DOM","ORDER"]}""")
+        assertEquals(354f, layout.sidebarWidth)
+        assertEquals(setOf(com.unitrading.app.WorkspacePanel.ORDER), layout.detached)
     }
 
     @Test fun oversizedPreferencesKeepTheChartAndMarketUsable() {

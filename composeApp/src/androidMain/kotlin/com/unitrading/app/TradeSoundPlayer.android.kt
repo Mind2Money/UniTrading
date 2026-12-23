@@ -1,18 +1,29 @@
 package com.unitrading.app
 
 import android.media.AudioAttributes
+import android.speech.tts.TextToSpeech
+import kotlinx.coroutines.CompletableDeferred
+import android.speech.tts.UtteranceProgressListener
 import android.media.MediaDataSource
 import android.media.MediaPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import unitrading.composeapp.generated.resources.Res
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal actual fun platformTradeSoundPlayer(): TradeSoundPlayer = object : TradeSoundPlayer {
-    override suspend fun play(resourcePath: String) {
-        val bytes = Res.readBytes(resourcePath)
+@Composable
+internal actual fun rememberTradeSoundPlayer(): TradeSoundPlayer {
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    return remember(context) { AndroidFillPlayer(context) }
+}
+
+private class AndroidFillPlayer(private val context: android.content.Context) : TradeSoundPlayer {
+    override suspend fun play(resourcePath: String) = playClip(Res.readBytes(resourcePath), 100)
+    override suspend fun playClip(bytes: ByteArray, volume: Int) {
         withContext(Dispatchers.Main) {
             val player = MediaPlayer()
             try {
@@ -20,6 +31,7 @@ internal actual fun platformTradeSoundPlayer(): TradeSoundPlayer = object : Trad
                     .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
                 player.isLooping = false
+                player.setVolume(volume / 100f, volume / 100f)
                 player.setDataSource(object : MediaDataSource() {
                     override fun getSize() = bytes.size.toLong()
                     override fun close() {}
@@ -41,6 +53,30 @@ internal actual fun platformTradeSoundPlayer(): TradeSoundPlayer = object : Trad
                     player.prepareAsync()
                 }
             } finally { player.release() }
+        }
+    }
+
+    override suspend fun speak(text: String, english: Boolean, volume: Int) {
+        withContext(Dispatchers.Main) {
+            val ready = CompletableDeferred<Int>()
+            val tts = TextToSpeech(context) { ready.complete(it) }
+            try {
+                check(ready.await() == TextToSpeech.SUCCESS)
+                val locale = if (english) java.util.Locale.US else java.util.Locale.SIMPLIFIED_CHINESE
+                val offline = tts.voices.orEmpty().filter { !it.isNetworkConnectionRequired && it.locale.language == locale.language }
+                val voice = offline.firstOrNull { it.locale.country == locale.country } ?: offline.firstOrNull()
+                check(voice != null && tts.setVoice(voice) == TextToSpeech.SUCCESS)
+                val done = CompletableDeferred<Boolean>()
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) { done.complete(true) }
+                    @Deprecated("Android legacy TTS callback")
+                    override fun onError(utteranceId: String?) { done.complete(false) }
+                })
+                val args = android.os.Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume / 100f) }
+                check(tts.speak(text, TextToSpeech.QUEUE_FLUSH, args, "trade-fill") == TextToSpeech.SUCCESS)
+                check(done.await())
+            } finally { tts.stop(); tts.shutdown() }
         }
     }
 }

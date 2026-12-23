@@ -67,9 +67,6 @@ internal fun DesktopWorkspace(
     terminalSummary: String = "",
     terminalHeader: @Composable RowScope.() -> Unit = {},
     orderFlow: (@Composable (Modifier) -> Unit)? = null,
-    dom: (@Composable (Modifier, minimize: () -> Unit) -> Unit)? = null,
-    domOpen: Boolean = false,
-    onDomOpenChange: (Boolean) -> Unit = {},
     orderFlowOpen: Boolean = false,
     onOrderFlowOpenChange: (Boolean) -> Unit = {},
     windowOverlay: @Composable (window: String) -> Unit = {},
@@ -102,7 +99,6 @@ internal fun DesktopWorkspace(
     val detached = if (host == null) emptySet() else preferred.detached
     fun setDetached(panel: WorkspacePanel, value: Boolean) { controller.setDetached(panel, value); save() }
     val flowOpen = orderFlow != null && orderFlowOpen
-    val domInline = dom != null && domOpen && WorkspacePanel.DOM !in detached
     val flowInline = flowOpen && WorkspacePanel.ORDER_FLOW !in detached
     val chartInline = WorkspacePanel.CHART !in detached
     val terminalInline = WorkspacePanel.TERMINAL !in detached
@@ -124,10 +120,10 @@ internal fun DesktopWorkspace(
             fun measurePanels(sidebar: Boolean) = desktopPanelGeometry(maxWidth.value, maxHeight.value, wide,
                 preferred.copy(marketOpen = sidebar, orderOpen = orderInline,
                     sidebarWidth = if (showAlerts) alertsWidth else preferred.sidebarWidth),
-                flowInline, domInline, showAnalytics, railWidth, tablet)
+                flowInline, showAnalytics, railWidth, tablet)
             val measured = measurePanels(sidebarInline)
             // A narrow window cannot fit the chart, order book and a usable alert list side by side.
-            val overlayAlerts = showAlerts && (measured.sidebar.value < 280f || domInline && measured.dom.value < 220f)
+            val overlayAlerts = showAlerts && measured.sidebar.value < 280f
             val layout = if (overlayAlerts) measurePanels(false) else measured
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -172,14 +168,6 @@ internal fun DesktopWorkspace(
                         onReset = { controller.update(if (tablet) preferred.copy(tabletOrderWidth = defaults.tabletOrderWidth) else preferred.copy(orderWidth = defaults.orderWidth)); save() })
                     order(Modifier.width(layout.order.value.dp).fillMaxHeight().testTag("desktop-order")) { setOpen(DesktopPanel.ORDER, false) }
                 }
-                if (domInline) {
-                    PanelResizeHandle("DOM 栏宽度", "resize-dom", horizontal = true, dimension = layout.dom, direction = -1f,
-                        onChange = { controller.update(preferred.copy(domWidth = it)) }, onFinish = ::save,
-                        onReset = { controller.update(preferred.copy(domWidth = defaults.domWidth)); save() })
-                    Box(Modifier.width(layout.dom.value.dp).fillMaxHeight().background(TradingColors.Surface).testTag("desktop-dom")) {
-                        dom?.invoke(Modifier.fillMaxSize()) { onDomOpenChange(false) }
-                    }
-                }
                 if (sidebarInline && !overlayAlerts) {
                     PanelResizeHandle(if (showAlerts) reviewText("警报栏宽度", "Alerts width") else if (showAnalytics) "分析栏宽度" else "行情栏宽度", "resize-sidebar", horizontal = true, dimension = layout.sidebar, direction = -1f,
                         onChange = { if (showAlerts) alertsWidth = it else controller.update(when {
@@ -218,7 +206,6 @@ internal fun DesktopWorkspace(
                         if (showAnalytics || showAlerts) { analyticsOpen = false; setOpen(DesktopPanel.MARKET, true) }
                         else setOpen(DesktopPanel.MARKET, !preferred.marketOpen)
                     }
-                    if (dom != null) RailToggle(AppIcons.OrderBook, "DOM", "rail-dom", domOpen) { onDomOpenChange(!domOpen) }
                     // Tablets can open the sidebar on demand even when the workspace is narrow.
                     if (toggleFloatingOrder != null || wide || WorkspacePanel.ORDER in detached || onCompactOrderOpen != null)
                         RailToggle(AppIcons.OrderEntry, "下单", "rail-order", if (toggleFloatingOrder != null) floatingOrder else (wide || WorkspacePanel.ORDER in detached) && preferred.orderOpen) {
@@ -243,7 +230,7 @@ internal fun DesktopWorkspace(
                         onOrderFlowOpenChange(!flowOpen)
                     }
                     }
-                    if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER || toggleFloatingOrder == null) && (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) && (it != WorkspacePanel.DOM || dom != null) },
+                    if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER || toggleFloatingOrder == null) && (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) },
                         { panel -> setDetached(panel, panel !in detached) }, windowMenuExtra)
                     if (onResetLayout != null)
                         RailToggle(AppIcons.ViewQuilt, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
@@ -277,7 +264,6 @@ internal fun DesktopWorkspace(
                     terminal(Modifier.weight(1f).fillMaxWidth())
                 }
             }
-            if (WorkspacePanel.DOM in detached && domOpen) window(WorkspacePanel.DOM, 380, 640) { dom?.invoke(Modifier.fillMaxSize()) { onDomOpenChange(false) } }
             if (WorkspacePanel.ORDER_FLOW in detached && flowOpen) window(WorkspacePanel.ORDER_FLOW, 760, 680) { orderFlow?.invoke(Modifier.fillMaxSize()) }
         }
     }

@@ -73,6 +73,7 @@ kotlin {
             implementation(compose.desktop.currentOs)
             implementation(libs.coroutines.swing)
             implementation("net.java.dev.jna:jna-platform:5.14.0")
+            implementation("javazoom:jlayer:1.0.1") // Decode imported MP3s locally, including in the portable runtime.
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

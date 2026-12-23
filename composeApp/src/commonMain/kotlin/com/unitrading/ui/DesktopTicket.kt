@@ -435,7 +435,8 @@ internal fun DesktopTicket(
                         }
                         Spacer(Modifier.height(12.dp))
                         quotes(spec,quote,draft,change,busy)
-                        Spacer(Modifier.height(12.dp))
+                        OrderSpread(spec, quote, market, editor.replay)
+                        if (LocalSpreadDisplay.current == com.unitrading.app.SpreadDisplay.OFF) Spacer(Modifier.height(12.dp))
                         if (draft.kind != OrderKind.MARKET) {
                             Row(Modifier.fillMaxWidth().height(51.dp).panel(paper,12,line).padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
@@ -463,7 +464,6 @@ internal fun DesktopTicket(
                         if (details) {
                             Column(Modifier.testTag("order-estimates").padding(vertical = 8.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 EstimateRow("可下单上限 / 步长", "${cap.checkedMaximum?.let(spec::formatQuantity) ?: "未知"} / ${spec.formatQuantity(spec.lotStepHundredths)} ${spec.quantityUnit}")
-                                EstimateRow("点差", quote?.let { spec.formatPrice(it.ask - it.bid) } ?: "—")
                                 EstimateRow("预计保证金",preview?.takeIf { it.marginKnown }?.let { money(it.marginMicros) + " " + spec.currency } ?: "未知 / 服务器校验")
                                 EstimateRow("双边手续费",preview?.takeIf { it.feesKnown }?.let { money(it.feesMicros) + " " + spec.currency } ?: "未知")
                                 val loss = preview?.stopLossPnlMicros

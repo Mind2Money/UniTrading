@@ -21,6 +21,9 @@ enum class UiLanguage { CHINESE, ENGLISH }
 enum class UiFontSize(val percent: Int) { SMALL(95), STANDARD(100), LARGE(105), EXTRA_LARGE(110) }
 
 @Serializable
+enum class SpreadDisplay { BOTH, TICKS, PRICE, OFF }
+
+@Serializable
 enum class FloatingUnit { MONEY, TICKS }
 
 @Serializable
@@ -63,6 +66,8 @@ data class TradingPreferences(
     val viewedGuides: Set<InterfaceGuide> = emptySet(),
     val shortcuts: TradingShortcuts? = null,
     val fontPercent: Int = 100,
+    val spreadDisplay: SpreadDisplay = SpreadDisplay.BOTH,
+    val fillAudio: FillAudio = FillAudio(),
 ) {
     init { require(shortcuts?.valid != false) }
     val fontSize get() = UiFontSize.entries.firstOrNull { it.percent == fontPercent } ?: UiFontSize.STANDARD
@@ -118,6 +123,9 @@ class TradingPreferencesController(private val store: SnapshotStore) {
         if (!saved.valid) return false
         return update { it.copy(shortcuts = saved.takeUnless { profile -> profile == TradingShortcuts.from(it.tradingKeys) }) }
     }
+    internal val audioFiles = FillAudioFiles(store)
+    suspend fun setSpreadDisplay(mode: SpreadDisplay) = update { it.copy(spreadDisplay = mode) }
+    suspend fun setFillAudio(value: FillAudio) = update { it.copy(fillAudio = value) }
     suspend fun setTradeSounds(enabled: Boolean): Boolean = update { it.copy(tradeSounds = enabled) }
     suspend fun setSaveWorkspaceOnExit(enabled: Boolean): Boolean = update { it.copy(saveWorkspaceOnExit = enabled) }
     suspend fun setAutoCheckUpdates(enabled: Boolean): Boolean = update { it.copy(autoCheckUpdates = enabled) }

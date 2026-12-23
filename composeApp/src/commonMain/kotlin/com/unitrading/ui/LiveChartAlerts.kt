@@ -16,7 +16,7 @@ internal fun activeChartAlerts(controller: AlertController): List<AlertRule> {
     val book by controller.book.collectAsState()
     val rules = book.rules
     var now by remember(rules) { mutableLongStateOf(alertNow()) }
-    val active = remember(rules, now) { rules.filter { it.active(now) } }
+    val active = remember(rules, now, book.hiddenChartIds) { rules.filter { it.id !in book.hiddenChartIds && it.active(now) } }
     val expiry = remember(active) { active.mapNotNull { it.expires }.minOrNull() }
     if (expiry != null) LaunchedEffect(rules, expiry) {
         do {
@@ -79,9 +79,9 @@ internal fun liveChartLevels(
 @Composable
 internal fun liveAlertHits(controller: AlertController, feed: BrokerPlugin, spec: Instrument): List<ChartAlertHit> {
     val book by controller.book.collectAsState()
-    return remember(book.history, feed, spec) {
+    return remember(book.history, book.hiddenChartIds, feed, spec) {
         book.history.mapNotNull { record ->
-            if (record.feed != feed.descriptor.id || record.symbol != spec.symbol ||
+            if (record.ruleId in book.hiddenChartIds || record.feed != feed.descriptor.id || record.symbol != spec.symbol ||
                 record.contract != spec.executionSymbol || record.decimals != spec.priceDecimals || record.price == null) null
             else ChartAlertHit(record.id, record.title, record.time, record.price, record.message)
         }

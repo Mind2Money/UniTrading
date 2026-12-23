@@ -812,7 +812,7 @@ fun TradingChart(
         ChartToggle("仓位", showPositions) { showPositions = !showPositions },
         ChartToggle("挂单", showOrders) { showOrders = !showOrders },
         ChartToggle("数据表", showData) { showData = !showData },
-    ) + listOfNotNull(chrome.onDomToggle?.let { toggle -> ChartToggle("DOM 盘口", chrome.domVisible, toggle) })
+    )
     val indicatorToggle = onIndicators?.let { open -> ChartToggle(if (indicators.isEmpty()) "指标" else "指标 ${indicators.size}", indicators.any { it.visible }, open) }
     val pickable = instruments.ifEmpty { listOf(instrument) }
     // Phones pin one toolbar row above the chart in every mode; wider layouts float the full toolbar over the plot.
@@ -1996,8 +1996,6 @@ class ChartChrome(
     /** Display-only quote for an unconfirmed continuous route; never used for placing orders. */
     val statusQuote: Quote? = null,
     val sessionCalendar: com.unitrading.broker.MarketSessionCalendar? = null,
-    val domVisible: Boolean = false,
-    val onDomToggle: (() -> Unit)? = null,
     val sharedToolbar: Boolean = false,
     val layerState: ChartLayerState? = null,
     val chartStyle: ChartStyle = ChartStyle.CANDLES,

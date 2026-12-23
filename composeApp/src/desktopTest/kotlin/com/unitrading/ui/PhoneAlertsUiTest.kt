@@ -59,7 +59,8 @@ class PhoneAlertsUiTest {
         assertTrue(panel.fetchSemanticsNode().boundsInRoot.height > 760f)
         drag(140f)
         assertEquals(normal, panel.fetchSemanticsNode().boundsInRoot.height, 2f)
-        tap("alert-chart-visibility")
+        tap("alert-chart-visibility-phone")
+        waitUntil(timeoutMillis = 5_000) { "phone" in runtime.alerts.book.value.hiddenChartIds }
         drag(140f)
         panel.assertDoesNotExist()
         onNodeWithTag("chart-alert-550100").assertDoesNotExist()
@@ -76,7 +77,8 @@ class PhoneAlertsUiTest {
         tap("alert-history")
         onNodeWithTag("alert-event-${event.id}").assertIsDisplayed().performClick()
         tap("alert-list")
-        tap("alert-chart-visibility")
+        tap("alert-chart-visibility-phone")
+        waitUntil(timeoutMillis = 5_000) { "phone" !in runtime.alerts.book.value.hiddenChartIds }
         tap("alert-close")
         onNodeWithTag("alert-hit-${event.id}").assertIsDisplayed()
     }

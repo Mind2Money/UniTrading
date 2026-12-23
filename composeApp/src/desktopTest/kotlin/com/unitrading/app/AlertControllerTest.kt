@@ -24,6 +24,28 @@ class AlertControllerTest {
     private fun market(price: Long, offset: Int, connected: Boolean = true) = MarketSnapshot(
         mapOf(rule.symbol to Quote(price, price + 25, feed.time + offset)), connected = connected)
 
+    @Test fun hidingOneRuleDoesNotResetItsTriggerOrHideAnotherRuleOnTheSameInstrument() = runBlocking {
+        val desk = AlertController(store, null, { null })
+        val other = rule.copy(id = "other", price = 551000)
+        assertTrue(desk.save(rule))
+        assertTrue(desk.save(other))
+        desk.inspect(feed, market(550000, 0))
+        val before = desk.book.value.rules
+        assertTrue(desk.toggleChartVisibility(rule.id))
+        assertEquals(before, desk.book.value.rules)
+        assertEquals(setOf(rule.id), desk.book.value.hiddenChartIds)
+        desk.inspect(feed, market(550125, 1))
+        assertEquals(rule.id, desk.book.value.history.single().ruleId)
+        val again = AlertController(store, null, { null })
+        assertEquals(setOf(rule.id), again.book.value.hiddenChartIds)
+        assertTrue(again.toggleChartVisibility(other.id))
+        assertTrue(again.toggleChartVisibility(rule.id))
+        assertEquals(setOf(other.id), again.book.value.hiddenChartIds)
+        assertTrue(again.delete(other.id))
+        assertTrue(again.book.value.hiddenChartIds.isEmpty())
+        assertFalse(again.toggleChartVisibility("missing"))
+    }
+
     @Test fun onlyOneNewRuleCanTakeTheLastSlotAndExistingRulesStayEditable() = runBlocking {
         val desk = AlertController(store, null, { null })
         repeat(29) { assertTrue(desk.save(rule.copy(id = "saved-$it", enabled = false))) }

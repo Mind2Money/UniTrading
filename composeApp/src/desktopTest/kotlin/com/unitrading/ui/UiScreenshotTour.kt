@@ -156,6 +156,7 @@ class UiScreenshotTour {
         shot("phone-33b-indicators-rsi")
         tap("close-indicator-picker")
         tap("nav-3")
+        scrollTap("settings-add-connection")
         scrollTap("settings-connect")
         shot("phone-34-tradovate")
         compose.onNodeWithTag("cancel-login").performClick(); settle()

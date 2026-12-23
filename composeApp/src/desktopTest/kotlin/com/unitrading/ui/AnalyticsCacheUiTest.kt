@@ -190,7 +190,9 @@ class AnalyticsCacheUiTest {
         }
         assertTrue(runtime.savedLogins.saved("tradovate-demo-42"))
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-account-more").performScrollTo().performClick()
         compose.onNodeWithTag("settings-disconnect").performScrollTo().assertTextContains("断开当前连接，保留本机登录").performClick()
+        compose.onNodeWithTag("confirm-disconnect").performClick()
         compose.onNodeWithTag("welcome-login").assertExists()
         // Whatever the disconnect started on the cache has finished once a later write has passed the cache's lock.
         val later = thread(isDaemon = true) { runBlocking { runtime.analyticsCache.update("another-login", "9", listOf(trade("elsewhere", 2, 1_000_000))) } }
@@ -216,7 +218,9 @@ class AnalyticsCacheUiTest {
         compose.waitUntil(5_000) { runtime.savedLogins.savedCount.value == 1 && "older" in stored() }
         assertFalse(runtime.savedLogins.saved("offline-orders"))
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-account-more").performScrollTo().performClick()
         compose.onNodeWithTag("settings-disconnect").performScrollTo().performClick()
+        compose.onNodeWithTag("confirm-disconnect").performClick()
         compose.onNodeWithTag("welcome-login").assertExists()
         compose.waitUntil(5_000) { "offline-orders" !in runtime.analyticsCache.rows.value && "older" !in stored() }
         assertEquals(listOf("cached"), runtime.analyticsCache.rows.value["tradovate-demo-42"]?.get("1001")?.map { it.id }, "the saved login's trades stay")

@@ -153,6 +153,7 @@ internal fun OrderForm(
                     sideButton(Side.SELL)
                     sideButton(Side.BUY)
                 }
+                OrderSpread(instrument, quote, marketSession, editor?.replay == true)
                 if (showKinds && quoteFirst) OrderKindChoice(instrument, quote, capabilities, draft, onDraft, !busy, Modifier.fillMaxWidth())
                 if (editableQuantity) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) { quantity(false) }
@@ -175,12 +176,15 @@ internal fun OrderForm(
                     } else {
                         val labelWidth = maxOf(width(language.render(Side.SELL.label())), width(language.render(Side.BUY.label())))
                         val inline = sideWidth >= labelWidth + priceWidth + 18.dp
-                        Row(Modifier.fillMaxWidth().testTag("phone-order-row"), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(gap)) {
-                            sideButton(Side.SELL, inline)
-                            Row(Modifier.width(centerWidth), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)) { quantity(true) }
-                            sideButton(Side.BUY, inline)
+                        Column {
+                            Row(Modifier.fillMaxWidth().testTag("phone-order-row"), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(gap)) {
+                                sideButton(Side.SELL, inline)
+                                Row(Modifier.width(centerWidth), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)) { quantity(true) }
+                                sideButton(Side.BUY, inline)
+                            }
+                            OrderSpread(instrument, quote, marketSession, editor?.replay == true)
                         }
                     }
                 }
@@ -276,7 +280,6 @@ internal fun OrderForm(
                     if (details) Column(Modifier.testTag("order-estimates"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val currency = instrument.currency
                         EstimateRow("可下单上限 / 步长", "${capacity.checkedMaximum?.let(instrument::formatQuantity) ?: "未知"} / ${instrument.formatQuantity(instrument.lotStepHundredths)} ${instrument.quantityUnit}")
-                        EstimateRow("点差", quote?.let { instrument.formatPrice(it.ask - it.bid) } ?: "—")
                         protection.Estimates(stopPrice, targetPrice,
                             preview?.stopLossPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置",
                             preview?.takeProfitPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置")

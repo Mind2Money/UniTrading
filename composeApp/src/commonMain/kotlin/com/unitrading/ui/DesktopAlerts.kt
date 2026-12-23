@@ -57,7 +57,7 @@ internal fun AlertDockFrame(modifier: Modifier, content: @Composable () -> Unit)
 
 @Composable
 internal fun AlertPanelList(
-    controller: AlertController, book: AlertBook, history: Boolean, now: Long, symbol: String, phoneMarkers: MutableState<Boolean>?,
+    controller: AlertController, book: AlertBook, history: Boolean, now: Long, symbol: String, phone: Boolean,
     onTab: (Boolean) -> Unit, add: () -> Unit, edit: (AlertRule) -> Unit, remove: (String) -> Unit,
     channels: () -> Unit, templates: () -> Unit, savedTemplate: String?, saveTemplate: (AlertRule) -> Unit,
     dismiss: () -> Unit,
@@ -65,7 +65,6 @@ internal fun AlertPanelList(
     val c = TradingColors
     val language = LocalLanguage.current
     val scope = rememberCoroutineScope()
-    val phone = phoneMarkers != null
     val toolSize = if (phone) 44.dp else 34.dp
     var expandedRule by remember { mutableStateOf<String?>(null) }
     val states by controller.status.collectAsState()
@@ -127,14 +126,6 @@ internal fun AlertPanelList(
                 if (!phone) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize), tint = c.Accent, iconSize = 22.dp, onClick = add)
                 Text(symbol, Modifier.weight(1f).padding(start = if (phone) 6.dp else 0.dp),
                     color = c.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (phoneMarkers != null) {
-                    val visible = phoneMarkers.value
-                    ActionIcon(if (visible) AppIcons.Visibility else AppIcons.VisibilityOff,
-                        if (visible) reviewText("隐藏图上警报，继续监控", "Hide chart alerts and keep monitoring")
-                        else reviewText("显示图上警报", "Show chart alerts"),
-                        "alert-chart-visibility", Modifier.size(toolSize),
-                        tint = if (visible) c.Muted else c.Accent, iconSize = 20.dp) { phoneMarkers.value = !visible }
-                }
             }
             ActionIcon(AppIcons.Search, reviewText("搜索", "Search"), "alert-search-toggle", Modifier.size(toolSize),
                 iconSize = 19.dp) {
@@ -206,6 +197,7 @@ internal fun AlertPanelList(
                                 "绘图不存在或不可用", "指标暂不可用", "行情静默", "行情已断开" -> c.Loss
                                 else -> c.Muted
                             }, Modifier.testTag("alert-state-${rule.id}").widthIn(max = 118.dp))
+                            AlertVisibility(controller, book, rule.id, if (phone) 42 else 28)
                             if (phone) Icon(if (open) AppIcons.ExpandLess else AppIcons.ExpandMore,
                                 null, Modifier.size(17.dp), c.Muted)
                         }
@@ -269,10 +261,7 @@ internal fun AlertPanelList(
             }
         }
         HorizontalDivider(color = alertBorder)
-        if (phoneMarkers != null && !phoneMarkers.value) {
-            AlertNote(reviewText("已隐藏图上警报，不影响监控和通知。", "Chart alerts hidden. Monitoring and notifications unchanged."),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
-        } else AlertNote("本机运行，退出应用、休眠或行情断开后停止监控。", modifier = Modifier.padding(10.dp))
+        AlertNote("本机运行，退出应用、休眠或行情断开后停止监控。", modifier = Modifier.padding(10.dp))
     }
 }
 
@@ -297,4 +286,17 @@ private fun AlertLogRow(record: AlertRecord, channels: () -> Unit) {
         if (expanded) AlertDeliveryDetails(record, channels)
     }
     HorizontalDivider(color = alertBorder)
+}
+
+@Composable
+internal fun AlertVisibility(controller: AlertController, book: AlertBook, id: String, size: Int) {
+    val scope = rememberCoroutineScope()
+    val hidden = id in book.hiddenChartIds
+    ActionIcon(if (hidden) AppIcons.VisibilityOff else AppIcons.Visibility,
+        if (hidden) reviewText("在图表显示此警报", "Show this alert on charts")
+        else reviewText("隐藏此警报的图表标记，继续监控", "Hide only this alert on charts and keep monitoring"),
+        "alert-chart-visibility-$id", Modifier.size(size.dp),
+        tint = if (hidden) TradingColors.Accent else TradingColors.Muted, iconSize = 18.dp) {
+        scope.launch { controller.toggleChartVisibility(id) }
+    }
 }

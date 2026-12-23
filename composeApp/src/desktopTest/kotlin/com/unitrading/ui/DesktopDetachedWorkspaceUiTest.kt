@@ -141,9 +141,7 @@ class DesktopDetachedWorkspaceUiTest {
         onNode(hasTestTag("order-fields") and child).assertExists()
         assertTrue(source.placed.isEmpty(), "Switching focus between workspaces never submits the old ticket")
 
-        onNodeWithTag("detached-rail-dom-c1").performScrollTo().performClick()
-        onNode(hasTestTag("dom-panel") and child).assertExists()
-        waitUntil(timeoutMillis = 5_000) { depthWatches.contains("OTHRZ6") }
+        onNodeWithTag("detached-rail-dom-c1").assertDoesNotExist()
         onNodeWithTag("detached-rail-terminal-c1").performScrollTo().performClick()
         onNode(hasTestTag("desktop-trade-tab-POSITIONS") and child).assertExists()
         onNode(hasTestTag("desktop-trade-tab-ORDERS") and child).assertExists()

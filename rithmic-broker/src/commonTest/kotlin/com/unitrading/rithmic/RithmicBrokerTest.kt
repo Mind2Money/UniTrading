@@ -429,7 +429,11 @@ class RithmicBrokerTest {
         assertTrue(account.orders.isEmpty())
         val position = account.positions.single()
         assertEquals("ACC1:MESZ6", position.id); assertEquals(Side.BUY, position.side); assertEquals(100, position.lotsHundredths); assertEquals(550025, position.entryPrice)
-        assertEquals(listOf(TradeFill("ACC1", "B1", "F1", OrderRole.ENTRY)), fills)
+        val notification = fills.single()
+        assertEquals(TradeFill("ACC1", "B1", "F1", OrderRole.ENTRY),
+            notification.copy(symbol = null, side = null, kind = null, opensPosition = false, partial = null))
+        assertEquals("MESZ6", notification.symbol)
+        assertEquals(Side.BUY, notification.side)
         // Same request id with the same command is idempotent; a different command is refused.
         assertEquals(result, session.placeOrder("req-1", request))
         assertFalse(session.placeOrder("req-1", request.copy(side = Side.SELL)).accepted)

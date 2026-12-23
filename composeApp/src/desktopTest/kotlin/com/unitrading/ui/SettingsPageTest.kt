@@ -84,6 +84,30 @@ class SettingsPageTest {
         assertTrue(pane.right - right.right in 0f..36f && pane.bottom - right.bottom in 0f..36f)
     }
 
+    @Test fun spreadAndInstrumentVoiceCanBeConfiguredIndependently() {
+        val runtime = render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
+        fun click(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
+        click("open-settings")
+        compose.onNodeWithTag("settings-search").performTextReplacement("点差")
+        compose.onNodeWithTag("settings-spread-BOTH").assertIsSelected()
+        click("settings-spread-TICKS")
+        compose.waitUntil(timeoutMillis = 5_000) { runtime.tradingPreferences.preferences.value.spreadDisplay == SpreadDisplay.TICKS }
+        compose.onNodeWithTag("settings-search").performTextReplacement("品种语音")
+        click("fill-audio-settings")
+        click("fill-mode")
+        click("fill-mode-PRODUCT")
+        compose.onNodeWithTag("fill-phrase").assertTextEquals("微型轻质原油期货空单已成交。")
+        click("fill-language")
+        click("fill-language-ENGLISH")
+        compose.onNodeWithTag("fill-phrase").assertTextEquals("Micro WTI Crude Oil Futures. Short position opened.")
+        click("fill-save")
+        compose.waitUntil(timeoutMillis = 5_000) { runtime.tradingPreferences.preferences.value.fillAudio.mode == FillMode.PRODUCT }
+        val saved = runtime.tradingPreferences.preferences.value
+        assertEquals(SpeechLanguage.ENGLISH, saved.fillAudio.language)
+        assertEquals(SpreadDisplay.TICKS, saved.spreadDisplay)
+        assertTrue(!saved.tradeSounds)
+    }
+
     @Test fun desktopAppearanceAndCacheEditorsKeepFooterVisible() {
         render(width = 1200, height = 780, platform = ChartPlatform.DESKTOP)
         compose.onNodeWithTag("open-settings").performClick()
@@ -268,6 +292,8 @@ class SettingsPageTest {
         compose.onNodeWithTag("nav-3").performClick()
         compose.onNodeWithTag("broker-picker").assertDoesNotExist()
         capture("settings-phone-dark")
+        compose.onNodeWithTag("settings-connect").assertDoesNotExist()
+        compose.onNodeWithTag("settings-add-connection").performScrollTo().performClick()
         compose.onNodeWithTag("settings-connect").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("settings-connect-rithmic").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("settings-account").performClick()
@@ -413,7 +439,7 @@ class SettingsPageTest {
         val spec = plugin.instruments.first()
         fun buy(id: String) = runBlocking { assertTrue(session.placeOrder(id, OrderRequest(spec.symbol, Side.BUY, OrderKind.MARKET, spec.minLotsHundredths, null)).accepted) }
         compose.onNodeWithTag("nav-3").performClick()
-        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOff().assertTextContains("搞笑功能", substring = true)
+        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOff().assertTextContains("原版音效", substring = true)
         buy("sounds-default-off")
         compose.waitForIdle()
         assertTrue(played.isEmpty())
@@ -452,6 +478,8 @@ class SettingsPageTest {
             Column { SavedLoginControls(runtime, grouped = true) { forgotten = true } }
         } }
         compose.onNodeWithTag("settings-restore-logins").assertIsEnabled()
+        compose.onNodeWithTag("forget-saved-logins").assertDoesNotExist()
+        compose.onNodeWithTag("settings-manage-logins").performClick()
         compose.onNodeWithTag("forget-saved-logins").assertIsEnabled().performClick()
         compose.onNodeWithText("取消").performClick()
         assertEquals(0, clears)

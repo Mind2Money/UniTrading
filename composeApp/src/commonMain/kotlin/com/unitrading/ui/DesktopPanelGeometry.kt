@@ -25,11 +25,10 @@ internal data class DesktopPanelGeometry(
     val sidebar: PanelDimension,
     val order: PanelDimension,
     val terminal: PanelDimension,
-    val dom: PanelDimension,
 )
 
 /** Sizes for the panels of a [width] by [height] workspace; a folded panel takes no width, so the chart gets its space. */
-internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, preferred: DesktopLayoutPreferences, orderFlowOpen: Boolean = false, domOpen: Boolean = false, analyticsOpen: Boolean = false, railWidth: Float = PANEL_RAIL, tablet: Boolean = false): DesktopPanelGeometry {
+internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, preferred: DesktopLayoutPreferences, orderFlowOpen: Boolean = false, analyticsOpen: Boolean = false, railWidth: Float = PANEL_RAIL, tablet: Boolean = false): DesktopPanelGeometry {
     fun dimension(value: Float, minimum: Float, maximum: Float): PanelDimension {
         val max = maximum.coerceAtLeast(0f)
         val min = minimum.coerceAtMost(max)
@@ -39,13 +38,10 @@ internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, pr
     val orderOpen = wide && preferred.orderOpen
     // Each half still fits the compact chart controls or a price column plus one footprint column.
     val chartMinimum = if (orderFlowOpen) 488f else CHART_MIN_WIDTH
-    val dividerCount = listOf(preferred.marketOpen, orderOpen, domOpen).count { it }
-    val totalRoom = width - railWidth - PANEL_DIVIDER * dividerCount - chartMinimum
+    val dividerCount = listOf(preferred.marketOpen, orderOpen).count { it }
+    val room = width - railWidth - PANEL_DIVIDER * dividerCount - chartMinimum
     val sidebarMinimum = if (analyticsOpen) { if (tablet) 360f else 440f } else if (tablet) 252f else 280f
     val orderMinimum = if (tablet) 248f else 260f
-    val domRoom = totalRoom - (if (preferred.marketOpen) sidebarMinimum else 0f) - (if (orderOpen) orderMinimum else 0f)
-    val dom = if (domOpen) dimension(preferred.domWidth, 220f, minOf(520f, domRoom)) else closed
-    val room = totalRoom - dom.value
     val sidebarPreference = if (analyticsOpen) { if (tablet) preferred.tabletAnalyticsWidth else preferred.analyticsWidth }
         else if (tablet) preferred.tabletSidebarWidth else preferred.sidebarWidth
     val sidebar = if (preferred.marketOpen) dimension(sidebarPreference, sidebarMinimum,
@@ -58,6 +54,6 @@ internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, pr
     return DesktopPanelGeometry(
         if (preferred.marketOpen) sidebar.copy(max = minOf(sidebar.max, room - order.value).coerceAtLeast(sidebar.min)) else closed, order,
         // Leave enough chart height for the compact order-flow controls and a complete price row.
-        dimension(preferred.terminalHeight, terminalMin, minOf(1000f, maxOf(terminalMin, availableHeight - 320f))), dom,
+        dimension(preferred.terminalHeight, terminalMin, minOf(1000f, maxOf(terminalMin, availableHeight - 320f))),
     )
 }

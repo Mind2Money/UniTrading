@@ -33,10 +33,20 @@ internal fun SavedLoginControls(runtime: TradingRuntime, grouped: Boolean = fals
     var busy by remember { mutableStateOf(false) }
     val retry: () -> Unit = { scope.launch { busy = true; try { saved.retry() } finally { busy = false } } }
     if (grouped) {
-        SettingsRow("恢复已保存登录", if (restoring || busy) "正在处理…" else "本机已保存 $count 个登录",
-            AppIcons.Sync, "settings-restore-logins", retry, enabled = !restoring && !busy)
+        var managing by remember { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(if (restoring || busy) "正在处理…" else "本机已保存 $count 个登录", Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+            TextButton(retry, Modifier.testTag("settings-restore-logins"), enabled = !restoring && !busy) {
+                Text(reviewText("恢复登录", "Restore"))
+            }
+            TextButton({ managing = !managing }, Modifier.testTag("settings-manage-logins")) {
+                Text(reviewText("管理", "Manage"))
+            }
+        }
         message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted) }
-        SettingsRow("清除已保存登录", if (!browser) "删除本机登录状态并断开连接"
+        if (managing) SettingsRow("清除已保存登录", if (!browser) "删除本机登录状态并断开连接"
             else if (english) "Disconnect and clear saved logins and Tradovate browser data"
             else "断开并清除本机登录，含 Tradovate 网页记录", AppIcons.DeleteSweep, "forget-saved-logins",
             { confirm = true }, enabled = !restoring && !busy, destructive = true)

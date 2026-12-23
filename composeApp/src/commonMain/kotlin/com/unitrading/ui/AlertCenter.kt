@@ -83,8 +83,8 @@ internal fun AlertNotice(controller: AlertController) {
 @Composable
 internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player: TradeSoundPlayer,
     indicators: List<IndicatorConfig>, library: List<SavedPineIndicator>, docked: Boolean = false,
-    editorOnly: Boolean = false, phoneMarkers: MutableState<Boolean>?, dismiss: () -> Unit) {
-    var editor by remember(if (docked && phoneMarkers == null) null else entry) {
+    editorOnly: Boolean = false, phone: Boolean, dismiss: () -> Unit) {
+    var editor by remember(if (docked && !phone) null else entry) {
         mutableStateOf(when {
             entry.editId != null -> controller.book.value.rules.firstOrNull {
                 it.id == entry.editId && it.feed == entry.feed && it.symbol == entry.spec.symbol
@@ -126,7 +126,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
             val configs = if (snapshot == null || snapshot in indicators) indicators else listOf(snapshot) + indicators
             value = withContext(Dispatchers.Default) { pineAlertChoices(configs, library) }
         }
-        PhonePanelScale(phoneMarkers != null, .88f) {
+        PhonePanelScale(phone, .88f) {
             AlertEditor(controller, rule, player, onSaved = { editor = null; history = false },
                 cancel = { editor = null }, choices = choices,
                 pine = entry.pine.takeIf { rule.signal?.config == entry.signal?.config }.orEmpty())
@@ -149,7 +149,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
     val rowCount = if (history) book.history.size else book.rules.size
     val add = { editor = entry.newRule() }
     if (docked) {
-        AlertPanelList(controller, book, history, now, entry.spec.symbol, phoneMarkers, onTab = { history = it },
+        AlertPanelList(controller, book, history, now, entry.spec.symbol, phone, onTab = { history = it },
             add = add, edit = { editor = it }, remove = { removing = it },
             channels = { channels = true }, templates = { templates = true; savedTemplate = null },
             savedTemplate = savedTemplate, saveTemplate = { rule ->
@@ -305,6 +305,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                 rule.channels.forEach { Icon(it.glyph, it.label, Modifier.size(17.dp), c.Muted) }
                             }
+                            AlertVisibility(controller, book, rule.id, 32)
                             ActionIcon(if (rule.enabled) AppIcons.Pause else AppIcons.PlayArrow, if (rule.enabled) "暂停" else "重新启用",
                                 "alert-toggle-${rule.id}", enabled = !expired, iconSize = 19.dp) { scope.launch { controller.toggle(rule.id) } }
                             ActionIcon(AppIcons.Edit, "编辑", "alert-edit-${rule.id}", iconSize = 18.dp) { editor = rule }

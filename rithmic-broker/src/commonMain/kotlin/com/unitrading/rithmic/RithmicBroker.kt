@@ -181,6 +181,9 @@ class RithmicBroker(
         val expectedPrice: Long? = null, val baselineSequence: String? = null, val symbol: String? = null, val resizeTotal: Long? = null)
     private val awaiting = mutableMapOf<String, Awaiting>()
     private val notifiedFills = mutableSetOf<String>()
+    // Capture net quantity before sending. The position stream may already include the fill by notification time.
+    private data class SoundIntent(val account: String, val symbol: String, val side: Side, val closing: Long)
+    private val soundIntents = linkedMapOf<String, SoundIntent>()
     private var connected = false
     private var marketReady = false
     private val cacheResetState = MutableStateFlow(false)
@@ -557,7 +560,22 @@ class RithmicBroker(
                                     next.isProtectionLeg && RithmicEnums.PRICE_LIMIT in setOf(next.priceType, next.origPriceType) -> OrderRole.TAKE_PROFIT
                                     else -> OrderRole.ENTRY
                                 }
-                                tradeEvents.tryEmit(TradeFill(fill.accountId, fill.basketId, fill.id, role))
+                                val intent = next.userTag?.let(soundIntents::get)?.takeIf {
+                                    it.account == fill.accountId && it.symbol == fill.symbol && it.side == fill.side
+                                }
+                                val filled = maxOf(next.filled, fill.quantity)
+                                val opening = role == OrderRole.ENTRY && intent != null && filled > intent.closing
+                                val kind = when {
+                                    next.isStop -> OrderKind.STOP
+                                    next.priceType == RithmicEnums.PRICE_LIMIT -> OrderKind.LIMIT
+                                    next.priceType == RithmicEnums.PRICE_MARKET -> OrderKind.MARKET
+                                    else -> null
+                                }
+                                val partial = next.unfilled?.let { it > 0 } ?: next.quantity.takeIf { it > 0 }?.let { filled < it }
+                                if (role != OrderRole.ENTRY || intent == null || opening) {
+                                    tradeEvents.tryEmit(TradeFill(fill.accountId, fill.basketId, fill.id, role, fill.symbol,
+                                        fill.side, kind, opensPosition = opening, partial = partial))
+                                }
                             }
                         }
                     }
@@ -2446,6 +2464,12 @@ class RithmicBroker(
                 val bracket = stopTicks != null || targetTicks != null
                 val quantity = request.lotsHundredths / 100
                 val template = if (bracket) Rt.REQUEST_BRACKET_ORDER else Rt.REQUEST_NEW_ORDER
+                lock.withLock {
+                    val net = positions[accountId to request.symbol]?.net ?: 0L
+                    val closing = if (net > 0 && request.side == Side.SELL || net < 0 && request.side == Side.BUY) abs(net) else 0L
+                    soundIntents[tag(requestId)] = SoundIntent(accountId, request.symbol, request.side, closing)
+                    if (soundIntents.size > 1024) soundIntents.remove(soundIntents.keys.first())
+                }
                 sendWrite(accountId, requestId, "place", null, template, request.symbol, null) {
                     string(Rf.USER_TAG, tag(requestId))
                     string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, accountId)
