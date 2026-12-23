@@ -431,7 +431,7 @@ class SettingsPageTest {
         noPresets()
     }
 
-    @Test fun tradeSoundsSwitchStartsOffSaysItIsAJokeAndSilencesFillsWhileOff() {
+    @Test fun tradeSoundsSwitchStartsOffPreservesOriginalModeAndSilencesFillsWhileOff() {
         val played = mutableListOf<String>()
         val runtime = render(soundPlayer = object : TradeSoundPlayer { override suspend fun play(resourcePath: String) { played.add(resourcePath) } })
         val plugin = runtime.registry.plugins.first()

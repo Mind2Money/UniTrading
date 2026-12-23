@@ -131,7 +131,7 @@ class DesktopDetachedWorkspaceUiTest {
         onNode(hasText("OTHRZ6", substring = true) and hasAnyAncestor(hasTestTag("detached-side-panel-c1"))).assertExists()
         onNode(hasTestTag("review-order") and child).performClick()
         onNodeWithTag("desktop-order-confirmation").assertExists()
-        onNode(hasText("OTHRZ6 ·", substring = true) and hasAnyAncestor(hasTestTag("desktop-order-confirmation"))).assertExists()
+        onNode(hasText("OTHRZ6") and hasAnyAncestor(hasTestTag("desktop-order-confirmation"))).assertExists()
         onNodeWithTag("cancel-order-review").performClick()
         assertTrue(source.placed.isEmpty(), "Reviewing and cancelling a child-window order never submits it")
 
@@ -206,8 +206,10 @@ class DesktopDetachedWorkspaceUiTest {
         onNodeWithTag("workspace-tab-main").performClick()
         onNode(hasTestTag("quick-account-picker") and main).assertTextContains("主窗口账户", substring = true)
         onNode(hasTestTag("quick-account-picker") and child).assertTextContains("子窗口账户", substring = true)
-        onNodeWithTag("rail-order").performSemanticsAction(SemanticsActions.OnClick)
         val mainTicket = hasAnyAncestor(hasTestTag("desktop-order")) and !child
+        if (onAllNodes(hasTestTag("review-order") and mainTicket).fetchSemanticsNodes().isEmpty()) {
+            onNodeWithTag("rail-order").performSemanticsAction(SemanticsActions.OnClick)
+        }
         onNode(hasTestTag("order-platform") and mainTicket).assertExists()
         // Fake windows cover the main test surface. Invoke the main button's action directly so
         // this test exercises its callback rather than clicking the child popup layered over it.

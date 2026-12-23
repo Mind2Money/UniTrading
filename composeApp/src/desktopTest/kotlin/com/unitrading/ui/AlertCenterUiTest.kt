@@ -108,6 +108,30 @@ class AlertCenterUiTest {
         node("alert-save").assertIsEnabled()
     }
 
+    @Test fun desktopEyeOnlyHidesItsOwnRuleAndKeepsBothArmed() {
+        val first = AlertRule("low", broker.descriptor.id, broker.spec.symbol, 2, 25, Timeframe.M1,
+            "First level", AlertCondition.UP, 550100, channels = setOf(AlertChannel.POPUP))
+        val second = first.copy(id = "high", name = "Second level", price = 551500)
+        runBlocking {
+            assertTrue(runtime.alerts.save(first))
+            assertTrue(runtime.alerts.save(second))
+        }
+        show()
+        node("chart-alert-550100").assertExists()
+        node("chart-alert-551500").assertExists()
+        tap("open-alerts")
+        node("alert-chart-visibility").assertDoesNotExist()
+        tap("alert-chart-visibility-low")
+        compose.waitUntil(5_000) { runtime.alerts.book.value.hiddenChartIds == setOf("low") }
+        node("chart-alert-550100").assertDoesNotExist()
+        node("chart-alert-551500").assertExists()
+        assertEquals(2, list().count { it.enabled })
+        tap("alert-chart-visibility-low")
+        compose.waitUntil(5_000) { runtime.alerts.book.value.hiddenChartIds.isEmpty() }
+        node("chart-alert-550100").assertExists()
+        node("chart-alert-551500").assertExists()
+    }
+
     @Test fun desktopAlertsToggleInPlaceAndRestorePreviousPanel() {
         show()
         tap("rail-analytics")

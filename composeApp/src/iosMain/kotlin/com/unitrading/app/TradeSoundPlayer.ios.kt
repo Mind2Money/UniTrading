@@ -11,7 +11,7 @@ import platform.AVFAudio.AVAudioPlayer
 import platform.AVFAudio.AVSpeechSynthesizer
 import platform.AVFAudio.AVSpeechUtterance
 import platform.AVFAudio.AVSpeechSynthesisVoice
-import platform.AVFAudio.AVSpeechBoundaryImmediate
+import platform.AVFAudio.AVSpeechBoundary
 import platform.Foundation.NSData
 import platform.Foundation.create
 import unitrading.composeapp.generated.resources.Res
@@ -48,7 +48,7 @@ private class AppleFillPlayer : TradeSoundPlayer {
                 synth.speakUtterance(utterance)
                 delay(80)
                 while (synth.speaking) delay(30)
-            } finally { synth.stopSpeakingAtBoundary(AVSpeechBoundaryImmediate) }
+            } finally { synth.stopSpeakingAtBoundary(AVSpeechBoundary.AVSpeechBoundaryImmediate) }
         }
     }
 }
