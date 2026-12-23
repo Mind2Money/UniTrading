@@ -1420,7 +1420,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             ChartFullscreenEffect(chartFullscreen && !replayActive)
             LaunchedEffect(chartFullscreen) { if (chartFullscreen) fullscreenFocus.requestFocus() }
             BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(windowChromeInsets).focusRequester(fullscreenFocus).onPreviewKeyEvent { event ->
-                if (!replayActive && chartFullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
+                if (!replayActive && chartFullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown &&
+                    runtime.drawingsForChart(activeChart).inlineText == null) {
                     chartFullscreen = false; fullscreenTicket = false; true
                 } else false
             }.focusable()) {
@@ -3385,7 +3386,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         if (!dialogsOpen) activateChart(workspaceSelected[id] ?: id)
                                     }
                                     Column(Modifier.fillMaxSize().focusRequester(childFocus).onPreviewKeyEvent { event ->
-                                        if (childFull && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
+                                        if (childFull && event.key == Key.Escape && event.type == KeyEventType.KeyDown &&
+                                            runtime.drawingsForChart(activeChart).inlineText == null) {
                                             detachedFullscreen[id] = false; detachedFullscreenTicket.remove(id); true
                                         } else false
                                     }.focusable()) {

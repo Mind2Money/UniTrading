@@ -101,7 +101,7 @@ private class DesktopFillPlayer : TradeSoundPlayer {
                 }
                 os.startsWith("Mac") -> ProcessBuilder("/usr/bin/say", "-v", if (english) "Samantha" else "Tingting",
                     "--file-format=WAVE", "--data-format=LEI16@22050", "-o", audio.toString(), text)
-                else -> ProcessBuilder("espeak-ng", "-v", if (english) "en-us" else "cmn", "-w", audio.toString(), text)
+                else -> ProcessBuilder("espeak-ng", "-v", if (english) "en-us+f3" else "cmn+f3", "-w", audio.toString(), text)
             }
             val process = builder.redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD).start()
@@ -115,20 +115,33 @@ private class DesktopFillPlayer : TradeSoundPlayer {
     }
 }
 
-// Use the installed OneCore voices first, then the desktop SAPI voices. Both synthesize offline.
+// OneCore and desktop SAPI both provide gender metadata. Never use a system default
+// of unknown gender. If neither engine has a matching female voice, play the fallback tone.
 private val windowsSpeech = $$"""
     $ErrorActionPreference = 'Stop'
     $lang = $env:UT_VOICE_LANG
+    function Select-FillVoice($voices, $language) {
+        $preferred = if ($language -eq 'zh') { 'zh-CN' } else { 'en-US' }
+        $other = $null
+        foreach ($v in $voices) {
+            if ([string]$v.Gender -ne 'Female') { continue }
+            $tag = if ($v.Language) { $v.Language } else { $v.Culture.Name }
+            if ($tag -eq $preferred) { return $v }
+            if (!$other -and $tag -like ($language + '-*')) { $other = $v }
+        }
+        if ($other) { return $other }
+        throw 'No matching offline female voice'
+    }
     $path = $env:UT_VOICE_FILE
     $text = $env:UT_VOICE_TEXT
     try {
         Add-Type -AssemblyName System.Runtime.WindowsRuntime
         $type = [Windows.Media.SpeechSynthesis.SpeechSynthesizer, Windows.Media.SpeechSynthesis, ContentType=WindowsRuntime]
         $streamType = [Windows.Media.SpeechSynthesis.SpeechSynthesisStream, Windows.Media.SpeechSynthesis, ContentType=WindowsRuntime]
-        $voice = $type::AllVoices | Where-Object { $_.Language.StartsWith($lang + '-') } | Select-Object -First 1
-        if (-not $voice) { throw 'Voice not installed' }
+        $voice = Select-FillVoice ($type::AllVoices) $lang
         $tts = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer
         $tts.Voice = $voice
+        if ($tts.Voice.Id -ne $voice.Id -or [string]$tts.Voice.Gender -ne 'Female') { throw 'Voice not selected' }
         $operation = $tts.SynthesizeTextToStreamAsync($text)
         $method = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
             $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
@@ -142,11 +155,10 @@ private val windowsSpeech = $$"""
         Add-Type -AssemblyName System.Speech
         $speaker = New-Object System.Speech.Synthesis.SpeechSynthesizer
         try {
-            $choice = $speaker.GetInstalledVoices() | Where-Object {
-                $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $lang
-            } | Select-Object -First 1
-            if (-not $choice) { throw 'Voice not installed' }
-            $speaker.SelectVoice($choice.VoiceInfo.Name)
+            $voices = @($speaker.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo })
+            $choice = Select-FillVoice $voices $lang
+            $speaker.SelectVoice($choice.Name)
+            if ($speaker.Voice.Id -ne $choice.Id -or [string]$speaker.Voice.Gender -ne 'Female') { throw 'Voice not selected' }
             $speaker.SetOutputToWaveFile($path)
             $speaker.Speak($text)
         } finally { $speaker.Dispose() }

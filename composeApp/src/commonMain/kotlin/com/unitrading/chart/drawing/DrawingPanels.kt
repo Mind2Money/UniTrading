@@ -293,7 +293,7 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, instrument: Inst
     }
     DrawingValuesTooltip(layer)
     // A phone's legend and toolbar leave no room at the top, so the bar sits above the navigation there.
-    DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp))
+    if (drawings.inlineText == null) DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp))
     if (showFavorites) WorkspaceFavoriteDrawingsBar(drawings)
     DrawingTextDialog(drawings)
     // The layer survives symbol changes. Its mutable drawing context is not observable Compose state.

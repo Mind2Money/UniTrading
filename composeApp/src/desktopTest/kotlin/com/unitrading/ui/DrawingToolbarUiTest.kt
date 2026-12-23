@@ -188,16 +188,34 @@ class DrawingToolbarUiTest {
         assertEquals(factory, drawings.drawings.last().levels, "back to the built-in levels")
     }
 
-    @Test fun textToolAsksForItsText() {
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun textToolEditsOnTheChartWithoutADialog() {
         show()
         compose.onNodeWithTag("drawing-group-ANNOTATION").performClick()
         compose.waitForIdle()
         assertEquals(DrawingTool.TEXT, drawings.tool)
         clickChart(.5f, .5f)
-        compose.onNodeWithTag("drawing-text").performTextInput("突破位")
-        compose.onNodeWithTag("drawing-text-save").performClick()
+        val field = compose.onNodeWithTag("drawing-text")
+        field.assertIsFocused()
+        compose.onNodeWithTag("drawing-text-save").assertDoesNotExist()
+        field.performTextInput("突破位")
+        field.performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.Enter) } }
+        field.performTextInput("MCL")
+        field.performKeyInput { pressKey(Key.Enter) }
         compose.waitForIdle()
-        assertEquals("突破位", drawings.drawings.single().text)
+        field.assertDoesNotExist()
+        val saved = drawings.drawings.single()
+        assertEquals("突破位\nMCL", saved.text)
+        compose.runOnIdle { drawings.openText(saved.id) }
+        field.performTextReplacement("撤销")
+        field.performKeyInput { pressKey(Key.Escape) }
+        compose.waitForIdle()
+        assertEquals(saved, drawings.drawings.single())
+        compose.runOnIdle { drawings.openText(saved.id) }
+        field.performTextReplacement("支撑位")
+        clickChart(.2f, .75f)
+        field.assertDoesNotExist()
+        assertEquals(saved.copy(text = "支撑位"), drawings.drawings.single())
     }
 
     @Test fun hideAndCursorControlsReachTheChart() {

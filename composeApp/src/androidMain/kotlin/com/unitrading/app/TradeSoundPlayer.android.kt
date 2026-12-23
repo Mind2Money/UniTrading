@@ -63,9 +63,14 @@ private class AndroidFillPlayer(private val context: android.content.Context) : 
             try {
                 check(ready.await() == TextToSpeech.SUCCESS)
                 val locale = if (english) java.util.Locale.US else java.util.Locale.SIMPLIFIED_CHINESE
-                val offline = tts.voices.orEmpty().filter { !it.isNetworkConnectionRequired && it.locale.language == locale.language }
+                // Android has no standard gender field. Require an explicit engine label and
+                // avoid a network voice or the engine's unlabelled default.
+                val offline = tts.voices.orEmpty().filter {
+                    !it.isNetworkConnectionRequired && it.locale.language == locale.language &&
+                        (femaleVoiceLabel.containsMatchIn(it.name) || it.features.orEmpty().any(femaleVoiceLabel::containsMatchIn))
+                }
                 val voice = offline.firstOrNull { it.locale.country == locale.country } ?: offline.firstOrNull()
-                check(voice != null && tts.setVoice(voice) == TextToSpeech.SUCCESS)
+                check(voice != null && tts.setVoice(voice) == TextToSpeech.SUCCESS && tts.voice?.name == voice.name)
                 val done = CompletableDeferred<Boolean>()
                 tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
@@ -80,3 +85,6 @@ private class AndroidFillPlayer(private val context: android.content.Context) : 
         }
     }
 }
+
+
+private val femaleVoiceLabel = Regex("""(?i)(?:^|[^a-z])(?:female|woman|f[0-9]+)(?:[^a-z]|$)|女声|女聲""")

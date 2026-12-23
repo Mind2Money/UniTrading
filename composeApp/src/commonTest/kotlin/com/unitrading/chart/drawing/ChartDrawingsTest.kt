@@ -222,12 +222,41 @@ class ChartDrawingsTest {
         assertTrue(drawings.drawings.single().points.size >= 10)
     }
 
-    @Test fun textToolsAskForTextAndADismissedEmptyNoteGoesAway() {
+    @Test fun cancelledOrBlankInlineTextIsNeverRecorded() {
+        for (text in listOf(null, "   ")) {
+            drawings.chooseTool(DrawingTool.TEXT)
+            click(at(10, 39_000))
+            val edit = assertNotNull(drawings.inlineText)
+            assertNull(drawings.textEditId)
+            assertTrue(drawings.drawings.isEmpty())
+            drawings.finishText(edit, text)
+            assertFalse(drawings.canUndo)
+            assertTrue(drawings.drawings.isEmpty())
+        }
+    }
+
+    @Test fun inlineTextIsOneUndoStepAndCannotLeakToAnotherSymbol() {
         drawings.chooseTool(DrawingTool.TEXT)
         click(at(10, 39_000))
-        val id = assertNotNull(drawings.textEditId)
-        assertEquals(id, drawings.drawings.single().id)
-        drawings.closeText(cancelled = true)
+        val first = assertNotNull(drawings.inlineText)
+        drawings.finishText(first, "A")
+        val id = drawings.drawings.single().id
+        drawings.openText(id)
+        val next = assertNotNull(drawings.inlineText)
+        drawings.finishText(first, "stale")
+        assertSame(next, drawings.inlineText)
+        drawings.finishText(next, "B")
+        assertEquals("B", drawings.drawings.single().text)
+        drawings.undo()
+        assertEquals("A", drawings.drawings.single().text)
+        drawings.undo()
+        assertTrue(drawings.drawings.isEmpty())
+        drawings.redo()
+        drawings.openText(id)
+        val old = assertNotNull(drawings.inlineText)
+        drawings.bind("another")
+        drawings.finishText(old, "stale")
+        assertNull(drawings.inlineText)
         assertTrue(drawings.drawings.isEmpty())
     }
 

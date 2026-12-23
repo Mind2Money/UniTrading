@@ -12,6 +12,7 @@ import platform.AVFAudio.AVSpeechSynthesizer
 import platform.AVFAudio.AVSpeechUtterance
 import platform.AVFAudio.AVSpeechSynthesisVoice
 import platform.AVFAudio.AVSpeechBoundary
+import platform.AVFAudio.AVSpeechSynthesisVoiceGender
 import platform.Foundation.NSData
 import platform.Foundation.create
 import unitrading.composeapp.generated.resources.Res
@@ -42,7 +43,12 @@ private class AppleFillPlayer : TradeSoundPlayer {
         withContext(Dispatchers.Main) {
             val synth = AVSpeechSynthesizer()
             val utterance = AVSpeechUtterance.speechUtteranceWithString(text)
-            utterance.voice = requireNotNull(AVSpeechSynthesisVoice.voiceWithLanguage(if (english) "en-US" else "zh-CN"))
+            val locale = if (english) "en-US" else "zh-CN"
+            val voices = AVSpeechSynthesisVoice.speechVoices().filterIsInstance<AVSpeechSynthesisVoice>().filter {
+                it.gender == AVSpeechSynthesisVoiceGender.AVSpeechSynthesisVoiceGenderFemale &&
+                    it.language.startsWith(locale.take(3), ignoreCase = true)
+            }
+            utterance.voice = requireNotNull(voices.firstOrNull { it.language.equals(locale, true) } ?: voices.firstOrNull())
             utterance.volume = volume / 100f
             try {
                 synth.speakUtterance(utterance)

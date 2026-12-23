@@ -116,6 +116,7 @@ class SettingsPageTest {
         compose.onNodeWithTag("settings-search").performTextReplacement("品种语音")
         click("fill-audio-settings")
         click("fill-mode-PRODUCT")
+        compose.onNodeWithText("播报语言 · 女声").assertExists()
         compose.onNodeWithTag("fill-phrase").assertTextEquals("微型轻质原油期货空单已成交。")
         click("fill-language")
         click("fill-language-ENGLISH")

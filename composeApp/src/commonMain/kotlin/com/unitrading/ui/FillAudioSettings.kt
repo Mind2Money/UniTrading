@@ -125,8 +125,10 @@ internal fun FillAudioSettings(
                 message = when (result) {
                     PlaybackResult.PLAYED -> label("试听完成", "Preview complete")
                     PlaybackResult.MUTED -> label("音量为零", "Volume is zero")
-                    PlaybackResult.FALLBACK -> label("语音或文件不可用，已播放短音。请检查本机语音包或文件。",
-                        "Played a tone instead. Check your offline language pack or audio file.")
+                    PlaybackResult.FALLBACK -> if (draft.fillAudio.mode in listOf(FillMode.CLASSIC, FillMode.PRODUCT))
+                        label("本机女声不可用，已播放短音。请检查对应语言的离线女声语音包。",
+                            "Played a tone. Check that an offline female voice is installed for this language.")
+                    else label("音频不可用，已播放短音。", "Audio unavailable. Played a tone instead.")
                     null -> label("试听超时", "Preview timed out")
                 }
             } catch (e: CancellationException) { throw e }
@@ -167,7 +169,7 @@ internal fun FillAudioSettings(
                 }
                 val voice = audio.mode == FillMode.PRODUCT || audio.mode == FillMode.CLASSIC
                 if (voice) {
-                    AudioChoice(label("播报语言", "Language"), audio.language, SpeechLanguage.entries, "fill-language", {
+                    AudioChoice(label("播报语言 · 女声", "Language · Female voice"), audio.language, SpeechLanguage.entries, "fill-language", {
                         when (it) {
                             SpeechLanguage.INTERFACE -> label("跟随界面", "Match interface")
                             SpeechLanguage.CHINESE -> "中文"

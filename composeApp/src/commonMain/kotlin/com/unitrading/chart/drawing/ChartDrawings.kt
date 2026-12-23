@@ -331,6 +331,9 @@ class ChartDrawings internal constructor(
     internal var demoStrokes by mutableStateOf<List<DemoStroke>>(emptyList()); private set
     var menuAt by mutableStateOf<Offset?>(null); private set
     /** Drawing whose text is being asked for. */
+    // Identifies an editing session even when the same drawing is opened twice in a row.
+    internal class TextEdit(val source: Drawing, val isNew: Boolean)
+    internal var inlineText by mutableStateOf<TextEdit?>(null); private set
     var textEditId by mutableStateOf<String?>(null); private set
     var settingsId by mutableStateOf<String?>(null); private set
     var pendingImageId by mutableStateOf<String?>(null); private set
@@ -384,6 +387,8 @@ class ChartDrawings internal constructor(
     fun bind(value: String) {
         if (value == symbol) return
         cancelPlacement()
+        inlineText = null
+        textEditId = null
         symbol = value
         selectedId = null
         hoveredId = null
@@ -527,7 +532,30 @@ class ChartDrawings internal constructor(
     var openVisibility by mutableStateOf(false); private set
     fun openSettings(id: String, visibility: Boolean = false) { menuAt = null; openVisibility = visibility; settingsId = id }
     fun closeSettings() { settingsId = null }
-    fun openText(id: String) { menuAt = null; textEditId = id }
+    fun openText(id: String) {
+        menuAt = null
+        val source = drawings.firstOrNull { it.id == id } ?: return
+        if (source.tool == DrawingTool.TEXT) inlineText = TextEdit(source, isNew = false)
+        else textEditId = id
+    }
+
+    /** Only a confirmed, non-empty text change enters the library and its undo history. */
+    internal fun finishText(edit: TextEdit, text: String?) {
+        if (inlineText !== edit) return
+        inlineText = null
+        if (text.isNullOrBlank()) return
+        val source = edit.source
+        if (edit.isNew) {
+            if (drawings.size >= MAX_DRAWINGS_PER_SYMBOL) { notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"; return }
+            commit(drawings + source.copy(text = text))
+            selectedId = source.id
+        } else if (text != source.text) {
+            // A synced drawing may have been removed or restyled during editing.
+            val current = drawings.firstOrNull { it.id == source.id && it.text == source.text } ?: return
+            update(current.copy(text = text))
+        }
+    }
+
     fun closeText(cancelled: Boolean) {
         val id = textEditId
         textEditId = null
@@ -596,7 +624,8 @@ class ChartDrawings internal constructor(
 
     /** What the chart paints this frame; hit tests use the same scenes. */
     internal fun frame(ctx: DrawingContext, layer: (String) -> Long = { 0L }): DrawingFrame {
-        val list = if (hideDrawings) emptyList() else drawings.filter { it.visibleOn(ctx.timeframe, ctx.coords.isRange) }
+        val editing = inlineText?.source?.id
+        val list = if (hideDrawings) emptyList() else drawings.filter { it.id != editing && it.visibleOn(ctx.timeframe, ctx.coords.isRange) }
         val built = list.sortedBy { layer(it.id) }.map { buildScene(it, ctx, expanded = it.id == hoveredId || it.id == selectedId) }
         scenes = built
         val transient = draft ?: measured
@@ -675,9 +704,13 @@ class ChartDrawings internal constructor(
         freehand = false
         if (finished.tool == DrawingTool.MEASURE) { measured = finished; tool = null; return }
         if (drawings.size >= MAX_DRAWINGS_PER_SYMBOL) { tool = null; notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"; return }
+        if (!keepDrawing) tool = null
+        if (finished.tool == DrawingTool.TEXT) {
+            inlineText = TextEdit(finished, isNew = true)
+            return
+        }
         commit(drawings + finished)
         selectedId = finished.id
-        if (!keepDrawing) tool = null
         when {
             finished.tool.promptsForText -> textEditId = finished.id
             finished.tool == DrawingTool.IMAGE -> pendingImageId = finished.id

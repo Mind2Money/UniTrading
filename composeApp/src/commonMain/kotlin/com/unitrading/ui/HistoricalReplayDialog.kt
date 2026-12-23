@@ -1366,6 +1366,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     Column(Modifier.fillMaxSize().focusRequester(workspaceFocus).onFocusChanged { if (workspaceFocused && !it.isFocused) heldKey = null
             workspaceFocused = it.isFocused }
         .onPreviewKeyEvent { event ->
+            if (drawings.inlineText != null) return@onPreviewKeyEvent false
             if (fullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
                 setFullscreen(false); true
             } else workspaceFocused && replayKey(event)

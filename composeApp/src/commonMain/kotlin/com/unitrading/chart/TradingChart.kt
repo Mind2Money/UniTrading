@@ -1909,6 +1909,11 @@ fun TradingChart(
                     onObjects = { showObjectTree = true }, onPositionOrder = chrome.onDrawingPositionOrder, onAlert = chrome.onDrawingAlert,
                     phone = chrome.phoneContextMenu,
                     showToolbarToggle = (compact && !chrome.tabletCompactAxis) || (chrome.tabletCompactAxis && chrome.showDrawingToolbarToggle)) }
+                drawingLayer?.let { layer ->
+                    layer.controller.inlineText?.let { edit ->
+                        layer.ctx?.let { ctx -> InlineDrawingText(layer, ctx, edit) }
+                    }
+                }
                 if (showObjectTree && chrome.drawings != null) ChartObjectsDialog(instrument, chrome.drawings, chrome.allIndicators ?: indicators,
                     objectLayers, chrome.onIndicatorChanges, { showObjectTree = false }, phone = chrome.phoneContextMenu,
                     pineLibraries = chrome.pineLibraries)
