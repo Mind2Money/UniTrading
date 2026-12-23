@@ -233,7 +233,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                             if (section == IndicatorSection.COMMUNITY && pine != null) {
                                 CommunityPinePanel(pine, shelf.scripts, query, source, chartFull, !working,
                                     login = { onDismiss(); community.account() }) { verified ->
-                                    addPine("已添加到图表并保存源码。", { verified }) { text, values ->
+                                    addPine(if (verified.startsWith(com.unitrading.chart.pine.LICENSED_PINE)) "已添加授权指标。" else "已添加到图表并保存源码。", { verified }) { text, values ->
                                         library.addPine(controller,text,values)
                                     }
                                 }

@@ -18,6 +18,9 @@ internal class PineCompileCache(private val maxEntries: Int = 32, private val ma
     private var characters = 0
 
     suspend fun compile(source: String, libraries: Map<String, String> = emptyMap()): PineScript {
+        licensedId(source)?.let { id ->
+            return activePineLicenses.value?.resolve(id) ?: unavailablePine()
+        }
         val key = Source(source, if ("import" in source) libraries.toMap() else emptyMap())
         var owner = false
         val pending = mutex.withLock {

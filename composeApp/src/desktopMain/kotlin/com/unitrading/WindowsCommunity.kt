@@ -1,5 +1,6 @@
 package com.unitrading
 
+import com.unitrading.chart.pine.enableLicenses
 import com.unitrading.app.TradingRuntime
 import com.unitrading.license.Live
 import com.unitrading.license.LayoutTabs
@@ -51,7 +52,7 @@ internal class WindowsCommunity(
         pine = com.unitrading.ui.CommunityPine({ LayoutTabs.activeSession().takeIf { it >= 0 } }) { epoch, op, bytes ->
             try { LayoutTabs.pine(epoch,op,bytes) }
             catch (e: LayoutTabs.PineError) { throw com.unitrading.ui.PineHttpError(e.status) }
-        }
+        }.enableLicenses()
         drawingTemplates = com.unitrading.chart.drawing.AccountDrawingTemplates({ LayoutTabs.activeSession().takeIf { it >= 0 } }) { epoch, bytes ->
             withContext(Dispatchers.IO) {
                 try { LayoutTabs.drawingTemplates(epoch,bytes) }

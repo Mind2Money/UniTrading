@@ -1,5 +1,6 @@
 package com.unitrading.cloud
 
+import com.unitrading.chart.pine.enableLicenses
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -66,7 +67,7 @@ internal class CommunityClient(private val transport: CommunityTransport) {
             if (failure.status == 401 && session == key) clear()
             throw com.unitrading.ui.PineHttpError(failure.status)
         }
-    }
+    }.enableLicenses()
     @Volatile var user = ""
         private set
     fun sessionId() = if (session != null) epoch else null

@@ -38,7 +38,14 @@ import com.unitrading.chart.pine.pineSecurityWindow
 import com.unitrading.chart.pine.pineWorkers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import com.unitrading.chart.pine.licensedId
+import com.unitrading.chart.pine.activePineLicenses
+import com.unitrading.chart.pine.PineScript
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -127,9 +134,49 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                 else snapshot.copy(workers = snapshot.workers + (definition to worker.copy(owner = job)))
             }
         }
+        val id = try { licensedId(definition.source) } catch (bad: PineException) {
+            publish(Worker(run = ChartPineRun(error = bad.message)))
+            return
+        }
+        if (id == null) {
+            evaluate(context, definition, feed, job, null, { true }, ::publish)
+            return
+        }
+        // Renewal runs outside Pine worker slots. Expiry must also clear a paused chart.
+        coroutineScope {
+            while (isActive) {
+                val gate = activePineLicenses.value
+                val code = try { gate?.resolve(id) } catch (_: PineException) { null }
+                if (gate == null || code == null) {
+                    publish(Worker(run = ChartPineRun(error = "请登录社区并确认指标授权")))
+                    delay(60_000)
+                    continue
+                }
+                fun licensed() = activePineLicenses.value === gate && gate.valid(id, code)
+                val rendering = launch {
+                    evaluate(context, definition, feed, coroutineContext[Job]!!, code, ::licensed, ::publish)
+                }
+                val renewal = launch {
+                    while (licensed()) {
+                        delay(30_000)
+                        if (!licensed()) break
+                        try { gate.resolve(id) } catch (_: PineException) { break }
+                    }
+                }
+                while (licensed()) delay(1000)
+                renewal.cancel()
+                rendering.cancelAndJoin()
+                publish(Worker(run = ChartPineRun(error = "社区指标授权已失效")))
+                delay(1000)
+            }
+        }
+    }
+
+    private suspend fun evaluate(context: Context, definition: Script, feed: MutableStateFlow<ChartPineInput>,
+        job: Job, licensedCode: PineScript?, authorized: () -> Boolean, publish: (Worker) -> Unit) {
         val session = try {
             pineWorkers.execute {
-                val script = pineCompileCache.compile(definition.source, definition.libraries)
+                val script = licensedCode ?: pineCompileCache.compile(definition.source, definition.libraries)
                 PineRealtimeSession(script, context.instrument, context.frame, context.foreground, context.background,
                     definition.inputs, checkCancelled = { job.ensureActive() },
                     chartBarCap = if (context.phone) PHONE_PINE_BARS else Int.MAX_VALUE)
@@ -143,6 +190,7 @@ internal class ChartPineState(private val scope: CoroutineScope) {
         val worker = Worker(limit, session.usesFootprint)
         publish(worker)
         feed.map { it.copy(chart = session.chartContext(it.chart)) }.distinctUntilChanged().collect { input ->
+            if (!authorized()) return@collect
             val next = pineWorkers.execute {
                 if (input.bars.isEmpty()) targetCache.clear()
                 val history = if (limit <= MAX_PINE_BARS) input.bars else pineChartWarmupSample(input.bars, input.warmup, limit)
@@ -160,11 +208,12 @@ internal class ChartPineState(private val scope: CoroutineScope) {
                         val symbol = pending.symbol?.let { "${com.unitrading.chart.pine.pineSessionFeed(it)?.symbol ?: it} " }.orEmpty()
                         outcome(message = "正在读取 $symbol${pending.frame.label} 跨周期数据")
                     } catch (failure: PineException) {
-                        outcome(message = failure.message)
+                        outcome(message = if (licensedCode == null) failure.message else "社区指标运行失败")
                     }
                 }
             }
-            publish(worker.copy(run = next))
+            if (authorized()) publish(worker.copy(run = if (licensedCode == null) next else
+                next.copy(result = next.result?.copy(logs = emptyList()))))
         }
     }
 }

@@ -1,5 +1,5 @@
 """UniTrading PR49 online licensing. Only expose through the local Caddy proxy."""
-import hashlib, json, os, re, secrets, sqlite3, sys, time
+import base64, struct, hashlib, json, os, re, secrets, sqlite3, sys, time
 from contextlib import closing
 from getpass import getpass
 from datetime import datetime, timezone
@@ -47,6 +47,7 @@ def init():
         # Only import old invitation state once. A legacy temporary password used
         # to require a second secret, so an admin must reissue it before use.
         db.execute('BEGIN IMMEDIATE')
+        pine_schema(db)
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invitations'").fetchone():
             db.execute("""INSERT OR IGNORE INTO access_state SELECT name,code_hash IS NOT NULL,
                        disabled OR code_hash IS NOT NULL FROM invitations""")
@@ -265,10 +266,286 @@ def layouts(db,action,now,owner):
         return reply('DELETED')
     return reply('UNKNOWN',404)
 
-PINE_OPS = ('pine-index', 'pine-get', 'pine-publish', 'pine-delete')
+PINE_OPS = ('pine-index', 'pine-get', 'pine-publish', 'pine-delete', 'pine-seal',
+            'pine-trust', 'pine-license', 'pine-members', 'pine-grant', 'pine-revoke')
 
-def pine(db, action, now, owner):
-    # No code evaluation on the HTTP server. Only open indicators use this table.
+def pine_schema(db):
+    # Preserve both public IDs and the AUTOINCREMENT high water mark, including deleted rows.
+    if "sealed" not in {r[1] for r in db.execute('PRAGMA table_info(community_pine)')}:
+        previous = db.execute("SELECT seq FROM sqlite_sequence WHERE name='community_pine'").fetchone()
+        db.execute("ALTER TABLE community_pine RENAME TO pine_legacy")
+        db.execute("""CREATE TABLE community_pine(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, title TEXT NOT NULL,
+            access TEXT NOT NULL, source TEXT, created INTEGER NOT NULL, sealed BLOB, wrapped BLOB,
+            CHECK((access='open' AND source IS NOT NULL AND sealed IS NULL AND wrapped IS NULL)
+              OR (access IN ('protected','invite') AND source IS NULL AND sealed IS NOT NULL AND wrapped IS NOT NULL)),
+            UNIQUE(owner,title))""")
+        db.execute("""INSERT INTO community_pine(id,owner,title,access,source,created)
+                   SELECT id,owner,title,access,source,created FROM pine_legacy""")
+        db.execute("DROP TABLE pine_legacy")
+        if previous:
+            db.execute("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='community_pine'", previous)
+    db.execute("""CREATE TABLE IF NOT EXISTS pine_members(
+        script INTEGER NOT NULL, username TEXT NOT NULL, expires INTEGER NOT NULL,
+        PRIMARY KEY(script, username))""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS pine_removed AFTER DELETE ON community_pine
+                BEGIN DELETE FROM pine_members WHERE script=OLD.id; END""")
+
+def pine_key_path():
+    return os.environ.get('UT_PINE_KEYS', db_path + '.pine-keys')
+
+def pine_provision():
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import serialization as ser
+    private = ec.generate_private_key(ec.SECP256R1())
+    raw = private.private_bytes(ser.Encoding.DER,ser.PrivateFormat.PKCS8,ser.NoEncryption())
+    with closing(connect()) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        if db.execute("SELECT 1 FROM community_pine WHERE sealed IS NOT NULL LIMIT 1").fetchone():
+            raise SystemExit('Existing sealed scripts require the original key backup')
+        fd = os.open(pine_key_path(), os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600)
+        with os.fdopen(fd,'wb') as f:
+            f.write(secrets.token_bytes(32) + raw)
+            f.flush()
+            os.fsync(f.fileno())
+
+def pine_keys():
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    with open(pine_key_path(),'rb') as f:
+        if os.fstat(f.fileno()).st_mode & 0o077:
+            raise PermissionError('Unsafe Pine key permissions')
+        raw = f.read()
+    return AESGCM(raw[:32]), ser.load_der_private_key(raw[32:], None)
+
+def pine_output(**fields):
+    return reply(json.dumps(fields, ensure_ascii=False, separators=(',', ':')))
+
+def b64(raw):
+    return base64.b64encode(raw).decode('ascii')
+
+def pine_validate(program):
+    """Bounded UTP1 structural preflight only. Semantic checks remain in PineCompiler."""
+    import io, math
+    stream = io.BytesIO(program)
+    nodes, items = 65536, 131072
+    calls, history = set(), set()
+    def check(ok):
+        if not ok:
+            raise ValueError('Invalid program')
+    def read(n):
+        part=stream.read(n)
+        check(len(part)==n)
+        return part
+    def number(limit=262144):
+        value=int.from_bytes(read(4),'big')
+        check(value<=limit)
+        return value
+    def flag():
+        value=read(1)[0]
+        check(value<=1)
+        return value
+    def text():
+        return read(number(1048576)).decode('utf8')
+    def many(item):
+        nonlocal items
+        size=number(65536)
+        items-=size
+        check(items>=0)
+        for _ in range(size):
+            item()
+    def node(depth, statement=False, allowed=None):
+        nonlocal nodes
+        nodes-=1
+        check(depth<=96 and nodes>=0 and number()>0)
+        tag=read(1)[0]
+        check(1<=tag<=16 and (allowed is None or tag in allowed))
+        def expr():
+            node(depth+1)
+        def block():
+            many(lambda: node(depth+1,True))
+        def optional():
+            if flag(): text()
+        def maybe():
+            if flag(): expr()
+        def line():
+            check(number()>0)
+        if statement:
+            if tag==1:
+                text(); expr(); flag(); optional(); flag(); optional()
+            elif tag in (2,3):
+                text(); text(); expr()
+            elif tag==4: expr()
+            elif tag==5:
+                many(text); expr()
+            elif tag==6:
+                text(); many(lambda: (text(),optional(),optional(),maybe(),line())); block(); flag()
+            elif tag==7:
+                text(); many(lambda: (text(),text(),line()))
+            elif tag==8:
+                text(); many(lambda: (text(),text(),maybe(),line(),flag()))
+            elif tag==9:
+                expr(); block()
+            elif tag==12:
+                expr(); block(); block()
+            elif tag==13:
+                maybe(); block()
+            elif tag==14:
+                maybe(); many(lambda: (maybe(),block(),line()))
+            elif tag==15:
+                text(); expr(); expr(); maybe(); block()
+            elif tag==16:
+                text(); expr(); block(); optional()
+            return
+        if tag in (1,2): check(math.isfinite(struct.unpack('>d',read(8))[0]))
+        elif tag==3: flag()
+        elif tag in (4,5,6): text()
+        elif tag==7:
+            expr(); text()
+        elif tag==8:
+            text(); expr()
+        elif tag==9:
+            expr(); text(); expr()
+        elif tag==10:
+            expr(); expr(); expr()
+        elif tag==11: many(expr)
+        elif tag in (12,13,14): node(depth+1,True,{12:(9,15,16),13:(12,),14:(14,)}[tag])
+        elif tag==15:
+            expr(); expr()
+            site=number(65535)
+            check(site not in history)
+            history.add(site)
+        elif tag==16:
+            text(); many(lambda: (optional(),expr()))
+            site=number(65535)
+            check(site not in calls)
+            calls.add(site)
+            flag()
+    flag(); flag()
+    many(lambda: node(0,True))
+    check(not stream.read(1) and len(calls)>0)
+
+def pine_seal(db, owner, now, data):
+    if set(data) != {'access','title','program','engine'} or data['access'] not in ('invite','protected'):
+        return reply('FORMAT',400)
+    title = data['title']
+    if (type(data['engine']) != int or data['engine'] != 1 or not isinstance(title,str)
+        or not 1 <= len(title.strip()) <= 96 or re.search(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]',title)):
+        return reply('FORMAT',400)
+    title = title.strip()
+    if not isinstance(data['program'],str):
+        return reply('FORMAT',400)
+    try:
+        program = base64.b64decode(data['program'],validate=True)
+    except ValueError:
+        return reply('FORMAT',400)
+    if (not 12 <= len(program) <= 4194304 or max(program[:2]) > 1
+          or not 1 <= int.from_bytes(program[2:6],'big') <= 65536):
+        return reply('FORMAT',400)
+    try:
+        pine_validate(program)
+    except (ValueError, RecursionError):
+        return reply('FORMAT',400)
+    if db.execute("SELECT 1 FROM community_pine WHERE owner=? AND title=?",(owner,title)).fetchone():
+        return reply('EXISTS',409)
+    count, used = db.execute("SELECT count(*),coalesce(sum(length(sealed)),0) FROM community_pine WHERE owner=? AND sealed IS NOT NULL",(owner,)).fetchone()
+    if count >= 100 or used + len(program) + 184 > 32*1024*1024:
+        return reply('SIZE',413)
+    # BEGIN IMMEDIATE covers the allocation through the final INSERT, including the unique title.
+    ident = db.execute("SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='community_pine'),0)+1").fetchone()[0]
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    master, signer = pine_keys()
+    secret = AESGCM.generate_key(bit_length=256)
+    nonce = secrets.token_bytes(12)
+    header = struct.pack('>4sIQQ12sI',b'UTP1',1,ident,1,nonce,len(program)+16)
+    blob = header + AESGCM(secret).encrypt(nonce,program,header)
+    packet = blob + signer.sign(blob,ec.ECDSA(hashes.SHA256()))
+    wrap = secrets.token_bytes(12)
+    wrapped = wrap + master.encrypt(wrap,secret,hashlib.sha256(packet).digest())
+    db.execute("""INSERT INTO community_pine(id,owner,title,access,created,sealed,wrapped)
+                  VALUES(?,?,?,?,?,?,?)""",(ident,owner,title,data['access'],now,packet,wrapped))
+    return pine_output(id=ident, title=title, author=owner, mine=True, access=data['access'], allowed=True)
+
+def pine_access(db, action, now, owner, sid, data):
+    if action == 'pine-seal':
+        return pine_seal(db,owner,now,data)
+    if action == 'pine-trust':
+        from cryptography.hazmat.primitives import serialization as ser
+        key = pine_keys()[1].public_key()
+        return reply(b64(key.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)))
+    i = data.get('id')
+    if type(i)!=int or not 0<i<2**63:
+        return reply('FORMAT',400)
+    row=db.execute("SELECT owner,access FROM community_pine WHERE id=? AND access!='open'",(i,)).fetchone()
+    if not row:
+        return reply('NOT_FOUND',404)
+    author, mode=row
+    if action == 'pine-license':
+        # An authenticated session already owns one device entry. Never trust a submitted device ID.
+        device = db.execute("""SELECT public_id,expiry FROM devices JOIN sessions ON sid=id
+                            WHERE sid=? AND name=? AND expiry>?""",(sid,owner,now)).fetchone()
+        if not device:
+            return reply('INVALID',401)
+        deadline=min(device[1], now + 900)
+        if mode=='invite' and owner!=author:
+            permission=db.execute("SELECT expires FROM pine_members WHERE script=? AND username=?",(i,owner)).fetchone()
+            if not permission or 0 < permission[0] <= now:
+                return reply('DENIED',403)
+            if permission[0]:
+                deadline=min(deadline, permission[0])
+        from cryptography.exceptions import InvalidTag, UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+        from cryptography.hazmat.primitives import hashes, serialization as ser
+        if set(data)!={'id','client','challenge'} or not isinstance(data['client'],str) or not isinstance(data['challenge'],str):
+            return reply('FORMAT',400)
+        try:
+            challenge=base64.b64decode(data['challenge'],validate=True)
+            key=ser.load_der_public_key(base64.b64decode(data['client'],validate=True))
+        except (ValueError, TypeError, UnsupportedAlgorithm):
+            return reply('FORMAT',400)
+        if len(challenge)!=32 or not isinstance(key,rsa.RSAPublicKey) or key.key_size!=2048 or key.public_numbers().e!=65537:
+            return reply('FORMAT',400)
+        packet, wrapped=db.execute("SELECT sealed,wrapped FROM community_pine WHERE id=?",(i,)).fetchone()
+        master,signer=pine_keys()
+        fingerprint=hashlib.sha256(packet).digest()
+        try:
+            secret=master.decrypt(wrapped[:12],wrapped[12:],fingerprint)
+        except InvalidTag:
+            return reply('KEY_SERVICE',503)
+        sealed=key.encrypt(secret,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+        # The signed challenge makes the response single-request, even on the same device.
+        body = b'UTL1'+struct.pack('>QQQ',i,now,deadline)+challenge+fingerprint+sealed+device[0].encode('ascii')
+        return pine_output(packet=b64(packet), key=b64(sealed), issued=now, expires=deadline, device=device[0],
+                           proof=b64(signer.sign(body,ec.ECDSA(hashes.SHA256()))))
+    if author!=owner or mode!='invite':
+        return reply('DENIED',403)
+    if action=='pine-members':
+        rows=db.execute("SELECT username,expires FROM pine_members WHERE script=? ORDER BY username",(i,))
+        return pine_output(members=[dict(username=u,expires=e,active=e==0 or e>now) for u,e in rows])
+    name=data.get('username')
+    if not isinstance(name,str) or not valid(name.strip().lower()) or name.strip().lower()==owner:
+        return reply('FORMAT',400)
+    name=name.strip().lower()
+    if action=='pine-revoke':
+        db.execute("DELETE FROM pine_members WHERE script=? AND username=?",(i,name))
+        return reply('OK')
+    days=data.get('days')
+    if type(days)!=int or not 0<=days<=3650:
+        return reply('FORMAT',400)
+    if not db.execute("""SELECT 1 FROM users LEFT JOIN access_state USING(name)
+                      WHERE name=? AND NOT coalesce(disabled,0)""",(name,)).fetchone():
+        return reply('USER',422)
+    if not db.execute("SELECT 1 FROM pine_members WHERE script=? AND username=?",(i,name)).fetchone() and db.execute(
+        "SELECT count(*) FROM pine_members WHERE script=?",(i,)).fetchone()[0]>=500:
+        return reply('SIZE',413)
+    db.execute("""INSERT INTO pine_members VALUES(?,?,?) ON CONFLICT(script,username)
+                DO UPDATE SET expires=excluded.expires""",(i,name,now+days*86400 if days else 0))
+    return reply('OK')
+
+def pine(db, action, now, owner, sid=None):
+    # No script evaluation here. Only open indicators have a source column value.
     def output(data):
         return reply(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
     try:
@@ -277,6 +554,11 @@ def pine(db, action, now, owner):
         return reply('FORMAT', 400)
     if not isinstance(data, dict):
         return reply('FORMAT', 400)
+    if action not in ('pine-index','pine-get','pine-publish','pine-delete'):
+        try:
+            return pine_access(db,action,now,owner,sid,data)
+        except (OSError,ImportError,ValueError):
+            return reply('KEY_SERVICE',503)
     if action == 'pine-publish':
         title, source = data.get('title'), data.get('source')
         if (set(data) != {'access','title','source'} or data['access'] != 'open' or
@@ -300,6 +582,12 @@ def pine(db, action, now, owner):
         before = data.get('before',0)
         if type(before) != int or not 0 <= before < 2**63:
             return reply('FORMAT',400)
+        if data.get('protocol') == 2:
+            rows = db.execute("""SELECT id,title,owner,access,access!='invite' OR owner=? OR EXISTS(
+                SELECT 1 FROM pine_members WHERE script=id AND username=? AND (expires=0 OR expires>?))
+                FROM community_pine WHERE (?=0 OR id<?) ORDER BY id DESC LIMIT 31""",(owner,owner,now,before,before)).fetchall()
+            return output(dict(items=[dict(id=i,title=t,mine=a==owner,access=k,author=a,allowed=bool(ok))
+                               for i,t,a,k,ok in rows[:30]],more=len(rows)>30))
         rows = db.execute("""SELECT id,title,owner=?,owner FROM community_pine
             WHERE access='open' AND (?=0 OR id<?) ORDER BY id DESC LIMIT 31""",(owner,before,before)).fetchall()
         # Older clients use strict JSON decoding. Only opt-in readers receive the authenticated author.
@@ -311,7 +599,7 @@ def pine(db, action, now, owner):
     if type(ident) != int or not 0 < ident < 2**63:
         return reply('FORMAT',400)
     if action == 'pine-delete':
-        removed = db.execute("DELETE FROM community_pine WHERE id=? AND owner=? AND access='open'", (ident,owner))
+        removed = db.execute("DELETE FROM community_pine WHERE id=? AND owner=?", (ident,owner))
         return reply('OK') if removed.rowcount else reply('NOT_FOUND',404)
     if action == 'pine-get':
         row = db.execute("SELECT source FROM community_pine WHERE id=? AND access='open'",(ident,)).fetchone()
@@ -410,7 +698,7 @@ def handle(action):
         if action in ('drawing-templates','subaccount-aliases'):
             if len(request.get_data())>128*1024: return reply('SIZE',413)
         elif action in PINE_OPS:
-            if len(request.get_data()) > (2*1024*1024 if action=='pine-publish' else 4096):
+            if len(request.get_data()) > (6*1024*1024 if action=='pine-seal' else 2*1024*1024 if action=='pine-publish' else 4096):
                 return reply('SIZE',413)
         elif not action.startswith('layout-') and (request.content_length or 0)>4096: return reply('SIZE',413)
         if action=='register':
@@ -438,7 +726,7 @@ def handle(action):
         if action=='drawing-templates':
             return drawing_templates(db,owner)
         if action in PINE_OPS:
-            return pine(db,action,now,owner)
+            return pine(db,action,now,owner,sid)
         if action in ('devices','device-revoke'):
             return devices(db,action,owner,sid)
         if action.startswith('layout-'):
@@ -447,6 +735,9 @@ def handle(action):
 
 def manage(args):
     init()
+    if args==['pine-init']:
+        pine_provision()
+        return
     if args==['init']:
         return
     if len(args)==2 and args[0] in ('invite','reinvite'):

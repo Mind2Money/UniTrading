@@ -268,7 +268,13 @@ internal fun compilePine(source: String, libraries: Map<String, String> = emptyM
 internal fun compilePine(
     source: String, libraries: Map<String, String>, observeCallType: ((PineCallType) -> Unit)?,
 ): PineScript {
-    val program = parsePine(source, libraries)
+    return compilePineProgram(parsePine(source, libraries), observeCallType)
+}
+
+/** Run the same semantic checks and rebuild all derived bindings for both entry points. */
+internal fun compilePineProgram(
+    program: PineProgram, observeCallType: ((PineCallType) -> Unit)? = null,
+): PineScript {
     return try { PineCompiler(program, observeCallType).compile() } catch (error: PineException) { throw program.locate(error) }
 }
 

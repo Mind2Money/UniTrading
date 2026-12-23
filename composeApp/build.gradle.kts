@@ -132,6 +132,16 @@ providers.gradleProperty("pineAuditJunitDir").orNull?.let { destination ->
         if (name == "desktopTest") reports.junitXml.outputLocation.set(file(destination))
     }
 }
+tasks.register<JavaExec>("pineCommunityOfflineTest") {
+    group = "verification"
+    description = "Exercise protected Pine delivery with a temporary SQLite database and Flask test client."
+    dependsOn("desktopTestClasses")
+    classpath = files(desktopTestCompilation.output.allOutputs, desktopTestCompilation.runtimeDependencyFiles)
+    mainClass.set("com.unitrading.chart.pine.CommunityPhase2Test")
+    args(rootProject.file("extensions/cloud-layout/v5/tests/pine_bridge.py").absolutePath)
+    providers.gradleProperty("pineCommunitySamples").orNull?.let { args(rootProject.file(it).absolutePath) }
+}
+
 tasks.register<JavaExec>("pineV6Coverage") {
     group = "verification"
     description = "Extract native Pine signatures and execute local API coverage probes"
