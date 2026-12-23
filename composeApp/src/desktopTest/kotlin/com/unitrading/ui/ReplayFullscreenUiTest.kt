@@ -164,7 +164,7 @@ class ReplayFullscreenUiTest {
             }
         }
         onNodeWithTag("open-historical-replay").performScrollTo().performClick()
-        onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
+        onNodeWithTag("replay-begin").performScrollTo().assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-fullscreen-workspace").assertExists()
@@ -208,7 +208,9 @@ class ReplayFullscreenUiTest {
         assertTrue(chart.fetchSemanticsNode().config[OrderTagButtons].keys.any { it.startsWith("平仓 买入") })
         onNodeWithTag("fullscreen-order-ticket").assertDoesNotExist()
         val size = chart.fetchSemanticsNode().size
-        chart.performMouseInput { moveTo(Offset(size.width * .70f, size.height * .60f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        // Offer a sell limit by clicking above the current replay price.
+        chart.performMouseInput { moveTo(Offset(size.width * .70f, size.height * .20f)); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        onNodeWithTag("plot-menu-BUY-LIMIT").assertDoesNotExist()
         onNodeWithTag("plot-menu-SELL-LIMIT").performClick()
         onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
         onNode(hasTestTag("order-side-SELL") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()

@@ -233,10 +233,4 @@ class IndicatorAlertTest {
         assertFalse(desk.book.value.rules.single().enabled)
     }
 
-    @Test fun markerNeverSnapsAcrossSessionBreaks() {
-        val bars = listOf(bar(-3), bar(0))
-        assertNull(alertHitIndex(bars, 60000, start - 1))
-        assertNull(alertHitIndex(bars, 60000, start + 60000))
-        assertEquals(1, alertHitIndex(bars, 60000, start + 23000))
-    }
 }

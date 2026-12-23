@@ -286,7 +286,7 @@ internal fun TicketLeg(stop: Boolean, editor: TicketEditor, spec: Instrument, dr
             Box {
                 TextButton({ open = true }, Modifier.testTag("$tag-unit"), enabled = enabled,
                     contentPadding = PaddingValues(horizontal = 2.dp)) {
-                    Text(if (active) unit.label else "选择", fontSize = 12.sp)
+                    Text(unit.label, fontSize = 12.sp, color = if (active) colors.Accent else colors.Muted)
                     Icon(AppIcons.ExpandMore, null, Modifier.size(14.dp))
                 }
                 DropdownMenu(open, { open = false }, shape = RoundedCornerShape(10.dp), containerColor = colors.Surface) {
@@ -350,7 +350,6 @@ internal fun SaveTicketSettings(editor: TicketEditor, spec: Instrument, draft: O
     val saved by repository.state.collectAsState()
     val previous = saved[editor.id]
     val terms = editor.terms
-    if (!terms.active && previous == null) return
     val value = terms.relativeDefaults()
     val valid = value != null && (value.risk == null || value.brackets(editor.saved, spec).sizingMaxLots != null)
     val matches = value != null && value == previous
@@ -360,61 +359,78 @@ internal fun SaveTicketSettings(editor: TicketEditor, spec: Instrument, draft: O
     var saving by remember(editor) { mutableStateOf(false) }
     var failed by remember(editor, terms) { mutableStateOf(false) }
     var prompt by remember(editor, terms, spec.symbol) { mutableStateOf(false) }
+    var clear by remember(editor, terms, spec.symbol) { mutableStateOf(false) }
     val colors = TradingColors
-    val manualPrice = (terms.sl == TicketUnit.PRICE && (draft.stopLossEnabled || terms.risk != null)) ||
-        (terms.tp == TicketUnit.PRICE && draft.takeProfitEnabled)
-    val clear = !terms.active
+    val manualPrice = (terms.sl == TicketUnit.PRICE && draft.stopLossEnabled && draft.stopLoss.isNotBlank()) ||
+        (terms.tp == TicketUnit.PRICE && draft.takeProfitEnabled && draft.takeProfit.isNotBlank())
     fun persist() {
-        val snapshot = value ?: return
-        prompt = false
+        if (saving) return
+        val snapshot = value
+        val remove = clear
+        if (!remove && snapshot == null) return
         saving = true
-        scope.launch {
-            try { failed = !repository.save(editor.id, snapshot) } finally { saving = false }
+        failed = false
+        // Bind the write to the reviewed account, even if the panel closes or switches accounts.
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    if (remove) repository.clear(editor.id) else repository.save(editor.id, checkNotNull(snapshot))
+                }
+                failed = !ok
+                if (ok) prompt = false
+            } finally { saving = false }
         }
     }
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(t("仅用于 $accountLabel", "Only for $accountLabel"), Modifier.weight(1f), color = colors.Muted,
-            style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { if (previous == null || manualPrice || clear) prompt = true else persist() },
+            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if (previous != null) TextButton({
+            clear = true
+            prompt = true
+            failed = false
+        }, Modifier.testTag("ticket-settings-clear"), enabled = !busy && !saving) {
+            Text(t("清除", "Clear"), color = colors.Muted)
+        }
+        TextButton(onClick = { clear = false; prompt = true; failed = false },
             enabled = !busy && !saving && !matches && valid,
             shape = RoundedCornerShape(8.dp), modifier = Modifier.testTag("ticket-settings-save"),
             colors = ButtonDefaults.textButtonColors(containerColor = colors.Selection,
-                contentColor = colors.Accent, disabledContentColor = if (matches) colors.Up else colors.Muted)) {
+                contentColor = colors.Accent, disabledContentColor = if (matches) colors.Accent else colors.Muted)) {
             Text(when {
                 saving -> t("保存中…", "Saving…")
                 matches -> t("✓ 已保存", "✓ Saved")
-                clear -> t("清除已保存设置", "Clear saved settings")
-                else -> t("保存设置", "Save settings")
+                else -> t("保存模板", "Save template")
             })
         }
     }
-    if (failed) Text(t("保存失败，请重试", "Save failed. Try again."), color = colors.Loss)
-    if (manualPrice) Text(t("绝对价格不保存，下次请重新设置。", "Re-enter absolute prices next time."),
-        color = colors.Caution, style = MaterialTheme.typography.bodySmall)
-    if (prompt && valid) AlertDialog(onDismissRequest = { prompt = false },
-        shape = RoundedCornerShape(16.dp), containerColor = colors.Surface,
-        title = { Text(if (clear) t("清除下单设置？", "Clear ticket settings?") else t("保存下单设置", "Save order settings")) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Text("$accountLabel · ${editor.plugin?.descriptor?.environment?.label} · ${editor.account.currency}", fontWeight = FontWeight.Bold)
-            if (!clear) {
-                EstimateRow(t("下单模式", "Sizing"), if (value.risk != null) t("风险", "Risk") else t("手数", "Quantity"))
-                if (value.risk != null) {
-                    EstimateRow(t("单笔风险", "Risk"), value.risk + " " + editor.account.currency)
-                    EstimateRow(t("单笔上限", "Order limit"), value.ceiling + " " + spec.quantityUnit)
-                }
-                fun format(unit: TicketUnit, input: String) = input + " " + when (unit) {
-                    TicketUnit.CASH -> editor.account.currency
-                    TicketUnit.R -> "R"
-                    else -> "ticks"
-                }
-                if (value.sl != TicketUnit.PRICE) EstimateRow(t("止损", "Stop"), format(value.sl, value.stop))
-                if (value.tp != TicketUnit.PRICE) EstimateRow(t("止盈", "Target"), format(value.tp, value.target))
-                Text(t("仅保存到本机。重新打开时按新报价计算，不保存绝对价格。",
-                    "On this device only. Recalculate on reopening. Absolute prices are excluded."), color = colors.Muted)
-            } else Text(t("仅移除此子账户的下单设置，不影响当前持仓和挂单。", "Remove defaults only for this account. Existing positions and orders stay unchanged."))
-        } },
-        confirmButton = { Button({ persist() }, enabled = !busy && !saving, shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.testTag("ticket-settings-confirm")) {
-            Text(if (clear) t("确认清除", "Clear") else t("保存到当前子账户", "Save to this account"))
-        } }, dismissButton = { TextButton({ prompt = false }) { Text("取消") } })
+    if (manualPrice) Text(t("仅记住价格模式，不保存具体价格。", "Only the price mode is saved, never the price."),
+        color = colors.Muted, style = MaterialTheme.typography.bodySmall)
+    if (prompt && (clear || valid)) ActionDialog(
+        if (clear) t("清除下单模板", "Clear order template") else t("保存下单模板", "Save order template"),
+        if (clear) AppIcons.Delete else AppIcons.ReceiptLong,
+        if (clear) t("确认清除", "Clear") else t("保存到当前子账户", "Save for this account"),
+        onDismiss = { prompt = false }, onAction = ::persist, danger = clear, tag = "ticket-settings-confirm",
+        enabled = !busy, busy = saving) {
+        ReviewSummary(accountLabel, listOfNotNull(editor.plugin?.descriptor?.name,
+            editor.plugin?.descriptor?.environment?.label?.let(language::render), editor.account.currency).joinToString("  ·  "))
+        if (!clear && value != null) {
+            EstimateRow(t("下单模式", "Sizing"), if (value.risk != null) t("风险", "Risk") else t("手数", "Quantity"))
+            if (value.risk != null) {
+                EstimateRow(t("单笔风险", "Risk"), value.risk + " " + editor.account.currency)
+                EstimateRow(t("单笔上限", "Order limit"), value.ceiling + " " + spec.quantityUnit)
+            }
+            fun format(unit: TicketUnit, input: String): String = when (unit) {
+                TicketUnit.PRICE -> t("价格", "Price")
+                TicketUnit.TICKS -> if (input.isBlank()) "Ticks" else "$input Ticks"
+                TicketUnit.CASH -> t("金额", "Amount") + if (input.isBlank()) "" else "  ·  $input " + editor.account.currency
+                TicketUnit.R -> if (input.isBlank()) t("盈亏比 R", "Ratio R") else "$input R"
+            }
+            EstimateRow(t("止损", "Stop loss"), format(value.sl, value.stop))
+            EstimateRow(t("止盈", "Take profit"), format(value.tp, value.target))
+            Text(t("切换账户或重启后将恢复此模板。价格模式只保存输入方式，不保存具体价格。",
+                "Restored on this device after switching accounts or restarting. Absolute prices are never saved."), color = colors.Muted)
+        } else Text(t("下次打开此子账户时，止损和止盈均默认为价格。当前订单草稿、持仓和挂单不变。",
+            "New tickets will default to Price for both legs. The current draft, positions and orders are unchanged."))
+        if (failed) Text(t("保存失败，请重试", "Save failed. Try again."), color = colors.Loss)
+    }
 }

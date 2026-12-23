@@ -121,7 +121,7 @@ internal fun AlertPanelList(
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (history) {
-                Text("触发历史", Modifier.weight(1f).padding(start = 6.dp), color = c.Muted, fontSize = 12.sp)
+                Text(reviewText("触发记录", "Alert events"), Modifier.weight(1f).padding(start = 6.dp), color = c.Muted, fontSize = 12.sp)
             } else {
                 if (!phone) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize), tint = c.Accent, iconSize = 22.dp, onClick = add)
                 Text(symbol, Modifier.weight(1f).padding(start = if (phone) 6.dp else 0.dp),
@@ -143,7 +143,7 @@ internal fun AlertPanelList(
                 }
                 ActionIcon(AppIcons.Folder, "警报模板", "alert-open-templates", Modifier.size(toolSize), iconSize = 18.dp, onClick = templates)
             } else if (book.history.isNotEmpty() && input.isBlank()) {
-                ActionIcon(AppIcons.DeleteSweep, "清空历史", "alert-clear", Modifier.size(toolSize), iconSize = 19.dp) { remove("") }
+                ActionIcon(AppIcons.DeleteSweep, reviewText("清空日志", "Clear log"), "alert-clear", Modifier.size(toolSize), iconSize = 19.dp) { remove("") }
             }
             ActionIcon(AppIcons.Tune, "通知渠道", "alert-settings", Modifier.size(toolSize), iconSize = 19.dp, onClick = channels)
             if (phone && !history) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize),
@@ -283,7 +283,13 @@ private fun AlertLogRow(record: AlertRecord, channels: () -> Unit) {
         Text(record.message, fontSize = 13.sp, maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
         AlertLabel(listOfNotNull(record.symbol, record.contract, alertTime(record.time).substringAfter(' '))
             .distinct().joinToString("  ·  "))
-        if (expanded) AlertDeliveryDetails(record, channels)
+        if (expanded) {
+            if (record.price != null && record.decimals != null && record.decimals in 0..8) {
+                Text(reviewText("触发价", "Trigger price") + "  " + com.unitrading.broker.formatFixed(record.price, record.decimals),
+                    Modifier.testTag("alert-log-price-${record.id}"), color = c.Accent, fontWeight = FontWeight.SemiBold)
+            }
+            AlertDeliveryDetails(record, channels)
+        }
     }
     HorizontalDivider(color = alertBorder)
 }

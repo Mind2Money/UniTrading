@@ -171,10 +171,10 @@ internal fun ColorControls(color: Color, tag: String, showAlpha: Boolean = true,
 }
 
 @Composable
-internal fun TransparencySlider(alpha: Float, tag: String, onAlpha: (Float) -> Unit) {
+internal fun TransparencySlider(alpha: Float, tag: String, fixedLabel: Boolean = false, onAlpha: (Float) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("透明度", style = MaterialTheme.typography.labelMedium)
+        Text("透明度", if (fixedLabel) Modifier.width(68.dp) else Modifier, style = MaterialTheme.typography.labelMedium)
         ChartSettingsSlider(1f - alpha, { onAlpha(1f - it) },
             Modifier.weight(1f).height(36.dp).testTag("$tag-transparency"))
         Text(((1f - alpha) * 100).roundToInt().toString() + "%", Modifier.width(42.dp),

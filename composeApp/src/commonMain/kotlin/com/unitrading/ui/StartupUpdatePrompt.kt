@@ -55,7 +55,7 @@ internal fun StartupUpdatePrompt(runtime: TradingRuntime, updates: AppUpdates, b
         val ready = file != null && (progress as? UpdateProgress.Ready)?.version == file.version
         val restart = updates.install == UpdateInstall.RESTART
         fun dismiss() { runtime.startupUpdateRelease.value = null }
-        AlertDialog(
+        TradingFormDialog(
             onDismissRequest = ::dismiss,
             modifier = Modifier.testTag("startup-update-dialog"),
             title = { Text("发现新版本 ${current.version}") },
@@ -69,8 +69,8 @@ internal fun StartupUpdatePrompt(runtime: TradingRuntime, updates: AppUpdates, b
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (file == null || busy || runtime.registry.updateBlock() != null) return@TextButton
+                DialogActionButton(onClick = {
+                    if (file == null || busy || runtime.registry.updateBlock() != null) return@DialogActionButton
                     dismiss()
                     showProgress = true
                     if (ready) updates.finish()
@@ -86,7 +86,7 @@ internal fun StartupUpdatePrompt(runtime: TradingRuntime, updates: AppUpdates, b
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = ::dismiss, modifier = Modifier.testTag("startup-update-later")) { Text("稍后") }
+                    DialogCancelButton(onClick = ::dismiss, modifier = Modifier.testTag("startup-update-later")) { Text("稍后") }
                     TextButton(onClick = {
                         dismiss()
                         runCatching { links.openUri(current.pageUrl) }
@@ -95,7 +95,7 @@ internal fun StartupUpdatePrompt(runtime: TradingRuntime, updates: AppUpdates, b
             },
         )
     }
-    if (showProgress) AlertDialog(
+    if (showProgress) TradingFormDialog(
         onDismissRequest = { showProgress = false },
         modifier = Modifier.testTag("startup-update-progress"),
         title = { Text("应用更新") },
@@ -104,6 +104,6 @@ internal fun StartupUpdatePrompt(runtime: TradingRuntime, updates: AppUpdates, b
                 AppUpdateRows(updates, runtime.registry, busy)
             }
         },
-        confirmButton = { TextButton(onClick = { showProgress = false }) { Text(if (updates.install == UpdateInstall.RESTART) "稍后" else "关闭") } },
+        confirmButton = { DialogActionButton(onClick = { showProgress = false }) { Text(if (updates.install == UpdateInstall.RESTART) "稍后" else "关闭") } },
     )
 }

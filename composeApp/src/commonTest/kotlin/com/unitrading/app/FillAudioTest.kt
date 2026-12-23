@@ -3,6 +3,8 @@ package com.unitrading.app
 import com.unitrading.broker.*
 import com.unitrading.ui.spreadLabel
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.test.*
 
 class FillAudioTest {
@@ -26,7 +28,6 @@ class FillAudioTest {
     @Test fun fillSideOnlyNamesAPositionWhenTheEntryWasVerified() {
         assertEquals("微型轻质原油期货空单已成交。", fillPhrase(entry, voice, false))
         assertEquals("Micro WTI Crude Oil Futures. Short position opened.", fillPhrase(entry, voice, true))
-        assertEquals("Sell limit order filled.", fillPhrase(entry, FillAudio(FillMode.CLASSIC), true))
         assertEquals("M C L. Short position opened.", fillPhrase(entry, voice.copy(useCode = true), true))
         assertFalse("空单" in fillPhrase(entry.copy(opensPosition = false), voice, false))
         assertNull(entry.copy(opensPosition = false).slot())
@@ -56,7 +57,7 @@ class FillAudioTest {
         assertFailsWith<IllegalArgumentException> { ImportedClip("x.mp3", ByteArray(100)) }
     }
 
-    @Test fun missingVoiceFallsBackToToneAndZeroVolumeStaysSilent() = runTest {
+    @Test fun missingVoiceFallsBackToOriginalAndZeroVolumeStaysSilent() = runTest {
         val events = mutableListOf<String>()
         val player = object : TradeSoundPlayer {
             override suspend fun play(resourcePath: String) { events.add(resourcePath) }
@@ -65,6 +66,56 @@ class FillAudioTest {
         val prefs = TradingPreferences(tradeSounds = true, fillAudio = voice)
         assertEquals(PlaybackResult.FALLBACK, playFillAudio(player, prefs, files, entry))
         assertEquals(PlaybackResult.MUTED, playFillAudio(player, prefs.copy(fillAudio = voice.copy(volume = 0)), files, entry))
-        assertEquals(listOf("files/sounds/fill-single.wav"), events)
+        assertEquals(listOf(TradeSounds.entry), events)
+    }
+
+    @Test fun retiredModesRestoreOriginalWithoutResettingOtherPreferences() = runTest {
+        assertEquals(listOf(FillMode.ORIGINAL, FillMode.PRODUCT, FillMode.CUSTOM), FillMode.entries.toList())
+        for (removed in listOf("TONE", "CLASSIC")) {
+            val store = MemorySnapshotStore()
+            store.write(TradingPreferencesController.KEY,
+                """{"tradeSounds":true,"orderMoreSettings":true,"spreadDisplay":"TICKS","fillAudio":{"mode":"$removed","language":"ENGLISH","useCode":true,"volume":43}}""")
+            val first = TradingPreferencesController(store)
+            assertNull(first.error.value)
+            val expected = TradingPreferences(tradeSounds = true, orderMoreSettings = true,
+                spreadDisplay = SpreadDisplay.TICKS, fillAudio = FillAudio(FillMode.ORIGINAL, SpeechLanguage.ENGLISH, true, 43))
+            assertEquals(expected, first.preferences.value)
+            assertTrue(first.setLanguage(UiLanguage.ENGLISH))
+            assertFalse(removed in store.read(TradingPreferencesController.KEY).orEmpty())
+            assertEquals(expected.copy(language = UiLanguage.ENGLISH), TradingPreferencesController(store).preferences.value)
+        }
+    }
+
+    @Test fun customSlotsAndFailedSpeechKeepTheOriginalFillRole() = runTest {
+        val events = mutableListOf<String>()
+        val player = object : TradeSoundPlayer {
+            override suspend fun play(resourcePath: String) { events.add(resourcePath) }
+            override suspend fun playClip(bytes: ByteArray, volume: Int) {
+                check(bytes.last() != 0.toByte())
+                events.add("custom/$volume")
+            }
+        }
+        val files = FillAudioFiles(MemorySnapshotStore())
+        val custom = TradingPreferences(fillAudio = FillAudio(FillMode.CUSTOM))
+        val profit = entry.copy(role = OrderRole.TAKE_PROFIT)
+        val stop = entry.copy(role = OrderRole.STOP_LOSS)
+        assertEquals(PlaybackResult.FALLBACK, playFillAudio(player, custom, files, profit))
+        assertEquals(TradeSounds.takeProfit, events.single())
+        assertEquals(PlaybackResult.FALLBACK, playFillAudio(player, custom.copy(fillAudio = voice), files, stop))
+        assertTrue(events.last() in TradeSounds.stopLoss)
+        val bytes = "RIFF1234WAVEdata".encodeToByteArray()
+        files.save(FillSlot.SHORT, ImportedClip("test.wav", bytes))
+        // The clip loads on a real dispatcher. Use the same clock for the playback timeout.
+        assertEquals(PlaybackResult.PLAYED, withContext(Dispatchers.Default) { playFillAudio(player, custom, files, entry) })
+        assertEquals("custom/100", events.last())
+        // Previewing a pending deletion must ignore the still-saved clip.
+        assertEquals(PlaybackResult.FALLBACK, playFillAudio(player, custom, files, entry) { null })
+        assertEquals(TradeSounds.entry, events.last())
+        assertEquals(PlaybackResult.FALLBACK, playFillAudio(player, custom, files, profit) {
+            ImportedClip("bad.wav", bytes + byteArrayOf(0))
+        })
+        assertEquals(TradeSounds.takeProfit, events.last())
+        assertEquals(PlaybackResult.FALLBACK, playFillAudio(player, custom, files, entry.copy(opensPosition = false)))
+        assertEquals(TradeSounds.entry, events.last())
     }
 }

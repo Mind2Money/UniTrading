@@ -1,6 +1,13 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.unitrading.DesktopSnapshotStore
+import java.nio.file.Files
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
@@ -27,7 +34,7 @@ class TicketDefaultsUiTest {
         assertEquals(risk, restarted.defaults.state.value[b])
         assertNull(restarted.defaults.state.value[restarted.id("tdv", "1", "EUR")])
         assertNull(restarted.defaults.state.value[restarted.id("rim", "1", "USD")])
-        assertTrue(restarted.defaults.save(a, TicketTerms()))
+        assertTrue(restarted.defaults.clear(a))
         assertEquals(mapOf(b to risk), RiskPresets(disk).defaults.state.value)
     }
 
@@ -38,9 +45,102 @@ class TicketDefaultsUiTest {
         assertNull(disk.read("ticket-relative-settings-v1")?.takeIf { "27593" in it })
         assertFalse(repo.save("a", risk.copy(ceiling = "")))
         assertFalse(repo.save("a", risk.copy(stop = "-1")))
-        assertFalse(repo.save("a", cash.copy(stop = "")))
+        assertFalse(repo.save("a", cash.copy(stop = "oops")))
         assertFalse(repo.save("a", risk.copy(sl = TicketUnit.CASH)))
         assertEquals(risk.copy(sl = TicketUnit.PRICE, stop = ""), TicketDefaults(disk).state.value["a"])
+    }
+
+    @Test fun selectedUnitsPersistWithoutNumbersAndPriceCanOverwriteRelativeDefaults() = runBlocking {
+        val disk = MemorySnapshotStore()
+        val broker = OfflineOrderBroker()
+        val account = broker.accounts.first()
+        fun open(id: String) = TicketEditor(RiskPresets(disk), broker, account.copy(id = id), AccountBrackets())
+        val a = open("A")
+        for (sl in TicketUnit.entries.filterNot { it == TicketUnit.R }) for (tp in TicketUnit.entries) {
+            val modes = TicketTerms(sl = sl, tp = tp)
+            assertTrue(a.presets.defaults.save(a.id, modes))
+            assertEquals(TicketTerms(), open("B").terms)
+            assertEquals(modes, open("A").terms)
+        }
+        assertTrue(a.presets.defaults.save(a.id, TicketTerms()))
+        assertEquals(TicketTerms(), open("A").presets.defaults.state.value[a.id])
+        assertFalse(a.presets.defaults.save(a.id, TicketTerms(sl = TicketUnit.R)))
+        assertTrue(a.presets.defaults.clear(a.id))
+        assertNull(open("A").presets.defaults.state.value[a.id])
+    }
+
+    @Test fun savedModesSurviveSwitchingAndOpeningANewDesktopStore() = runDesktopComposeUiTest(width = 1440, height = 960) {
+        val directory = Files.createTempDirectory("ticket-modes")
+        try {
+            val broker = RiskFixture(children = listOf(AccountInfo("100", "A"), AccountInfo("200", "B")))
+            val runtime = TradingRuntime(DesktopSnapshotStore(directory), listOf(broker)).apply { paused.value = true }
+            runBlocking {
+                InterfaceGuide.entries.forEach { runtime.tradingPreferences.finishGuide(it) }
+                runtime.tradingPreferences.setDesktopOrderMode(DesktopOrderMode.FLOATING)
+            }
+            setContent {
+                CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.DESKTOP) { TradingScreen(runtime) }
+            }
+            fun open() {
+                if (onAllNodesWithTag("order-sl-unit").fetchSemanticsNodes().isEmpty()) onNodeWithTag("rail-order").performClick()
+            }
+            fun switch(id: String) {
+                onNodeWithTag("quick-account-picker").performClick()
+                onNodeWithTag("quick-account-$id").performClick()
+                waitForIdle()
+                open()
+            }
+            fun save() {
+                onNodeWithTag("ticket-settings-save").performScrollTo().performClick()
+                onNodeWithTag("ticket-settings-confirm").performClick()
+                waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("ticket-settings-confirm").fetchSemanticsNodes().isEmpty() }
+            }
+            open()
+            onNodeWithTag("order-sl-unit").performScrollTo().performClick()
+            onNodeWithTag("order-sl-TICKS").performClick()
+            onNodeWithTag("order-sl").performScrollTo().performTextReplacement("14")
+            onNodeWithTag("order-tp-unit").performScrollTo().performClick()
+            onNodeWithTag("order-tp-R").performClick()
+            save()
+            switch("200")
+            onNodeWithTag("order-sl-unit").assertTextContains("价格")
+            onNodeWithTag("order-tp-unit").assertTextContains("价格")
+            onNodeWithTag("order-tp-unit").performScrollTo().performClick()
+            onNodeWithTag("order-tp-CASH").performClick()
+            save()
+            switch("100")
+            onNodeWithTag("order-sl").assertTextContains("14")
+            onNodeWithTag("order-tp").assertTextContains("2")
+            val restart = RiskPresets(DesktopSnapshotStore(directory))
+            val accounts = broker.catalog.value.accounts
+            val first = TicketEditor(restart, broker, accounts.first { it.id == "100" }, AccountBrackets())
+            val second = TicketEditor(restart, broker, accounts.first { it.id == "200" }, AccountBrackets())
+            assertEquals(TicketTerms(sl = TicketUnit.TICKS, stop = "14", tp = TicketUnit.R, target = "2"), first.terms)
+            assertEquals(TicketTerms(tp = TicketUnit.CASH), second.terms)
+            assertTrue(broker.source.placed.isEmpty())
+        } finally { directory.toFile().deleteRecursively() }
+    }
+
+    @Test fun entryStaysCenteredAsTheTicketGrowsAndShrinks() = runDesktopComposeUiTest(width = 1100, height = 940) {
+        val broker = OfflineOrderBroker()
+        val editor = TicketEditor(RiskPresets(MemorySnapshotStore()), broker, broker.accounts.first(), AccountBrackets())
+        val width = mutableStateOf(330)
+        val kind = mutableStateOf(OrderKind.LIMIT)
+        setContent {
+            TradingTheme {
+                DesktopTicket(editor, broker.spec, Quote(8152, 8154, 0), broker.capabilities,
+                    OrderDraft(kind = kind.value, quantity = "1", entry = "81.53"), {}, null, false, {},
+                    Modifier.width(width.value.dp).height(900.dp), broker.descriptor.environment, QuantityCapacityState(),
+                    null, false, null, null, "A", "Demo", null)
+            }
+        }
+        for (mode in listOf(OrderKind.LIMIT, OrderKind.STOP)) for (w in listOf(330, 520, 820, 360)) {
+            runOnIdle { kind.value = mode; width.value = w }
+            waitForIdle()
+            val row = onNodeWithTag("order-entry-row").fetchSemanticsNode().boundsInRoot
+            val field = onNodeWithTag("order-entry").assertTextContains("81.53").fetchSemanticsNode().boundsInRoot
+            assertEquals(row.center.x, field.center.x, 1f, "width $w, $mode")
+        }
     }
 
     @Test fun failedWriteDoesNotReplaceLastGoodValue() = runBlocking {

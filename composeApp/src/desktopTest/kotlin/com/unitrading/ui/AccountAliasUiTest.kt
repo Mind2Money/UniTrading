@@ -141,11 +141,15 @@ class AccountAliasUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1400.dp, 900.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("order-platform").assertTextContains(plugin.descriptor.name)
+        onNodeWithTag("order-platform").assertTextContains("模拟预览").performClick()
+        fun verifyPlatform(name: String) {
+            onNode(hasText(name) and hasAnyAncestor(isPopup())).assertIsDisplayed()
+        }
+        verifyPlatform(plugin.descriptor.name)
         runBlocking { runtime.accountAliases.setLogin(plugin.descriptor.id, "Funednext") }
-        onNodeWithTag("order-platform").assertTextContains("Funednext")
+        verifyPlatform("Funednext")
         runBlocking { runtime.accountAliases.setLogin(plugin.descriptor.id, "") }
-        onNodeWithTag("order-platform").assertTextContains(plugin.descriptor.name)
+        verifyPlatform(plugin.descriptor.name)
     }
 
     @Test fun anAliasThatCannotBeSavedKeepsTheDialogOpenWithTheReason() = runDesktopComposeUiTest(width = 400, height = 800) {

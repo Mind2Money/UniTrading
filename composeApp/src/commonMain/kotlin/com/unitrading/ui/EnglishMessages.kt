@@ -146,7 +146,6 @@ K 线颜色|Candle colors
 套用后先检查品种、价格和通知渠道，保存后才启动监控。|Check the symbol, prices and notification channels before saving to start monitoring.
 在警报列表选择「存为模板」，即可在其他品种使用。|Choose Save template on a rule to reuse it on another symbol.
 套用到当前品种|Use on this symbol
-删除这份模板？|Delete this template?
 模板已保存|Template saved
 存为模板|Save template
 脚本消息|Script message
@@ -173,10 +172,8 @@ VWAP 需要使用日内周期|VWAP requires an intraday interval.
 前 N 根已收盘均量的倍数|Multiple of the last N closed bars' average volume
 保存当前参数，使用该行情源的完整时段。切换品种或关闭图表后继续本机监控。|Uses saved inputs and all sessions. Local monitoring continues after switching symbols or closing the chart.
 指标值|Indicator value
-修改警报价格？|Change the alert price?
 无法移动，请检查警报状态或区间上下限。|Check the alert status or range limits and try again.
 复制警报|Duplicate alert
-警报历史|Alert history
 触发规则|Trigger rules
 输入警报名称|Enter an alert name
 增加一个最小跳动|Increase by one tick
@@ -208,8 +205,6 @@ VWAP 需要使用日内周期|VWAP requires an intraday interval.
 警报列表|Alerts
 触发历史|History
 通知渠道|Channels
-清空警报历史？|Clear alert history?
-删除这条警报？|Delete this alert?
 清空历史|Clear history
 暂无触发记录|No alerts have fired yet
 暂无警报|No alerts yet

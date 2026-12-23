@@ -281,17 +281,24 @@ internal fun ColorPicker(title: String, initial: Color, onDismiss: () -> Unit, s
     var blue by remember { mutableStateOf(initial.blue * 255) }
     var alpha by remember { mutableFloatStateOf(initial.alpha) }
     val selected = Color(red.toInt(), green.toInt(), blue.toInt()).copy(alpha = alpha)
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
+    TradingFormDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.fillMaxWidth().height(56.dp).background(selected, MaterialTheme.shapes.medium))
-            Text(colorHex(selected), style = MaterialTheme.typography.labelLarge)
-            if (showAlpha) TransparencySlider(alpha, "custom-color") { alpha = it }
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(colorHex(selected), style = MaterialTheme.typography.labelLarge)
+            }
+            if (showAlpha) TransparencySlider(alpha, "custom-color", fixedLabel = true) { alpha = it }
             listOf("红" to red, "绿" to green, "蓝" to blue).forEachIndexed { index, (label, value) ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("$label ${value.toInt()}", Modifier.width(56.dp), style = MaterialTheme.typography.labelMedium)
-                    Slider(value, { when (index) { 0 -> red = it; 1 -> green = it; else -> blue = it } }, Modifier.weight(1f), valueRange = 0f..255f)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(label, Modifier.width(68.dp), style = MaterialTheme.typography.labelMedium)
+                    ChartSettingsSlider(value / 255f, { fraction ->
+                        val next = (fraction * 255f).coerceIn(0f, 255f)
+                        when (index) { 0 -> red = next; 1 -> green = next; else -> blue = next }
+                    }, Modifier.weight(1f).height(36.dp))
+                    Text(value.toInt().toString(), Modifier.width(42.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
-    }, confirmButton = { TextButton({ onColor(selected) }) { Text("使用颜色") } }, dismissButton = { TextButton(onDismiss) { Text("取消") } })
+    }, confirmButton = { DialogActionButton({ onColor(selected) }) { Text("使用颜色") } }, dismissButton = { DialogCancelButton(onDismiss) { Text("取消") } })
 }

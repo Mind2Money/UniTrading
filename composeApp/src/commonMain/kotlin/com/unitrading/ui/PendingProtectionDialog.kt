@@ -54,7 +54,7 @@ internal fun PendingProtectionDialog(
     fun result(price: Long?, pnl: Long?): String = price?.let { exit ->
         (pnl ?: request.entryPrice?.let { estimatedExitPnl(spec, request.side, request.lotsHundredths, it, exit) })?.let { "${money(it, true)} USD" } ?: "—"
     } ?: "未设置"
-    AlertDialog(
+    TradingFormDialog(
         modifier = Modifier.testTag("pending-protection-dialog"),
         onDismissRequest = onDismiss,
         title = { Text("修改挂单止损 / 止盈") },
@@ -134,6 +134,6 @@ internal fun PendingProtectionDialog(
                 skipConfirmation -> "应用修改"
                 else -> "确认修改"
             }) } },
-        dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("取消") } },
+        dismissButton = { DialogCancelButton(onDismiss, enabled = !busy) { Text("取消") } },
     )
 }

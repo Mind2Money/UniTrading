@@ -122,7 +122,8 @@ internal class RiskPresets(private val store: SnapshotStore) {
 
 /** This format deliberately has no place for a symbol, price, direction, quantity or order ID. */
 internal fun TicketTerms.relativeDefaults(): TicketTerms? {
-    fun leg(unit: TicketUnit, text: String) = when (unit) {
+    // A template may specify only the input method. Never turn an unfinished value into a price.
+    fun leg(unit: TicketUnit, text: String) = text.isEmpty() || when (unit) {
         TicketUnit.PRICE -> true
         TicketUnit.CASH -> riskAmount(text) != null
         TicketUnit.TICKS -> (text.toLongOrNull() ?: 0L) > 0
@@ -150,11 +151,18 @@ internal class TicketDefaults(private val store: SnapshotStore) {
     private val current = MutableStateFlow(runCatching { values(read()) }.getOrDefault(emptyMap()))
     val state = current.asStateFlow()
 
-    suspend fun save(id: String, terms: TicketTerms): Boolean = lock.withLock {
-        val v = terms.relativeDefaults() ?: return false
+    // PRICE / PRICE is a real preference, independent of whether this order has protection.
+    suspend fun save(id: String, terms: TicketTerms): Boolean {
+        val value = terms.relativeDefaults() ?: return false
+        return persist(id, value)
+    }
+
+    suspend fun clear(id: String): Boolean = persist(id, null)
+
+    private suspend fun persist(id: String, v: TicketTerms?): Boolean = lock.withLock {
         try {
             withContext(NonCancellable + Dispatchers.Default) {
-                val next = if (!v.active) read() - id else read() +
+                val next = if (v == null) read() - id else read() +
                     (id to listOf(v.risk.orEmpty(), v.ceiling, v.sl.name, v.stop, v.tp.name, v.target))
                 store.write(key, Json.encodeToString(next))
                 current.value = values(next)

@@ -71,7 +71,11 @@ private fun TicketPaint.number(value: String, tag: String, enabled: Boolean, mod
         enabled = enabled, singleLine = true,
         textStyle = TextStyle(color = ink, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, textAlign = align),
         cursorBrush = SolidColor(blue), decorationBox = { inner ->
-            Box(Modifier.fillMaxSize().padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.fillMaxSize().padding(horizontal = 4.dp), contentAlignment = when (align) {
+                TextAlign.End -> Alignment.CenterEnd
+                TextAlign.Center -> Alignment.Center
+                else -> Alignment.CenterStart
+            }) {
                 if (value.isEmpty() && !focused) Label("—", size, grey, Modifier.align(Alignment.Center))
                 inner()
             }
@@ -251,7 +255,7 @@ private fun TicketPaint.leg(stop: Boolean, editor: TicketEditor, spec: Instrumen
             Box {
                 Row(Modifier.height(44.dp).testTag("$tag-unit").clickable(enabled = !busy) { menu = true },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Label(if (active) name(unit) else "关闭",16,grey)
+                    Label(name(unit),16,if (active) blue else grey)
                     Icon(AppIcons.ExpandMore,null,Modifier.size(22.dp),tint = grey)
                 }
                 DropdownMenu(menu, { menu = false },shape = RoundedCornerShape(12.dp),containerColor = paper) {
@@ -271,7 +275,9 @@ private fun TicketPaint.leg(stop: Boolean, editor: TicketEditor, spec: Instrumen
             }
         }
         if (!active) {
-            Box(Modifier.fillMaxWidth().height(40.dp).panel(fill,10).clickable(enabled = !busy) { menu = true },
+            Box(Modifier.fillMaxWidth().height(40.dp).panel(fill,10).clickable(enabled = !busy) {
+                change(draft.withProtectionPrice(stop, ""))
+            },
                 contentAlignment = Alignment.Center) { Label(if (stop) "＋ 添加止损" else "＋ 添加止盈",16,grey) }
         } else {
             Row(Modifier.height(if (LocalTouchTicket.current) 56.dp else 40.dp).fillMaxWidth().panel(fill,10),verticalAlignment = Alignment.CenterVertically) {
@@ -438,10 +444,14 @@ internal fun DesktopTicket(
                         OrderSpread(spec, quote, market, editor.replay)
                         if (LocalSpreadDisplay.current == com.unitrading.app.SpreadDisplay.OFF) Spacer(Modifier.height(12.dp))
                         if (draft.kind != OrderKind.MARKET) {
-                            Row(Modifier.fillMaxWidth().height(51.dp).panel(paper,12,line).padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Label(if (draft.kind == OrderKind.LIMIT) "限价" else "突破触发价",17,grey)
-                                number(draft.entry,"order-entry",!busy,Modifier.weight(1f).height(41.dp),20,TextAlign.End) {
+                            // Equal side gutters keep the price on the entire row's centerline at every scale.
+                            BoxWithConstraints(Modifier.height(51.dp).fillMaxWidth().testTag("order-entry-row")
+                                .panel(paper,12,line).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                                val gutter = minOf(maxWidth * .26f, 108.dp)
+                                Label(if (draft.kind == OrderKind.LIMIT) "限价" else "突破触发价", 17, grey,
+                                    Modifier.align(Alignment.CenterStart).widthIn(max = gutter - 4.dp))
+                                number(draft.entry, "order-entry", !busy,
+                                    Modifier.width(maxWidth - gutter * 2).height(41.dp), 20, TextAlign.Center) {
                                     change(draft.copy(entry = it))
                                 }
                             }

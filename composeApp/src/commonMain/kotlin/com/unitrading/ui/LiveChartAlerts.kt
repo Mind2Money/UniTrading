@@ -4,7 +4,6 @@ import androidx.compose.runtime.*
 import com.unitrading.app.*
 import com.unitrading.broker.*
 import com.unitrading.chart.ChartAlertLevel
-import com.unitrading.chart.ChartAlertHit
 import com.unitrading.chart.drawing.Drawing
 import com.unitrading.chart.drawing.DrawingTool
 import kotlinx.coroutines.delay
@@ -72,18 +71,6 @@ internal fun liveChartLevels(
     return remember(matching, instrument, items, time, if (linked.isEmpty()) 0L else revision) {
         alertLevelsForChart(matching, feed.descriptor.id, instrument, time, items::get) {
             feed.history(instrument.symbol, it)
-        }
-    }
-}
-
-@Composable
-internal fun liveAlertHits(controller: AlertController, feed: BrokerPlugin, spec: Instrument): List<ChartAlertHit> {
-    val book by controller.book.collectAsState()
-    return remember(book.history, book.hiddenChartIds, feed, spec) {
-        book.history.mapNotNull { record ->
-            if (record.ruleId in book.hiddenChartIds || record.feed != feed.descriptor.id || record.symbol != spec.symbol ||
-                record.contract != spec.executionSymbol || record.decimals != spec.priceDecimals || record.price == null) null
-            else ChartAlertHit(record.id, record.title, record.time, record.price, record.message)
         }
     }
 }

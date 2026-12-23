@@ -76,27 +76,31 @@ internal fun IndicatorVisibilityEditor(draft: IndicatorVisibilityDraft, enabled:
                 val sliderTop = maxOf(defaultMaximum, range.from.toIntOrNull() ?: 1, range.through.toIntOrNull() ?: 1)
                     .coerceAtMost(unit.maximum)
                 fun change(next: IndicatorRangeDraft) = onChange(draft.copy(intervals = draft.intervals + (unit to next)))
+                val numbersEnabled = enabled && range.enabled
+                val minimum = range.from.toIntOrNull()?.coerceIn(1, sliderTop) ?: 1
+                val maximum = range.through.toIntOrNull()?.coerceIn(minimum, sliderTop) ?: sliderTop
+                val tag = "indicator-visibility-$key"
+                @Composable fun slider(modifier: Modifier) {
+                    VisibilitySlider(minimum.toFloat()..maximum.toFloat(), sliderTop.toFloat(), { values ->
+                        val start = values.start.roundToInt()
+                        val end = values.endInclusive.roundToInt()
+                        change(range.copy(from = start.toString(), through = if (end == sliderTop && range.through.isBlank()) "" else end.toString()))
+                    }, modifier.testTag("$tag-slider"), enabled = numbersEnabled)
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IndicatorCheckbox(label, range.enabled, enabled, "indicator-visibility-$key", Modifier.width(
+                    IndicatorCheckbox(label, range.enabled, enabled, tag, Modifier.width(
                         if (english && !compact) 104.dp else if (compact) 68.dp else 78.dp)) {
                         change(if (!it && valid == null) IndicatorRangeDraft(enabled = false) else range.copy(enabled = it))
                     }
-                    val numbersEnabled = enabled && range.enabled
                     IndicatorValueField(range.from, { change(range.copy(from = it.filter(Char::isDigit).take(8))) },
-                        if (english) "$label minimum" else "$label 最小值", Modifier.weight(1f).testTag("indicator-visibility-$key-from"),
+                        if (english) "$label minimum" else "$label 最小值", Modifier.weight(1f).testTag("$tag-from"),
                         numbersEnabled, invalid = valid == null, keyboardType = KeyboardType.Number)
-                    val minimum = range.from.toIntOrNull()?.coerceIn(1, sliderTop) ?: 1
-                    val maximum = range.through.toIntOrNull()?.coerceIn(minimum, sliderTop) ?: sliderTop
-                    RangeSlider(minimum.toFloat()..maximum.toFloat(), onValueChange = {
-                        val start = it.start.roundToInt()
-                        val end = it.endInclusive.roundToInt()
-                        change(range.copy(from = start.toString(), through = if (end == sliderTop && range.through.isBlank()) "" else end.toString()))
-                    }, modifier = Modifier.weight(2f).testTag("indicator-visibility-$key-slider"),
-                        enabled = numbersEnabled, valueRange = 1f..sliderTop.toFloat())
+                    if (compact) Text("–", color = TradingColors.Muted) else slider(Modifier.weight(2f))
                     IndicatorValueField(range.through, { change(range.copy(through = it.filter(Char::isDigit).take(8))) },
-                        if (english) "$label maximum" else "$label 最大值", Modifier.weight(1f).testTag("indicator-visibility-$key-through"),
+                        if (english) "$label maximum" else "$label 最大值", Modifier.weight(1f).testTag("$tag-through"),
                         numbersEnabled, invalid = valid == null, keyboardType = KeyboardType.Number, placeholder = unlimited)
                 }
+                if (compact) slider(Modifier.fillMaxWidth())
             }
             IndicatorCheckbox("范围图", draft.rangeBars, enabled, "indicator-visibility-range") { onChange(draft.copy(rangeBars = it)) }
             if (draft.value() == null) Text("请输入有效的起止范围。", color = MaterialTheme.colorScheme.error, style = type.bodySmall)

@@ -220,7 +220,7 @@ internal fun OrderForm(
             }
             if (editor == null && !docked && sizingRisk == null) OrderQuantitySlider(instrument, draft, onDraft, enabled = !busy, capacity = capacity, onRefresh = onRefreshCapacity.takeUnless { capacity.onDemand })
             if (draft.kind != OrderKind.MARKET) PriceInput(if (draft.kind == OrderKind.LIMIT) "限价" else "突破触发价",
-                draft.entry, { onDraft(draft.copy(entry = it)) }, "order-entry", enabled = !busy)
+                draft.entry, { onDraft(draft.copy(entry = it)) }, "order-entry", enabled = !busy, centered = true)
             if (reducible != null) {
                 Text("减仓单 · 最多 ${instrument.formatQuantity(reducible)} ${instrument.quantityUnit}，按输入数量下单，不附加止损",
                     Modifier.testTag("order-reduction"), color = colors.Accent, style = type.bodySmall)

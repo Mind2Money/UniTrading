@@ -50,11 +50,8 @@ internal fun ChartSessionControls(
 
 @Composable
 internal fun RangeRthNotice(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.testTag("chart-session-range-notice"),
-        title = { Text("Range K 交易时段") },
-        text = { Text("Range K 暂不支持 RTH，请先切换时间周期。") },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("确定") } },
-    )
+    ActionDialog("Range K 交易时段", AppIcons.Info, "确定", onDismiss, onDismiss, cancel = null,
+        modifier = Modifier.testTag("chart-session-range-notice")) {
+        Text("Range K 暂不支持 RTH，请先切换时间周期。")
+    }
 }

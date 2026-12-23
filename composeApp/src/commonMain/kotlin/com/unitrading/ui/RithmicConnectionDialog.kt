@@ -75,7 +75,7 @@ internal fun RithmicConnectionDialog(
     val credentials = remember(environment, gateway, systemName, user, password) {
         runCatching { RithmicCredentials(environment, gateway.url, systemName, user, password) }
     }
-    AlertDialog(
+    TradingFormDialog(
         onDismissRequest = ::dismiss,
         title = { Text("连接 Rithmic") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -165,6 +165,6 @@ internal fun RithmicConnectionDialog(
                 } finally { busy = false }
             }
         }, enabled = !busy && !restoring, modifier = Modifier.testTag("rithmic-connect"), colors = brandButtonColors()) { Text("登录") } },
-        dismissButton = { TextButton(::dismiss, Modifier.testTag("cancel-rithmic-login")) { Text(if (busy) "取消连接" else "取消") } },
+        dismissButton = { DialogCancelButton(::dismiss, Modifier.testTag("cancel-rithmic-login")) { Text(if (busy) "取消连接" else "取消") } },
     )
 }

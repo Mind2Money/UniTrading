@@ -40,25 +40,16 @@ internal fun AliasDialog(edit: AliasEdit, onDone: () -> Unit) {
             if (edit.save(value)) onDone() else { failure = edit.error() ?: "别名未保存。"; saving = false }
         }
     }
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDone() },
-        title = { Text(edit.title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("原名：${edit.original}", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-                OutlinedTextField(text, { if (it.length <= AccountAliases.MAX_LENGTH) text = it }, Modifier.fillMaxWidth().testTag("alias-field"),
-                    label = { Text("别名") }, placeholder = { androidx.compose.material3.Text(edit.original) }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save(text) }))
-                Text("只保存在本机，留空即恢复原名。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-                failure?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = TradingColors.Loss) }
-            }
-        },
-        confirmButton = { TextButton({ save(text) }, Modifier.testTag("alias-save"), enabled = !saving) { Text("保存") } },
-        dismissButton = {
-            Row {
-                if (edit.alias != null) TextButton({ save("") }, Modifier.testTag("alias-reset"), enabled = !saving) { Text("恢复原名") }
-                TextButton(onDone, Modifier.testTag("alias-cancel"), enabled = !saving) { Text("取消") }
-            }
-        },
-    )
+    ActionDialog(edit.title, AppIcons.Edit, "保存", onDone, { save(text) },
+        tag = "alias-save", cancelTag = "alias-cancel", busy = saving) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("原名：${edit.original}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+            if (edit.alias != null) TextButton({ save("") }, Modifier.testTag("alias-reset"), enabled = !saving) { Text("恢复原名") }
+        }
+        OutlinedTextField(text, { if (it.length <= AccountAliases.MAX_LENGTH) text = it }, Modifier.fillMaxWidth().testTag("alias-field"),
+            label = { Text("别名") }, placeholder = { androidx.compose.material3.Text(edit.original) }, singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save(text) }))
+        Text("只保存在本机，留空即恢复原名。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+        failure?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = TradingColors.Loss) }
+    }
 }

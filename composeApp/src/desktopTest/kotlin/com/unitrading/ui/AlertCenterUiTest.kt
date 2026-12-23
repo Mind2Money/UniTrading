@@ -321,7 +321,7 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
-    @Test fun historyBellShowsOriginalPriceAfterOneShotDisappears() {
+    @Test fun oneShotLeavesOnlyTheLogAndNoHistoryBell() {
         val rule = AlertRule("history", broker.descriptor.id, broker.spec.symbol, 2, 25, Timeframe.M1,
             "Trigger detail", AlertCondition.UP, 550100, channels = setOf(AlertChannel.POPUP))
         runBlocking { assertTrue(runtime.alerts.save(rule)) }
@@ -331,8 +331,17 @@ class AlertCenterUiTest {
         compose.waitUntil(5000) { runtime.alerts.book.value.history.isNotEmpty() }
         node("chart-alert-550100").assertDoesNotExist()
         val event = runtime.alerts.book.value.history.single()
-        node("alert-hit-${event.id}").assertIsDisplayed().performClick()
-        compose.onNodeWithText(alertTime(event.time) + "  ·  5501.25").assertIsDisplayed()
+        node("alert-hit-${event.id}").assertDoesNotExist()
+        tap("dismiss-alert-notice")
+        tap("open-alerts")
+        tap("alert-history")
+        node("alert-event-${event.id}").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("alert-log-price-${event.id}", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains("5501.25", substring = true)
+        val logged = runtime.alerts.book.value.history.single()
+        assertEquals(event.id, logged.id)
+        assertEquals(event.price, logged.price)
+        assertEquals(event.message, logged.message)
         assertTrue(broker.placed.isEmpty())
     }
 
@@ -457,6 +466,9 @@ class AlertCenterUiTest {
         show()
         node("chart-alert-550000").performTouchInput { swipe(center, center + Offset(0f, -52f), 350) }
         assertEquals(550000L, list().single().price)
+        node("alert-old-price").assertTextEquals("5500.00")
+        node("alert-new-price").assertIsDisplayed()
+        node("alert-review-name").assertTextContains("Reminder", substring = true)
         tap("alert-move-confirm")
         compose.waitUntil(5000) { list().single().price != rule.price }
         val changed = list().single().price

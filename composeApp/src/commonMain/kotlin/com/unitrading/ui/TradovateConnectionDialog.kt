@@ -28,7 +28,7 @@ internal fun TradovateConnectionDialog(runtime: TradingRuntime, login: Tradovate
     var cleared by remember { mutableStateOf<TradovateEnvironment?>(null) }
     val liveColor = MaterialTheme.colorScheme.error
     fun dismiss() { if (!clearing) { attempt?.cancel(); onDismiss() } }
-    AlertDialog(
+    TradingFormDialog(
         onDismissRequest = ::dismiss,
         title = { Text("连接 Tradovate") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -91,17 +91,13 @@ internal fun TradovateConnectionDialog(runtime: TradingRuntime, login: Tradovate
                 } finally { busy = false }
             }
         }, enabled = !busy && !clearing && !restoring && login != null, colors = brandButtonColors()) { Text("打开官方登录页") } },
-        dismissButton = { TextButton(::dismiss, Modifier.testTag("cancel-login"), enabled = !clearing) { Text(if (busy) "取消连接" else "取消") } },
+        dismissButton = { DialogCancelButton(::dismiss, Modifier.testTag("cancel-login"), enabled = !clearing) { Text(if (busy) "取消连接" else "取消") } },
     )
     clearTarget?.let { target ->
         val label = if (target == TradovateEnvironment.DEMO) "Demo" else "Live"
-        AlertDialog(
-            onDismissRequest = { clearTarget = null },
-            title = { Text(if (english) "Clear $label sign-in page data?" else "清除 $label 网页登录记录？") },
-            text = { Text(if (english)
-                "Remove all saved usernames, passwords and site data in the $label Tradovate window. App connections, saved sessions and the other environment are unaffected."
-            else "将删除 Tradovate $label 登录窗口内的所有账号、密码和网站数据。不会断开连接，也不会清除应用保存的会话或另一个环境的记录。") },
-            confirmButton = { TextButton({
+        ActionDialog(if (english) "Clear $label sign-in page data?" else "清除 $label 网页登录记录？",
+            AppIcons.DeleteSweep, reviewText("清除 $label 记录", "Clear $label data"),
+            onDismiss = { clearTarget = null }, onAction = {
                 clearTarget = null
                 cleared = null
                 error = null
@@ -113,8 +109,11 @@ internal fun TradovateConnectionDialog(runtime: TradingRuntime, login: Tradovate
                             else "清除失败，请关闭 Tradovate 登录窗口后重试。"
                     } finally { clearing = false }
                 }
-            }, Modifier.testTag("confirm-clear-tdv-browser").reviewConfirmation()) { Text(reviewText("清除 $label 记录", "Clear $label data"), color = TradingColors.Loss) } },
-            dismissButton = { TextButton({ clearTarget = null }) { Text("取消") } }
-        )
+            }, danger = true, tag = "confirm-clear-tdv-browser") {
+            ReviewSummary("Tradovate  ·  $label", reviewText("该环境登录窗口内的所有账号、密码和网站数据。",
+                "All saved usernames, passwords and site data in this sign-in window."))
+            Text(reviewText("不会断开连接，也不会清除应用保存的会话或另一个环境的记录。",
+                "App connections, saved sessions and the other environment are unaffected."), color = TradingColors.Muted)
+        }
     }
 }

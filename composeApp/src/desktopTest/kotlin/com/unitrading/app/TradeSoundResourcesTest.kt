@@ -8,12 +8,12 @@ import javax.sound.sampled.AudioSystem
 import kotlin.test.*
 
 class TradeSoundResourcesTest {
-    @Test fun classicFillTonesCanBeDecodedByTheDesktopPlayer() = runBlocking {
-        for (name in listOf("fill-single", "alert-chime", "fill-triple")) {
-            val bytes = Res.readBytes("files/sounds/$name.wav")
+    @Test fun originalClipsCanBeDecodedAtCustomVolume() = runBlocking {
+        for (path in listOf(TradeSounds.entry, TradeSounds.takeProfit) + TradeSounds.stopLoss) {
+            val bytes = Res.readBytes(path)
             decodeFillAudio(bytes).use { audio ->
                 assertEquals(AudioFormat.Encoding.PCM_SIGNED, audio.format.encoding)
-                assertTrue(audio.frameLength / audio.format.frameRate in .1f..2f)
+                assertTrue(audio.frameLength / audio.format.frameRate in .1f..3f)
                 assertTrue(audio.readAllBytes().any { it != 0.toByte() })
             }
         }

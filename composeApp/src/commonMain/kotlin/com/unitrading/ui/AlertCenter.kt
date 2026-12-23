@@ -108,10 +108,11 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
         TemplateList(book.templates, entry, use = { editor = it; templates = false }, remove = { removeTemplate = it },
             close = { templates = false })
         removeTemplate?.let { id ->
-            AlertDialog(onDismissRequest = { removeTemplate = null }, title = { Text("删除这份模板？") },
-                confirmButton = { TextButton({ scope.launch { controller.deleteTemplate(id); removeTemplate = null } },
-                    Modifier.testTag("template-confirm-remove")) { Text("删除") } },
-                dismissButton = { TextButton({ removeTemplate = null }) { Text("取消") } })
+            book.templates.firstOrNull { it.id == id }?.let { preset ->
+                DeleteAlertDialog(preset.rule, "template-confirm-remove", template = true, dismiss = { removeTemplate = null }) {
+                    controller.deleteTemplate(id)
+                }
+            }
         }
         if (!docked) return
     }
@@ -137,13 +138,11 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
     LaunchedEffect(Unit) { while (true) { delay(5_000); now = alertNow() } }
     var removing by remember { mutableStateOf<String?>(null) }
     removing?.let { id ->
-        AlertDialog(onDismissRequest = { removing = null },
-            title = { Text(if (id.isEmpty()) "清空警报历史？" else "删除这条警报？") },
-            confirmButton = { TextButton({ scope.launch {
-                if (id.isEmpty()) controller.clearHistory() else controller.delete(id)
-                removing = null
-            } }, Modifier.testTag("alert-confirm-remove")) { Text("确认") } },
-            dismissButton = { TextButton({ removing = null }) { Text("取消") } })
+        if (id.isEmpty()) {
+            ClearLogDialog(book.history.size, dismiss = { removing = null }, clear = controller::clearHistory)
+        } else book.rules.firstOrNull { it.id == id }?.let { rule ->
+            DeleteAlertDialog(rule, "alert-confirm-remove", dismiss = { removing = null }) { controller.delete(id) }
+        }
     }
     val c = TradingColors
     val rowCount = if (history) book.history.size else book.rules.size
@@ -188,7 +187,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
             }
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 tab("警报列表", "alert-list", book.rules.size, false)
-                tab("触发历史", "alert-history", book.history.size, true)
+                tab(reviewText("日志", "Log"), "alert-history", book.history.size, true)
             }
             if (compact) {
                 ActionIcon(AppIcons.Tune, "通知渠道", "alert-settings", iconSize = 20.dp) { channels = true }
@@ -324,7 +323,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                 if (book.templates.isNotEmpty()) Text("  ${book.templates.size}")
             }
             if (history && rowCount > 0) TextButton({ removing = "" }, Modifier.testTag("alert-clear")) {
-                Text("清空历史", color = c.Loss)
+                Text(reviewText("清空日志", "Clear log"), color = c.Loss)
             }
         }
     }

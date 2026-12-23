@@ -234,7 +234,7 @@ internal fun SettingsPage(
                 feature("settings-skip-confirmation", "跳过交易确认 下单确认 skip confirmation")
                 feature("settings-keyboard-trading", "启用快捷键 键盘下单 热键 enable hotkeys keyboard shortcuts")
                 feature("settings-shortcuts", "自定义快捷键 快捷键设置 键盘绑定 热键 数量预设 custom hotkeys keyboard shortcuts")
-                feature("settings-trade-sounds", "成交音效设置 音效设置与试听 声音 提示音 经典语音 自定义音效 音量 品种语音 成交播报 语音播报 MP3 WAV fill sounds trade sounds voice volume audio preview")
+                feature("settings-trade-sounds", "成交音效设置 音效设置与试听 声音 提示音 原版音效 自定义音效 音量 品种语音 成交播报 语音播报 MP3 WAV fill sounds trade sounds voice volume audio preview original custom")
                 feature("settings-spread", "点差 跳数 价格差 spread ticks")
                 feature("settings-floating", "盈亏显示 金额 跳数 ticks floating P&L")
             }
@@ -372,8 +372,7 @@ internal fun SettingsPage(
                 Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("trading-preferences-error"),
                     color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             }
-            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f), findFeatures,
-                onFillAudio = { showFillAudio = true }) {
+            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f), findFeatures) {
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
@@ -421,14 +420,11 @@ internal fun SettingsPage(
                         }
                         if (more || searching) SettingsRow("断开 $loginName", details, AppIcons.Logout, "settings-disconnect",
                             { confirmDisconnect = true }, enabled = !busy, destructive = true)
-                        if (confirmDisconnect) AlertDialog(onDismissRequest = { confirmDisconnect = false },
-                            title = { Text(reviewText("断开连接？", "Disconnect account?")) },
-                            text = { Column { Text(loginName); Text(details) } },
-                            confirmButton = { TextButton({ confirmDisconnect = false; onDisconnect() },
-                                Modifier.testTag("confirm-disconnect"), enabled = !busy) {
-                                Text(reviewText("确认断开", "Disconnect"), color = colors.Loss)
-                            } },
-                            dismissButton = { TextButton({ confirmDisconnect = false }) { Text("取消") } })
+                        if (confirmDisconnect) ActionDialog(reviewText("断开连接？", "Disconnect account?"), AppIcons.Logout,
+                            reviewText("确认断开", "Disconnect"), { confirmDisconnect = false },
+                            { confirmDisconnect = false; onDisconnect() }, danger = true, tag = "confirm-disconnect", enabled = !busy) {
+                            ReviewSummary(loginName, details)
+                        }
                     }
                     if (onChooseHyperpropSource != null) SettingsRow("切换行情数据源", "选择已登录的 Tradovate 或 Rithmic", AppIcons.Sync, "settings-hyperprop-source", onChooseHyperpropSource)
                     var connectionList by rememberSaveable { mutableStateOf(false) }
@@ -1055,7 +1051,7 @@ private val LocalSettingsPage = staticCompositionLocalOf<GuideTarget?> { null }
 @Composable
 private fun SettingsLayout(
     steps: List<GuideStep>, dialog: Boolean, modifier: Modifier, findFeatures: (String) -> FeatureMatches,
-    onFillAudio: () -> Unit, content: @Composable ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = TradingColors
     var selected by rememberSaveable { mutableStateOf(GuideTarget.SETTINGS_ACCOUNT) }
@@ -1099,18 +1095,6 @@ private fun SettingsLayout(
                     Text(if (target == GuideTarget.SETTINGS_OTHER) "更多" else step.title,
                         color = if (chosen) colors.Accent else colors.Muted,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal))
-                }
-                // A direct action from every settings category, even with the master switch off.
-                if (target == GuideTarget.SETTINGS_TRADING) {
-                    Row(size.heightIn(min = 42.dp).clip(RoundedCornerShape(8.dp))
-                        .testTag("settings-nav-fill-audio").clickable(role = Role.Button, onClick = onFillAudio)
-                        .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (wide) {
-                            Icon(AppIcons.VolumeUp, null, Modifier.size(18.dp), tint = colors.Muted)
-                            Spacer(Modifier.width(10.dp))
-                        }
-                        Text("成交音效", color = colors.Muted, style = MaterialTheme.typography.bodyMedium)
-                    }
                 }
             }
         }
@@ -1242,20 +1226,17 @@ private fun ReplayCacheEditor(cache: ReplayHistoryCache, navigation: SettingsNav
         }
     }
     deleting?.let { symbol ->
-        AlertDialog(
-            onDismissRequest = { if (!busy) deleting = null },
-            title = { Text("清理 $symbol 的回放缓存") },
-            text = { Text("清理该品种在本机保存的全部回放周期。下次回放将重新向券商请求。") },
-            confirmButton = { TextButton(onClick = {
+        ActionDialog("清理 $symbol 的回放缓存", AppIcons.DeleteSweep, "清理",
+            onDismiss = { deleting = null }, onAction = {
                 deleting = null
                 busy = true
                 scope.launch {
                     try { cache.clear(symbol) }
                     finally { busy = false }
                 }
-            }, modifier = Modifier.testTag("replay-cache-confirm-delete")) { Text("清理") } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
-        )
+            }, danger = true, tag = "replay-cache-confirm-delete", busy = busy) {
+            Text("清理该品种在本机保存的全部回放周期。下次回放将重新向券商请求。")
+        }
     }
 }
 

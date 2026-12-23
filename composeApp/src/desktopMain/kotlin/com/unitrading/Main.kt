@@ -1,5 +1,8 @@
 package com.unitrading
 
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.DialogCancelButton
+import com.unitrading.ui.TradingFormDialog
 import androidx.compose.runtime.*
 import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.AlertDialog
@@ -272,10 +275,10 @@ private fun desktopApplication(args: Array<String>) = application {
                     }
                 }
             } else content()
-            exitError?.let { error -> AlertDialog(onDismissRequest = { exitError = null },
+            exitError?.let { error -> TradingFormDialog(onDismissRequest = { exitError = null },
                 title = { Text("无法退出") }, text = { Text(error) },
-                confirmButton = { TextButton(onClick = ::requestClose, modifier = Modifier.testTag("retry-workspace-exit")) { Text("重试") } },
-                dismissButton = { TextButton(onClick = { exitError = null }) { Text("返回") } }) }
+                confirmButton = { DialogActionButton(onClick = ::requestClose, modifier = Modifier.testTag("retry-workspace-exit")) { Text("重试") } },
+                dismissButton = { DialogCancelButton(onClick = { exitError = null }) { Text("返回") } }) }
         }
     }
 }

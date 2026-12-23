@@ -84,25 +84,31 @@ class SettingsPageTest {
         assertTrue(pane.right - right.right in 0f..36f && pane.bottom - right.bottom in 0f..36f)
     }
 
-    @Test fun fillSoundsOpenFromMainNavigationWithoutSearchingAndFromTradingWithTheSwitchOff() {
+    @Test fun fillSoundsOnlyAppearInsideTradingAndStillOpenWithTheSwitchOff() {
         val runtime = render(width = 1200, height = 800, light = true, platform = ChartPlatform.DESKTOP)
         fun tap(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
         tap("open-settings")
-        tap("settings-nav-fill-audio")
+        compose.onNodeWithTag("settings-nav-fill-audio").assertDoesNotExist()
+        tap("settings-nav-SETTINGS_TRADING")
+        tap("fill-audio-settings")
         compose.onNodeWithTag("fill-enabled").assertIsOff()
         FillMode.entries.forEach { compose.onNodeWithTag("fill-mode-$it").assertIsDisplayed() }
+        compose.onNodeWithTag("fill-mode-CLASSIC").assertDoesNotExist()
+        compose.onNodeWithTag("fill-mode-TONE").assertDoesNotExist()
         tap("fill-mode-PRODUCT")
+        compose.onNodeWithTag("fill-kind").assertDoesNotExist()
+        compose.onNodeWithTag("fill-volume-value").performTextReplacement("64")
         tap("fill-enabled")
         tap("fill-save")
         compose.waitUntil(timeoutMillis = 5_000) { runtime.tradingPreferences.preferences.value.tradeSounds }
         assertEquals(FillMode.PRODUCT, runtime.tradingPreferences.preferences.value.fillAudio.mode)
-        tap("settings-nav-SETTINGS_TRADING")
         tap("settings-trade-sounds")
         compose.waitUntil(timeoutMillis = 5_000) { !runtime.tradingPreferences.preferences.value.tradeSounds }
         compose.onNodeWithTag("fill-audio-dialog").assertDoesNotExist()
         tap("fill-audio-settings")
         compose.onNodeWithTag("fill-enabled").assertIsOff()
         compose.onNodeWithTag("fill-mode-PRODUCT").assertIsSelected()
+        compose.onNodeWithTag("fill-volume-value").assertTextContains("64")
     }
 
     @Test fun spreadAndInstrumentVoiceCanBeConfiguredIndependently() {
@@ -116,7 +122,8 @@ class SettingsPageTest {
         compose.onNodeWithTag("settings-search").performTextReplacement("品种语音")
         click("fill-audio-settings")
         click("fill-mode-PRODUCT")
-        compose.onNodeWithText("播报语言 · 女声").assertExists()
+        compose.onNodeWithText("播报语言").assertExists()
+        compose.onNodeWithTag("fill-language").assertTextContains("跟随界面 · 女声")
         compose.onNodeWithTag("fill-phrase").assertTextEquals("微型轻质原油期货空单已成交。")
         click("fill-language")
         click("fill-language-ENGLISH")

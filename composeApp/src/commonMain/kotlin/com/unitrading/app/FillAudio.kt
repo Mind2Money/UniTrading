@@ -2,12 +2,18 @@ package com.unitrading.app
 
 import com.unitrading.broker.*
 import kotlinx.coroutines.*
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
 import unitrading.composeapp.generated.resources.Res
 
-@Serializable enum class FillMode { ORIGINAL, TONE, CLASSIC, PRODUCT, CUSTOM }
+// Read both retired choices as ORIGINAL without discarding the rest of the device preferences.
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+enum class FillMode { @JsonNames("TONE", "CLASSIC") ORIGINAL, PRODUCT, CUSTOM }
+
 @Serializable enum class SpeechLanguage { INTERFACE, CHINESE, ENGLISH }
 @Serializable data class FillAudio(
     val mode: FillMode = FillMode.ORIGINAL,
@@ -79,10 +85,9 @@ private val names = mapOf(
 )
 
 internal fun fillPhrase(fill: TradeFill, audio: FillAudio, english: Boolean): String {
-    val product = audio.mode == FillMode.PRODUCT
     val code = fill.symbol?.let(::futuresProductCode)?.takeIf { it.length in 1..18 && it.all { c -> c.isLetterOrDigit() } }
     val name = code?.let { names[it] }?.takeUnless { audio.useCode }
-    val prefix = if (!product || code == null) "" else
+    val prefix = if (code == null) "" else
         (if (name == null) code.toList().joinToString(" ") else if (english) name.second else name.first) +
             if (english) ". " else if (name == null) "，" else ""
     val side = when (fill.side) {
@@ -104,8 +109,8 @@ internal fun fillPhrase(fill: TradeFill, audio: FillAudio, english: Boolean): St
     }
     val phrase = when {
         fill.partial == true -> if (english) "$subject partially filled." else "${subject}部分成交。"
-        product && fill.slot() == FillSlot.LONG -> if (english) "Long position opened." else "多单已成交。"
-        product && fill.slot() == FillSlot.SHORT -> if (english) "Short position opened." else "空单已成交。"
+        fill.slot() == FillSlot.LONG -> if (english) "Long position opened." else "多单已成交。"
+        fill.slot() == FillSlot.SHORT -> if (english) "Short position opened." else "空单已成交。"
         fill.partial == null -> if (english) "$subject. Fill received." else "${subject}有成交。"
         else -> if (english) "$subject filled." else "${subject}已成交。"
     }
@@ -116,35 +121,34 @@ internal enum class PlaybackResult { PLAYED, FALLBACK, MUTED }
 
 /** Uses the same dispatch for the settings preview and the serial, confirmed execution queue. */
 internal suspend fun playFillAudio(player: TradeSoundPlayer, prefs: TradingPreferences, files: FillAudioFiles,
-    fill: TradeFill, random: Random = Random.Default): PlaybackResult {
+    fill: TradeFill, random: Random = Random.Default,
+    loadClip: suspend (FillSlot) -> ImportedClip? = files::load,
+): PlaybackResult {
     val audio = prefs.fillAudio
     val volume = audio.volume.coerceIn(0, 100)
     if (volume == 0) return PlaybackResult.MUTED
-    suspend fun resource(path: String) {
+    suspend fun original() {
+        val path = TradeSounds.select(fill.role, random)
         if (volume == 100) player.play(path) else player.playClip(Res.readBytes(path), volume)
     }
-    suspend fun tone() = resource(when (fill.role) {
-        OrderRole.STOP_LOSS -> "files/sounds/fill-triple.wav"
-        OrderRole.TAKE_PROFIT -> "files/sounds/alert-chime.wav"
-        else -> "files/sounds/fill-single.wav"
-    })
+    if (audio.mode == FillMode.ORIGINAL) {
+        original()
+        return PlaybackResult.PLAYED
+    }
     val english = audio.english(prefs.language)
     try {
         val completed = withTimeoutOrNull(8_500) {
-            when (audio.mode) {
-                FillMode.ORIGINAL -> resource(TradeSounds.select(fill.role, random))
-                FillMode.TONE -> tone()
-                FillMode.CLASSIC, FillMode.PRODUCT -> player.speak(fillPhrase(fill, audio, english), english, volume)
-                FillMode.CUSTOM -> {
-                    val clip = fill.slot()?.let { files.load(it) }
-                    if (clip == null) tone() else player.playClip(clip.bytes, volume)
-                }
+            if (audio.mode == FillMode.PRODUCT) {
+                player.speak(fillPhrase(fill, audio, english), english, volume)
+            } else {
+                val clip = fill.slot()?.let { loadClip(it) } ?: return@withTimeoutOrNull false
+                player.playClip(clip.bytes, volume)
             }
             true
         }
         if (completed == true) return PlaybackResult.PLAYED
     } catch (e: CancellationException) { throw e }
-    catch (_: Exception) { /* Unavailable language, corrupt local clip or playback error. */ }
-    tone()
+    catch (_: Exception) { /* Unavailable voice or unreadable clip. */ }
+    original()
     return PlaybackResult.FALLBACK
 }

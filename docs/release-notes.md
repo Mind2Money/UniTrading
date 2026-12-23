@@ -2,11 +2,15 @@
 
 ## 简体中文
 
+- 桌面图表右键下单时，低于现价只显示买入限价，高于现价只显示卖出限价，等于现价时隐藏两种限价。买卖市价入口保留。
+- 下单模板按子账户保存在本机。止损与止盈默认使用价格，也可只保存输入单位。切换账户或重启后自动恢复，不保存具体价格。缩放下单面板时，限价和突破价始终居中。
+- 警报触发记录统一在“日志”查看。删除警报前显示具体规则，修改价格时并列显示原价与新价。账户、风控和模板等确认窗口会列出操作范围。
 - 选择文字工具后直接在图表上输入，双击已有文字可原位修改。按 Enter 或点击图表空白处保存，Shift+Enter 换行，Esc 取消。
-- 手机端点铃铛从底部打开警报面板，拖动顶部横条可展开或收起。点警报管理规则，切换到“日志”查看触发历史。桌面和手机均可在每条警报旁点眼睛，单独隐藏或显示该条警报的线、价签和触发标记。本机记住选择，监控、通知和历史记录照常保留。
+- 手机端点铃铛从底部打开警报面板，拖动顶部横条可展开或收起。点警报管理规则，切换到“日志”查看触发历史。桌面和手机均可在每条警报旁点眼睛，单独隐藏或显示该条警报的线和价签。本机记住选择，监控、通知和历史记录照常保留。
 - 移除独立 DOM 面板和入口。旧布局会跳过该面板，保留买卖报价和订单流。设置置顶当前交易账户，集中管理添加连接和本机登录。
 - 新建订单在买卖报价下方显示点差。可选择价格差、跳数、双单位或关闭。
-- 设置菜单可直接打开成交音效，集中切换开关、选择模式、试听和保存。新增经典提示音、经典语音、品种语音和自定义 WAV 或 MP3。中英文均使用女声，支持试听、品种全名或代码、音量控制。缺少匹配的女声时回退到短音。实际开仓方向以成交证据为准。
+- 成交音效归入“设置 → 交易与风控”，可选择原版音效、品种语音或自定义 WAV、MP3。品种语音支持中英文女声和品种全名或代码。原有经典模式、缺少匹配女声或自定义音频不可用时使用原版音效。
+- 音量和绘图工具栏中的填充不透明度支持拖动和直接输入百分比。指标与绘图的可见范围改用细轨双滑块，保留起止值输入框。
 - 桌面端点警报从右侧展开，再点收起。切换到“日志”可按日期查看触发消息和各渠道发送结果，警报与日志可以分别搜索。
 - 桌面设置可搜索具体功能并直接操作。搜索“品控”或“手数”可打开手数与品种限制，搜索“快捷键”可启用或自定义快捷键。各设置编辑页的取消、保存按钮固定在右下角。
 - 桌面端区分 Tradovate 切换账号和清除全部登录。修改挂单保护时对照原价与新价，移除已有保护需明确选择。批量平仓突出账户范围和待核对结果，活动记录可搜索核对消息。
@@ -26,11 +30,15 @@
 
 ## English
 
+- The desktop chart menu offers a buy limit below the current price and a sell limit above it. At the current price, both limit shortcuts are hidden. Market orders remain available.
+- Save order templates locally for each subaccount. Stop loss and take profit default to Price. You can save the units alone and restore them after switching accounts or restarting. Absolute prices are excluded. Limit and stop entry prices stay centered as the panel resizes.
+- Review past alerts in the Log. The delete dialog identifies the rule and the price change dialog compares the old and new levels. Account, risk and template dialogs show which settings or accounts will be affected.
 - Type directly on the chart with the Text tool. Double-click existing text to edit it in place. Press Enter or click elsewhere on the chart to save, Shift+Enter for a new line, or Esc to cancel.
-- On phones, tap the bell for a bottom sheet with Alerts and Log. Drag the handle to expand or collapse it. Tap a rule to manage it. Use the eye on each alert on phones and desktop to hide or show only its chart line, price label and trigger markers. This device remembers the choice. Monitoring, notifications and history continue.
+- On phones, tap the bell for a bottom sheet with Alerts and Log. Drag the handle to expand or collapse it. Tap a rule to manage it. Use the eye on each alert on phones and desktop to hide or show only its chart line and price label. This device remembers the choice. Monitoring, notifications and history continue.
 - Remove the standalone DOM panel and skip it when opening older layouts. Quotes and order flow remain available. Settings now puts the trading account first and groups connections and saved sign-ins.
 - Show the bid–ask spread below order quotes in price units, ticks or both, or turn it off.
-- Open Fill sounds directly from the settings menu to enable and preview alerts for trades. Choose classic tones, order or instrument speech, or custom WAV and MP3 clips for fills. Preview female voices in Chinese and English, select names or codes, and adjust volume. A tone plays if no matching female voice is available. A position direction is announced only for a confirmed entry.
+- Find Fill sounds under Trading & risk. Choose original sounds, a female instrument voice in Chinese or English, or custom WAV and MP3 clips. Retired modes, unavailable voices and missing or invalid custom files use the original fill sounds.
+- Drag or type a percentage for volume and drawing toolbar fill opacity. Indicators and drawings now use a slim range slider alongside their visibility fields.
 - Toggle the desktop Alerts panel from the right rail. Switch to Log for dated triggers and delivery details by channel. Search rules and events separately.
 - Search desktop settings for individual controls such as lot limits and keyboard shortcuts. Editors keep Cancel and Save at the bottom right while the form scrolls.
 - Desktop distinguishes switching Tradovate logins from clearing all sign-ins. Compare old and new pending exit prices and explicitly select removals. Review flatten scope, outstanding results and searchable reconciliation messages.

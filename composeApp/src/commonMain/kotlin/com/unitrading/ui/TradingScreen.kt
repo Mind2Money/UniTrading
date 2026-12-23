@@ -583,6 +583,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var flattenResults by remember { mutableStateOf<List<FlattenOutcome>?>(null) }
         var flattenSkipped by remember { mutableStateOf<List<Pair<FlattenTarget, FlattenSkip>>>(emptyList()) }
         var flattening by remember { mutableStateOf(false) }
+        var flattenTotal by remember { mutableIntStateOf(0) }
         // A detached window must not change the account behind another window's pending order or edit.
         fun accountOperationPending() = busy || confirmation != null || cancelReview != null || flattenReview != null || flattening || flattenResults != null ||
             protection != null || pendingEdit != null || pendingProtection != null || standaloneEdit != null
@@ -2219,13 +2220,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onAlerts = if (!hasAlertRail(chartWorkspace))
                                 ({ alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote) }) else null,
                             alertLevels = liveChartLevels(activeAlerts, runtime, chartFeed, shownInstrument, shownQuote, sourceMarket.revision),
-                            alertHits = liveAlertHits(runtime.alerts, chartFeed, shownInstrument),
                             alertActions = ChartAlertActions(
+                                rule = { id -> runtime.alerts.book.value.rules.firstOrNull { it.id == id } },
                                 move = runtime.alerts::moveLevel,
                                 pause = { id -> scope.launch { runtime.alerts.pause(id) } },
                                 duplicate = { id -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument,
                                     shownTimeframe, shownQuote, copyId = id) },
-                                remove = { id -> scope.launch { runtime.alerts.delete(id) } }),
+                                remove = runtime.alerts::delete),
                             onIndicatorAlert = { config, options ->
                                 val signal = IndicatorSignal(config, pineTitle = options.firstOrNull()?.first.orEmpty(),
                                     pineIndex = if (options.isEmpty() && hasDynamicAlerts(config.pineSource.orEmpty())) -1 else 0)
@@ -2563,7 +2564,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onCancel = { confirmation = null }, onConfirm = { confirmation = null; executeTrade(action) },
                             phone = phoneScreen, special = action.reversing != null,
                             reduction = newOrderExposure(account, hedging, r).reduces)
-                    } else AlertDialog(
+                    } else TradingFormDialog(
                         onDismissRequest = { if (!busy) confirmation = null },
                         title = { Text(title) },
                         // On a phone held sideways the rows do not fit: they scroll, and the buttons stay below them.
@@ -2587,22 +2588,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }, enabled = !busy && (livePreview == null || livePreview.valid), modifier = Modifier.testTag("confirm-action").focusRequester(confirmFocus),
                                 colors = ButtonDefaults.buttonColors(containerColor = confirmColor, contentColor = contentOn(confirmColor))) { Text(confirmLabel) }
                         },
-                        dismissButton = { TextButton({ confirmation = null }, enabled = !busy) { Text("取消") } },
+                        dismissButton = { DialogCancelButton({ confirmation = null }, enabled = !busy) { Text("取消") } },
                     )
                 }
                 cancelReview?.let { reviewed ->
-                    AlertDialog(onDismissRequest = { cancelReview = null },
-                        title = { Text("撤销全部挂单") },
-                        text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("$loginName / $accountName / ${environment.label}")
-                            Text("挂单数量 · ${reviewed.size}")
-                            Text("包含所有品种的保护单，撤销后持仓可能失去止损或止盈。", color = colors.Loss)
-                        } },
-                        confirmButton = { TextButton({
-                            cancelReview = null
-                            perform { cancelReviewedOrders(session, reviewed) { accountContextCurrent() } }
-                        }, Modifier.testTag("confirm-cancel-all"), enabled = !busy) { Text("确认撤单", color = colors.Loss) } },
-                        dismissButton = { TextButton({ cancelReview = null }) { Text("取消") } })
+                    ActionDialog("撤销全部挂单", AppIcons.DeleteSweep, "确认撤单",
+                        onDismiss = { cancelReview = null }, onAction = {
+                            if (!busy && cancelReview === reviewed) {
+                                cancelReview = null
+                                perform { cancelReviewedOrders(session, reviewed) { accountContextCurrent() } }
+                            }
+                        }, danger = true, tag = "confirm-cancel-all", enabled = !busy) {
+                        ReviewSummary("$loginName / $accountName / ${environment.label}", "挂单数量 · ${reviewed.size}")
+                        Text("包含所有品种的保护单，撤销后持仓可能失去止损或止盈。", color = colors.Loss)
+                    }
                 }
                 flattenReview?.let { review ->
                     FlattenConfirmation(review, onCancel = { flattenReview = null }) {
@@ -2611,6 +2610,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             flattenSkipped = review.skipped
                             if (notice?.quota != null) notice = null
                             busy = true
+                            flattenTotal = review.targets.size
                             flattening = true
                             scope.launch {
                                 try {
@@ -2624,13 +2624,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                     }
                 }
-                if (flattening) AlertDialog(
-                    onDismissRequest = {},
-                    title = { Text("正在撤单和平仓") },
-                    text = { Text("等待券商逐项确认。") },
-                    confirmButton = {},
-                    properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-                )
+                if (flattening) ActionDialog("正在撤单和平仓", AppIcons.Sync, "", {}, {}, busy = true) {
+                    ReviewSummary(reviewText("处理中 · $flattenTotal 个子账户", "Processing $flattenTotal subaccounts"),
+                        reviewText("等待券商逐项确认。", "Waiting for broker confirmation for each account."))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
                 flattenResults?.let { FlattenResults(it, flattenSkipped) { flattenResults = null; flattenSkipped = emptyList() } }
                 pendingEdit?.takeIf { edit -> catalog.instruments.any { it.symbol == edit.order.request.symbol } }?.let { edit ->
                     val order = edit.order
@@ -2639,7 +2637,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val price = spec.parsePrice(edit.entry)
                     val estimate = price?.let { session.previewOrderModification(order.id, it) }
                     val validVersion = current != null && current.version == order.version && current.role == OrderRole.ENTRY && current.editable
-                    AlertDialog(
+                    TradingFormDialog(
                         modifier = Modifier.testTag("pending-entry-dialog"),
                         onDismissRequest = { if (!busy) pendingEdit = null },
                         title = { Text("修改挂单入场价") },
@@ -2662,7 +2660,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             pendingEdit = null
                             perform { session.modifyOrder(requestId(), order.id, order.version, newPrice) }
                         }, Modifier.testTag("confirm-pending-entry"), enabled = !busy && validVersion && estimate?.valid == true, colors = brandButtonColors()) { Text(if (skipConfirmation) "应用改价" else "确认改价") } },
-                        dismissButton = { TextButton({ pendingEdit = null }, enabled = !busy) { Text("取消") } },
+                        dismissButton = { DialogCancelButton({ pendingEdit = null }, enabled = !busy) { Text("取消") } },
                     )
                 }
                 standaloneEdit?.let { edit ->
@@ -2704,7 +2702,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     fun estimate(price: Long?): String = price?.takeIf { it > 0 }?.let {
                         runCatching { "${money(grossPnl(spec, p.side, p.lotsHundredths, p.entryPrice, it) - p.entryFeeMicros - commission(spec, p.lotsHundredths), true)} USD" }.getOrDefault("超出范围")
                     } ?: "未设置"
-                    AlertDialog(
+                    TradingFormDialog(
                         modifier = Modifier.testTag("protection-dialog"),
                         onDismissRequest = { if (!busy) protection = null },
                         title = { Text(if (addNote != null) "添加止损 / 止盈" else "修改止损 / 止盈") },
@@ -2726,7 +2724,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             protection = null
                             perform { session.modifyProtection(requestId(), p.id, p.version, sl, tp) }
                         }, Modifier.testTag("confirm-protection"), enabled = validInput && validVersion && capabilityError == null && priceError == null && !busy, colors = brandButtonColors()) { Text(if (skipConfirmation) "应用修改" else "确认修改") } },
-                        dismissButton = { TextButton({ protection = null }, enabled = !busy) { Text("取消") } },
+                        dismissButton = { DialogCancelButton({ protection = null }, enabled = !busy) { Text("取消") } },
                     )
                 }
                 }
@@ -3607,11 +3605,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         transfer = transferFor(workingChart, timeframe))
                 }
                 if (dialogWindow.value == null) tradeDialogs()
-                if (startupError != null && confirmation !is Confirmation.Reset) AlertDialog(
-                    onDismissRequest = {}, title = { Text("模拟存档无法读取") },
-                    text = { Text(startupError!! + "\n请先备份原文件。继续重置会覆盖所有模拟账户。") },
-                    confirmButton = { TextButton({ confirmation = Confirmation.Reset }) { Text("检查重置操作") } },
-                )
+                if (startupError != null && confirmation !is Confirmation.Reset) ActionDialog(
+                    "模拟存档无法读取", AppIcons.ErrorOutline, "检查重置操作",
+                    onDismiss = {}, onAction = { confirmation = Confirmation.Reset }, cancel = null) {
+                    ReviewSummary(reviewText("所有模拟账户", "All simulation accounts"), startupError)
+                    Text(reviewText("请先备份原文件。继续重置会覆盖所有模拟账户。",
+                        "Back up the original file before resetting all simulation accounts."), color = TradingColors.Loss)
+                }
                 if (desktopStyle) InterfaceGuideOverlay(guideAnchors, workspaceSteps,
                     "workspace-guide", offer = showWorkspaceGuide, request = workspaceGuideRequest,
                     // The introductory card must not cover the chart legend while editing a compact order.

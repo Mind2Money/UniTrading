@@ -151,9 +151,9 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
         }
     }
     help?.let { spec ->
-        AlertDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
+        TradingFormDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
             text = { Text(spec.tooltip, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton({ help = null }) { Text("关闭") } })
+            confirmButton = { DialogActionButton({ help = null }) { Text("关闭") } })
     }
 }
 
@@ -163,7 +163,7 @@ internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSp
     var values by remember { mutableStateOf(emptyMap<String, String>()) }
     var help by remember { mutableStateOf<PineInputSpec?>(null) }
     val valid = inputs.all { it.parse(values[it.key] ?: it.defaultValue) != null }
-    AlertDialog(onDismissRequest = onCancel, modifier = Modifier.testTag("pine-input-confirmation"),
+    TradingFormDialog(onDismissRequest = onCancel, modifier = Modifier.testTag("pine-input-confirmation"),
         title = { Text(title) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
@@ -176,12 +176,12 @@ internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSp
                 }
             }
         },
-        confirmButton = { TextButton({ onApply(values) }, Modifier.testTag("pine-input-confirm"), enabled = valid) { Text("添加到图表") } },
-        dismissButton = { TextButton(onCancel) { Text("取消") } })
+        confirmButton = { DialogActionButton({ onApply(values) }, Modifier.testTag("pine-input-confirm"), enabled = valid) { Text("添加到图表") } },
+        dismissButton = { DialogCancelButton(onCancel) { Text("取消") } })
     help?.let { spec ->
-        AlertDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
+        TradingFormDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
             text = { Text(spec.tooltip, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton({ help = null }) { Text("关闭") } })
+            confirmButton = { DialogActionButton({ help = null }) { Text("关闭") } })
     }
 }
 
@@ -314,13 +314,13 @@ private fun PineSessionEditor(spec: PineInputSpec, value: String, tag: String, e
     if (advanced) {
         var raw by remember { mutableStateOf(value) }
         val parsed = parsePineSession(raw.trim())
-        AlertDialog(onDismissRequest = { advanced = false }, title = { androidx.compose.material3.Text(spec.title) },
+        TradingFormDialog(onDismissRequest = { advanced = false }, title = { androidx.compose.material3.Text(spec.title) },
             text = {
                 OutlinedTextField(raw, { raw = it.take(64) }, Modifier.fillMaxWidth().testTag("$tag-raw"),
                     label = { Text("Sessions and days") }, isError = parsed == null,
                     supportingText = { Text("e.g. 0930-1130,1300-1600:23456") })
             },
-            confirmButton = { TextButton({ onChange(raw.trim()); advanced = false }, enabled = parsed != null) { Text("应用") } },
-            dismissButton = { TextButton({ advanced = false }) { Text("取消") } })
+            confirmButton = { DialogActionButton({ onChange(raw.trim()); advanced = false }, enabled = parsed != null) { Text("应用") } },
+            dismissButton = { DialogCancelButton({ advanced = false }) { Text("取消") } })
     }
 }

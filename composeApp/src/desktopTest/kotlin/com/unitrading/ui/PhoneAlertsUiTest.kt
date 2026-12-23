@@ -80,7 +80,12 @@ class PhoneAlertsUiTest {
         tap("alert-chart-visibility-phone")
         waitUntil(timeoutMillis = 5_000) { "phone" !in runtime.alerts.book.value.hiddenChartIds }
         tap("alert-close")
-        onNodeWithTag("alert-hit-${event.id}").assertIsDisplayed()
+        onNodeWithTag("alert-hit-${event.id}").assertDoesNotExist()
+        // Delivery status and retry counters can change while the panel is open.
+        val logged = runtime.alerts.book.value.history.single()
+        assertEquals(event.id, logged.id)
+        assertEquals(event.price, logged.price)
+        assertEquals(event.message, logged.message)
     }
 
     @Test fun smallPhoneExpandsOneRuleAndPreservesTheEditor() = phone(ChartPlatform.IOS, 320, 640) { runtime, _ ->

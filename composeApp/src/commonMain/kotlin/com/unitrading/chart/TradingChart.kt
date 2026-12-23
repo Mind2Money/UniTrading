@@ -868,7 +868,7 @@ fun TradingChart(
                     result.logs.asReversed().asSequence().map { result.title to it }
                 }.take(200).toList().sortedByDescending { it.second.timeMs }
             }
-            AlertDialog(onDismissRequest = { showPineLogs = false }, title = { Text("Pine 日志") },
+            TradingFormDialog(onDismissRequest = { showPineLogs = false }, title = { Text("Pine 日志") },
                 text = {
                     LazyColumn(Modifier.heightIn(max = 420.dp).testTag("chart-pine-log-entries")) {
                         itemsIndexed(entries) { _, (title, entry) ->
@@ -878,7 +878,7 @@ fun TradingChart(
                             }
                         }
                     }
-                }, confirmButton = { TextButton({ showPineLogs = false }) { Text("关闭") } })
+                }, confirmButton = { DialogActionButton({ showPineLogs = false }) { Text("关闭") } })
         }
         if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && candles.isNotEmpty() && candles.any { it.volume == null }) {
             Text("部分 K 线没有成交量，按默认宽度显示", Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -1052,7 +1052,7 @@ fun TradingChart(
                                     }
                                     // Nothing under the pointer: the plot's own menu, at the price the crosshair shows there.
                                     val price = currentScale.price(point.y, instrument.tickSize)
-                                    val orders = plotOrders(price, currentQuote, currentActions.entryKinds)
+                                    val orders = plotOrders(price, currentQuote, currentActions.entryKinds, desktop = !touch)
                                     val index = currentViewport.slotAt(((point.x - left) / plotWidth).toDouble(), currentTotal)
                                     val ranges = currentRangeBars
                                     plotMenu = PlotMenu(point, price, orders, desktop = !touch,
@@ -1708,14 +1708,9 @@ fun TradingChart(
                         drawText(tip, topLeft = pixelOrigin(tipLeft + labelPadding, tipTop + labelPadding))
                     }
                 }
-                if (showPricePane && chrome.replayAxisSession == null && chrome.rangeBars == null && chrome.alertHits.isNotEmpty()) {
-                    AlertHistoryMarks(chrome.alertHits, candles, periodMs, plotViewport.start(candles.size), step,
-                        Rect(left, top, right, plotBottom), scale, reserved + orderTags.map { it.bounds } +
-                            alertMarks.mapNotNull { it.bounds }, alertGestures)
-                }
                 if (alertMarks.isNotEmpty()) AlertMarkLabels(alertMarks, labelStyle, chrome.onEditAlert, chrome.alertActions,
                     alertGestures, scale, instrument.tickSize, hoverPoint?.takeIf { it.x in left..right })
-                AlertDialogs(alertGestures, chrome.alertActions, instrument::formatPrice)
+                AlertDialogs(alertGestures, chrome.alertActions)
                 if (actions.inlineDraftQuantity) orderTags.firstOrNull { it.line.preview && it.cells.any { cell -> cell.cell.action == LineAction.EditDraftQuantity } }
                     ?.cells?.firstOrNull { it.cell.action == LineAction.EditDraftQuantity }?.let { placed ->
                         Box(Modifier.offset(x = with(density) { placed.bounds.left.toDp() }, y = with(density) { placed.bounds.bottom.toDp() })) {
@@ -2058,7 +2053,6 @@ class ChartChrome(
     val chartViewId: String? = null,
     val onAlerts: (() -> Unit)? = null,
     val alertLevels: List<ChartAlertLevel> = emptyList(),
-    val alertHits: List<ChartAlertHit> = emptyList(),
     val alertActions: ChartAlertActions? = null,
     val onEditAlert: (String) -> Unit = {},
     val onPriceAlert: ((Long) -> Unit)? = null,
