@@ -388,7 +388,7 @@ class InterfaceGuideUiTest {
             }
             onNodeWithTag("open-historical-replay").performScrollTo().performClick()
             onNodeWithTag(setup).assertDoesNotExist()
-            onNodeWithText("取消").performScrollTo().performClick()
+            onNodeWithText("取消").assertIsDisplayed().performClick()
             onNodeWithTag("open-settings").performScrollTo().performClick()
             onNodeWithTag("settings-nav-SETTINGS_OTHER").performScrollTo().performClick()
             onNodeWithTag("settings-interface-guide").performScrollTo().performClick()
