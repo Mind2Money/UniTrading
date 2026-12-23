@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 手机端点铃铛从底部打开警报面板，拖动顶部横条可展开或收起。点警报管理规则，切换到“日志”查看触发历史。眼睛按钮只隐藏图上的警报线和触发标记，不影响监控、通知和历史记录。
 - 桌面端点警报从右侧展开，再点收起。切换到“日志”可按日期查看触发消息和各渠道发送结果，警报与日志可以分别搜索。
 - 桌面设置可搜索具体功能并直接操作。搜索“品控”或“手数”可打开手数与品种限制，搜索“快捷键”可启用或自定义快捷键。各设置编辑页的取消、保存按钮固定在右下角。
 - 桌面端区分 Tradovate 切换账号和清除全部登录。修改挂单保护时对照原价与新价，移除已有保护需明确选择。批量平仓突出账户范围和待核对结果，活动记录可搜索核对消息。
@@ -21,6 +22,7 @@
 
 ## English
 
+- On phones, tap the bell for a bottom sheet with Alerts and Log. Drag the handle to expand or collapse it. Tap a rule to manage it. The eye hides alert lines and trigger markers without affecting monitoring, delivery or history.
 - Toggle the desktop Alerts panel from the right rail. Switch to Log for dated triggers and delivery details by channel. Search rules and events separately.
 - Search desktop settings for individual controls such as lot limits and keyboard shortcuts. Editors keep Cancel and Save at the bottom right while the form scrolls.
 - Desktop distinguishes switching Tradovate logins from clearing all sign-ins. Compare old and new pending exit prices and explicitly select removals. Review flatten scope, outstanding results and searchable reconciliation messages.

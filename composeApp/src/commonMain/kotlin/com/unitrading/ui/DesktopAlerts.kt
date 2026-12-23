@@ -56,8 +56,8 @@ internal fun AlertDockFrame(modifier: Modifier, content: @Composable () -> Unit)
 }
 
 @Composable
-internal fun DesktopAlertList(
-    controller: AlertController, book: AlertBook, history: Boolean, now: Long, symbol: String,
+internal fun AlertPanelList(
+    controller: AlertController, book: AlertBook, history: Boolean, now: Long, symbol: String, phoneMarkers: MutableState<Boolean>?,
     onTab: (Boolean) -> Unit, add: () -> Unit, edit: (AlertRule) -> Unit, remove: (String) -> Unit,
     channels: () -> Unit, templates: () -> Unit, savedTemplate: String?, saveTemplate: (AlertRule) -> Unit,
     dismiss: () -> Unit,
@@ -65,6 +65,9 @@ internal fun DesktopAlertList(
     val c = TradingColors
     val language = LocalLanguage.current
     val scope = rememberCoroutineScope()
+    val phone = phoneMarkers != null
+    val toolSize = if (phone) 44.dp else 34.dp
+    var expandedRule by remember { mutableStateOf<String?>(null) }
     val states by controller.status.collectAsState()
     val health by controller.health.collectAsState()
     var query by remember { mutableStateOf("") }
@@ -93,9 +96,9 @@ internal fun DesktopAlertList(
         }.groupBy { alertTime(it.time).substringBefore(' ') }
     }
     Column(Modifier.fillMaxSize().testTag("alert-center")) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 9.dp, end = 6.dp),
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = if (phone) 0.dp else 9.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).height(36.dp).background(c.Shell, RoundedCornerShape(8.dp))
+            Row(Modifier.weight(1f).height(if (phone) 46.dp else 36.dp).background(c.Shell, RoundedCornerShape(8.dp))
                 .padding(3.dp).selectableGroup()) {
                 @Composable fun RowScope.tab(past: Boolean, text: String, count: Int) {
                     val selected = history == past
@@ -114,17 +117,26 @@ internal fun DesktopAlertList(
                 tab(false, "警报", book.rules.size)
                 tab(true, reviewText("日志", "Log"), book.history.size)
             }
-            ActionIcon(AppIcons.Close, "关闭", "alert-close", Modifier.size(34.dp), iconSize = 18.dp, onClick = dismiss)
+            ActionIcon(AppIcons.Close, "关闭", "alert-close", Modifier.size(toolSize), iconSize = 18.dp, onClick = dismiss)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (history) {
                 Text("触发历史", Modifier.weight(1f).padding(start = 6.dp), color = c.Muted, fontSize = 12.sp)
             } else {
-                ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(34.dp), tint = c.Accent, iconSize = 22.dp, onClick = add)
-                Text(symbol, Modifier.weight(1f), color = c.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!phone) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize), tint = c.Accent, iconSize = 22.dp, onClick = add)
+                Text(symbol, Modifier.weight(1f).padding(start = if (phone) 6.dp else 0.dp),
+                    color = c.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (phoneMarkers != null) {
+                    val visible = phoneMarkers.value
+                    ActionIcon(if (visible) AppIcons.Visibility else AppIcons.VisibilityOff,
+                        if (visible) reviewText("隐藏图上警报，继续监控", "Hide chart alerts and keep monitoring")
+                        else reviewText("显示图上警报", "Show chart alerts"),
+                        "alert-chart-visibility", Modifier.size(toolSize),
+                        tint = if (visible) c.Muted else c.Accent, iconSize = 20.dp) { phoneMarkers.value = !visible }
+                }
             }
-            ActionIcon(AppIcons.Search, reviewText("搜索", "Search"), "alert-search-toggle", Modifier.size(34.dp),
+            ActionIcon(AppIcons.Search, reviewText("搜索", "Search"), "alert-search-toggle", Modifier.size(toolSize),
                 iconSize = 19.dp) {
                 if (searching || input.isNotEmpty()) {
                     if (history) logQuery = "" else query = ""
@@ -132,17 +144,19 @@ internal fun DesktopAlertList(
                 } else searching = true
             }
             if (!history) {
-                ActionIcon(alertSortIcon, if (alphabetical) reviewText("恢复默认排序", "Restore default order")
+                if (!phone) ActionIcon(alertSortIcon, if (alphabetical) reviewText("恢复默认排序", "Restore default order")
                     else reviewText("按名称排序", "Sort by name"), "alert-sort",
-                    Modifier.size(34.dp), tint = if (alphabetical) c.Accent else c.Muted, iconSize = 18.dp) {
+                    Modifier.size(toolSize), tint = if (alphabetical) c.Accent else c.Muted, iconSize = 18.dp) {
                     alphabetical = !alphabetical
                     scope.launch { rulesState.scrollToItem(0) }
                 }
-                ActionIcon(AppIcons.Folder, "警报模板", "alert-open-templates", Modifier.size(34.dp), iconSize = 18.dp, onClick = templates)
+                ActionIcon(AppIcons.Folder, "警报模板", "alert-open-templates", Modifier.size(toolSize), iconSize = 18.dp, onClick = templates)
             } else if (book.history.isNotEmpty() && input.isBlank()) {
-                ActionIcon(AppIcons.DeleteSweep, "清空历史", "alert-clear", Modifier.size(34.dp), iconSize = 19.dp) { remove("") }
+                ActionIcon(AppIcons.DeleteSweep, "清空历史", "alert-clear", Modifier.size(toolSize), iconSize = 19.dp) { remove("") }
             }
-            ActionIcon(AppIcons.Tune, "通知渠道", "alert-settings", Modifier.size(34.dp), iconSize = 19.dp, onClick = channels)
+            ActionIcon(AppIcons.Tune, "通知渠道", "alert-settings", Modifier.size(toolSize), iconSize = 19.dp, onClick = channels)
+            if (phone && !history) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize),
+                tint = c.Accent, iconSize = 24.dp, onClick = add)
         }
         if (searching || input.isNotEmpty()) Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
             PanelSearch(input, if (history) reviewText("搜索消息、名称或品种", "Search messages, names or symbols")
@@ -176,7 +190,12 @@ internal fun DesktopAlertList(
                 items(rules, key = { it.id }) { rule ->
                     val info = health[rule.id]
                     val status = rule.displayStatus(now, states[rule.id], info)
-                    Column(Modifier.fillMaxWidth().testTag("alert-rule-${rule.id}").padding(horizontal = 12.dp, vertical = 8.dp),
+                    val open = expandedRule == rule.id
+                    val row = if (!phone) Modifier else Modifier
+                        .background(if (open) c.Accent.copy(alpha = .05f) else c.Surface)
+                        .clickable { expandedRule = if (open) null else rule.id }
+                    Column(Modifier.fillMaxWidth().testTag("alert-rule-${rule.id}").then(row)
+                        .padding(horizontal = 12.dp, vertical = if (phone) 12.dp else 8.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(rule.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
@@ -187,9 +206,18 @@ internal fun DesktopAlertList(
                                 "绘图不存在或不可用", "指标暂不可用", "行情静默", "行情已断开" -> c.Loss
                                 else -> c.Muted
                             }, Modifier.testTag("alert-state-${rule.id}").widthIn(max = 118.dp))
+                            if (phone) Icon(if (open) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                                null, Modifier.size(17.dp), c.Muted)
                         }
                         val summary = rule.symbol + "  ·  " + rule.summary(language)
-                        if (rule.active(now)) AlertMonitorDetails(rule, info, status, summary)
+                        if (phone) {
+                            Text(summary, color = c.Muted, fontSize = 13.sp, maxLines = if (open) Int.MAX_VALUE else 2,
+                                overflow = TextOverflow.Ellipsis)
+                            if (!open) return@Column
+                            Text(rule.feed + "  ·  " + language.render(rule.frequency.label) + "  ·  " +
+                                rule.channels.joinToString(" / ") { language.render(it.label) },
+                                color = c.Muted, fontSize = 12.sp)
+                        } else if (rule.active(now)) AlertMonitorDetails(rule, info, status, summary)
                         else AlertLabel(summary + "  ·  " + language.render(rule.frequency.label))
                         rule.schedule?.let {
                             AlertLabel(it.summary(language))
@@ -197,7 +225,27 @@ internal fun DesktopAlertList(
                         }
                         rule.firedAt?.let { AlertLabel(language.render("最近触发") + "  " + alertTime(it)) }
                         rule.expires?.let { AlertLabel(language.render("到期时间") + "  " + alertTime(it)) }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (phone) {
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val enabled = rule.expires?.let { it <= now } != true
+                                TextButton({ scope.launch { controller.toggle(rule.id) } },
+                                    Modifier.testTag("alert-toggle-${rule.id}"), enabled = enabled) {
+                                    Text(if (rule.enabled) "暂停" else reviewText("启用", "Enable"))
+                                }
+                                TextButton({ edit(rule) }, Modifier.testTag("alert-edit-${rule.id}")) { Text("编辑") }
+                                TextButton({ remove(rule.id) }, Modifier.testTag("alert-delete-${rule.id}")) {
+                                    Text("删除", color = c.Loss)
+                                }
+                                ActionIcon(AppIcons.Layers, "复制警报", "alert-duplicate-${rule.id}", Modifier.size(44.dp),
+                                    iconSize = 18.dp) { edit(rule.fresh()) }
+                                if (rule.drawing == null) {
+                                    val saved = rule.id == savedTemplate
+                                    ActionIcon(if (saved) AppIcons.Check else AppIcons.Folder, if (saved) "模板已保存" else "存为模板",
+                                        "alert-preset-${rule.id}", Modifier.size(44.dp), enabled = !saved, iconSize = 18.dp) { saveTemplate(rule) }
+                                }
+                            }
+                            if (rule.active(now)) AlertMonitorDetails(rule, info, status, summary = null)
+                        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 rule.channels.forEach { Icon(it.glyph, it.label, Modifier.size(15.dp), c.Muted) }
                             }
@@ -221,7 +269,10 @@ internal fun DesktopAlertList(
             }
         }
         HorizontalDivider(color = alertBorder)
-        AlertNote("本机运行，退出应用、休眠或行情断开后停止监控。", modifier = Modifier.padding(10.dp))
+        if (phoneMarkers != null && !phoneMarkers.value) {
+            AlertNote(reviewText("已隐藏图上警报，不影响监控和通知。", "Chart alerts hidden. Monitoring and notifications unchanged."),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+        } else AlertNote("本机运行，退出应用、休眠或行情断开后停止监控。", modifier = Modifier.padding(10.dp))
     }
 }
 

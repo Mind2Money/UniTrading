@@ -83,8 +83,8 @@ internal fun AlertNotice(controller: AlertController) {
 @Composable
 internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player: TradeSoundPlayer,
     indicators: List<IndicatorConfig>, library: List<SavedPineIndicator>, docked: Boolean = false,
-    editorOnly: Boolean = false, dismiss: () -> Unit) {
-    var editor by remember(if (docked) null else entry) {
+    editorOnly: Boolean = false, phoneMarkers: MutableState<Boolean>?, dismiss: () -> Unit) {
+    var editor by remember(if (docked && phoneMarkers == null) null else entry) {
         mutableStateOf(when {
             entry.editId != null -> controller.book.value.rules.firstOrNull {
                 it.id == entry.editId && it.feed == entry.feed && it.symbol == entry.spec.symbol
@@ -126,9 +126,11 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
             val configs = if (snapshot == null || snapshot in indicators) indicators else listOf(snapshot) + indicators
             value = withContext(Dispatchers.Default) { pineAlertChoices(configs, library) }
         }
-        AlertEditor(controller, rule, player, onSaved = { editor = null; history = false },
-            cancel = { editor = null }, choices = choices,
-            pine = entry.pine.takeIf { rule.signal?.config == entry.signal?.config }.orEmpty())
+        PhonePanelScale(phoneMarkers != null, .88f) {
+            AlertEditor(controller, rule, player, onSaved = { editor = null; history = false },
+                cancel = { editor = null }, choices = choices,
+                pine = entry.pine.takeIf { rule.signal?.config == entry.signal?.config }.orEmpty())
+        }
         if (!docked) return
     }
     var now by remember { mutableLongStateOf(alertNow()) }
@@ -147,7 +149,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
     val rowCount = if (history) book.history.size else book.rules.size
     val add = { editor = entry.newRule() }
     if (docked) {
-        DesktopAlertList(controller, book, history, now, entry.spec.symbol, onTab = { history = it },
+        AlertPanelList(controller, book, history, now, entry.spec.symbol, phoneMarkers, onTab = { history = it },
             add = add, edit = { editor = it }, remove = { removing = it },
             channels = { channels = true }, templates = { templates = true; savedTemplate = null },
             savedTemplate = savedTemplate, saveTemplate = { rule ->

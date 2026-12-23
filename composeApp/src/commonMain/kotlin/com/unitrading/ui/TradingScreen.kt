@@ -214,6 +214,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var showTheme by remember { mutableStateOf(false) }
         if (showTheme) ThemeSettingsDialog(runtime.theme) { showTheme = false }
         var alertEntry by remember { mutableStateOf<AlertEntry?>(null) }
+        // Display only. Keep the alert controller, rule evaluation and delivery running.
+        val phoneAlertMarkers = rememberSaveable { mutableStateOf(true) }
         var showIndicators by remember { mutableStateOf(false) }
         var showConnection by remember { mutableStateOf(false) }
         if (showConnection) TradovateConnectionDialog(runtime, login, ::selectBroker, { showConnection = false })
@@ -1880,7 +1882,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 // instrument of the previous one would show a wrong chart for a frame and drop its view.
                 val workingChart = activeChart
                 val shownCharts = parkedCharts + (workingChart to ChartSlot(workingChart, symbol, timeframe))
-                val activeAlerts = activeChartAlerts(runtime.alerts)
+                val showAlertMarkers = !phoneScreen || phoneAlertMarkers.value
+                val activeAlerts = if (showAlertMarkers) activeChartAlerts(runtime.alerts) else emptyList()
                 val layerStates = remember(plugin) { mutableMapOf<String, ChartLayerState>() }
                 fun layersFor(id: String) = layerStates.getOrPut(id) { ChartLayerState() }
                 // A normal desktop/tablet window has one alerts entry on its right rail.
@@ -2227,7 +2230,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onAlerts = if (!hasAlertRail(chartWorkspace))
                                 ({ alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote) }) else null,
                             alertLevels = liveChartLevels(activeAlerts, runtime, chartFeed, shownInstrument, shownQuote, sourceMarket.revision),
-                            alertHits = liveAlertHits(runtime.alerts, chartFeed, shownInstrument),
+                            alertHits = if (showAlertMarkers) liveAlertHits(runtime.alerts, chartFeed, shownInstrument) else emptyList(),
                             alertActions = ChartAlertActions(
                                 move = runtime.alerts::moveLevel,
                                 pause = { id -> scope.launch { runtime.alerts.pause(id) } },
@@ -2485,12 +2488,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
                             AlertDockFrame(Modifier.width(380.dp).fillMaxHeight()) {
                                 AlertCenter(runtime.alerts, entry, player, indicators.indicators,
-                                    indicatorLibrarySettings.scripts, docked = true) { alertEntry = null }
+                                    indicatorLibrarySettings.scripts, docked = true, phoneMarkers = null) { alertEntry = null }
                             }
                         }
-                    } else PhonePanelScale(phoneScreen, .88f) {
+                    } else if (phoneScreen) {
+                        PhoneAlertSheet(onClose = { alertEntry = null }) {
+                            AlertCenter(runtime.alerts, entry, player, indicators.indicators,
+                                indicatorLibrarySettings.scripts, docked = true, phoneMarkers = phoneAlertMarkers) {
+                                alertEntry = null
+                            }
+                        }
+                    } else {
                         AlertCenter(runtime.alerts, entry, player, indicators.indicators, indicatorLibrarySettings.scripts,
-                            editorOnly = nativeDesktop && alertDockOpen && hasAlertRail(workspaceOf(entry.chart))) {
+                            phoneMarkers = null, editorOnly = nativeDesktop && alertDockOpen && hasAlertRail(workspaceOf(entry.chart))) {
                             alertEntry = null
                         }
                     }
@@ -3339,7 +3349,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 val indicators by runtime.indicatorsForChart(mainTarget).settings.collectAsState()
                                 AlertDockFrame(modifier) {
                                     AlertCenter(runtime.alerts, entry, player, indicators.indicators,
-                                        indicatorLibrarySettings.scripts, docked = true) { alertDockOpen = false }
+                                        indicatorLibrarySettings.scripts, docked = true, phoneMarkers = null) { alertDockOpen = false }
                                 }
                             } } else null,
                             onOpenSettings = if (desktopStyle) ({ openChartSettings(primaryWorkspace) }) else null,
