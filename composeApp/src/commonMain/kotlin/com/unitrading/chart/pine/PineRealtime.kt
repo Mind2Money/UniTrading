@@ -93,7 +93,8 @@ internal class PineRealtimeSession(
         priorFootprintFeeds = footprintFeeds
         priorFootprintTape = tape
         priorFootprintClock = clock
-        if (context != lastChart) return rebuild(sample, realtime, lastConfirmed, security, windows, context)
+        if (context != lastChart || (security?.alertCalculation == true) != (lastSecurity?.alertCalculation == true))
+            return rebuild(sample, realtime, lastConfirmed, security, windows, context)
         val requestUpdate = if (script.securityTypes.isEmpty()) SecurityUpdate.UNCHANGED
             else securityUpdate(security, sample, realtime)
         if (changedFootprintHistory || requestUpdate == SecurityUpdate.HISTORY)

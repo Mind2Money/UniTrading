@@ -50,7 +50,8 @@ internal data class IndicatorVisibilityDraft(val intervals: Map<IndicatorInterva
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun IndicatorVisibilityEditor(draft: IndicatorVisibilityDraft, enabled: Boolean, onChange: (IndicatorVisibilityDraft) -> Unit) {
+internal fun IndicatorVisibilityEditor(draft: IndicatorVisibilityDraft, enabled: Boolean,
+    filter: PineSettingsFilter = PineSettingsFilter(), onChange: (IndicatorVisibilityDraft) -> Unit) {
     val type = MaterialTheme.typography
     val english = LocalLanguage.current == UiLanguage.ENGLISH
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -62,14 +63,25 @@ internal fun IndicatorVisibilityEditor(draft: IndicatorVisibilityDraft, enabled:
             else -> "Unlimited"
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            var matches = 0
             for (unit in IndicatorInterval.entries) {
+                val entry = draft.intervals[unit] ?: IndicatorRangeDraft()
+                if (filter.changedOnly && entry == IndicatorRangeDraft()) continue
+                if (!filter.matches(unit.label) && !filter.matches(unit.name) &&
+                    !filter.matches(when (unit) {
+                        IndicatorInterval.MINUTES -> "分钟"
+                        IndicatorInterval.SECONDS -> "秒钟"
+                        IndicatorInterval.HOURS -> "小时"
+                        IndicatorInterval.DAYS -> "日线"
+                    })) continue
+                matches++
                 val label = if (!english) unit.label else when (unit) {
                     IndicatorInterval.SECONDS -> if (compact) "sec" else "Seconds"
                     IndicatorInterval.MINUTES -> if (compact) "min" else "Minutes"
                     IndicatorInterval.HOURS -> if (compact) "hr" else "Hours"
                     IndicatorInterval.DAYS -> if (compact) "day" else "Days"
                 }
-                val range = draft.intervals[unit] ?: IndicatorRangeDraft()
+                val range = entry
                 val key = unit.name.lowercase()
                 val valid = range.value(unit)
                 val defaultMaximum = if (unit == IndicatorInterval.DAYS) unit.maximum else minOf(59, unit.maximum)
@@ -102,7 +114,11 @@ internal fun IndicatorVisibilityEditor(draft: IndicatorVisibilityDraft, enabled:
                 }
                 if (compact) slider(Modifier.fillMaxWidth())
             }
-            IndicatorCheckbox("范围图", draft.rangeBars, enabled, "indicator-visibility-range") { onChange(draft.copy(rangeBars = it)) }
+            if ((!filter.changedOnly || !draft.rangeBars) && (filter.matches("范围图") || filter.matches("Range bars"))) {
+                matches++
+                IndicatorCheckbox("范围图", draft.rangeBars, enabled, "indicator-visibility-range") { onChange(draft.copy(rangeBars = it)) }
+            }
+            if (matches == 0) PineEmptyFilter(filter)
             if (draft.value() == null) Text("请输入有效的起止范围。", color = MaterialTheme.colorScheme.error, style = type.bodySmall)
         }
     }

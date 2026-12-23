@@ -19,6 +19,84 @@ class PineRealtimeTest {
     )
     private fun PineResult.last(plot: Int) = plots[plot].values.last()
 
+    @Test fun sparseNeighborsRespectMasksRewritesAndCheckpointTruncation() {
+        val samples = PinePlotSamples(1_024)
+        for (i in 0..1023) samples.write(i, if (i == 127 || i == 896) i.toDouble() else Double.NaN, 0)
+        val masked = samples.checkpoint(first = 128)
+        samples.write(896, Double.NaN, null)
+        assertEquals(127, samples.lastFinite())
+        assertEquals(-1, samples.firstFinite(128))
+        assertEquals(896, masked.firstFinite(0))
+        assertEquals(-1, masked.lastFinite(895))
+        val short = masked.checkpoint(896).checkpoint(1024)
+        assertEquals(-1, short.lastFinite())
+        short.write(512, 2.0, -1)
+        assertEquals(512, short.firstFinite(512))
+        assertEquals(-1, short.firstFinite(513))
+    }
+
+    @Test fun cachedLiteralInputsStayLocalAndSourceInputsFollowEachCandle() {
+        val code = compilePine("""
+            //@version=6
+            indicator("Inputs")
+            n = input.int(2, "Offset")
+            c = input.color(#12345680, "Ink")
+            src = input.source(close, "Source")
+            plot(src + n, color = c)
+        """.trimIndent())
+        val first = listOf(candle(0, 100), candle(1, 200))
+        fun run(n: String) = PineRealtimeSession(code, instrument, Timeframe.M1, 0, 0,
+            mapOf(code.inputs.first().key to n)).let { session ->
+            session.update(first, true, false)
+            assertNotNull(session.update(first + candle(2, 500), true, false)).plots.single()
+        }
+        val a = run("4")
+        assertEquals(listOf(5.0, 6.0, 9.0), a.values.toList())
+        assertTrue(a.colors.all { it == 0x80123456.toInt() })
+        assertEquals(listOf(3.0, 4.0, 7.0), run("2").values.toList())
+    }
+
+    @Test fun plotPagesIsolateBothBranchesAndForgetTruncatedBars() {
+        val samples = PinePlotSamples(260)
+        repeat(samples.size) { samples.write(it, it.toDouble(), it) }
+        val sibling = samples.checkpoint()
+        val mask = samples.checkpoint(first = 128)
+        samples.write(129, 10.5, -1)
+        sibling.write(259, 7.5, -2)
+        assertTrue(mask[127].isNaN())
+        assertEquals(null, mask.color(127))
+        assertEquals(129.0, mask[129])
+        assertEquals(129, mask.color(129))
+        assertEquals(129.0, sibling[129])
+        assertEquals(259.0, samples[259])
+        assertEquals(259, samples.color(259))
+        val grown = samples.checkpoint(129).checkpoint(260)
+        assertEquals(128, grown.lastFinite())
+        assertTrue(grown[129].isNaN())
+        assertEquals(null, grown.color(259))
+    }
+
+    @Test fun showLastAcrossPageBoundariesPreservesAlreadyPublishedValuesAndColors() {
+        val worker = session("plot(close, color=close > 12 ? color.green : color.red, show_last=2, offset=-1, trackprice=true)")
+        val bars = List(128) { candle(it, 1000L) }
+        fun step(data: List<Candle>) = assertNotNull(worker.update(data, true, false)).plots.single()
+        val first = step(bars)
+        val second = step(bars.dropLast(1) + candle(127, 1300))
+        val third = step(bars.dropLast(1) + candle(127, 1300) + candle(128, 1400))
+        assertEquals(127, first.trackIndex)
+        assertEquals(128, third.trackIndex)
+        assertEquals(10.0, first.samples[127])
+        assertEquals(13.0, second.samples[127])
+        assertTrue(first.colorAt(127) != second.colorAt(127))
+        assertEquals(second.colorAt(127), third.colorAt(127))
+        assertTrue(third.samples[126].isNaN())
+        assertTrue(third.values[126].isNaN())
+        assertEquals(null, third.colorAt(126))
+        assertEquals(null, third.colors[126])
+        assertEquals(10.0, first.values[126])
+        assertEquals(listOf(13.0, 14.0), third.values.takeLast(2))
+    }
+
     @Test fun alertCallsOnlyDescribeTheCurrentLiveExecution() {
         val body = """
             plot(close)

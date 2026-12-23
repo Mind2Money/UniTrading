@@ -255,6 +255,28 @@ Pine 库保存失败|Could not save Pine library
 Pine 库已编译并保存|Pine library compiled and saved
 Pine 库源码|Pine library source
 Pine 指标|Pine indicators
+Pine 性能|Pine performance
+当前图表的计算耗时，不含行情等待和绘制。|Calculation time for this chart excludes data waits and drawing.
+首次计算|First run
+最近计算|Latest run
+历史根数|History bars
+跨周期请求|Timeframe requests
+运行出错|Error
+后台运行|Hidden · running
+未启动|Not started
+运行中|Running
+正在计算历史数据|Calculating history
+搜索参数或分组|Search fields or groups
+计算历史根数|Bars to calculate
+仅看已修改|Modified only
+本页没有已修改项|No changes on this tab
+本页没有匹配项|No matches on this tab
+常规参数|General inputs
+绘图样式|Plot styles
+正在校验源码|Checking source
+社区指标运行失败|Community indicator failed
+社区指标授权已失效|Community indicator access expired
+请登录社区并确认指标授权|Sign in and check indicator access
 Pine 日志|Pine logs
 Pine 源码|Pine source
 Pine 源码保存失败|Could not save source

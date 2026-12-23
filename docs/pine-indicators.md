@@ -12,6 +12,10 @@
 
 指标设置分为 **输入**、**样式** 和 **可见范围**。Pine 参数、分组、选项和说明直接显示脚本原文，按 `group` 和 `inline` 排列。同一个 `inline` 里的开关、无标题数值和可选颜色可排成一档，空间充足时一行显示两档。色块可直接调色，仍遵循脚本的 `active` 条件。会话起止时间采用 24 小时制，例如 20:00–01:00。可见范围可按秒、分钟、小时、日和 Range 图表设置。参数和可见范围随当前图表保存在本机，保存图表模板时也会带上脚本源码。同一行情源和图表周期内切换子账户时，指标复用现有历史和实时状态。回放水印格式为“回放 · 商品代码 · 周期”。
 
+Pine 设置顶部的搜索框和 **仅看已修改** 只筛选当前页。输入和样式页可按组折叠，搜索时临时展开匹配组，清除筛选后恢复。分组状态按实例保存在本机，与参数保存和图表模板分开。编辑源码时，校验失败会提示指标名称、出错行和原因，并保留上一次通过校验的参数。新源码通过校验后，能识别且兼容的输入和绘图样式会沿用原设置。
+
+时间图表有 Pine 指标时，点击图例收起按钮旁的 **Pine 性能**，可查看每个实例首次和最近一次成功计算的耗时、实际计算的历史根数和跨周期请求。耗时不包括编译、等待行情和绘制。隐藏已启动的指标后可在面板查看后台状态。图表上的等待提示或错误提示也能打开面板，点对应行的设置按钮可编辑该指标。授权指标仅显示简要错误，不显示受保护的源码或日志。
+
 底部的 **恢复默认** 同时恢复当前指标的输入、样式和可见范围。Pine 指标按当前编辑的源码恢复参数，源码本身、指标的整体显隐状态和其他实例保持不变。点 **保存** 应用更改，点 **取消** 放弃本次编辑。
 
 ## 主图、副图和绘图对象
@@ -107,6 +111,8 @@ plot(ranges.width(high, low))
 - 可读当前品种的 OHLCV、时间与部分品种和周期信息。直接赋给变量、且默认值可静态识别的 `input.int/float/bool/color/enum` 可在指标设置中修改并保存。修改源码会重置输入值。
 - 支持 `plot`（普通线、断点线、阶梯线、柱、直方图、圆点、十字）、`hline`、`fill`、`plotshape`、`plotchar`、`bgcolor`、`barcolor`，以及数值坐标版本的 `line.new`、`label.new`、`box.new` 和常用 `set_*`、`get_*`、`copy`、`delete`。支持 `xloc.bar_index` 和 `xloc.bar_time`；`box` 的延伸只延长两条横边，不延长填充。无值的填充会断开。
 - 支持常用的 `ta.sma/ema/rma/rsi/wma/stdev/highest/lowest/highestbars/lowestbars/atr/tr/change/crossover/crossunder`、`ta.bb/bbw/macd/vwma/supertrend/pivothigh/pivotlow/valuewhen` 等、基础 `math.*`、`color.from_gradient`、文本格式化和部分 `str.*` 查找、替换、截取、大小写函数。数组支持 `array.from`、`array.new<类型>`、`array.new_float` 等构造方式，及 `push`、`unshift`、`insert`、`size`、`get`、`set`、`indexof`、`lastindexof`、`includes`、`remove`、`shift`、`pop`、`clear`、`copy`、`concat`、`first`、`last`、`reverse`、`sum`、`avg`、`min`、`max`、`sort`、`sort_indices`、`fill`、`join`、`variance`、`stdev`、`median`、`range` 的函数和方法写法；支持矩形对象的 `get_top/get_bottom` 方法、文字大小及水平对齐。数组和运算量有安全上限。支持 `//` 注释、三引号文本与部分跨行写法；不支持块注释。可在图表运行指标，以及指标导入的库函数。
+- 已经运行的 Pine 指标被隐藏时继续处理行情，保留盘中变量和跨周期订阅。连续平移、滚轮缩放及双指缩放时，读取可见时间的脚本合并中间视窗，抬起鼠标或手指后立即提交最终视窗。行情与收线独立传递，警报会话不使用该视窗调度。
+- 实时绘图按 128 根一页保存数值和颜色。历史页共享，写入时复制对应页。普通曲线、箭头和形状的数值输出按 `show_last` 的起点读取，窗口向前推进不会覆盖已经显示的旧结果。
 - 指标源码及其库版本一致时，添加、编辑、图表和回放可共用内存中的编译结果。一个指标可以复用相同行情和收线状态上的跨周期结果。回放先按播放时刻截取数据，再检查缓存。使用当前时钟或日历聚合的跨周期计算会重新执行。
 - 常规脚本初次计算使用最近至多 **5,000 根已加载 K 线**。需要会话基线的矩阵脚本可预热更早历史。`bar_index` 从计算样本的第一根算起。实时 K 线更新从前一根收线状态重新执行，保留 `varip`，并回滚尚未确认的普通变量、数组、基础映射、矩阵、自定义对象和绘图；不同脚本在受限的后台线程中独立计算。`barstate.isnew/isrealtime/ishistory/isconfirmed/islastconfirmedhistory` 区分接收到的历史和实时更新。当前券商接口提供的是图表 K 线快照，可能合并或丢失中间更新；`varip` 只统计软件实际处理的更新，不能保证逐笔一致。最新 K 线是否收线仍结合行情时间或新 K 线推断；数据断流时确认可能延迟。隐藏已运行的指标时保留其增量计算状态。行情按原顺序追加时会复用已提交状态并计算新柱。同周期回放可复用历史前缀，推进时同时重算原先的最后一根。需要按新截止时刻重新对齐的跨周期行情、旧柱修正、重新加载或切换品种周期会重建。为保持状态，顺序追加可暂保留最多 256 根超出历史窗口的旧柱。数据源没有成交量时 `volume` 为 `na`。
 - 运行时在已收线的 K 线之间分批回收不再引用的数组、坐标、自定义对象和集合。历史引用、切片的源数组及保存在其他对象中的数据会保留。一个数组最多 20,256 个元素，每次脚本执行的数组共享 100,000 个元素的预算。单根 K 线内的大量分配、累积保留的历史或过长的循环仍可能触发限制。数组容量不会增加默认加载的行情根数或技术函数周期上限。
@@ -129,6 +135,27 @@ plot(ranges.width(high, low))
 | `table.*` | 23 | `table.all`、表格属性及单元格属性更新 |
 | `chart.*` | 17 | 图表类型、颜色、可见区间和 `chart.point` |
 | `session.*` | 9 | 已加载行情的 CME 电子时段与 RTH 子会话 |
+
+### Pine v6 平均 K 线与运行模式
+
+在时间图表上，脚本可用 `ticker.heikinashi(syminfo.tickerid)` 生成平均 K 线代码，再用 `request.security` 或 `request.security_lower_tf` 请求。例子同时读取当前品种 5 分钟的平均 K 线与原始收盘价。
+
+```pine
+//@version=6
+indicator("5m prices", overlay = true)
+ha = ticker.heikinashi(syminfo.tickerid)
+[haOpen, haClose] = request.security(ha, "5", [open, close])
+rawClose = request.security(ticker.standard(ha), "5", close)
+plot(haOpen, "HA open", color.gray)
+plot(haClose, "HA close", color.blue)
+plot(rawClose, "Close", color.orange)
+```
+
+按目标周期和交易时段取得原始行情，按回放时钟截断后，才计算平均 K 线。首根开盘价取可用历史首根原始开收均值，其后取上一根合成开收均值。递推时保留小数，成交量沿用原始值。若平台历史起点或会话不同，初始值可能不同。只有明确请求的价格序列使用合成值，委托、报价与警报触发价仍使用实际行情。
+
+用 `runtime.calculation.mode == runtime.calculation.mode.alert` 判断当前是否为独立警报计算。普通图表及回放使用 `runtime.calculation.mode.chart`。同品种警报可在请求的品种位置直接写 `ticker.heikinashi(syminfo.tickerid)`。警报仍限制跨品种和无法静态确定品种的请求。
+
+`display.pine_screener` 可与其他显示标志加减组合。只设置该标志时保留计算，图表、读数区和状态行均不显示该曲线。UniTrading 不会把指标数据发送到外部筛选器。
 
 滚动和缩放图表会重新执行读取可见区间的脚本。图表类型读取普通和平均 K 线的显示样式，指标的价格输入使用行情源的原始 OHLC。Pine 在应用内运行于时间周期图表。CME 会话按本地时区的交易时段模板计算，节假日和临时提前收盘需要行情源提供对应日历。
 

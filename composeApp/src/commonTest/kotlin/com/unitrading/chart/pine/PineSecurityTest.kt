@@ -19,6 +19,68 @@ class PineSecurityTest {
     private fun run(body: String, bars: List<Candle> = minutes, feeds: Map<Timeframe, List<Candle>> = mapOf(Timeframe.M5 to five),
         context: PineSecurityContext = PineSecurityContext(feeds)) = runPine(script(body), bars, instrument, Timeframe.M1, security = context)
 
+    @Test fun liveTaReusesOnlyConfirmedPrefixAndMatchesUncachedSeries() {
+        val compiled = script("""
+            length = input.int(3, "Length")
+            [e,r,a] = request.security("", "5", [ta.ema(close, length), ta.rsi(close, 3), ta.atr(3)])
+            plot(e)
+            plot(r)
+            plot(a)
+        """)
+        val cache = PineTargetCache()
+        val base = List(170) { i ->
+            val price = 1000L + i * 7L % 37L
+            Candle(300_000L * i, price, price + 50, price - 50, price, 1)
+        }
+        fun check(feed: List<Candle>, time: Long, expectedBars: Int, length: Int = 3, replay: Boolean = false) {
+            val meters = PineExecutionMetrics()
+            val chart = List(100) { i -> minutes[i % 10].copy(timeMs = feed.last().timeMs - (99 - i) * 60_000L) }
+            fun evaluate(store: PineTargetCache?): PineResult {
+                val context = PineSecurityContext(mapOf(Timeframe.M5 to feed), asOf = time, replay = replay, targetCache = store)
+                if (store != null) context.executionMetrics = meters
+                return runPine(compiled, chart, instrument, Timeframe.M1, lastBarConfirmed = false,
+                    inputOverrides = mapOf(compiled.inputs.single().key to length.toString()), security = context)
+            }
+            val actual = evaluate(cache)
+            val reference = evaluate(null)
+            for (i in reference.plots.indices) assertContentEquals(reference.plots[i].values, actual.plots[i].values)
+            assertEquals(expectedBars.toLong(), meters.targetBars)
+        }
+        val start = base.last().timeMs
+        fun feed(close: Long) = base.dropLast(1) + base.last().copy(close = close)
+        check(base, start + 1, base.size)
+        check(feed(1040), start + 2, 1)
+        check(feed(990), start + 3, 1)
+        check(feed(1020), start + 2, base.size) // late quote must not displace the latest state
+        check(feed(990), start + 4, 0)
+        check(feed(990), start + 300_000, 1)
+        val next = feed(990) + base.last().copy(timeMs = start + 300_000)
+        check(next, start + 300_001, 1)
+        val repaired = next.toMutableList().also { it[139] = it[139].copy(close = 976) }
+        check(repaired, start + 300_002, repaired.size)
+        check(repaired, start + 300_003, repaired.size, length = 4)
+        check(repaired.drop(1), start + 300_004, repaired.size - 1, length = 4)
+        check(base, start, base.size - 1, replay = true)
+    }
+
+    @Test fun barStateAndRightEdgeRequestsRebuildAndTinyBudgetsDoNotReportLostTicks() {
+        for (expression in listOf("ta.ema(close, 2) + (barstate.islast ? 1 : 0)",
+            "ta.ema(close, 2) + last_bar_index", "ta.ema(close, 2)")) {
+            val code = script("plot(request.security(\"\", \"5\", $expression))")
+            val cache = if (expression == "ta.ema(close, 2)") PineTargetCache(1) else PineTargetCache()
+            repeat(2) { i ->
+                val feed = five.take(1) + five.last().copy(close = 800L + i)
+                val meter = PineExecutionMetrics()
+                val context = PineSecurityContext(mapOf(Timeframe.M5 to feed), asOf = 335_000L + i, targetCache = cache)
+                context.executionMetrics = meter
+                val result = runPine(code, minutes.take(6), instrument, Timeframe.M1, lastBarConfirmed = false, security = context)
+                assertEquals(2L, meter.targetBars)
+                assertEquals(0L, cache.checkpointBytes)
+                assertTrue(result.logs.none { it.message.contains("varip") })
+            }
+        }
+    }
+
     @Test fun intervalStringsFollowPineV6UnitsAndBounds() {
         assertEquals(Timeframe.H1, pineParseResolution("60")?.nominalFrame)
         assertEquals(Timeframe.D1, pineParseResolution("1D")?.nominalFrame)

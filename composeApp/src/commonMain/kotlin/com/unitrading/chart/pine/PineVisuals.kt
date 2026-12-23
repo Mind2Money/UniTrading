@@ -23,16 +23,20 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
     private val candleWindows = mutableMapOf<Int, Int>()
     private val fillWindows = mutableMapOf<Int, Int>()
     private val markWindows = mutableMapOf<Int, Int>()
-    private val backgrounds = arrayOfNulls<Int>(candles.size)
-    private val priceBackgrounds = if (overlay) backgrounds else arrayOfNulls<Int>(candles.size)
-    private val barColors = arrayOfNulls<Int>(candles.size)
+    // Most scripts never tint bars. Allocate a buffer only on a tint or when exporting
+    // the corresponding array, not while constructing temporary rollback runtimes.
+    private var paneTint: Array<Int?>? = null
+    private var priceTint: Array<Int?>? = null
+    private var barTint: Array<Int?>? = null
+    private val backgrounds get() = paneTint ?: arrayOfNulls<Int>(candles.size).also { paneTint = it }
+    private val priceBackgrounds get() = if (overlay) backgrounds else
+        priceTint ?: arrayOfNulls<Int>(candles.size).also { priceTint = it }
+    private val barColors get() = barTint ?: arrayOfNulls<Int>(candles.size).also { barTint = it }
 
     /** Copy chart outputs so a speculative realtime bar cannot mutate a committed result. */
     fun checkpoint(nextCandles: List<Candle>): PineVisuals = PineVisuals(overlay, nextCandles, priceFactor).also { copy ->
         for ((id, plot) in plots) {
-            val values = plot.values.copyOf(nextCandles.size)
-            if (nextCandles.size > plot.values.size) values.fill(Double.NaN, plot.values.size, nextCandles.size)
-            copy.plots[id] = plot.copy(values = values, colors = plot.colors.copyOf(nextCandles.size))
+            copy.plots[id] = plot.copy(samples = plot.samples.checkpoint(nextCandles.size))
         }
         copy.levels.putAll(levels)
         fills.forEach { (id, fill) -> copy.fills[id] = fill.copy(colors = fill.colors.copyOf(nextCandles.size),
@@ -50,16 +54,15 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         copy.markOrigins.addAll(markOrigins)
         copy.plotWindows.putAll(plotWindows); copy.candleWindows.putAll(candleWindows)
         copy.fillWindows.putAll(fillWindows); copy.markWindows.putAll(markWindows)
-        backgrounds.copyInto(copy.backgrounds, endIndex = minOf(backgrounds.size, nextCandles.size))
-        if (!overlay) priceBackgrounds.copyInto(copy.priceBackgrounds, endIndex = minOf(priceBackgrounds.size, nextCandles.size))
-        barColors.copyInto(copy.barColors, endIndex = minOf(barColors.size, nextCandles.size))
+        copy.paneTint = paneTint?.copyOf(nextCandles.size)
+        copy.priceTint = priceTint?.copyOf(nextCandles.size)
+        copy.barTint = barTint?.copyOf(nextCandles.size)
     }
 
     fun result(title: String, drawings: List<PineDrawing>): PineResult {
         val filteredPlots = plots.values.map { plot ->
             val cutoff = (candles.size - (plotWindows[plot.id] ?: candles.size)).coerceAtLeast(0)
-            if (cutoff == 0) plot else plot.copy(values = plot.values.copyOf().also { it.fill(Double.NaN, 0, cutoff) },
-                colors = plot.colors.copyOf().also { it.fill(null, 0, cutoff) })
+            plot.copy(samples = plot.samples.checkpoint(first = cutoff))
         }
         val filteredFills = fills.map { (id, fill) ->
             val cutoff = (candles.size - (fillWindows[id] ?: candles.size)).coerceAtLeast(0)
@@ -124,7 +127,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         val item = plots.getOrPut(id) {
             val format = args.text("format", "inherit")
             if (format !in setOf("inherit", "price", "percent", "volume")) args.error("plot 的 format 无效")
-            PinePlot(id, args.text("title", "Plot"), DoubleArray(candles.size) { Double.NaN }, arrayOfNulls(candles.size),
+            PinePlot(id, args.text("title", "Plot"), PinePlotSamples(candles.size),
                 args.enum("style", PinePlotStyle.LINE), args.integer("linewidth", 1, 1, 20).toFloat(), args.offset(),
                 args.number("histbase", 0.0), args.onPrice(), args.displayed(), PineDisplayFlag.DATA_WINDOW in args.display(),
                 args.stroke("linestyle"), format.takeUnless { it == "inherit" },
@@ -133,8 +136,7 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
                 statusLine = PineDisplayFlag.STATUS_LINE in args.display())
         }
         if (args.showsBar(bar)) {
-            item.values[bar] = args.number("series")
-            item.colors[bar] = args.color("color", PINE_BLUE)
+            item.samples.write(bar, args.number("series"), args.color("color", PINE_BLUE))
         }
         return VisualRef(id, false, item.onPrice)
     }
@@ -205,12 +207,12 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         val color = if (rising) args.color("colorup", 0xFF26A69A.toInt()) else args.color("colordown", 0xFFEF5350.toInt())
         if (PineDisplayFlag.STATUS_LINE in display || PineDisplayFlag.DATA_WINDOW in display) {
             val values = plots.getOrPut(id) {
-                PinePlot(id, args.text("title", "Arrow"), DoubleArray(candles.size) { Double.NaN }, arrayOfNulls(candles.size),
+                PinePlot(id, args.text("title", "Arrow"), PinePlotSamples(candles.size),
                     PinePlotStyle.LINE, 1f, offset, 0.0, onPrice, displayed = false, dataWindow = PineDisplayFlag.DATA_WINDOW in display,
                     valueFormat = args.valueFormat(), precision = if (args.has("precision")) args.integer("precision", 0, 0, 16) else null,
                     statusLine = PineDisplayFlag.STATUS_LINE in display)
             }
-            if (args.showsBar(bar)) { values.values[bar] = strength; values.colors[bar] = color }
+            if (args.showsBar(bar)) { values.samples.write(bar, strength, color) }
         } else {
             args.valueFormat()
             if (args.has("precision")) args.integer("precision", 0, 0, 16)
@@ -246,16 +248,16 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
                 markWindows[id]?.let { plotWindows[id] = it }
                 val values = plots.getOrPut(id) {
                     PinePlot(id, args.text("title", if (name == "plotchar") "Character" else "Shape"),
-                        DoubleArray(candles.size) { Double.NaN }, arrayOfNulls(candles.size), PinePlotStyle.LINE, 1f, offset,
+                        PinePlotSamples(candles.size), PinePlotStyle.LINE, 1f, offset,
                         0.0, onPrice, displayed = false, dataWindow = dataWindow, valueFormat = format,
                         precision = precision, statusLine = statusLine)
                 }
                 if (args.showsBar(bar)) {
-                    values.values[bar] = when (val value = args["series"]) {
+                    val sample = when (val value = args["series"]) {
                         is Boolean -> if (value) 1.0 else 0.0
                         else -> args.number("series")
                     }
-                    values.colors[bar] = args.color("color", PINE_BLUE)
+                    values.samples.write(bar, sample, args.color("color", PINE_BLUE))
                 }
             }
         }

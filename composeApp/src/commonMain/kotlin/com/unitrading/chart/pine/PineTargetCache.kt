@@ -5,22 +5,26 @@ import com.unitrading.broker.Instrument
 
 internal typealias PineTargetSeries = Pair<List<PineSecurityWindow>, List<Any?>>
 
-internal data class PineTargetPlan(val script: PineScript, val nested: Boolean, val intrabar: Boolean)
+internal data class PineTargetPlan(val script: PineScript, val nested: Boolean, val intrabar: Boolean,
+    val incremental: Boolean = false)
 
 internal data class PineTargetCheckpoint(val runtime: PineRuntime, val nextBar: Int, val seeds: PineIntrabarState,
-    val estimatedBytes: Long)
+    val estimatedBytes: Long,
+    // An optional calculation cache shares the runtime's immutable full feed. A varip checkpoint
+    // carries observable tick state and must take priority over these disposable calculations.
+    val calculationFeed: List<Candle>? = null)
 
 internal data class PineTargetEvaluation(val series: PineTargetSeries, val checkpoint: PineTargetCheckpoint? = null)
 
 internal data class PineTargetSite(
     val scope: String, val call: Int, val resolution: PineResolution, val intrabars: Boolean, val symbol: String,
-    val barsCount: Int = 0,
+    val barsCount: Int = 0, val heikinAshi: Boolean = false,
 )
 
 internal data class PineTargetSignature(
     val script: PineScript, val instrument: Instrument, val regular: Boolean, val electronic: Boolean,
     val confirmed: Boolean, val foreground: Int, val background: Int, val inputs: Map<String, String>, val replay: Boolean,
-    val mainTickerId: String, val mainPeriod: String,
+    val mainTickerId: String, val mainPeriod: String, val alertCalculation: Boolean = false,
 )
 
 /** A single chart script owns this cache, and accesses it from its sequential background worker. */
@@ -95,22 +99,28 @@ internal class PineTargetCache(private val checkpointBudgetBytes: Long = 8L * 10
             start == offset(entry.candles.size) && (start until start + checkpoint.nextBar).all { candles[it] == entry.candles[it] }
         }
         val result = compute(prior?.evaluation)
-        val cost = candles.size.toLong() + result.series.second.sumOf(::pineSecurityValueCost)
-        val bytes = result.checkpoint?.estimatedBytes ?: 0L
-        val lost = result.checkpoint != null && (cost > CELL_LIMIT || bytes > checkpointBudgetBytes)
+        val checkpoint = result.checkpoint
+        val snapshot = checkpoint?.calculationFeed
+        val optional = snapshot != null
+        val oversized = checkpoint != null && checkpoint.estimatedBytes > checkpointBudgetBytes
+        // A shared feed is already charged in parkTargetState. Count a separate copy only when needed.
+        val shared = snapshot?.takeUnless { oversized }
+        val cost = (if (shared == null) candles.size.toLong() else 0L) + result.series.second.sumOf(::pineSecurityValueCost)
+        val lost = !optional && checkpoint != null && (cost > CELL_LIMIT || oversized)
         if (lost) checkpointLost()
         if (cost <= CELL_LIMIT) {
-            val saved = if (lost) result.copy(checkpoint = null) else result
-            entries[site] = Entry(signature, candles.toList(), saved, cost, asOf, lost)
+            val saved = if (oversized) result.copy(checkpoint = null) else result
+            entries[site] = Entry(signature, shared ?: candles.toList(), saved, cost, asOf, lost)
             used += cost
             checkpointBytes += saved.checkpoint?.estimatedBytes ?: 0L
             while (used > CELL_LIMIT || entries.size > 8 || checkpointBytes > checkpointBudgetBytes) {
-                val evicted = entries.remove(entries.keys.first()) ?: error("Missing cache entry")
+                val discard = entries.entries.firstOrNull { it.value.evaluation.checkpoint?.calculationFeed != null }
+                val evicted = entries.remove(discard?.key ?: entries.keys.first()) ?: error("Missing cache entry")
                 used -= evicted.cost
                 evictions++
-                evicted.evaluation.checkpoint?.let { checkpoint ->
-                    checkpointBytes -= checkpoint.estimatedBytes
-                    checkpointLost()
+                evicted.evaluation.checkpoint?.let {
+                    checkpointBytes -= it.estimatedBytes
+                    if (it.calculationFeed == null) checkpointLost()
                 }
             }
         }

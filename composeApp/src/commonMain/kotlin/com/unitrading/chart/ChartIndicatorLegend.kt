@@ -51,12 +51,19 @@ internal fun IndicatorConfig.indicatorTitle(): String =
 @Composable
 internal fun ChartIndicatorControls(configs: List<IndicatorConfig>, computed: List<ComputedIndicator>, barIndex: Int,
     instrument: Instrument, chrome: ChartChrome, touch: Boolean, timeframe: Timeframe, collapsed: Boolean, maxHeight: Dp,
-    modifier: Modifier = Modifier, onLayer: ((String, Int) -> Unit)? = null, onToggle: () -> Unit) {
+    modifier: Modifier = Modifier, onLayer: ((String, Int) -> Unit)? = null,
+    onPinePerformance: (() -> Unit)? = null, onToggle: () -> Unit) {
     if (configs.isEmpty()) return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (!collapsed) ChartIndicatorLegend(configs, computed, barIndex, instrument, chrome, touch, timeframe,
             Modifier.widthIn(max = 420.dp).fillMaxWidth().heightIn(max = maxHeight), onLayer)
-        ChartIndicatorListToggle(configs.size, collapsed, onToggle)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            ChartIndicatorListToggle(configs.size, collapsed, onToggle)
+            if (onPinePerformance != null) {
+                ActionIcon(AppIcons.Analytics, "Pine 性能", "chart-pine-performance", Modifier.size(if (touch) 38.dp else 30.dp),
+                    iconSize = 18.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant, onClick = onPinePerformance)
+            }
+        }
     }
 }
 

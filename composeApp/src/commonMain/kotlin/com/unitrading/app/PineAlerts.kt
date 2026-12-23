@@ -11,7 +11,11 @@ import com.unitrading.chart.pine.*
 private val nonCode = Regex("""//[^\n]*|"(?:\\.|[^"\\]++)*"|'(?:\\.|[^'\\]++)*'""")
 private val dynamicCall = Regex("""\balert\s*\(""")
 private val namedCall = Regex("""\balertcondition\s*\(""")
-private val unsupportedRequest = Regex("""\bimport\s+|\brequest\s*\.\s*(?!security(?:_lower_tf)?\s*\(\s*(?:symbol\s*=\s*)?(?:syminfo\s*\.\s*(?:tickerid|ticker)\s*,|""\s*,|''\s*,|timeframe\s*=))""")
+// Accept the same-symbol HA modifier without opening the alert monitor to arbitrary
+// cross-symbol subscriptions. The monitor still supplies only the rule's raw instrument.
+private const val ruleTicker = """(?:syminfo\s*\.\s*(?:tickerid|ticker)|""|'')"""
+private const val ruleHeikin = """ticker\s*\.\s*heikinashi\s*\(\s*(?:symbol\s*=\s*)?$ruleTicker\s*\)"""
+private val unsupportedRequest = Regex("""\bimport\s+|\brequest\s*\.\s*(?!security(?:_lower_tf)?\s*\(\s*(?:symbol\s*=\s*)?(?:(?:$ruleTicker|$ruleHeikin)\s*,|timeframe\s*=))""")
 private fun alertCode(source: String) = nonCode.replace(source) {
     when (it.value) {
         "\"\"", "''" -> it.value
@@ -65,7 +69,7 @@ internal class PineAlertSession(rule: AlertRule, spec: Instrument, calculations:
             if (input.isEmpty() || input.last().timeMs <= time) input
             else input.subList(0, input.indexOfLast { it.timeMs <= time } + 1)
         }
-        val context = PineSecurityContext(available, asOf = time, targetCache = targets)
+        val context = PineSecurityContext(available, asOf = time, targetCache = targets, alertCalculation = true)
         return session.update(bars, realtime = true, lastConfirmed = confirmed, security = context)
     }
 }

@@ -53,11 +53,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.error as fieldError
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
@@ -341,6 +339,7 @@ fun TradingChart(
     }
     val priceFactor = pinePriceFactor(instrument)
     // Pine sessions run independently in the background; align their output to the chart's time axis.
+    var pinePointerPressed by remember(accountKey, viewKey, instrument.symbol) { mutableStateOf(false) }
     val configuredIndicators = chrome.allIndicators ?: indicators
     val activeIndicators = remember(indicators, timeframe, rangeBars != null) {
         indicators.filter { it.visible && it.visibility.includes(timeframe, rangeBars != null) }
@@ -365,7 +364,7 @@ fun TradingChart(
         chrome.pineWarmup, chrome.onPineWarmupRequest, chrome.pineFootprintTape, chrome.onPineFootprintRequest,
         chrome.pineLibraries, chrome.pineReplayCrossPartialFrames,
         PineChartContext(if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) PineChartType.HEIKIN_ASHI else PineChartType.STANDARD,
-            visible.firstOrNull()?.timeMs, visible.lastOrNull()?.timeMs), phone = chrome.phoneContextMenu) else {
+            visible.firstOrNull()?.timeMs, visible.lastOrNull()?.timeMs), phone = chrome.phoneContextMenu, pressed = pinePointerPressed) else {
         val state = LocalChartPineState.current
         SideEffect { state?.clear() }
         emptyMap()
@@ -420,9 +419,10 @@ fun TradingChart(
     val pineOverlays = remember(computedIndicators) { overlays.mapNotNull { it.pine } }
     val pineCandleTints = remember(pineOverlays) { pineOverlays.asReversed().filter { pane -> pane.result.barColors.any { it != null } } }
     val pineGeometryLimit = 16_000 / ((if (showPricePane) pineOverlays.size else 0) + panes.count { it.pine != null }).coerceAtLeast(1)
-    val pineErrors = remember(pineFrame, activeIndicators) {
-        activeIndicators.mapIndexedNotNull { index, config -> pineFrame[config.id]?.error?.let { "Pine ${index + 1} · $it" } }
-    }
+    val pineConfigs = remember(configuredIndicators) { configuredIndicators.filter { it.kind == IndicatorKind.PINE } }
+    var showPinePerformance by remember(accountKey, viewKey, pineConfigs.isEmpty(), rangeBars != null) { mutableStateOf(false) }
+    val openPerformance: (() -> Unit)? = if (rangeBars == null && pineConfigs.isNotEmpty())
+        ({ showPinePerformance = true }) else null
     val hasPineLogs = pineFrame.values.any { it.result?.logs?.isNotEmpty() == true }
     var showPineLogs by remember { mutableStateOf(false) }
     val pineScaleValues = remember(pineOverlays, range, slots, candles, periodMs, priceFactor, axis.chartOnly) {
@@ -845,12 +845,10 @@ fun TradingChart(
             toolbar(Modifier.fillMaxWidth())
             DividerLine()
         }
-        pineErrors.firstOrNull()?.let { message ->
-            val suffix = if (pineErrors.size > 1) "（另有 ${pineErrors.size - 1} 个 Pine 脚本错误）" else ""
-            Text(message + suffix, Modifier.padding(horizontal = 12.dp, vertical = 4.dp).testTag("chart-pine-error")
-                .semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2,
-                overflow = TextOverflow.Ellipsis)
+        if (openPerformance != null) {
+            PineChartNotice(pineConfigs, activePineIds, pineFrame, openPerformance)
+            if (showPinePerformance) PinePerformanceDialog(pineConfigs, activePineIds, pineFrame,
+                onEdit = chrome.onEditIndicator, onDismiss = { showPinePerformance = false })
         }
         chrome.pineInputAnchorTitle?.let { title ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -938,7 +936,7 @@ fun TradingChart(
                         color = colors.Muted, style = MaterialTheme.typography.labelSmall)
                 } else EmptyState("暂无行情", message, icon = com.unitrading.ui.AppIcons.Candlestick)
                 ChartIndicatorControls(configuredIndicators, emptyList(), 0, instrument, chrome, compact || chrome.tabletCompactAxis,
-                    timeframe, indicatorListCollapsed, 80.dp, Modifier.align(Alignment.TopStart).padding(8.dp), moveIndicator, toggleIndicatorList)
+                    timeframe, indicatorListCollapsed, 80.dp, Modifier.align(Alignment.TopStart).padding(8.dp), moveIndicator, openPerformance, toggleIndicatorList)
             }
         } else {
             // The toolbar, legend and navigation float over the plot instead of taking their own banner above it.
@@ -949,10 +947,17 @@ fun TradingChart(
             // The price-axis + button appears under the cursor. Entering it exits the canvas but
             // not the pane. Clearing the cursor there would repeatedly remove and recreate the button.
             Box(Modifier.weight(1f).fillMaxWidth().pointerInput(accountKey, viewKey, instrument.symbol) {
-                awaitPointerEventScope {
-                    while (true) {
-                        if (awaitPointerEvent().type == PointerEventType.Exit) pointAt(null, null)
+                try {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Exit) pointAt(null, null)
+                            if (event.type == PointerEventType.Press || event.type == PointerEventType.Release)
+                                pinePointerPressed = event.changes.any { it.pressed }
+                        }
                     }
+                } finally {
+                    pinePointerPressed = false
                 }
             }) {
                 Canvas(
@@ -1858,7 +1863,7 @@ fun TradingChart(
                                 .coerceIn(42.dp, if (smallPane) 80.dp else 220.dp)
                             ChartIndicatorControls(configuredIndicators, computedIndicators, range.first + readoutIndex,
                                 instrument, chrome, compact || chrome.tabletCompactAxis, timeframe, indicatorListCollapsed, listHeight,
-                                onToggle = toggleIndicatorList, onLayer = moveIndicator)
+                                onToggle = toggleIndicatorList, onLayer = moveIndicator, onPinePerformance = openPerformance)
                         }
                     }
                 }

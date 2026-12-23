@@ -267,6 +267,33 @@ class PineTaTradingViewTest {
         assertTrue(reference.compare(listOf(row)).single().contains("no finite TradingView reference observation"))
     }
 
+    // Local consistency check only. Both sides run in UniTrading. Keep these rows in memory,
+    // separate from captured platform logs, so they can never count as TradingView evidence.
+    @Test
+    fun localCombinedAndPerFunctionEvaluationsAgreeForChartAndWeeklyWithMissingInputs() {
+        val days = List(1_120) { i ->
+            val mid = 11_000L + i * 327L % 439
+            val volume = if (i % 37 == 0) 0L else i + 333L
+            Candle(1_704_067_200_000L + i * 86_400_000L, mid - 50, mid + 100, mid - 80, mid + i % 4 * 20L, volume)
+        }
+        val symbol = taTestInstrument.copy(priceDecimals = 2)
+        for (weekly in listOf(false, true)) for (missing in listOf(false, true)) {
+            val source = pineTaTradingViewProbe(weekly, includeMissing = missing)
+            val combined = runPine(compilePine(source), if (weekly) days else days.take(160), symbol, Timeframe.D1,
+                security = PineSecurityContext(mapOf(Timeframe.D1 to days)))
+            val rows = readTaCapture(combined.logs.asSequence().map { it.message })
+            assertEquals(160, rows.size)
+            val frame = if (weekly) Timeframe.ofMinutes(10_080) else Timeframe.D1
+            var offset = 0
+            for (probe in pineTaProbes) {
+                val errors = CaptureComparison(probe, offset, frame).compare(rows)
+                assertTrue(errors.isEmpty(), "weekly=$weekly missing=$missing ${probe.api}: $errors")
+                offset += probe.values.size
+            }
+            assertEquals(outputWidth, offset)
+        }
+    }
+
     @Test
     fun comparesTradingViewExportsWhenProvided() {
         System.getenv("UNITRADING_TA_EXPORT_DIR")?.takeIf(String::isNotBlank)?.let { PineTaTradingViewAudit.export(File(it)) }

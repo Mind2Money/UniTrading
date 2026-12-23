@@ -153,6 +153,7 @@ internal class PineRuntime(
     private val requestDepth: Int = 0,
     private val chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
     private val budget: PineWorkBudget = requestOrigin?.budget ?: PineWorkBudget(),
+    private val heikin: PineHeikinPrices? = null,
 ) {
     private val executionTime = security?.asOf ?: Clock.System.now().toEpochMilliseconds()
     private var logs = PineLogs()
@@ -168,7 +169,15 @@ internal class PineRuntime(
 
         fun enter() { entry++ }
         fun define(series: Series) { series.scopeEntry = entry }
-        fun variable(name: String): Series? = variables[name]?.takeIf { it.scopeEntry == entry } ?: parent?.variable(name)
+        fun variable(name: String): Series? {
+            var owner: Scope? = this
+            while (owner != null) {
+                val series = owner.variables[name]
+                if (series != null && series.scopeEntry == owner.entry) return series
+                owner = owner.parent
+            }
+            return null
+        }
         fun currentNumberOnly(name: String) = parent != null && name in numbers && name !in historyVariables
     }
 
@@ -188,9 +197,17 @@ internal class PineRuntime(
         val integerOffsetPosition: Int,
         val ta: PineTaCallOptions?,
         val randomSite: String?,
-    )
+        val literalInput: Boolean,
+    ) {
+        // These hot paths never need the date, logging, formatting or symbol handlers.
+        val special = when (builtin) {
+            Builtin.INPUT, Builtin.ARRAY, Builtin.NEW_ARRAY -> false
+            Builtin.FUNCTION -> !name.startsWith("ta.") && !name.startsWith("math.")
+            else -> true
+        }
+    }
 
-    private data class CallBinding(val plan: CallPlan, var runtimeSite: Int = -1)
+    private data class CallBinding(val plan: CallPlan, var runtimeSite: Int = -1, var input: Any? = NoBranch)
 
     private class Series(size: Int, val carry: Boolean, val intrabar: Boolean = false, var isBoolean: Boolean = false,
         private val localOnly: Boolean = false, val numeric: Boolean = false, private val reservePage: () -> Unit) {
@@ -628,6 +645,7 @@ internal class PineRuntime(
         if (index > 0) collectReferences()
         security?.executionMetrics?.let { if (requestDepth == 0) it.chartBars++ else it.targetBars++ }
         bar = index
+        heikin?.step(index, candles[index])
         functionPriceBar = -1
         states[index] = state
         barWork = 0
@@ -687,7 +705,7 @@ internal class PineRuntime(
         return 4096L + candles.size * 80L + historyPageCount * 4608L +
             seriesCount * (192L + 8 * Series.pageCount(minOf(candles.size, MAX_PINE_HISTORY + 1))) +
             (scopeCount + callSiteCount) * 384L + arrays.checkpointBytes() + collections.checkpointBytes() +
-            records.checkpointBytes() + functions.checkpointBytes(candles.size)
+            records.checkpointBytes() + functions.checkpointBytes(candles.size) + (heikin?.checkpointBytes() ?: 0L)
     }
 
     internal fun evaluateSecurityExpression(expression: PineExpr, scopeKey: String, capture: PineSecurityCapturePlan?): Any? {
@@ -725,7 +743,7 @@ internal class PineRuntime(
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
             lastBarConfirmed, inputOverrides, nextCheckCancelled, nextSecurity, frameResolution, nextFrameWindows,
             if (requestDepth > 0) sessionRegular else nextSecurity?.regular ?: sessionRegular, nextRequestOrigin, requestDepth, chartContext,
-            nextRequestOrigin?.budget ?: budget)
+            nextRequestOrigin?.budget ?: budget, heikin?.checkpoint(nextCandles.size))
         copy.functions = functions.checkpoint()
         copy.textFormats = textFormats
         copy.logs = logs
@@ -1230,7 +1248,10 @@ internal class PineRuntime(
             throw PineException("for 需要有效整数起止值与正步长", statement.line)
         }
         val scope = childScope(parent, statement.scopeKey)
-        val variable = scope.variables.getOrPut(statement.variable) { newSeries(carry = statement.variable in scope.historyVariables) }
+        val variable = scope.variables.getOrPut(statement.variable) {
+            val keepHistory = statement.variable in scope.historyVariables
+            newSeries(carry = keepHistory, localOnly = !keepHistory, numeric = true)
+        }
         val arrayBound = arrayLoopBound(statement.to, parent)
         var index = from
         var result: Any? = NoBranch
@@ -1238,7 +1259,7 @@ internal class PineRuntime(
         while (if (ascending) index <= to else index >= to) {
             activeLine = statement.line
             chargeWork(1)
-            variable.set(bar, index, charge)
+            variable.setNumber(bar, index, charge)
             scope.enter()
             scope.define(variable)
             try { result = executeBlock(statement.body, scope) }
@@ -1324,11 +1345,7 @@ internal class PineRuntime(
         chargeWork(1)
         return when (expr) {
             is PineExpr.Literal -> expr.value
-            is PineExpr.ColorLiteral -> {
-                val hex = expr.hex.removePrefix("#")
-                val value = hex.toLong(16).toInt()
-                PineColor(if (hex.length == 8) (value ushr 8) or (value shl 24) else value or 0xFF000000.toInt())
-            }
+            is PineExpr.ColorLiteral -> expr.color
             is PineExpr.Name -> name(expr, scope, bar)
             is PineExpr.Field -> records.get(eval(expr.receiver, scope), expr.name, expr.line)
             is PineExpr.Unary -> {
@@ -1461,7 +1478,9 @@ internal class PineRuntime(
     }
 
     private fun market(name: String, index: Int): Any? = when (name) {
-        "syminfo.ticker", "syminfo.tickerid" -> instrument.symbol.take(MAX_PINE_TEXT)
+        "runtime.calculation.mode" -> if (security?.alertCalculation == true) "alert" else "chart"
+        "syminfo.ticker" -> instrument.symbol.take(MAX_PINE_TEXT)
+        "syminfo.tickerid" -> if (heikin == null) instrument.symbol.take(MAX_PINE_TEXT) else heikinTickerId
         "syminfo.main_tickerid" -> (requestOrigin?.instrument ?: instrument).symbol.take(MAX_PINE_TEXT)
         "syminfo.root" -> marketContext.root.take(MAX_PINE_TEXT)
         "syminfo.prefix" -> marketContext.prefix.take(MAX_PINE_TEXT)
@@ -1483,7 +1502,7 @@ internal class PineRuntime(
         "syminfo.timezone" -> exchangeTimeZone.id
         "chart.fg_color" -> PineColor(chartForeground)
         "chart.bg_color" -> PineColor(chartBackground)
-        in pineChartTypeNames -> chartContext.type.pineName == name
+        in pineChartTypeNames -> if (heikin != null) name == "chart.is_heikinashi" else chartContext.type.pineName == name
         "timeframe.period" -> currentPeriod
         "timeframe.main_period" -> requestOrigin?.resolution?.period ?: currentPeriod
         "timeframe.isticks" -> false // Only time-based chart resolutions currently exist.
@@ -1504,13 +1523,28 @@ internal class PineRuntime(
         else -> boxedNumber(marketNumber(name, index))
     }
 
+    private val heikinTickerId by lazy(LazyThreadSafetyMode.NONE) {
+        PineTicker(instrument.symbol, session = pineNamedSession(), heikinAshi = true).id()
+    }
+
+    private fun openAt(i: Int) = heikin?.open(i) ?: candles[i].open.toDouble()
+    private fun closeAt(i: Int) = if (heikin == null) candles[i].close.toDouble() else PineHeikinPrices.close(candles[i])
+    private fun highAt(i: Int): Double {
+        val high = candles[i].high.toDouble()
+        return if (heikin == null) high else maxOf(high, heikin.open(i), closeAt(i))
+    }
+    private fun lowAt(i: Int): Double {
+        val low = candles[i].low.toDouble()
+        return if (heikin == null) low else minOf(low, heikin.open(i), closeAt(i))
+    }
+
     private fun marketNumber(name: String, index: Int): Double {
         val candle = candles[index]
         return when (name) {
-            "open" -> candle.open / factor
-            "high" -> candle.high / factor
-            "low" -> candle.low / factor
-            "close" -> candle.close / factor
+            "open" -> openAt(index) / factor
+            "high" -> highAt(index) / factor
+            "low" -> lowAt(index) / factor
+            "close" -> closeAt(index) / factor
             "bid", "ask" -> missingNumber // Quote values require a 1T resolution, which is unavailable.
             "volume" -> candle.volume?.toDouble() ?: Double.NaN
             "time" -> (frameWindows?.getOrNull(index)?.start ?: candle.timeMs).toDouble()
@@ -1519,10 +1553,10 @@ internal class PineRuntime(
             "timenow" -> executionTime.toDouble()
             "chart.left_visible_bar_time" -> chartContext.leftTime?.toDouble() ?: Double.NaN
             "chart.right_visible_bar_time" -> chartContext.rightTime?.toDouble() ?: Double.NaN
-            "hl2" -> (candle.high.toDouble() + candle.low) / (factor * 2)
-            "hlc3" -> (candle.high.toDouble() + candle.low + candle.close) / (factor * 3)
-            "ohlc4" -> (candle.open.toDouble() + candle.high + candle.low + candle.close) / (factor * 4)
-            "hlcc4" -> (candle.high.toDouble() + candle.low + candle.close * 2.0) / (factor * 4)
+            "hl2" -> (highAt(index) + lowAt(index)) / (factor * 2)
+            "hlc3" -> (highAt(index) + lowAt(index) + closeAt(index)) / (factor * 3)
+            "ohlc4" -> (openAt(index) + highAt(index) + lowAt(index) + closeAt(index)) / (factor * 4)
+            "hlcc4" -> (highAt(index) + lowAt(index) + closeAt(index) * 2.0) / (factor * 4)
             "bar_index" -> index.toDouble()
             "last_bar_index" -> candles.lastIndex.toDouble()
             "last_bar_time" -> (frameWindows?.lastOrNull()?.start ?: candles.last().timeMs).toDouble()
@@ -1536,9 +1570,9 @@ internal class PineRuntime(
             "ta.tr" -> trueRange(index)
             "ta.iii", "ta.wvad" -> {
                 val volume = candle.volume?.toDouble() ?: Double.NaN
-                val range = candle.high.toDouble() - candle.low
-                val position = if (name == "ta.iii") 2 * candle.close.toDouble() - candle.high - candle.low
-                    else candle.close.toDouble() - candle.open
+                val range = highAt(index) - lowAt(index)
+                val position = if (name == "ta.iii") 2 * closeAt(index) - highAt(index) - lowAt(index)
+                    else closeAt(index) - openAt(index)
                 if (range == 0.0) Double.NaN else position / range * volume
             }
             "ta.vwap" -> vwapVariable(index)
@@ -1559,24 +1593,26 @@ internal class PineRuntime(
             val current = candles[i]
             val previous = candles.getOrNull(i - 1)
             val volume = current.volume?.toDouble() ?: Double.NaN
-            val difference = if (previous == null) Double.NaN else current.close.toDouble() - previous.close
+            val price = closeAt(i)
+            val prior = if (previous == null) Double.NaN else closeAt(i - 1)
+            val difference = price - prior
             val increment = when (name) {
-                "ta.accdist" -> if (volume.isFinite() && current.high != current.low) {
-                    (2.0 * current.close - current.low - current.high) / (current.high.toDouble() - current.low) * volume
+                "ta.accdist" -> if (volume.isFinite() && highAt(i) != lowAt(i)) {
+                    (2.0 * price - lowAt(i) - highAt(i)) / (highAt(i) - lowAt(i)) * volume
                 } else 0.0
                 "ta.obv" -> kotlin.math.sign(difference) * volume
-                "ta.pvt" -> if (previous == null || previous.close == 0L) Double.NaN else difference / previous.close * volume
+                "ta.pvt" -> if (previous == null || prior == 0.0) Double.NaN else difference / prior * volume
                 "ta.wad" -> when {
-                    difference > 0 -> (current.close.toDouble() - minOf(current.low, previous!!.close)) / factor
-                    difference < 0 -> (current.close.toDouble() - maxOf(current.high, previous!!.close)) / factor
+                    difference > 0 -> (price - minOf(lowAt(i), prior)) / factor
+                    difference < 0 -> (price - maxOf(highAt(i), prior)) / factor
                     else -> 0.0
                 }
                 else -> {
                     if (total == 0.0 || !total.isFinite()) total = 1.0
                     val previousVolume = previous?.volume ?: 0L
                     val changed = if (name == "ta.pvi") volume > previousVolume else volume < previousVolume
-                    if (changed && current.close != 0L && previous != null && previous.close != 0L)
-                        total * (difference / previous.close)
+                    if (changed && price != 0.0 && previous != null && prior != 0.0)
+                        total * (difference / prior)
                     else 0.0
                 }
             }
@@ -1604,7 +1640,7 @@ internal class PineRuntime(
             val candle = candles[i]
             val weight = candle.volume ?: 0L
             if (weight > 0) {
-                val source = (candle.high.toDouble() + candle.low + candle.close) / (factor * 3)
+                val source = marketNumber("hlc3", i)
                 latestVwapWeight += weight
                 latestVwapMean += (source - latestVwapMean) * weight / latestVwapWeight
             }
@@ -1616,9 +1652,10 @@ internal class PineRuntime(
 
     private fun trueRange(index: Int): Double {
         if (index == 0) return Double.NaN
-        val candle = candles[index]
-        val previous = candles[index - 1].close.toDouble()
-        return maxOf(candle.high.toDouble() - candle.low, abs(candle.high - previous), abs(candle.low - previous)) / factor
+        val previous = closeAt(index - 1)
+        val high = highAt(index)
+        val low = lowAt(index)
+        return maxOf(high - low, abs(high - previous), abs(low - previous)) / factor
     }
 
     // TradingView's default CME futures "regular" is ETH.
@@ -1703,6 +1740,7 @@ internal class PineRuntime(
     private val currentPeriod = currentResolution.period
     private val resolutions = mutableMapOf<String, PineResolution>()
     private val symbols = mutableMapOf<String, Instrument>()
+    private val tickers = mutableMapOf<String, PineTicker>()
     private val sessionZones = mutableMapOf<String, TimeZone>()
     private val timeClock by lazy { PineTimeClock(instrument.symbol, sessionRegular, cmeSession, ::electronicSession, charge) }
 
@@ -1815,14 +1853,23 @@ internal class PineRuntime(
             script.userTypes[name.substringBeforeLast('.', "")], name.endsWith(".copy"),
             script.arrayConstructTypes[site], name in pineArrayReaders, builtin,
             if (site in script.integerPlotOffsets) names.indexOf("offset") else -1, script.taCalls[site],
-            site.takeIf { name == "math.random" }))
+            site.takeIf { name == "math.random" },
+            function == null && builtin == Builtin.INPUT && name != "input.source" &&
+                script.inputs.none { it.callId == call.id && it.kind == PineInputKind.SOURCE } &&
+                call.arguments.all { it.value is PineExpr.Literal || it.value is PineExpr.ColorLiteral }))
     }
 
     private fun call(call: PineExpr.Call, scope: Scope, temporaryArray: Boolean): Any? {
         if (!call.isMethod && call.name == "indicator") return null
-        if (!call.isMethod && call.name in pineRequestSignatures) return security(call, scope)
+        if (call.request) return security(call, scope)
         val binding = scope.calls.getOrPut(call.id) { bindCall(call, scope) }
         val plan = binding.plan
+        // Only literal arguments are side-effect free. Preserve per-bar work accounting and stay
+        // within this runtime's input overrides. Source inputs must read the current candle every time.
+        if (binding.input !== NoBranch) {
+            chargeWork(call.arguments.size)
+            return binding.input
+        }
         val args = if (argumentDepth < argumentFrames.size) argumentFrames[argumentDepth]
             else PineArgs().also { argumentFrames.add(it) }
         args.reset(call.line, plan.arguments)
@@ -1838,7 +1885,7 @@ internal class PineRuntime(
             activeLine = call.line
             val function = plan.function
             return if (function != null) userFunction(function, call.line, args, scope, plan)
-                else builtinCall(binding, call, args, temporaryArray)
+                else builtinCall(binding, call, args, temporaryArray).also { if (plan.literalInput) binding.input = it }
         } finally {
             args.clear()
             argumentDepth--
@@ -1850,8 +1897,7 @@ internal class PineRuntime(
         val name = plan.name
         // A random stream advances on every executed update, including speculative realtime bars.
         plan.randomSite?.let { return functions.random(it, args).finiteOrNaN() }
-        val candle = candles[bar]
-        when (name) {
+        if (plan.special) when (name) {
             "alert" -> {
                 if (bar == candles.lastIndex && states[bar].realtime && requestDepth == 0 && security?.replay != true) {
                     val frequency = args.text("freq", "freq_once_per_bar")
@@ -1863,7 +1909,7 @@ internal class PineRuntime(
                 return null
             }
             in pineChartPointSignatures -> return records.point(name, args, marketNumber("time", bar), bar, marketNumber("close", bar))
-            "request.footprint" -> return footprints.request(bar, candle, states[bar], args, charge).also {
+            "request.footprint" -> return footprints.request(bar, candles[bar], states[bar], args, charge).also {
                 footprintSources.add(it?.source ?: PineFootprintSource.UNAVAILABLE)
             }
             "max_bars_back" -> {
@@ -1898,7 +1944,7 @@ internal class PineRuntime(
             in pineLogLevels -> {
                 val state = states[bar]
                 val message = if (args.has("formatString")) formatting().format(args, charge) else args.text("message")
-                logs.add(pineLogLevels.getValue(name), if (state.realtime) security?.asOf ?: candle.timeMs else candle.timeMs,
+                logs.add(pineLogLevels.getValue(name), if (state.realtime) security?.asOf ?: candles[bar].timeMs else candles[bar].timeMs,
                     message, state.realtime)
                 return null
             }
@@ -1942,13 +1988,18 @@ internal class PineRuntime(
         }
         val value = when (plan.builtin) {
             Builtin.INPUT -> defaultInput(name, call.id, args)
-            Builtin.FUNCTION -> callFunction(name, binding.runtimeSite, args, candle, plan.ta)
+            Builtin.FUNCTION -> callFunction(name, binding.runtimeSite, args, candles[bar], plan.ta)
             Builtin.TABLE -> tables.call(name, args, charge)
             Builtin.DRAWING -> objects.call(name, args, script.overlay, records, charge, security?.executionMetrics)
             Builtin.FOOTPRINT -> pineFootprintValue(name, args, arrays, charge)
             Builtin.COLLECTION -> collections.call(name, args, arrays, records, charge, temporaryArray)
             Builtin.NEW_COLLECTION -> collections.call(name, args, arrays, records, charge)
             Builtin.ARRAY -> when (val id = args["id"]) {
+                is PineArray -> when (name) {
+                    "array.get" -> arrays.get(id, args)
+                    "array.size" -> id.values.size.toDouble()
+                    else -> arrays.call(name, args, charge, records, plan.arrayType, temporaryArray)
+                }
                 is PineRecordRef -> if (name == "array.copy") records.copy(id, call.line)
                     else arrays.call(name, args, charge, records, plan.arrayType, temporaryArray)
                 is PineMapRef, is PineMatrixRef -> collections.call(name, args, arrays, records, charge)
@@ -1962,18 +2013,18 @@ internal class PineRuntime(
             is PineRecordRef -> value.also {
                 if (hasIntrabarReferenceCollections) rememberIntrabarBacking(it, call.line)
             }
-            is Double -> value.finiteOrNaN()
-            is String -> value.take(MAX_PINE_STRING)
+            is Double -> if (value.isFinite()) value else Double.NaN
+            is String -> if (value.length <= MAX_PINE_STRING) value else value.take(MAX_PINE_STRING)
             else -> value
         }
     }
 
     private fun callFunction(name: String, site: Int, args: PineArgs, candle: Candle, ta: PineTaCallOptions?): Any? {
         if (functionPriceBar != bar) {
-            functionOpen = candle.open / factor
-            functionHigh = candle.high / factor
-            functionLow = candle.low / factor
-            functionClose = candle.close / factor
+            functionOpen = openAt(bar) / factor
+            functionHigh = highAt(bar) / factor
+            functionLow = lowAt(bar) / factor
+            functionClose = closeAt(bar) / factor
             functionVolume = candle.volume?.toDouble() ?: Double.NaN
             functionRange = trueRange(bar)
             functionPriceBar = bar
@@ -2023,7 +2074,9 @@ internal class PineRuntime(
         val lower = call.name == "request.security_lower_tf"
         val tickerId = eval(requireNotNull(argument("symbol")), scope) as? String
             ?: throw PineException("request.security 的品种必须是字符串", call.line)
-        val ticker = pineTicker(tickerId)
+        val ticker = tickers[tickerId] ?: pineTicker(tickerId).also {
+            if (tickers.size < 32 && tickerId.length <= 256) tickers[tickerId] = it
+        }
         val symbol = ticker.symbol
         val text = eval(requireNotNull(argument("timeframe")), scope) as? String
             ?: throw PineException("request.security 的周期必须是字符串", call.line)
@@ -2057,7 +2110,11 @@ internal class PineRuntime(
             throw PineException("request.security 的 gaps 或 lookahead 参数无效", call.line)
         val same = requestedInstrument.symbol == instrument.symbol && targetRegular == sessionRegular &&
             (target == currentResolution || frameResolution == null && !target.aggregated && target.nominalFrame == timeframe)
-        if (script.dynamicRequests && !lower && same && barsCount == 0) return eval(expression, scope)
+        // Empty symbol inherits the requesting price context. Raw and synthetic requests
+        // may share the same broker subscription, but never the expression result.
+        val synthetic = ticker.heikinAshi || (tickerId.isEmpty() && heikin != null)
+        if (script.dynamicRequests && !lower && same && barsCount == 0 && synthetic == (heikin != null))
+            return eval(expression, scope)
         if (requestDepth >= MAX_PINE_REQUEST_DEPTH) throw PineException("跨周期请求嵌套层数超过限制", call.line)
         if (lower && target.nominalFrame.seconds > timeframe.seconds) {
             val ignore = argument("ignore_invalid_timeframe")?.let { pineTruth(eval(it, scope), call.line) } ?: false
@@ -2077,16 +2134,16 @@ internal class PineRuntime(
             val rows = data.intrabars(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar],
                 target, expression, chartForeground, chartBackground, inputOverrides, checkCancelled, origin, requestDepth, chartInstrument = instrument,
                 sameContext = same, barsCount = barsCount, chartIntervals = frameWindows,
-                targetRegular = targetRegular, alternateFeed = alternateFeed)
+                targetRegular = targetRegular, alternateFeed = alternateFeed, heikinAshi = synthetic)
             includeIntrabars(requestedInstrument.symbol, target, targetRegular, rows.size)
             return intrabarArrays(call, scope, rows)
         }
         val result = data.value(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar], target, expression,
             gaps as PineBarMerge, lookahead as PineBarMerge, chartForeground, chartBackground, inputOverrides, checkCancelled, origin, requestDepth,
             chartInstrument = instrument, barsCount = barsCount, chartSource = candles.takeIf { same }, chartIntervals = frameWindows,
-            targetRegular = targetRegular, alternateFeed = alternateFeed)
+            targetRegular = targetRegular, alternateFeed = alternateFeed, heikinAshi = synthetic)
         if (isObjectResult(result)) currentRequests[PineTargetSite(scope.key, call.id, target, false,
-            alternateFeed ?: requestedInstrument.symbol, barsCount)] = checkNotNull(result)
+            alternateFeed ?: requestedInstrument.symbol, barsCount, synthetic)] = checkNotNull(result)
         return receiveSecurityValue(result, call.line)
     }
 

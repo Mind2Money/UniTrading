@@ -590,7 +590,7 @@ internal class PineTypeChecker(
         if (path.startsWith("display.")) return type("display")
         if (path.startsWith("scale.")) return type("scale_type")
         if (path.startsWith("text.format_")) return type("text_format")
-        if (path.startsWith("position.") || path.startsWith("text.") || path.startsWith("size.") || path.startsWith("settlement_as_close.") ||
+        if (path.startsWith("runtime.calculation.mode.") || path.startsWith("position.") || path.startsWith("text.") || path.startsWith("size.") || path.startsWith("settlement_as_close.") ||
             path.startsWith("adjustment.") || path.startsWith("backadjustment.") ||
             path.startsWith("line.style_") || path.startsWith("label.style_") || path.startsWith("font.family_") ||
             path.startsWith("alert.freq_")) return type("string")

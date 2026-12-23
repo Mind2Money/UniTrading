@@ -31,6 +31,7 @@ import com.unitrading.chart.pine.withPineRgb
 import com.unitrading.chart.pine.PineFill
 import com.unitrading.chart.pine.PineExtend
 import com.unitrading.chart.pine.PineLevel
+import com.unitrading.chart.pine.PineLineArrows
 import com.unitrading.chart.pine.PineLocation
 import com.unitrading.chart.pine.PineMark
 import com.unitrading.chart.pine.PinePlot
@@ -80,34 +81,57 @@ private fun PinePlot.hasBaseline() = style == PinePlotStyle.COLUMNS || style == 
 
 /** Invert the offset without wrapping at the ends of Int. The source index may be outside the visible loaded range. */
 private fun PinePlot.sourceSlots(targets: IntRange): IntRange {
-    if (targets.isEmpty() || values.isEmpty()) return IntRange.EMPTY
-    val first = maxOf(0L, targets.first.toLong() - offset)
-    val last = minOf(values.lastIndex.toLong(), targets.last.toLong() - offset)
+    if (targets.isEmpty() || samples.size == 0) return IntRange.EMPTY
+    val first = maxOf(samples.firstVisible.toLong(), targets.first.toLong() - offset)
+    val last = minOf(samples.lastIndex.toLong(), targets.last.toLong() - offset)
     return if (first > last) IntRange.EMPTY else first.toInt()..last.toInt()
 }
 
 private inline fun PinePlot.forEachSegment(slots: IntRange, work: PineGeometryBudget? = null, emit: (Double, Double, Double, Double, Int) -> Unit) {
-    if (slots.isEmpty() || values.size < 2 || slots.last < offset || slots.first.toLong() > values.lastIndex.toLong() + offset) return
-    val first = (slots.first.toLong() - offset).coerceIn(0, values.size.toLong()).toInt()
-    val last = (slots.last.toLong() - offset).coerceIn(-1, values.lastIndex.toLong()).toInt()
+    if (slots.isEmpty() || samples.size < 2 || slots.last < offset || slots.first.toLong() > samples.lastIndex.toLong() + offset) return
+    val first = (slots.first.toLong() - offset).coerceIn(0, samples.size.toLong()).toInt()
+    val last = (slots.last.toLong() - offset).coerceIn(-1, samples.lastIndex.toLong()).toInt()
     val stepped = isStep()
     val bridge = style == PinePlotStyle.LINE || style == PinePlotStyle.AREA ||
         style == PinePlotStyle.STEPLINE || style == PinePlotStyle.STEPLINE_DIAMOND || joinsMarkers()
-    // Take a neighbor on either side of the visible window, even if a LINE gap straddles that edge.
+    // Plain lines and areas bridge missing values. Jump to the two finite neighbors instead
+    // of walking the same empty history twice. Steps must still inspect colors inside gaps.
+    if (bridge && !stepped) {
+        val before = samples.lastFinite(first - 1)
+        val after = samples.firstFinite(last + 1)
+        var previous = -1
+        val start = maxOf(first, samples.firstVisible)
+        for (slot in (start - 1)..(last + 1)) {
+            val index = when (slot) {
+                start - 1 -> before
+                last + 1 -> after
+                else -> slot
+            }
+            if (index < 0) continue
+            if (work?.take() == false) return
+            val value = samples[index]
+            if (!value.isFinite()) continue
+            val ink = colorAt(index).visibleColor()
+            if (ink != null && previous >= 0)
+                emit(previous.toDouble() + offset, samples[previous], index.toDouble() + offset, value, ink)
+            previous = if (ink == null) -1 else index
+        }
+        return
+    }
     var before = first - 1
-    while (bridge && before >= 0 && !values[before].isFinite()) {
+    while (bridge && before >= samples.firstVisible && !samples[before].isFinite()) {
         if (work?.take() == false) return
         before--
     }
     var after = last + 1
-    while (bridge && after < values.size && !values[after].isFinite()) {
+    while (bridge && after < samples.size && !samples[after].isFinite()) {
         if (work?.take() == false) return
         after++
     }
     var previous = -1
-    for (index in maxOf(0, before)..minOf(values.lastIndex, after)) {
+    for (index in maxOf(samples.firstVisible, before)..minOf(samples.lastIndex, after)) {
         if (work?.take() == false) return
-        val value = values[index]
+        val value = samples[index]
         val color = colorAt(index).visibleColor()
         if (!value.isFinite()) {
             if (!bridge || stepped && color == null) previous = -1
@@ -120,7 +144,7 @@ private inline fun PinePlot.forEachSegment(slots: IntRange, work: PineGeometryBu
         if (previous >= 0) {
             val left = previous.toDouble() + offset
             val right = index.toDouble() + offset
-            val prior = values[previous]
+            val prior = samples[previous]
             if (stepped && prior != value) {
                 if (work?.take(2) == false) return
                 val middle = (left + right) / 2
@@ -187,17 +211,27 @@ private inline fun PineResult.forEachBand(
 
 private fun fillEndpoint(plot: PinePlot?, level: PineLevel?, fillGaps: Boolean): ((Int) -> Double)? = when {
     plot != null -> {
-        val values = if (fillGaps) {
-            var last = Double.NaN
-            DoubleArray(plot.values.size) { index ->
-                val value = plot.values[index]
-                if (value.isFinite()) last = value
-                last
-            }
-        } else plot.values
+        // Band endpoints arrive in ascending pairs. Search only as far back as the
+        // previous lookup, including gaps that started before the visible window.
+        val samples = plot.samples
+        var previous = -1
+        var carried = Double.NaN
         val endpoint: (Int) -> Double = { target ->
             val source = target.toLong() - plot.offset
-            if (source >= 0 && source < values.size) values[source.toInt()] else Double.NaN
+            if (source < samples.firstVisible || source >= samples.size) Double.NaN
+            else if (!fillGaps) samples[source.toInt()]
+            else {
+                val index = source.toInt()
+                for (i in index downTo maxOf(samples.firstVisible, previous + 1)) {
+                    val value = samples[i]
+                    if (value.isFinite()) {
+                        carried = value
+                        break
+                    }
+                }
+                previous = index
+                carried
+            }
         }
         endpoint
     }
@@ -314,19 +348,26 @@ internal fun pineValueBounds(
         }
     }
     fun includeLine(x1: Double, y1: Double, x2: Double, y2: Double, extend: PineExtend = PineExtend.NONE) {
+        if (extend == PineExtend.NONE && window.contains(x1) && window.contains(x2)) {
+            if (y1.isFinite() && y2.isFinite()) {
+                include(y1)
+                include(y2)
+            }
+            return
+        }
         visibleLineValues(x1, y1, x2, y2, extend, window)?.let { (a, b) -> include(a); include(b) }
     }
     for (plot in result.plots) {
         if (!plot.displayed || !plot.width.validSize() || plot.hasBaseline() && !plot.baseline.isFinite()) continue
         val targets = if (plot.offset == 0) slots.intersect(range) else slots
         for (index in plot.sourceSlots(targets)) {
-            val value = plot.values[index]
+            val value = plot.samples[index]
             if (!value.isFinite() || plot.colorAt(index).visibleColor() == null) continue
             include(value)
             if (plot.hasBaseline() && plot.style != PinePlotStyle.AREA_BREAK) include(plot.baseline)
         }
         val trackIndex = plot.trackIndex
-        if (trackIndex >= 0 && plot.colorAt(trackIndex).visibleColor() != null) include(plot.values[trackIndex])
+        if (trackIndex >= 0 && plot.colorAt(trackIndex).visibleColor() != null) include(plot.samples[trackIndex])
         if (plot.isLine() || plot.isArea() || plot.joinsMarkers()) plot.forEachSegment(slots) { x1, y1, x2, y2, _ ->
             includeLine(x1, y1, x2, y2)
             if (plot.style == PinePlotStyle.AREA && x1 <= window.right && x2 >= window.left) include(plot.baseline)
@@ -393,7 +434,8 @@ internal fun pineValueBounds(
             }
             is PineDrawing.Polyline -> {
                 if (drawing.color.visibleColor() == null && drawing.fill.visibleColor() == null) continue
-                val points = drawing.vertices.mapNotNull { point ->
+                val points = if (drawing.orderedBars) drawing.visibleVertices(window.left, window.right) { it }
+                else drawing.vertices.mapNotNull { point ->
                     index(point.x, drawing.byTime)?.let { PinePolylineVertex(it, point.y) }
                 }
                 points.polylineEdges(drawing.closed) { previous, a, b, next ->
@@ -634,7 +676,7 @@ internal fun DrawScope.drawPineVisuals(
             if (!width.validSize()) return
             val trackIndex = plot.trackIndex
             if (trackIndex >= 0 && geometryBudget.take()) plot.colorAt(trackIndex).visibleColor()?.let {
-                val row = y(plot.values[trackIndex])
+                val row = y(plot.samples[trackIndex])
                 segment(left, row, right, row, Color(it), width, pineEffect(PineStroke.DOTTED, width), alignRule = true)
             }
             val baseline = if (plot.hasBaseline()) pineBaselineY(plot.baseline, nonPositiveBaselineY, y) else Float.NaN
@@ -677,7 +719,7 @@ internal fun DrawScope.drawPineVisuals(
             for (index in plot.sourceSlots(targets)) {
                 if (!geometryBudget.take(cost)) break
                 val color = Color(plot.colorAt(index).visibleColor() ?: continue)
-                val value = plot.values[index]
+                val value = plot.samples[index]
                 if (!value.isFinite()) continue
                 val px = x(index.toDouble() + plot.offset)
                 val py = y(value)
@@ -693,8 +735,8 @@ internal fun DrawScope.drawPineVisuals(
                         hit?.circle(center, width / 2f)
                     }
                     PinePlotStyle.STEPLINE_DIAMOND -> {
-                        val previous = plot.values.getOrNull(index - 1)
-                        if (previous?.isFinite() == true && previous != value && inMarkerWindow(px, py, width * 2f)) {
+                        val previous = plot.samples[index - 1]
+                        if (previous.isFinite() && previous != value && inMarkerWindow(px, py, width * 2f)) {
                             drawGlyph(px, py, maxOf(2f, width * 1.4f), PineShape.DIAMOND, color)
                             hit?.circle(Offset(px, py), width * 1.4f)
                         }
@@ -868,7 +910,7 @@ internal fun DrawScope.drawPineVisuals(
                     drawMarkerIn(this@drawPineVisuals, x(anchor), value, drawing.location, drawing.shape, drawing.color,
                         drawing.size, drawing.onPrice, layouts[i], y, hover)
                 }
-                is PineDrawing.Polyline -> drawPinePolyline(drawing, { index(it, drawing.byTime)?.let(x) }, y, hit)
+                is PineDrawing.Polyline -> drawPinePolyline(drawing, { index(it, drawing.byTime)?.let(x) }, y, hit, left, right)
             }
         }
     }
@@ -891,10 +933,58 @@ private inline fun List<PinePolylineVertex>.polylineEdges(
 private fun polylineControl(point: PinePolylineVertex, toward: PinePolylineVertex, away: PinePolylineVertex) =
     PinePolylineVertex(point.x + toward.x / 6 - away.x / 6, point.y + toward.y / 6 - away.y / 6)
 
-private fun DrawScope.drawPinePolyline(drawing: PineDrawing.Polyline, x: (Double) -> Float?, y: (Double) -> Float, hit: PineVisualHit?) {
+// Keep the segment crossing each edge, including repeated x coordinates at the edge itself.
+// Called only for ordered bar indices with an increasing horizontal chart transform.
+private inline fun PineDrawing.Polyline.visibleVertices(
+    left: Double, right: Double, project: (Double) -> Double,
+): List<PinePolylineVertex> {
+    if (vertices.size < 2) return vertices
+    var lo = 0
+    var hi = vertices.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (project(vertices[mid].x) < left) lo = mid + 1 else hi = mid
+    }
+    val first = maxOf(0, lo - 1)
+    hi = vertices.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (project(vertices[mid].x) <= right) lo = mid + 1 else hi = mid
+    }
+    return vertices.subList(first, minOf(vertices.size, lo + 1))
+}
+
+private fun DrawScope.drawPinePolyline(
+    drawing: PineDrawing.Polyline, x: (Double) -> Float?, y: (Double) -> Float, hit: PineVisualHit?,
+    left: Float, right: Float,
+) {
     val outline = drawing.color.visibleColor()
     val fill = drawing.fill.visibleColor()
     if (outline == null && fill == null) return
+    val width = pineStrokeWidth(drawing.width)
+    // Keep full geometry for fills, hit testing, arrows and dash phase. Clipping an ordinary
+    // stroke needs one adjacent vertex per side plus a margin for thick strokes and AA.
+    if (drawing.orderedBars && fill == null && hit == null && drawing.pattern == PineStroke.SOLID &&
+        drawing.arrows == PineLineArrows.NONE && outline != null && width.validSize()) {
+        val margin = width.toDouble() + 2.0
+        val visible = drawing.visibleVertices(left - margin, right + margin) { x(it)?.toDouble() ?: Double.NaN }
+        if (visible.size < 2) return
+        // Log axes may discard nonpositive endpoints. In that case let the full path find
+        // the next valid neighbor so clipping cannot change which vertices are connected.
+        fun valid(point: PinePolylineVertex) = x(point.x)?.isFinite() == true && y(point.y).isFinite()
+        if (valid(visible.first()) && valid(visible.last())) {
+            val path = Path()
+            for (i in visible.indices) {
+                val point = visible[i]
+                val px = x(point.x) ?: continue
+                val py = y(point.y)
+                if (!px.isFinite() || !py.isFinite()) continue
+                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            }
+            drawPath(path, Color(outline), style = Stroke(width, join = StrokeJoin.Round))
+            return
+        }
+    }
     val points = drawing.vertices.mapNotNull { vertex ->
         val px = x(vertex.x) ?: return@mapNotNull null
         val py = y(vertex.y)
@@ -917,7 +1007,6 @@ private fun DrawScope.drawPinePolyline(drawing: PineDrawing.Polyline, x: (Double
         drawPath(path, Color(fill))
         hit?.path(path, filled = true)
     }
-    val width = pineStrokeWidth(drawing.width)
     if (outline != null && width.validSize()) {
         val ink = Color(outline)
         drawPath(path, ink, style = Stroke(width, join = StrokeJoin.Round, pathEffect = pineEffect(drawing.pattern, width)))

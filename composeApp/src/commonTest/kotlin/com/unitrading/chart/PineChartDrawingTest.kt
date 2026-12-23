@@ -11,7 +11,9 @@ import com.unitrading.chart.pine.PineLevel
 import com.unitrading.chart.pine.PineLocation
 import com.unitrading.chart.pine.PineMark
 import com.unitrading.chart.pine.PinePlot
+import com.unitrading.chart.pine.PinePlotSamples
 import com.unitrading.chart.pine.PinePlotStyle
+import com.unitrading.chart.pine.PinePolylineVertex
 import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineShape
 import com.unitrading.chart.pine.PineStroke
@@ -30,6 +32,34 @@ class PineChartDrawingTest {
     private val start = 1_700_000_000_000L
     private val bars = listOf(0L, 1L, 2880L).mapIndexed { i, offset ->
         Candle(start + offset * period, 10_000, 10_324L + 50L * i, 9_876L - 25L * i, 10_001)
+    }
+
+    @Test fun orderedPolylinesIncludeCrossingEdgesAndKeepVerticalSegments() {
+        val points = listOf(PinePolylineVertex(-10.0, -10.0), PinePolylineVertex(0.0, 0.0),
+            PinePolylineVertex(0.0, 100.0), PinePolylineVertex(10.0, 110.0))
+        val polyline = PineDrawing.Polyline(points, false, false, false, blue, null, PineStroke.SOLID, 1f, false)
+        fun visible(path: PineDrawing.Polyline, range: IntRange) = bounds(result(drawings = listOf(path)), range, range)
+        assertTrue(polyline.orderedBars)
+        assertBounds(-0.5, 100.5, visible(polyline, 0..0))
+        assertBounds(101.5, 105.5, visible(polyline, 2..5))
+        assertNull(visible(polyline, 30..40))
+        val reversed = polyline.copy(vertices = points.reversed())
+        assertFalse(reversed.orderedBars)
+        assertEquals(visible(polyline, 0..1), visible(reversed, 0..1))
+        assertFalse(polyline.copy(curved = true).orderedBars)
+        assertFalse(polyline.copy(closed = true).orderedBars)
+        assertFalse(polyline.copy(byTime = true).orderedBars)
+    }
+
+    @Test fun ordinaryLineBridgesSparsePagesButRespectsInvisibleEndpointsAndShowLast() {
+        val values = DoubleArray(1025) { Double.NaN }.also { it[0] = 0.0; it[1024] = 1024.0 }
+        val line = plot(1, values, style = PinePlotStyle.LINE)
+        fun visible(p: PinePlot) = bounds(result(plots = listOf(p)), 490..520, 490..520)
+        assertBounds(489.5, 520.5, visible(line))
+        assertNull(visible(line.copy(style = PinePlotStyle.LINE_BREAK)))
+        assertNull(visible(line.copy(samples = line.samples.checkpoint(first = 1))))
+        line.samples.write(521, 1050.0, transparent)
+        assertNull(visible(line))
     }
 
     @Test fun visibleCandlePlotsContributeToPaneBounds() {
@@ -105,7 +135,7 @@ class PineChartDrawingTest {
         val continuous = plot(2, doubleArrayOf(0.0, Double.NaN, 20.0), style = PinePlotStyle.LINE)
         assertEquals(5.0..15.0, bounds(result(plots = listOf(continuous)), 1..1, 1..1))
         assertNull(bounds(result(plots = listOf(continuous.copy(style = PinePlotStyle.LINE_BREAK))), 1..1, 1..1))
-        val transparentMiddle = continuous.copy(values = doubleArrayOf(0.0, 10.0, 20.0), colors = arrayOf(blue, null, blue))
+        val transparentMiddle = continuous.copy(samples = samples(doubleArrayOf(0.0, 10.0, 20.0), arrayOf(blue, null, blue)))
         assertNull(bounds(result(plots = listOf(transparentMiddle)), 1..1, 1..1))
     }
 
@@ -224,7 +254,11 @@ class PineChartDrawingTest {
     private fun plot(
         id: Int, values: DoubleArray, offset: Int = 0, style: PinePlotStyle = PinePlotStyle.CIRCLES, baseline: Double = 0.0,
         colors: Array<Int?> = Array(values.size) { blue }, displayed: Boolean = true,
-    ) = PinePlot(id, "", values, colors, style, 1f, offset, baseline, false, displayed)
+    ) = PinePlot(id, "", samples(values, colors), style, 1f, offset, baseline, false, displayed)
+
+    private fun samples(values: DoubleArray, colors: Array<Int?>) = PinePlotSamples(values.size).apply {
+        values.forEachIndexed { i, value -> write(i, value, colors.getOrNull(i)) }
+    }
 
     private fun level(id: Int, value: Double, color: Int?, displayed: Boolean = true) =
         PineLevel(id, "", value, color, PineStroke.SOLID, 1f, false, displayed)

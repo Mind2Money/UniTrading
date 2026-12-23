@@ -26,6 +26,12 @@ import com.unitrading.broker.parseFixed
 import com.unitrading.chart.*
 import com.unitrading.chart.pine.DEFAULT_PINE_SOURCE
 import com.unitrading.chart.pine.PineInputAnchor
+import com.unitrading.chart.pine.PineScript
+import com.unitrading.chart.pine.PineException
+import com.unitrading.chart.pine.LICENSED_PINE
+import com.unitrading.chart.pine.outputSpecs
+import com.unitrading.chart.pine.settingsInputs
+import kotlinx.coroutines.delay
 import com.unitrading.chart.pine.pineChineseSetting
 import com.unitrading.app.UiLanguage
 import kotlinx.coroutines.cancelChildren
@@ -90,6 +96,37 @@ internal data class IndicatorDraft(
     }
 }
 
+// A source edit may move input lines or renumber calls. Only carry identifiable, compatible
+// values to the next valid schema. Never attach an old override to an unrelated new field.
+internal fun IndicatorDraft.rebindPine(old: PineScript?, next: PineScript): IndicatorDraft {
+    if (pineInputs.isEmpty() && pineStyles.isEmpty()) return this
+    val oldFields = old?.settingsInputs.orEmpty().associateBy { it.key }
+    val fields = next.settingsInputs.groupBy { it.key.substringAfter(':') }
+    val values = buildMap {
+        for ((key, text) in pineInputs) {
+            val prior = oldFields[key]
+            val matches = fields[key.substringAfter(':')].orEmpty()
+            val spec = matches.firstOrNull { it.key == key } ?: matches.singleOrNull()?.takeIf { prior != null } ?: continue
+            if (prior != null && prior.kind != spec.kind) continue
+            if (spec.parse(text) != null || prior?.parse(text) == null && prior != null) put(spec.key, text)
+        }
+    }
+    if (pineStyles.isEmpty()) return copy(pineInputs = values)
+    val previous = old?.outputSpecs(pineInputs).orEmpty()
+    val outputs = next.outputSpecs(values)
+    val styles = buildMap {
+        for ((id, style) in pineStyles) {
+            val before = previous.firstOrNull { it.id == id } ?: continue
+            val candidates = outputs.filter { it.title == before.title && it.columns == before.columns &&
+                it.supportsPattern == before.supportsPattern && (it.id < 0) == (before.id < 0) }
+            val after = candidates.firstOrNull { it.id == id }
+                ?: candidates.singleOrNull()?.takeIf { previous.count { it.title == before.title } == 1 }
+            if (after != null) put(after.id, style)
+        }
+    }
+    return copy(pineInputs = values, pineStyles = styles)
+}
+
 private enum class IndicatorSavePhase { CHECKING_PINE, SAVING }
 private enum class IndicatorSettingsTab(val label: String) { INPUTS("输入"), STYLE("样式"), VISIBILITY("可见范围") }
 
@@ -113,6 +150,15 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
     var tab by remember(id) { mutableStateOf(IndicatorSettingsTab.INPUTS) }
     var editingColor by remember(id) { mutableStateOf<String?>(null) }
     var editingReferenceColor by remember(id) { mutableStateOf<Int?>(null) }
+    val isPine = config.kind == IndicatorKind.PINE
+    val source = draft.pineSource ?: DEFAULT_PINE_SOURCE
+    val licensed = source.startsWith(LICENSED_PINE)
+    var preview by remember(id) { mutableStateOf<PineScript?>(null) }
+    var previewSource by remember(id) { mutableStateOf<String?>(null) }
+    var previewError by remember(id, source, pineLibraries) { mutableStateOf<String?>(null) }
+    var checking by remember(id, source, pineLibraries) { mutableStateOf(isPine) }
+    var filter by remember(id, tab) { mutableStateOf(PineSettingsFilter()) }
+    var folded by remember(controller, id) { mutableStateOf(if (isPine) controller.pineCollapsedGroups(id) else emptySet()) }
     val candidate = remember(draft) { draft.toConfig() }
     val saving = savePhase != null
     var nextAnchor by remember(id, initialAnchors) { mutableIntStateOf(0) }
@@ -124,14 +170,50 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
             controller.error.value = null
         }
     }
+    // Keep the last successful schema while typing. The chart continues to use the saved config.
+    LaunchedEffect(id, source, pineLibraries) {
+        if (!isPine) return@LaunchedEffect
+        if (licensed || previewSource?.startsWith(LICENSED_PINE) == true) {
+            preview = null
+            previewSource = null
+        }
+        if (source != config.pineSource && draft.pineSource != null) delay(180)
+        try {
+            val compiled = controller.pineLibrary.compileDraft(source, pineLibraries)
+            if (source != (draft.pineSource ?: DEFAULT_PINE_SOURCE)) return@LaunchedEffect
+            if (previewSource != source && (previewSource != null || draft.pineSource != config.pineSource)) {
+                draft = draft.rebindPine(preview, compiled)
+            }
+            preview = compiled
+            previewSource = source
+        } catch (bad: PineException) {
+            previewError = if (licensed) "社区指标运行失败" else bad.message
+        } finally {
+            checking = false
+        }
+    }
     fun save() {
         if (saving || pineFailure != null) return
-        val next = candidate ?: return
-        val pine = next.kind == IndicatorKind.PINE &&
-            (next.pineSource != config.pineSource || next.pineInputs != config.pineInputs)
+        val pending = candidate ?: return
+        val submitted = draft
+        val previous = preview
+        val needsBinding = isPine && previewSource != source && draft.pineSource != config.pineSource
+        val pine = isPine && (pending.pineSource != config.pineSource || pending.pineInputs != config.pineInputs)
         savePhase = if (pine) IndicatorSavePhase.CHECKING_PINE else IndicatorSavePhase.SAVING
         scope.launch {
             try {
+                // Saving during debounce must use the submitted source, not a preview still in flight.
+                val next = if (!needsBinding) pending else {
+                    val compiled = try { controller.pineLibrary.compileDraft(source, pineLibraries) }
+                    catch (bad: PineException) {
+                        pineFailure = if (licensed) "社区指标运行失败" else bad.message
+                        return@launch
+                    }
+                    submitted.rebindPine(previous, compiled).toConfig() ?: run {
+                        pineFailure = "Pine 参数数量或长度超出限制"
+                        return@launch
+                    }
+                }
                 if (controller.update(pineLibraries, onRejectedSource = { pineFailure = it }) { indicators ->
                     indicators.map { if (it.id == id) next.copy(visible = it.visible) else it }
                 }) onDismiss()
@@ -181,23 +263,34 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                     }
                 }
             }) { side ->
-            (pineFailure ?: error)?.let {
-                Text(it, Modifier.fillMaxWidth().padding(horizontal = side, vertical = 6.dp)
+            val issue = pineFailure ?: error ?: previewError?.takeIf { source.isNotBlank() }
+            issue?.let {
+                val text = if (!isPine) it else "${candidate?.indicatorTitle() ?: displayTitle} · $it"
+                Text(text, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.error.copy(.07f))
+                    .padding(horizontal = side, vertical = 6.dp)
                     .testTag("indicator-pine-error").semantics { liveRegion = LiveRegionMode.Polite },
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             val scroll = remember(tab) { ScrollState(0) }
+            if (isPine) {
+                Box(Modifier.padding(horizontal = side)) { PineFilterBar(filter, !saving) { filter = it } }
+                LaunchedEffect(filter) { scroll.scrollTo(0) }
+            }
             Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll)
                 .padding(horizontal = side, vertical = 6.dp)) {
                 if (tab == IndicatorSettingsTab.VISIBILITY) {
-                    SettingsBlock { IndicatorVisibilityEditor(draft.visibility, !saving) { update(draft.copy(visibility = it)) } }
+                    SettingsBlock { IndicatorVisibilityEditor(draft.visibility, !saving, filter) { update(draft.copy(visibility = it)) } }
                 } else if (draft.kind == IndicatorKind.PINE) {
-                    PineIndicatorEditor(index, draft.pineSource ?: DEFAULT_PINE_SOURCE, draft.pineInputs, pineFailure ?: error, saving,
-                        libraries = pineLibraries, compile = controller.pineLibrary::compileDraft,
+                    PineIndicatorEditor(index, source, draft.pineInputs, issue, saving,
+                        script = preview, checking = checking, filter = filter, folded = folded,
+                        onToggle = { token ->
+                            folded = if (token in folded) folded - token else folded + token
+                            controller.savePineGroups(id, folded)
+                        },
                         styleOnly = tab == IndicatorSettingsTab.STYLE,
                         styles = draft.pineStyles, onStyles = { update(draft.copy(pineStyles = it)) },
-                        onSource = { update(draft.copy(pineSource = it, pineInputs = emptyMap(), pineStyles = emptyMap())) },
-                        onInputs = { update(draft.copy(pineInputs = it)) },
+                        onSource = { update(draft.copy(pineSource = it)) },
+                        onInputs = { update(draft.copy(pineInputs = it, pineSource = source)) },
                         onPickAnchor = onPickAnchor?.let { choose -> { anchor ->
                             choose(anchor) { values -> if (values != null) update(draft.copy(pineInputs = draft.pineInputs + values)) }
                         } })

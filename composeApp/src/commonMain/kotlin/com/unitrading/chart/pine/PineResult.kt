@@ -30,7 +30,7 @@ internal data class PineResult(
 )
 
 internal data class PinePlot(
-    val id: Int, val title: String, val values: DoubleArray, val colors: Array<Int?>,
+    val id: Int, val title: String, val samples: PinePlotSamples,
     val style: PinePlotStyle, val width: Float, val offset: Int, val baseline: Double, val onPrice: Boolean,
     val displayed: Boolean = true,
     val dataWindow: Boolean = false,
@@ -45,9 +45,12 @@ internal data class PinePlot(
     val columnFraction: Float = .8f,
     val overrideOpacity: Int? = null,
 ) {
-    // Resolve on demand. An override must never turn a gap or transparent segment into a visible stroke.
-    fun colorAt(index: Int): Int? = colors.getOrNull(index)?.withPineRgb(overrideRgb, overrideOpacity)
-    val trackIndex: Int get() = if (trackPrice) values.indexOfLast(Double::isFinite) else -1
+    // Flat exports are only needed by consumers that explicitly request the complete series.
+    // All chart paths read the shared pages directly, including styles and the crosshair.
+    val values: DoubleArray get() = samples.values
+    val colors: Array<Int?> get() = samples.colors
+    fun colorAt(index: Int): Int? = samples.color(index)?.withPineRgb(overrideRgb, overrideOpacity)
+    val trackIndex: Int get() = if (trackPrice) samples.lastFinite() else -1
 }
 internal fun Int.withPineRgb(rgb: Int?, opacity: Int? = null): Int {
     val alpha = this ushr 24
@@ -141,5 +144,11 @@ internal sealed interface PineDrawing {
         val vertices: List<PinePolylineVertex>, val byTime: Boolean, val curved: Boolean, val closed: Boolean,
         val color: Int?, val fill: Int?, val pattern: PineStroke, val width: Float, override val onPrice: Boolean,
         val arrows: PineLineArrows = PineLineArrows.NONE,
-    ) : PineDrawing
+    ) : PineDrawing {
+        // Object snapshots own their vertices. Only open straight paths ordered by bar can be
+        // cut to the viewport without losing a closing edge or the tangents of a curve.
+        val orderedBars = !byTime && !curved && !closed && vertices.indices.all { i ->
+            vertices[i].x.isFinite() && (i == 0 || vertices[i - 1].x <= vertices[i].x)
+        }
+    }
 }

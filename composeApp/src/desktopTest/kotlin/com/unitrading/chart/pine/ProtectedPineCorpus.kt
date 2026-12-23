@@ -18,7 +18,7 @@ internal fun assertSameOutput(a: PineResult, b: PineResult) {
         a.fills.size == b.fills.size && a.candlePlots.size == b.candlePlots.size)
     a.plots.zip(b.plots).forEach { (x, y) ->
         check(x.values.contentEquals(y.values) && x.colors.contentEquals(y.colors))
-        check(x.copy(values = y.values, colors = y.colors) == y)
+        check(x.copy(samples = y.samples) == y)
     }
     a.alerts.zip(b.alerts).forEach { (x, y) ->
         check(x.values.contentEquals(y.values) && x.copy(values = y.values) == y)

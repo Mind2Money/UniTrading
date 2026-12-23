@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- Pine v6 支持用 `ticker.heikinashi` 请求平均 K 线，可在脚本中区分图表与独立警报的运行模式，并能识别 `display.pine_screener` 显示标志。合成价格仅用于脚本计算，报价和下单沿用原始行情。
+- Pine 设置可搜索参数和分组、记住折叠状态，也可仅看已修改项。编辑源码出错时保留上次有效的参数，图表区分加载、等待行情和脚本错误。点图例旁的性能图标可查看各指标计算耗时、历史根数和跨周期请求。
+- 加快 Pine 复杂指标加载，减少数组循环和固定输入的重复处理。实时跨周期均线、RSI、ATR 等计算可复用已确认的历史，历史行情修正后自动重算。平移和缩放时减少长折线及稀疏曲线的绘制开销。
+- Pine 指标在连续平移或缩放时合并可见时间区间的变化，松手后立即提交最终位置。已启动的指标隐藏后继续计算。实时更新复用已收线的绘图数据，减少多线指标和 `show_last` 的历史复制。
 - 桌面图表右键下单时，低于现价只显示买入限价，高于现价只显示卖出限价，等于现价时隐藏两种限价。买卖市价入口保留。
 - 下单模板按子账户保存在本机。止损与止盈默认使用价格，也可只保存输入单位。切换账户或重启后自动恢复，不保存具体价格。缩放下单面板时，限价和突破价始终居中。
 - 警报触发记录统一在“日志”查看。删除警报前显示具体规则，修改价格时并列显示原价与新价。账户、风控和模板等确认窗口会列出操作范围。
@@ -30,6 +34,10 @@
 
 ## English
 
+- Pine v6 scripts can request Heikin-Ashi prices with `ticker.heikinashi`, distinguish chart and alert calculations, and combine the `display.pine_screener` flag with other display options. Quotes and orders continue to use market prices.
+- Pine settings now support search, remember collapsed groups and can show only modified entries. Script errors preserve the last valid inputs. The chart distinguishes loading, pending data and errors. Open Pine performance beside the legend to see each indicator’s timings, bar count and timeframe requests.
+- Complex Pine indicators load faster with less repeated work in array loops and constant inputs. Live cross-timeframe calculations such as moving averages, RSI and ATR reuse confirmed history and rebuild after data corrections. Long polylines and sparse plots take less work during pan and zoom.
+- Pine coalesces visible time ranges during chart navigation and submits the final view on release. Running indicators keep updating while hidden. Live plots reuse historical data pages to reduce copying for multiple lines and `show_last`.
 - The desktop chart menu offers a buy limit below the current price and a sell limit above it. At the current price, both limit shortcuts are hidden. Market orders remain available.
 - Save order templates locally for each subaccount. Stop loss and take profit default to Price. You can save the units alone and restore them after switching accounts or restarting. Absolute prices are excluded. Limit and stop entry prices stay centered as the panel resizes.
 - Review past alerts in the Log. The delete dialog identifies the rule and the price change dialog compares the old and new levels. Account, risk and template dialogs show which settings or accounts will be affected.

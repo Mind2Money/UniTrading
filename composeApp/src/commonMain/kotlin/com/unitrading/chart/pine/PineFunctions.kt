@@ -91,6 +91,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("syminfo.ticker", pineSignature(1, "symbol"))
     put("ticker.new", pineSignature(2, "prefix", "ticker", "session", "adjustment", "backadjustment", "settlement_as_close"))
     put("ticker.modify", pineSignature(1, "tickerid", "session", "adjustment", "backadjustment", "settlement_as_close"))
+    put("ticker.heikinashi", pineSignature(1, "symbol"))
     put("ticker.standard", pineSignature(0, "symbol"))
     put("ticker.inherit", pineSignature(2, "from_tickerid", "symbol"))
     put("ta.tr", pineSignature(1, "handle_na"))

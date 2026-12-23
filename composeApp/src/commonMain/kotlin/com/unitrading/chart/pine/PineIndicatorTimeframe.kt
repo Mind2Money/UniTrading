@@ -81,9 +81,16 @@ private fun PineResult.toChartBars(
         if (index < 0) null else getOrNull(index - offset)
     }
     return copy(
-        plots = plots.map {
+        plots = plots.map { plot ->
             checkCancelled()
-            it.copy(values = it.values.align(it.offset), colors = it.colors.align(it.offset), offset = 0)
+            val mapped = PinePlotSamples(selection.size)
+            for (i in selection.indices) {
+                val index = selection[i]
+                if (index < 0) continue
+                val source = index - plot.offset
+                mapped.write(i, plot.samples[source], plot.samples.color(source))
+            }
+            plot.copy(samples = mapped, offset = 0)
         },
         fills = fills.map { f ->
             f.copy(colors = f.colors.align(), gradient = f.gradient?.let {

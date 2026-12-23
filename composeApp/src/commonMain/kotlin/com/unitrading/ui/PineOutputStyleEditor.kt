@@ -30,7 +30,7 @@ import com.unitrading.ui.LocalizedText as Text
 @Composable
 internal fun PineOutputStyleEditor(
     outputs: List<PineOutputSpec>, styles: Map<Int, PineOutputStyle>, enabled: Boolean,
-    onChange: (Map<Int, PineOutputStyle>) -> Unit,
+    onChange: (Map<Int, PineOutputStyle>) -> Unit, visibleIds: Set<Int>,
 ) {
     var expanded by remember(outputs) { mutableStateOf(outputs.singleOrNull()?.id) }
     val language = LocalLanguage.current
@@ -45,6 +45,7 @@ internal fun PineOutputStyleEditor(
         }
     }
     outputs.forEachIndexed { index, output ->
+        if (output.id !in visibleIds) return@forEachIndexed
         key(output.id) {
             val style = styles[output.id] ?: PineOutputStyle()
             PineStyleRow(output, names[index], style, expanded == output.id, enabled,
