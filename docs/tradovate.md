@@ -19,7 +19,9 @@
 
 使用 WebView2 自有密码管理功能，开启 `IsPasswordAutosaveEnabled` 和 `IsGeneralAutofillEnabled`。是否保存由浏览器提示和用户选择决定；应用不复制密码到自己的数据库。
 
-独立 profile 位于 `%LOCALAPPDATA%/UniTrading/browser/demo` 与 `.../live`。该目录不是用户已有的 Edge/Chrome profile。首次登录保留最多 60 秒供浏览器保存密码，并显示倒计时；只观察密码库文件的大小/修改时间，不读取内容。保存完成、已记住的登录或续期会话在短暂等待后自动返回，也可点击“立即返回”。明确点击“取消登录”仍会放弃本次交接。
+Windows 登录窗口按环境使用独立的 WebView2 配置目录，分别位于 `%LOCALAPPDATA%/UniTrading/browser/demo` 和 `.../live`。外部 Edge、Chrome 及另一环境保存的密码不会自动带入。手动登录后如需记住密码，请在 WebView2 提示中选择“保存”或“更新”，再点“立即返回”。登录窗口最多等待 60 秒。下次进入同一环境时，若有多个账号，可点击账号框选择浏览器提供的候选项。是否提供保存和填充由 WebView2 决定。
+
+单纯续期约 1.5 秒后返回。系统不再根据历史登录或密码库文件变动推断密码已保存。点击“取消登录”仍会放弃本次交接。
 
 需要系统 Microsoft Edge WebView2 Runtime 和 Windows .NET Framework 4.x。`:composeApp:run` 会自动构建/准备 native host；无需 .NET SDK。
 

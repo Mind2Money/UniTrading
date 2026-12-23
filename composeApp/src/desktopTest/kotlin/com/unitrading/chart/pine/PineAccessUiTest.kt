@@ -37,7 +37,7 @@ class PineAccessUiTest {
                 else -> error(op)
             }.encodeToByteArray()
         }.apply { protection=gate }
-        setContent { TradingTheme { CommunityPinePanel(api,emptyList(),"",sample,false,true,{},{}) } }
+        setContent { TradingTheme { CommunityPinePanel(api,emptyList(),"",sample,false,true,{},add = {}) } }
         fun waitTag(tag:String) {
             waitUntil(timeoutMillis=15000) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
         }
@@ -65,7 +65,7 @@ class PineAccessUiTest {
             check(op=="pine-index")
             """{"items":[{"id":5,"title":"Mine","access":"invite","mine":false,"author":"alice","allowed":false}],"more":false}""".encodeToByteArray()
         }.apply { protection=gate }
-        setContent { TradingTheme { CommunityPinePanel(api,emptyList(),"","",false,true,{},{}) } }
+        setContent { TradingTheme { CommunityPinePanel(api,emptyList(),"","",false,true,{},add = {}) } }
         waitUntil(timeoutMillis=10000) { onAllNodesWithTag("pine-entry-5").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("pine-author-5",useUnmergedTree=true).assertTextContains("alice")
         onNodeWithTag("pine-entry-5").performClick()

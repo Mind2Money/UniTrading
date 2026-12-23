@@ -29,7 +29,12 @@ internal fun TradovateConnectionDialog(runtime: TradingRuntime, login: Tradovate
             SegmentedChoice(TradovateEnvironment.entries, environment, { it.wire.replaceFirstChar(Char::uppercase) }, { "tradovate-env-${it.wire}" },
                 { if (!busy) environment = it }, Modifier.fillMaxWidth(), enabled = !busy,
                 activeColor = { env -> liveColor.takeIf { env == TradovateEnvironment.LIVE } })
-            Text("在官方网页登录后自动返回。首次登录最多等待 60 秒，供浏览器保存密码；已保存过登录信息时会更快返回。", style = MaterialTheme.typography.bodySmall)
+            Text(
+                if (LocalLanguage.current == com.unitrading.app.UiLanguage.ENGLISH)
+                    "Sign in on the official page. If your browser or device offers to save or update your password, choose it before returning."
+                else "请在官方网页登录。如浏览器或系统提示保存或更新密码，请先确认，再返回应用。",
+                style = MaterialTheme.typography.bodySmall
+            )
             Text("登录由 Tradovate 认证服务处理。账户和行情使用你选择的 Demo/Live 环境，连接后不会自动下单。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
             if (runtime.savedLogins.available) Text("应用会在本机加密保存登录状态，下次启动时恢复仍有效的登录。可在设置页清除。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
             if (environment == TradovateEnvironment.LIVE) Text("Live：后续确认的订单会发送到真实账户。", color = TradingColors.Loss, style = MaterialTheme.typography.bodySmall)

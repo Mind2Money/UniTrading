@@ -6,7 +6,9 @@
 - 下单面板支持按券商、子账户和币种在本机保存风险或金额止损参数。再次打开时重新计算，不保存绝对价格和订单。
 - 回放普通窗口和全屏使用统一下单面板。平板可拖动全屏下单浮窗，竖屏回放可收起底部订单面板。
 - 重新绘制外观和图表设置图标，缓存列表支持搜索、排序、选择和清理前核对占用。
-- 社区指标可按已加载的名称、作者和发布方式筛选。子账户列表直接提供别名加载和保存，新建布局菜单直接列出云布局和本地模板。
+- 社区指标可按已加载的名称、作者和发布方式筛选。子账户列表直接提供别名加载和保存。
+- 桌面端新建布局菜单分别统计云布局和本地模板。每组最多 5 项时直接展示，超过 5 项时整组放入二级菜单。
+- 修复 Windows 版 Tradovate 登录窗口可能过早关闭的问题，改善浏览器对账号和密码框的识别。保存或更新密码后可点“立即返回”。
 - 桌面端在设置的图表显示中新增图表超采样。可选择 1×、1.25×、1.5× 或 2×，默认使用原生画质，本机保存。多图表或大画布超出资源预算时自动降档。
 - 优化 K 线实体、影线、十字光标、网格和订单线的像素对齐，调整坐标轴文字位置和 Pine 实线转折处的绘制。密集 K 线保留原有子像素绘制。
 
@@ -16,7 +18,9 @@
 - Save relative risk and protection settings locally per broker, subaccount and currency. Price levels and orders are never restored from these settings.
 - Reuse the order ticket in regular and fullscreen replay with a draggable tablet overlay and a collapsible portrait replay sheet.
 - Distinguish appearance settings with dedicated icons. Search and sort cached instruments and review the selection before clearing.
-- Search loaded community indicators by name or author and filter by access. Load and save aliases directly from the subaccount list. Cloud layouts and local templates appear in a single menu.
+- Search loaded community indicators by name or author and filter by access. Load and save aliases directly from the subaccount list.
+- On desktop, the new layout menu lists up to five cloud layouts or local templates inline per group. Larger groups open in their own submenus.
+- Keep the Windows Tradovate sign-in window open for password prompts and improve WebView2 recognition of sign-in fields. Select Return now after saving or updating a password.
 - Added desktop chart supersampling in Chart display settings. Choose 1× (native), 1.25×, 1.5× or 2×. The device retains the preference and can reduce sampling for large charts or multiple windows.
 - Aligned candle bodies, wicks, crosshairs, grid lines, order lines and axis text to the pixel grid. Smoothed joins on continuous solid Pine plots. Dense candles retain subpixel rendering.
 

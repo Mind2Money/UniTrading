@@ -15,8 +15,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.DpOffset
 import com.unitrading.app.UiLanguage
 import kotlinx.coroutines.CancellationException
+
+private const val DIRECT_LAYOUT_LIMIT = 5
 
 internal data class LayoutEntry(val title: String, val revision: String, val favorite: Boolean, val session: Long)
 internal class LayoutCatalog(
@@ -87,6 +90,28 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
         Text(label, Modifier.padding(horizontal = 17.dp, vertical = 7.dp),
             color = TradingColors.Muted, style = MaterialTheme.typography.labelMedium)
     }
+    val desktop = LocalChartPlatform.current == ChartPlatform.DESKTOP
+    @Composable fun group(count: Int, heading: String, title: String, icon: ImageVector,
+        tag: String, list: @Composable () -> Unit) {
+        if (!desktop || count <= DIRECT_LAYOUT_LIMIT) {
+            caption("$heading  ·  $count")
+            list()
+            return
+        }
+        var expanded by remember(action) { mutableStateOf(false) }
+        Box {
+            choice("$title  ·  $count", icon, tag, end = AppIcons.ChevronRight) { expanded = true }
+            DropdownMenu(expanded, { expanded = false },
+                Modifier.width(300.dp).heightIn(max = 490.dp).testTag("$tag-menu"),
+                offset = DpOffset(300.dp, (-38).dp), shape = RoundedCornerShape(12.dp),
+                containerColor = TradingColors.Surface, border = BorderStroke(1.dp, TradingColors.Border),
+                tonalElevation = 0.dp, shadowElevation = 8.dp) {
+                caption(title)
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = TradingColors.Border)
+                list()
+            }
+        }
+    }
     choice(t("空白布局", "Blank layout"), AppIcons.Add, "workspace-blank", TradingColors.Ink, enabled = canCreate) {
         dismiss(); action.blank()
     }
@@ -104,23 +129,27 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
         }
         entries.isEmpty() -> caption(t("在「布局设置」中保存第一份布局","Save a layout in Layout settings"))
         else -> {
-            caption(t("从云布局开始", "Start from a cloud layout") + "  ·  " + entries.size)
-            entries.sortedByDescending { it.favorite }.forEachIndexed { index, entry ->
-                val opened = entry.title in action.community.names.values
-                choice(entry.title, if (entry.favorite) AppIcons.Star else AppIcons.ViewQuilt, "workspace-template-$index",
-                    if (entry.favorite) Color(0xffdf9b21) else TradingColors.Accent,
-                    end = if (opened) AppIcons.Check else null, enabled = canCreate || opened) {
-                    dismiss(); action.open(entry)
+            group(entries.size, t("从云布局开始", "Start from a cloud layout"),
+                t("全部云布局", "All cloud layouts"), AppIcons.Folder, "workspace-all") {
+                entries.sortedByDescending { it.favorite }.forEachIndexed { index, entry ->
+                    val opened = entry.title in action.community.names.values
+                    choice(entry.title, if (entry.favorite) AppIcons.Star else AppIcons.ViewQuilt, "workspace-template-$index",
+                        if (entry.favorite) Color(0xffdf9b21) else TradingColors.Accent,
+                        end = if (opened) AppIcons.Check else null, enabled = canCreate || opened) {
+                        dismiss(); action.open(entry)
+                    }
                 }
             }
         }
     }
     HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = TradingColors.Border)
-    caption(t("从本地模板开始", "Start from a local template") + "  ·  " + local.size)
-    if (local.isEmpty()) caption(t("尚未保存本地模板","No local templates yet"))
-    local.forEachIndexed { index, item ->
-        choice(item.name, SettingsGlyph.template, "workspace-local-$index", enabled = canCreate) {
-            dismiss(); action.applyLocal(item)
+    group(local.size, t("从本地模板开始", "Start from a local template"),
+        t("全部本地模板", "All local templates"), AppIcons.Layers, "workspace-all-local") {
+        if (local.isEmpty()) caption(t("尚未保存本地模板","No local templates yet"))
+        local.forEachIndexed { index, item ->
+            choice(item.name, SettingsGlyph.template, "workspace-local-$index", enabled = canCreate) {
+                dismiss(); action.applyLocal(item)
+            }
         }
     }
 }

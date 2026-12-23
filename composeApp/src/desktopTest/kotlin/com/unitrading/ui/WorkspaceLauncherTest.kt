@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.graphics.toAwtImage
 import com.unitrading.app.*
@@ -15,6 +16,49 @@ class WorkspaceLauncherTest {
     private val source = listOf("指数日内","黄金趋势","原油观察","外汇","短线").mapIndexed { i, name ->
         LayoutEntry(name,"revision$i",i==0,1)
     }
+
+    @Test fun desktopCollapsesCloudOnly() = overflow(6, 5, true)
+    @Test fun desktopCollapsesLocalOnly() = overflow(4, 6, true)
+    @Test fun desktopCollapsesBothIndependently() = overflow(7, 6, true)
+    @Test fun tabletStillListsEverything() = overflow(6, 6, false)
+
+    private fun overflow(cloudCount: Int, localCount: Int, desktop: Boolean) =
+        runDesktopComposeUiTest(width = 1200, height = 900) {
+            val cloud = CommunityActions({}, {})
+            val entries = List(cloudCount) { LayoutEntry("Cloud $it", "$it", it == cloudCount - 1, 1) }
+            val templates = List(localCount) { ChartTemplate("Local $it", emptyList(), PriceAxisSettings()) }
+            val selections = mutableListOf<String>()
+            cloud.catalog = LayoutCatalog({ entries }, { _, _, _ -> error("unexpected fetch") }, {}, { _, _ -> }, { _, _ -> })
+            val launcher = WorkspaceLauncher(cloud, {}, {}, { selections.add(it.title) }, { templates },
+                { selections.add(it.name) }, { true })
+            setContent {
+                CompositionLocalProvider(LocalChartPlatform provides if (desktop) ChartPlatform.DESKTOP else ChartPlatform.ANDROID) {
+                    TradingTheme { WorkspaceAddButton(androidx.compose.ui.Modifier.testTag("open"), true, launcher) {} }
+                }
+            }
+            fun tap(tag: String) { onNodeWithTag(tag).performScrollTo().performClick(); waitForIdle() }
+            fun open() {
+                onNodeWithTag("open").performClick()
+                waitUntil(timeoutMillis = 5_000) {
+                    onAllNodesWithTag(if (desktop && cloudCount > 5) "workspace-all" else "workspace-template-0")
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+            open()
+            if (desktop && cloudCount > 5) {
+                onNodeWithTag("workspace-template-0").assertDoesNotExist()
+                tap("workspace-all")
+            } else onNodeWithTag("workspace-all").assertDoesNotExist()
+            onNodeWithTag("workspace-template-${cloudCount - 1}").assertExists()
+            tap("workspace-template-0")
+            open()
+            if (desktop && localCount > 5) {
+                onNodeWithTag("workspace-local-0").assertDoesNotExist()
+                tap("workspace-all-local")
+            } else onNodeWithTag("workspace-all-local").assertDoesNotExist()
+            tap("workspace-local-${localCount - 1}")
+            runOnIdle { assertEquals(listOf("Cloud ${cloudCount - 1}", "Local 0"), selections) }
+        }
 
     @Test fun sameNameSwitchesAndLocalTemplateNeverReplacesCloudTab() =
         runDesktopComposeUiTest(width = 1680, height = 920) {

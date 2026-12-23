@@ -4,9 +4,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.unitrading.app.SnapshotStore
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 
 // Device preference, independent of the saved chart, the layout and the monitor's DPI.
 internal enum class ChartSampling(val quarters: Int, val label: String) {
