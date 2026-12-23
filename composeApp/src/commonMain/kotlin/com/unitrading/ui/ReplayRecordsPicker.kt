@@ -25,11 +25,16 @@ internal fun ReplayRecordsPicker(
     records: List<ReplayRecord>, temporaryIds: Set<String>, onOpen: (ReplayRecord) -> Unit,
     onDelete: (ReplayRecord) -> Unit, onClear: () -> Unit, onDismiss: () -> Unit,
 ) {
+    var query by remember { mutableStateOf("") }
+    val desktop = desktopReview
+    val visible = if (!desktop || query.isBlank()) records else records.filter {
+        it.symbol.contains(query.trim(), true) || it.description.contains(query.trim(), true)
+    }
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         ChartSettingsPanel("选择回放记录", AppIcons.ReplayEntry, "replay-records", 560.dp,
             "replay-records-close", onDismiss, emptyList(), 0, { "" }, {}, footer = {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClear, enabled = records.isNotEmpty(), modifier = Modifier.testTag("replay-records-clear"),
+                    TextButton(onClear, enabled = records.isNotEmpty() && (!desktop || query.isBlank()), modifier = Modifier.testTag("replay-records-clear"),
                         colors = ButtonDefaults.textButtonColors(contentColor = TradingColors.Loss)) {
                         Icon(AppIcons.DeleteSweep, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -47,15 +52,18 @@ internal fun ReplayRecordsPicker(
                     Text(records.size.toString(), Modifier.background(colors.Selection, MaterialTheme.shapes.small)
                         .padding(horizontal = 9.dp, vertical = 3.dp), style = type.labelMedium, color = colors.Accent)
                 }
+                if (desktop) Column(Modifier.padding(bottom = 10.dp)) {
+                    PanelSearch(query, reviewText("按品种或备注搜索", "Symbol or notes"), "replay-record-search") { query = it }
+                }
                 if (temporaryIds.isNotEmpty()) Text("临时记录将在关闭回放后清除", Modifier.padding(bottom = 8.dp),
                     style = type.bodySmall, color = colors.Muted)
                 Surface(shape = MaterialTheme.shapes.medium, color = colors.Surface,
                     border = androidx.compose.foundation.BorderStroke(1.dp, colors.Border)) {
-                    if (records.isEmpty()) Box(Modifier.fillMaxWidth().padding(26.dp), contentAlignment = Alignment.Center) {
-                        Text("暂无已保存的回放记录", color = colors.Muted, style = type.bodyMedium)
+                    if (visible.isEmpty()) Box(Modifier.fillMaxWidth().padding(26.dp), contentAlignment = Alignment.Center) {
+                        Text(if (query.isNotBlank()) reviewText("无匹配记录", "No matches") else "暂无已保存的回放记录", color = colors.Muted, style = type.bodyMedium)
                     } else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
-                        items(records, key = { it.id }) { saved ->
-                            if (saved != records.first()) DividerLine()
+                        items(visible, key = { it.id }) { saved ->
+                            if (saved != visible.first()) DividerLine()
                             val amount = saved.finalEquityMicros?.minus(saved.initialMicros)
                             Row(Modifier.fillMaxWidth().testTag("replay-record-${saved.id}").clickable { onOpen(saved) }
                                 .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),

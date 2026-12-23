@@ -213,7 +213,16 @@ internal fun AccountChoices(
     val login = plugin.descriptor.id
     val market by plugin.market.collectAsState()
     val connected by remember(plugin) { derivedStateOf { market.connected && market.tradingReady } }
-    accounts.forEachIndexed { index, child ->
+    val desktop = !phone && desktopReview
+    var query by remember(login) { mutableStateOf("") }
+    if (desktop) Box(Modifier.padding(9.dp)) {
+        PanelSearch(query, reviewText("搜索别名或账号尾号", "Alias or account number"), "account-search") { query = it }
+    }
+    val visible = if (!desktop || query.isBlank()) accounts else accounts.filter { child ->
+        listOf(names.account(login, child), child.name, child.id).any { it.contains(query.trim(), ignoreCase = true) }
+    }
+    if (desktop && visible.isEmpty()) Text(reviewText("没有匹配的子账户", "No matching accounts"), Modifier.padding(14.dp))
+    visible.forEachIndexed { index, child ->
         val label = names.account(login, child)
         if (index > 0) DividerLine(Modifier.padding(horizontal = 15.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {

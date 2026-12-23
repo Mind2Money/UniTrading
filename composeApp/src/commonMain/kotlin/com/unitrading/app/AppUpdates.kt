@@ -56,7 +56,7 @@ interface AppUpdates {
     val progress: StateFlow<UpdateProgress>
     /** Reads public release metadata without downloading or installing an update. */
     fun checkNow()
-    /** Downloads, verifies and prepares [release], then installs it unless something now holds it back. */
+    /** Downloads, verifies and prepares [release], then waits for [finish] on restart-based targets. */
     fun start(release: ReleasePackage)
     fun cancel()
     /** The last step of a [UpdateProgress.Ready] update. */

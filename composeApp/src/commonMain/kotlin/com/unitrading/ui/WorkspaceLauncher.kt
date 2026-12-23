@@ -37,6 +37,7 @@ internal class WorkspaceLauncher(
     val local: () -> List<ChartTemplate>,
     val applyLocal: (ChartTemplate) -> Unit,
     val canCreate: () -> Boolean,
+    val current: () -> String? = { null },
 )
 
 @Composable
@@ -76,13 +77,14 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
     }
     fun t(cn: String, en: String) = if (english) en else cn
     @Composable fun choice(label: String, icon: ImageVector, tag: String, tint: Color = TradingColors.Muted,
-        end: ImageVector? = null, enabled: Boolean = true, select: () -> Unit) {
+        end: ImageVector? = null, openedElsewhere: Boolean = false, enabled: Boolean = true, select: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = 38.dp)
             .clip(RoundedCornerShape(7.dp)).clickable(enabled = enabled, onClick = select).testTag(tag).padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(icon, null, Modifier.size(17.dp), tint = tint)
             Text(label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (enabled) TradingColors.Ink else TradingColors.Muted, style = MaterialTheme.typography.bodyMedium)
+            if (openedElsewhere) Text(t("已打开", "Open"), style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
             if (end != null) Icon(end, null, Modifier.size(16.dp), tint = TradingColors.Muted)
         }
     }
@@ -133,9 +135,10 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
                 t("全部云布局", "All cloud layouts"), AppIcons.Folder, "workspace-all") {
                 entries.sortedByDescending { it.favorite }.forEachIndexed { index, entry ->
                     val opened = entry.title in action.community.names.values
+                    val active = !desktop || action.current()?.let { action.community.names[it] } == entry.title
                     choice(entry.title, if (entry.favorite) AppIcons.Star else AppIcons.ViewQuilt, "workspace-template-$index",
                         if (entry.favorite) Color(0xffdf9b21) else TradingColors.Accent,
-                        end = if (opened) AppIcons.Check else null, enabled = canCreate || opened) {
+                        end = if (opened && active) AppIcons.Check else null, openedElsewhere = opened && !active, enabled = canCreate || opened) {
                         dismiss(); action.open(entry)
                     }
                 }

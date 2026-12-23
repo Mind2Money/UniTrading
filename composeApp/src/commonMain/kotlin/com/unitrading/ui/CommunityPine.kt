@@ -221,6 +221,30 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                     if (checked.isNotEmpty()) {
                         Text(t("本地编译通过 · 发布方式","Compiled locally · Access"), style=MaterialTheme.typography.labelLarge,
                             modifier=Modifier.padding(top=10.dp))
+                        if (desktopReview) {
+                            val author = LocalCommunity.current?.authorName?.invoke().orEmpty()
+                            if (author.isNotBlank()) Text(t("作者  ","Author  ") + author, color = TradingColors.Muted)
+                            val modes = if (api.protection != null) listOf("open","protected","invite") else listOf("open")
+                            modes.forEach { choice ->
+                                Surface(selected = mode == choice, onClick = { mode = choice }, enabled = ready,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).testTag("pine-mode-$choice"),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (mode == choice) TradingColors.Selection else TradingColors.Surface,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (mode == choice) TradingColors.Accent else TradingColors.Border)) {
+                                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        RadioButton(mode == choice, null, enabled = ready)
+                                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                            Text(accessLabel(choice), style = MaterialTheme.typography.titleSmall)
+                                            Text(when (choice) {
+                                                "open" -> t("所有成员可查看并保存源码。","Members can read and save the source.")
+                                                "protected" -> t("所有成员可使用，不提供源码。","Members can use it without source access.")
+                                                else -> t("仅限授权账户使用，可设置有效期。","Authorized accounts only, with optional expiry.")
+                                            }, style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                             val modes = if (api.protection != null) listOf("open","protected","invite") else listOf("open")
                             for (choice in modes) {
@@ -229,6 +253,7 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                                     modifier=Modifier.testTag("pine-mode-$choice"))
                             }
                         }
+                        }
                     }
                     val note = when (mode) {
                         "open" -> t("完整源码对社区公开。撤回后他人已保存的副本仍可使用。","Everyone can read and keep a copy of your source.")
@@ -236,7 +261,8 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                         "invite" -> t("仅授权用户可运行。发布后在指标详情管理名单。服务端加密编译结果。","Manage users after publishing. Only invited users can run this protected script.")
                         else -> t("仅发布有权分享的独立指标。编译通过后请选择发布方式。","Compile your standalone script, then choose who can use it.")
                     }
-                    Text(note,style=MaterialTheme.typography.bodySmall,color=TradingColors.Muted,
+                    if (desktopReview && checked.isNotEmpty()) ReviewNote(note, if (mode == "open") TradingColors.Caution else TradingColors.Accent)
+                    else Text(note,style=MaterialTheme.typography.bodySmall,color=TradingColors.Muted,
                         modifier=Modifier.padding(vertical=8.dp))
                     if (checked.isEmpty()) Button({ val candidate=text; work { checked=api.verify(candidate) } },
                         Modifier.testTag("pine-verify"),enabled=ready && text.isNotBlank()) { Text(t("本地编译检查","Compile locally")) }
@@ -250,7 +276,12 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                             status=t("已发布","Published")
                         }
                     },Modifier.testTag("pine-publish"),shape = RoundedCornerShape(8.dp),enabled=ready && mode.isNotEmpty()) {
-                        Text(if (mode == "open") t("确认公开源码","Publish source") else t("确认发布","Publish"))
+                        Text(when {
+                            mode == "open" -> t("确认公开源码","Publish source")
+                            desktopReview && mode == "protected" -> t("确认加密发布","Publish protected")
+                            desktopReview && mode == "invite" -> t("确认邀请制发布","Publish invite-only")
+                            else -> t("确认发布","Publish")
+                        })
                     }
                 } else if (item != null) {
                     if (item.access != "open") {

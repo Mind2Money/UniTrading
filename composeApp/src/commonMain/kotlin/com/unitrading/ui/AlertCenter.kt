@@ -190,8 +190,52 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                 AlertEmptyState(history, compact = maxHeight < 280.dp, add)
             }
         } else if (history) {
-            LazyColumn(Modifier.weight(1f).testTag("alert-events"), contentPadding = PaddingValues(horizontal = 20.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            val desktop = desktopReview
+            val wide = desktop && maxWidth >= 600.dp
+            LazyColumn(Modifier.fillMaxSize().testTag("alert-events"), contentPadding = PaddingValues(horizontal = 20.dp)) {
+                if (wide) item {
+                    Row(Modifier.fillMaxWidth().background(c.Raised).padding(10.dp)) {
+                        Text(reviewText("警报 / 触发时间", "Alert / Trigger time"), Modifier.weight(1.2f))
+                        Text(reviewText("渠道 / 送达状态", "Channel / Delivery"), Modifier.weight(1f))
+                    }
+                }
                 items(book.history, key = { it.id }) { record ->
+                    if (desktop) {
+                        val info: @Composable () -> Unit = {
+                            Text(record.title, style = MaterialTheme.typography.titleSmall)
+                            AlertLabel(alertTime(record.time))
+                            Text(record.message, style = MaterialTheme.typography.bodySmall)
+                        }
+                        val results: @Composable () -> Unit = {
+                            if (record.results.isEmpty()) Text("—", color = c.Muted)
+                            record.results.forEach { (channel, result) ->
+                                val attempts = record.attempts[channel]
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(channel.label, style = MaterialTheme.typography.bodySmall)
+                                        if (attempts != null && attempts > 1) AlertLabel(reviewText("已尝试 $attempts 次", "$attempts attempts"))
+                                    }
+                                    ReviewLabel(language.render(result), when (result) {
+                                        "已发送" -> c.Profit
+                                        "待发送" -> c.Muted
+                                        "等待重试" -> c.Caution
+                                        else -> c.Loss
+                                    })
+                                }
+                            }
+                            if (record.results.values.any { it != "已发送" && it != "待发送" }) TextButton({ channels = true }) {
+                                Text(reviewText("查看通知渠道","Check notification channels"))
+                            }
+                        }
+                        if (wide) Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1.2f), verticalArrangement = Arrangement.spacedBy(5.dp)) { info() }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) { results() }
+                        } else Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            info()
+                            results()
+                        }
+                    } else {
                     Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(record.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
@@ -212,8 +256,10 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                             }
                         }
                     }
+                    }
                     HorizontalDivider(color = alertBorder)
                 }
+            }
             }
         } else {
             LazyColumn(Modifier.weight(1f).testTag("alert-rules"), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),

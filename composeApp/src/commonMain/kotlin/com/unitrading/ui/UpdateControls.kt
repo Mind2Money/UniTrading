@@ -42,15 +42,22 @@ internal fun AppUpdateRows(updates: AppUpdates, registry: BrokerRegistry, busy: 
     SettingsRow("检查更新", "当前版本 ${updates.currentVersion} · ${checkText(check, manual)}", AppIcons.Sync, "update-check", updates::checkNow,
         enabled = check != UpdateCheck.Checking && !working)
     checkedAt?.takeIf { check != UpdateCheck.Checking }?.let { UpdateNote("检查时间 ${dateTime(it)} UTC", "update-checked-at", TradingColors.Muted) }
+    if (restarts && (available != null || working || progress is UpdateProgress.Ready)) {
+        UpdateNote(reviewText("回放数据 · 待检查", "Replay data · Not verified"), "update-replay-status", TradingColors.Muted)
+        if (progress is UpdateProgress.Ready) ReviewNote(reviewText(
+            "校验完成。请先保存布局并核对交易连接，稍后也可在这里重启。",
+            "Verified. Save layouts and check trading connections. You can restart here later."), TradingColors.Accent)
+    }
     when (val current = progress) {
-        is UpdateProgress.Downloading -> UpdateWorkRow("正在下载 ${current.version}", "${megabytes(current.received)} / ${megabytes(current.total)}",
-            current.received.toFloat() / current.total, updates::cancel)
+        is UpdateProgress.Downloading -> UpdateWorkRow("正在下载 ${current.version}", "${megabytes(current.received)} / ${megabytes(current.total)}" +
+            if (restarts && current.total > 0) "  ·  ${(100.0 * current.received / current.total + .5).toInt().coerceIn(0, if (current.received < current.total) 99 else 100)}%" else "",
+            current.received.toFloat() / current.total.coerceAtLeast(1L), updates::cancel)
         is UpdateProgress.Preparing -> UpdateWorkRow("正在校验 ${current.version}", null, null, null)
         is UpdateProgress.Restarting -> UpdateWorkRow("正在重启并更新到 ${current.version}", null, null, null)
         is UpdateProgress.Ready -> SettingsRow(if (restarts) "重启并更新到 ${current.version}" else "安装 ${current.version}",
             if (restarts) "已下载并校验" else "已下载并校验，点击打开系统安装界面", AppIcons.Download, "update-finish", updates::finish, enabled = canProceed)
         else -> available?.let { file ->
-            SettingsRow("更新到 ${file.version}", "下载 ${megabytes(file.bytes)}，校验后${if (restarts) "替换程序并重启" else "由系统安装"}", AppIcons.Download,
+            SettingsRow(if (restarts && progress is UpdateProgress.Failed) reviewText("重新下载 ${file.version}", "Retry download ${file.version}") else "更新到 ${file.version}", "下载 ${megabytes(file.bytes)}，校验后${if (restarts) reviewText("等待确认重启", "confirm before restarting") else "由系统安装"}", AppIcons.Download,
                 "update-install", { updates.start(file) }, enabled = canProceed)
         }
     }

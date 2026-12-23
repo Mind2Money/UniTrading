@@ -213,7 +213,7 @@ class ReleaseUpdater(
                 state.value = UpdateProgress.Failed((failure as? UpdateFailure)?.code ?: "UPDATE_DOWNLOAD", release.version)
                 return@launch
             }
-            handOff(release)
+            if (target.install != UpdateInstall.RESTART) handOff(release)
         }
     }
 

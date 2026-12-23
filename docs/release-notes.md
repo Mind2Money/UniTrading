@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- 桌面端区分 Tradovate 切换账号和清除全部登录。修改挂单保护时对照原价与新价，移除已有保护需明确选择。批量平仓突出账户范围和待核对结果，活动记录可搜索核对消息。
+- 持仓面板随窗口宽度调整，分别核对止损、止盈数量。关联不清时标为待核对。增加账户与设置搜索、风控对象提示和快捷键冲突提示。
+- 桌面回放设置可折叠考核规则，开始按钮固定在底部。警报记录区分触发与各渠道送达结果。布局菜单区分当前和已打开的布局，社区指标发布前展示访问权限。账户分析单列待确认的交易。
+- Windows 下载并校验更新后等待确认重启，重启前仍检查交易状态。
 - 下单确认合并相同价格，突出账户、方向、数量和保护价格。手机使用底部确认面板，常规说明可展开。
 - 下单面板支持按券商、子账户和币种在本机保存风险或金额止损参数。再次打开时重新计算，不保存绝对价格和订单。
 - 回放普通窗口和全屏使用统一下单面板。平板可拖动全屏下单浮窗，竖屏回放可收起底部订单面板。
@@ -15,6 +19,10 @@
 
 ## English
 
+- Desktop distinguishes switching Tradovate logins from clearing all sign-ins. Compare old and new pending exit prices and explicitly select removals. Review flatten scope, outstanding results and searchable reconciliation messages.
+- Responsive desktop positions compare each linked stop and target with the remaining size and flag uncertain links. Search accounts and settings, see which account a risk rule affects and review shortcut conflicts inline.
+- Desktop replay keeps Start visible and groups optional rules. Alerts separate triggers from delivery results. Layouts distinguish current and open tabs, Pine publishing explains access and analytics separates pending results.
+- Windows now waits for restart confirmation after verifying a download and rechecks trading state before handing off the update.
 - Order review highlights account, side, quantity and protection levels. Duplicate prices are folded together. Phones use a bottom sheet.
 - Save relative risk and protection settings locally per broker, subaccount and currency. Price levels and orders are never restored from these settings.
 - Reuse the order ticket in regular and fullscreen replay with a draggable tablet overlay and a collapsible portrait replay sheet.

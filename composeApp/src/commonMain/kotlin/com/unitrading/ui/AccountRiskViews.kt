@@ -102,6 +102,7 @@ private fun AccountRiskDialog(
     }
     SettingsForm(navigation, "交易锁定", editable && limits != null, { requestSave(false) },
         "risk-editor", "cancel-risk-settings", "save-risk-settings", dismissEnabled = !saving || fetchingDay) {
+        if (desktopReview) ReviewNote("$accountName  ·  ${account.id}  /  ${plugin.descriptor.environment.label}", TradingColors.Accent)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             RiskIntro(accountName, account, LocalAccountAliases.current.login(plugin.descriptor),

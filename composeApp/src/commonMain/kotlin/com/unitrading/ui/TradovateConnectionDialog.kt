@@ -1,6 +1,8 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,22 +31,30 @@ internal fun TradovateConnectionDialog(runtime: TradingRuntime, login: Tradovate
     AlertDialog(
         onDismissRequest = ::dismiss,
         title = { Text("连接 Tradovate") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SegmentedChoice(TradovateEnvironment.entries, environment, { it.wire.replaceFirstChar(Char::uppercase) }, { "tradovate-env-${it.wire}" },
                 { if (!busy && !clearing) { environment = it; error = null } }, Modifier.fillMaxWidth(), enabled = !busy && !clearing,
                 activeColor = { env -> liveColor.takeIf { env == TradovateEnvironment.LIVE } })
-            Text(
+            if (desktopReview) ReviewNote(if (english)
+                "Sign in on the official page. Choose Save or Update if prompted. Connecting does not submit an order."
+                else "请在官方网页登录。如需记住密码，请在浏览器提示中选择保存或更新。连接不会自动下单。")
+            else Text(
                 if (english)
                     "Sign in on the official page. If your browser or device offers to save or update your password, choose it before returning."
                 else "请在官方网页登录。如浏览器或系统提示保存或更新密码，请先确认，再返回应用。",
                 style = MaterialTheme.typography.bodySmall
             )
-            Text("登录由 Tradovate 认证服务处理。账户和行情使用你选择的 Demo/Live 环境，连接后不会自动下单。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+            if (!desktopReview) Text("登录由 Tradovate 认证服务处理。账户和行情使用你选择的 Demo/Live 环境，连接后不会自动下单。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
             if (runtime.savedLogins.available) Text("应用会在本机加密保存登录状态，下次启动时恢复仍有效的登录。可在设置页清除。", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
             if (environment == TradovateEnvironment.LIVE) Text("Live：后续确认的订单会发送到真实账户。", color = TradingColors.Loss, style = MaterialTheme.typography.bodySmall)
             if (runtime.savedLogins.hasBrowserDataControl && !busy) {
                 val label = if (environment == TradovateEnvironment.DEMO) "Demo" else "Live"
-                TextButton({ clearTarget = environment }, enabled = !clearing && !restoring,
+                HorizontalDivider(color = TradingColors.Border)
+                Text(reviewText("切换账号", "Switch accounts"), style = MaterialTheme.typography.titleSmall)
+                Text(reviewText("仅清除 $label 网页记录，保留当前交易连接和应用会话。",
+                    "Only clear $label browser data. Keep connections and saved sessions."), style = MaterialTheme.typography.bodySmall)
+                OutlinedButton({ clearTarget = environment }, enabled = !clearing && !restoring,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TradingColors.Loss),
                     modifier = Modifier.testTag("clear-tdv-browser")) {
                     Text(when {
                         clearing -> if (english) "Clearing…" else "正在清除…"
@@ -103,7 +113,7 @@ internal fun TradovateConnectionDialog(runtime: TradingRuntime, login: Tradovate
                             else "清除失败，请关闭 Tradovate 登录窗口后重试。"
                     } finally { clearing = false }
                 }
-            }, Modifier.testTag("confirm-clear-tdv-browser")) { Text("确认清除", color = TradingColors.Loss) } },
+            }, Modifier.testTag("confirm-clear-tdv-browser").reviewConfirmation()) { Text(reviewText("清除 $label 记录", "Clear $label data"), color = TradingColors.Loss) } },
             dismissButton = { TextButton({ clearTarget = null }) { Text("取消") } }
         )
     }

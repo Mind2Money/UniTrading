@@ -291,7 +291,8 @@ internal fun SettingsPage(
                     color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             }
             SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f)) {
-                if (phone) LocalCommunity.current?.let { community ->
+                if (phone || desktopReview) LocalCommunity.current?.let { community ->
+                    if (phone || LocalSettingsPage.current == null || LocalSettingsPage.current == GuideTarget.SETTINGS_ACCOUNT)
                     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                         color = scheme.primaryContainer.copy(alpha = .45f), shape = RoundedCornerShape(14.dp)) {
                         SettingsRow("社区账户", "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
@@ -493,7 +494,22 @@ internal fun SettingsPage(
         if (detail == null) home.SaveableStateProvider("settings-home", categories)
         else Box(Modifier.fillMaxSize().testTag("settings-page")) {
             when (detail) {
-                SettingsDetail.SHORTCUTS -> ShortcutEditor(runtime.tradingPreferences, navigation)
+                SettingsDetail.SHORTCUTS -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxSize()) {
+                        if (desktopReview && this@BoxWithConstraints.maxWidth >= 840.dp) {
+                            Column(Modifier.width(260.dp).fillMaxHeight().background(colors.Shell)
+                                .verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Text("交易与风控", style = MaterialTheme.typography.titleMedium)
+                                ReviewLabel(reviewText("键盘快捷键","Keyboard shortcuts"))
+                                Text(reviewText("按 Esc 取消录入，Backspace 清除当前绑定。保存后生效。",
+                                    "Esc cancels capture. Backspace clears the binding. Save to apply."), color = colors.Muted)
+                                HorizontalDivider(color = colors.Border)
+                                Text(reviewText("仅在图表获得焦点时执行交易快捷键。","Trading shortcuts require chart focus."), color = colors.Muted)
+                            }
+                        }
+                        Box(Modifier.weight(1f)) { ShortcutEditor(runtime.tradingPreferences, navigation) }
+                    }
+                }
                 SettingsDetail.RISK, SettingsDetail.LIMITS -> {
                     val original = remember { plugin to accountId }
                     if (tradingChild == null || plugin !== original.first || accountId != original.second) {
@@ -873,11 +889,26 @@ private fun SettingsLayout(
         val wide = desktopPanel && maxWidth >= 660.dp
         val paged = desktopPanel && (dialog || maxWidth >= 500.dp)
         val sidebarWidth = if (LocalLanguage.current == UiLanguage.ENGLISH && maxWidth >= 780.dp) 220.dp else 184.dp
+        var query by rememberSaveable { mutableStateOf("") }
+        val language = LocalLanguage.current
+        val search = wide && desktopReview && guidePage == null
+        val words = if (search) query.trim() else ""
         val pages = steps.filter { it.targets.first() == it.targets.first().settingsPage }
-        val active = if (!paged) null else guidePage ?: selected.takeIf { target -> pages.any { it.targets.first() == target } }
+        val choices = if (words.isEmpty()) pages else pages.filter { step ->
+            val aliases = when (step.targets.first()) {
+                GuideTarget.SETTINGS_ACCOUNT -> "账户 登录 连接 密码 同步 清除 社区 community Tradovate TDV Rithmic Hyperprop accounts login passwords"
+                GuideTarget.SETTINGS_TRADING -> "交易 风控 下单 止损 止盈 快捷键 手数 数量 预设 成交 音效 trading risk stop keyboard shortcuts"
+                GuideTarget.SETTINGS_APPEARANCE -> "界面 语言 图表 颜色 缓存 时间 时区 模板 水印 线条 回放 主题 DPI 超采样 chart layout time zone cache colors replay"
+                GuideTarget.SETTINGS_OTHER -> "活动记录 API 日志 导览 logs guide activity"
+                else -> ""
+            }
+            (language.render(step.title) + " " + step.title + " " + aliases).contains(words, true)
+        }
+        val active = if (!paged) null else guidePage ?: selected.takeIf { target -> choices.any { it.targets.first() == target } } ?: choices.firstOrNull()?.targets?.first()
             ?: GuideTarget.SETTINGS_ACCOUNT
         val tabs: @Composable () -> Unit = {
-            pages.forEach { step ->
+            if (search) PanelSearch(query, reviewText("搜索设置", "Search settings"), "settings-search") { query = it }
+            choices.forEach { step ->
                 val target = step.targets.first()
                 val chosen = target == active
                 val size = if (wide) Modifier.fillMaxWidth() else Modifier
@@ -916,7 +947,9 @@ private fun SettingsLayout(
                     VerticalDivider(color = colors.Border)
                 }
                 // Each category starts at the top of its own scroll area.
-                CompositionLocalProvider(LocalSettingsPage provides active) {
+                if (search && choices.isEmpty()) Box(Modifier.weight(1f).padding(18.dp)) {
+                    Text(reviewText("没有匹配的设置","No matching settings"), color = colors.Muted)
+                } else CompositionLocalProvider(LocalSettingsPage provides active) {
                     key(active) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
                             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),

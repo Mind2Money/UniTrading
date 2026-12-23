@@ -254,6 +254,57 @@ internal fun terminalOrders(account: AccountSnapshot): TerminalOrders {
     return TerminalOrders(onPosition.groupBy { it.positionId!! }, onEntry.groupBy({ it.first }, { it.second }), account.orders - placed)
 }
 
+internal enum class ProtectionCheck { MATCH, MISMATCH, UNVERIFIED, NONE }
+
+// Compare only broker-linked, unambiguous working exits. Do not infer links from prices.
+internal fun protectionCheck(p: Position, exits: List<PendingOrder>, reliable: Boolean): ProtectionCheck {
+    if (!reliable || p.lotsHundredths <= 0 || !p.protectionNote.isNullOrBlank()) return ProtectionCheck.UNVERIFIED
+    val stops = exits.filter { it.role == OrderRole.STOP_LOSS }
+    val targets = exits.filter { it.role == OrderRole.TAKE_PROFIT }
+    if (stops.size > 1 || targets.size > 1 || stops.size + targets.size != exits.size ||
+        exits.any { it.positionId != p.id || it.request.symbol != p.symbol || it.request.side == p.side ||
+            it.filledLotsHundredths != 0L || it.request.lotsHundredths <= 0 || !it.note.isNullOrBlank() } ||
+        exits.map { it.ocoGroup }.distinct().size > 1 ||
+        (p.stopLoss != null && stops.isEmpty()) || (p.takeProfit != null && targets.isEmpty()) ||
+        (p.stopLossOrderId != null && stops.singleOrNull()?.id != p.stopLossOrderId) ||
+        (p.takeProfitOrderId != null && targets.singleOrNull()?.id != p.takeProfitOrderId))
+        return ProtectionCheck.UNVERIFIED
+    if (exits.isEmpty()) return ProtectionCheck.NONE
+    return if (exits.all { it.request.lotsHundredths == p.lotsHundredths }) ProtectionCheck.MATCH
+        else ProtectionCheck.MISMATCH
+}
+
+@Composable
+private fun ProtectionState(check: ProtectionCheck) {
+    when (check) {
+        ProtectionCheck.NONE -> ReviewLabel(reviewText("无保护","No exits"), TradingColors.Muted)
+        ProtectionCheck.UNVERIFIED -> ReviewLabel(reviewText("待核对","Check"), TradingColors.Caution)
+        ProtectionCheck.MISMATCH -> ReviewLabel(reviewText("数量不符","Size mismatch"), TradingColors.Caution)
+        ProtectionCheck.MATCH -> ReviewLabel(reviewText("数量一致","Size matches"), TradingColors.Profit)
+    }
+}
+
+@Composable
+private fun PositionColumns(values: List<String>, ink: Color, pnlColor: Color, check: ProtectionCheck?,
+    actions: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        values.forEachIndexed { i,value ->
+            Text(value, Modifier.weight(if (i == 0 || i == 2 || i == 5) 1.35f else 1f),
+                style = if (check == null) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+                color = if (i == 5) pnlColor else ink, textAlign = if (i == 0) TextAlign.Start else TextAlign.End)
+        }
+        Box(Modifier.width(126.dp), contentAlignment = Alignment.Center) {
+            if (check == null) Text(reviewText("核对状态","Status"), style = MaterialTheme.typography.labelMedium, color = ink)
+            else ProtectionState(check)
+        }
+        Row(Modifier.width(214.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            if (check == null) Text(reviewText("操作","Actions"), color = ink, style = MaterialTheme.typography.labelMedium)
+            else actions()
+        }
+    }
+}
+
 internal enum class TerminalSection { POSITIONS, ORDERS, EXECUTIONS, CLOSED_TRADES }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -285,11 +336,25 @@ internal fun TradeTerminal(
     val type = MaterialTheme.typography
     val missing = "合约规格暂不可用，目录恢复后才能操作。"
     val orderGroups = terminalOrders(account)
-    Box(modifier.background(colors.Surface)) {
+    BoxWithConstraints(modifier.background(colors.Surface)) {
+        val desktop = desktopReview
+        val wide = desktop && !compact && maxWidth >= (1080 * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
+        val inlineActions = desktop && !wide && maxWidth >= 520.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val uncertainSymbols = if (desktop) orderGroups.rows.asSequence()
+            .filter { it.role == OrderRole.UNRESOLVED || it.isProtection }
+            .map { it.request.symbol }.toSet() else emptySet()
+        val ticks = LocalFloatingUnit.current == com.unitrading.app.FloatingUnit.TICKS
         LazyColumn(Modifier.fillMaxSize().testTag("trade-terminal"), state = listState) {
             if (header != null) item(key = "header", contentType = "header") { header() }
             if (section == null || section == TerminalSection.POSITIONS) {
             item(key = "section-positions", contentType = "section") { TerminalSectionHeader("持仓", account.positions.size, "terminal-section-positions") }
+            if (wide && account.positions.isNotEmpty()) item(key = "position-columns") {
+                Box(Modifier.background(colors.Raised).padding(horizontal = 16.dp, vertical = 9.dp)) {
+                    PositionColumns(listOf(reviewText("合约","Contract"), reviewText("方向 / 持仓","Side / qty"),
+                        reviewText("均价","Entry"), "SL", "TP", if (ticks) "Ticks" else reviewText("浮动盈亏","Open P&L")),
+                        colors.Muted, colors.Muted, null)
+                }
+            }
             if (account.positions.isEmpty()) item(key = "empty-positions") { EmptyState("暂无持仓", "选择品种，在订单面板检查当前环境和账户后提交。", icon = AppIcons.Candlestick) }
             items(account.positions, key = { "position-${it.id}" }, contentType = { "position" }) { p ->
                 val instrument = instruments[p.symbol] ?: run { EmptyState(p.symbol, missing); return@items }
@@ -298,24 +363,70 @@ internal fun TradeTerminal(
                 val levels = protectionDisplay(instrument, p.side, p.entryPrice)
                 val protection = "SL ${levels.price(p.stopLoss)} · TP ${levels.price(p.takeProfit)}"
                 val orders = orderGroups.onPosition[p.id].orEmpty()
+                val check = if (desktop) protectionCheck(p, orders,
+                    market.connected && account.holdingsComplete && p.symbol !in uncertainSymbols)
+                    else ProtectionCheck.NONE
                 val actions: @Composable RowScope.() -> Unit = {
                     TextButton({ onProtect(p) }, Modifier.testTag("protect-position-${p.id}"), enabled = !busy && plugin.capabilities.modifyProtection && p.protectionEditable) { Text("止损/止盈") }
                     OutlinedButton({ onClose(p) }, enabled = !busy, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("平仓") }
                 }
                 Column(Modifier.fillMaxWidth().testTag("position-${p.id}")
-                    .background(if (selectedPosition == p.id) colors.Selection else Color.Transparent)
+                    .background(if (selectedPosition == p.id) colors.Selection else if (check == ProtectionCheck.MISMATCH) colors.Caution.copy(alpha = .07f) else Color.Transparent)
                     .clickable { onSelectPosition(p) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatusBadge(p.side.label(), if (p.side == Side.BUY) colors.UpText else colors.DownText)
-                        Column(Modifier.weight(1f)) {
-                            Text("${p.symbol} · ${instrument.formatQuantity(p.lotsHundredths)} ${instrument.quantityUnit}", style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("入场 ${instrument.formatPrice(p.entryPrice)} · #${shortId(p.id)}", color = colors.Muted, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (desktop) {
+                        fun quantity(role: OrderRole): String {
+                            val matches = orders.filter { it.role == role }
+                            return when {
+                                matches.isEmpty() -> "—"
+                                matches.size > 1 -> "×${matches.size}"
+                                else -> instrument.formatQuantity(matches.single().request.lotsHundredths) + " " + instrument.quantityUnit
+                            }
                         }
-                        if (!compact && orders.isEmpty()) Text(protection, color = colors.Muted, style = type.bodySmall)
-                        val result = if (LocalFloatingUnit.current == com.unitrading.app.FloatingUnit.TICKS)
-                            com.unitrading.chart.positionTicks(instrument, p, q) else pnl?.let { money(it, true) } ?: "—"
-                        Text(result, style = type.titleMedium, color = colors.pnl(pnl))
-                        if (!compact) actions()
+                        val positionSize = instrument.formatQuantity(p.lotsHundredths) + " " + instrument.quantityUnit
+                        val stop = quantity(OrderRole.STOP_LOSS)
+                        val target = quantity(OrderRole.TAKE_PROFIT)
+                        val result = if (ticks) com.unitrading.chart.positionTicks(instrument, p, q) else pnl?.let { money(it,true) } ?: "—"
+                        if (wide) {
+                            PositionColumns(listOf(p.symbol, "${p.side.label()} $positionSize", instrument.formatPrice(p.entryPrice),
+                                stop, target, result), colors.Ink, colors.pnl(pnl), check, actions)
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(p.symbol, Modifier.weight(1f), style = type.titleMedium)
+                                Text("${p.side.label()}  $positionSize", style = type.titleSmall)
+                                if (inlineActions) {
+                                    Spacer(Modifier.width(12.dp))
+                                    actions()
+                                }
+                            }
+                            Row {
+                                Text("${instrument.formatPrice(p.entryPrice)}  ·  #${shortId(p.id)}", Modifier.weight(1f),
+                                    color = colors.Muted, style = type.bodySmall)
+                                Text(result, color = colors.pnl(pnl), style = type.titleSmall)
+                            }
+                            if (!inlineActions) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically) { actions() }
+                            FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                ProtectionState(check)
+                                Text("SL  $stop     TP  $target", style = type.bodyMedium)
+                            }
+                        }
+                        if (check == ProtectionCheck.MISMATCH) ReviewNote(reviewText(
+                            "持仓 $positionSize，止损 $stop，止盈 $target。请核对券商挂单。",
+                            "Position $positionSize, SL $stop, TP $target. Verify working orders with the broker."), colors.Caution)
+                        if (orders.isEmpty()) Text(protection, color = colors.Muted, style = type.bodySmall)
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatusBadge(p.side.label(), if (p.side == Side.BUY) colors.UpText else colors.DownText)
+                            Column(Modifier.weight(1f)) {
+                                Text("${p.symbol} · ${instrument.formatQuantity(p.lotsHundredths)} ${instrument.quantityUnit}", style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("入场 ${instrument.formatPrice(p.entryPrice)} · #${shortId(p.id)}", color = colors.Muted, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (!compact && orders.isEmpty()) Text(protection, color = colors.Muted, style = type.bodySmall)
+                            val result = if (LocalFloatingUnit.current == com.unitrading.app.FloatingUnit.TICKS)
+                                com.unitrading.chart.positionTicks(instrument, p, q) else pnl?.let { money(it, true) } ?: "—"
+                            Text(result, style = type.titleMedium, color = colors.pnl(pnl))
+                            if (!compact) actions()
+                        }
                     }
                     if (orders.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         orders.forEach { order ->
@@ -323,7 +434,7 @@ internal fun TradeTerminal(
                         }
                     }
                     (listOfNotNull(p.protectionNote) + orders.mapNotNull { it.note }).distinct().forEach { Text(it, color = colors.Muted, style = type.bodySmall) }
-                    if (compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!desktop && compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (orders.isEmpty()) Text(protection, Modifier.weight(1f), color = colors.Muted, style = type.bodySmall) else Spacer(Modifier.weight(1f))
                         actions()
                     }
@@ -457,7 +568,9 @@ private fun ProtectionChip(order: PendingOrder, instrument: Instrument, levels: 
     Surface(Modifier.testTag("pending-order-${order.id}"), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.testTag("order-role-${order.id}")) { StatusBadge(order.role.label(), if (stop) colors.Stop else colors.Target) }
-            Text("${r.entryPrice?.let(instrument::formatPrice) ?: "—"} · ${instrument.formatQuantity(r.lotsHundredths)} ${instrument.quantityUnit}$filled", style = type.bodySmall, maxLines = 1)
+            Text("${r.entryPrice?.let(instrument::formatPrice) ?: "—"} · ${instrument.formatQuantity(r.lotsHundredths)} ${instrument.quantityUnit}$filled",
+                modifier = if (desktopReview) Modifier.weight(1f, fill = false) else Modifier,
+                style = type.bodySmall, maxLines = if (desktopReview) Int.MAX_VALUE else 1)
             val value = if (levels.ticks) levels.distance(r.entryPrice) else pnl
             Text(if (levels.ticks) com.unitrading.chart.ticksText(value) else resultLabel(pnl, gross),
                 color = colors.pnl(value), style = type.bodySmall, maxLines = 1)

@@ -376,6 +376,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         // Keep the active broker, account and outstanding transaction notices across a layout import.
         var notice by remember { mutableStateOf<TradingNotice?>(null) }
         var nextNoticeId by remember { mutableLongStateOf(0) }
+        val closeHistory = remember(session, accountKey) { mutableStateListOf<ReviewActivity>() }
+        val reviewDesktop = desktopReview
         var closingNotice by remember(session) { mutableStateOf<PendingCloseNotice?>(null) }
         // A missing HTTP receipt may be followed by a definitive order/position update.
         // Read only the original session. A later notice must never be dismissed by this one.
@@ -385,17 +387,25 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             fun status() = pending.status(session.state.value, tdv.market.value, tdv.tradeResultUnknown.value,
                 tdv.catalog.value.accounts.any { it.id == pending.accountId && !it.readOnly })
             val phase = pending.status(account, market, unresolved, catalog.accounts.any { it.id == pending.accountId && !it.readOnly })
-            LaunchedEffect(pending, phase) {
+            val remaining = if (reviewDesktop && phase == CloseNoticePhase.ORDERS) pending.remainingOrders(account) else null
+            val remainingMessage = if (remaining == null) "当前已空仓，仍有挂单。请核对止损止盈单。"
+                else reviewText("当前已空仓，仍有 $remaining 笔挂单。请核对止损止盈单。",
+                    "Flat with $remaining working orders. Check stops and targets.")
+            LaunchedEffect(pending, phase, remaining) {
                 if (phase == CloseNoticePhase.CLEAR) delay(500)
                 if (notice?.id == pending.id && status() == phase) {
                     val message = when (phase) {
                         CloseNoticePhase.UNKNOWN -> pending.original
-                        CloseNoticePhase.ORDERS -> pending.prefix + "当前已空仓，仍有挂单。请核对止损止盈单。"
+                        CloseNoticePhase.ORDERS -> pending.prefix + remainingMessage
                         CloseNoticePhase.PAUSED -> pending.prefix + "当前已空仓，交易状态仍待核对。请勿重复下单。"
                         CloseNoticePhase.CLEAR -> pending.prefix + "已核对，当前无持仓和挂单。"
                     }
                     val attention = phase != CloseNoticePhase.CLEAR
-                    notice = TradingNotice(pending.id, message, if (attention) NoticeTone.ATTENTION else NoticeTone.INFO, persistent = attention)
+                    notice = TradingNotice(pending.id, message, if (attention) NoticeTone.ATTENTION else NoticeTone.INFO, persistent = attention, closePhase = phase)
+                    if (reviewDesktop) {
+                        closeHistory.add(ReviewActivity(Clock.System.now().toEpochMilliseconds(), message, phase))
+                        if (closeHistory.size > 120) closeHistory.removeAt(0)
+                    }
                     if (!attention) closingNotice = null
                 }
             }
@@ -2883,7 +2893,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     })
                     remember(communityTabs,plugin) {
                         WorkspaceLauncher(communityTabs, { createLocal(false,null) }, { createLocal(true,null) },
-                            { openCloud(it) }, { latestLocal }, { createLocal(false,it) }, { canCreate })
+                            { openCloud(it) }, { latestLocal }, { createLocal(false,it) }, { canCreate }, current = { workspaceOf(activeChart) })
                     }
                 }
                 val allowPlus = desktop && !chartOpening && !cloudOpening &&
@@ -3522,7 +3532,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     })
                             }
                             else -> if (showActivity) {
-                                ActivityLogPage("$loginName · $accountName", account.events,
+                                ActivityLogPage("$loginName · $accountName", account.events, checks = closeHistory,
                                     onBack = { showActivity = false }, modifier = Modifier.weight(1f).fillMaxWidth())
                             } else SettingsPage(runtime, plugin, accountId, market, busy,
                                 ::chooseBroker, ::chooseAccount, workspace = primaryWorkspace,
@@ -3560,7 +3570,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
                         SettingsDialogSurface(tablet, observedHeight) {
                             if (showActivity) {
-                                ActivityLogPage("$loginName · $accountName", account.events,
+                                ActivityLogPage("$loginName · $accountName", account.events, checks = closeHistory,
                                     onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())
                             } else SettingsPage(runtime, plugin, accountId, market, busy,
                                 ::chooseBroker, ::chooseAccount, workspace = settingsWorkspace,

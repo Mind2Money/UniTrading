@@ -52,6 +52,8 @@ internal fun StartupUpdatePrompt(runtime: TradingRuntime, updates: AppUpdates, b
             busy -> "请先完成当前交易操作。"
             else -> block?.let(::blockText)
         }
+        val ready = file != null && (progress as? UpdateProgress.Ready)?.version == file.version
+        val restart = updates.install == UpdateInstall.RESTART
         fun dismiss() { runtime.startupUpdateRelease.value = null }
         AlertDialog(
             onDismissRequest = ::dismiss,
@@ -60,6 +62,9 @@ internal fun StartupUpdatePrompt(runtime: TradingRuntime, updates: AppUpdates, b
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("当前版本 ${updates.currentVersion}")
+                    if (restart && file != null) Text(if (ready)
+                        reviewText("校验完成，请先保存布局并核对交易连接。", "Verified. Save layouts and check connections before restarting.")
+                    else reviewText("下载并校验后，需再次确认才会重启。", "You’ll confirm the restart after verification."))
                     reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             },
@@ -68,10 +73,16 @@ internal fun StartupUpdatePrompt(runtime: TradingRuntime, updates: AppUpdates, b
                     if (file == null || busy || runtime.registry.updateBlock() != null) return@TextButton
                     dismiss()
                     showProgress = true
-                    if ((updates.progress.value as? UpdateProgress.Ready)?.version == file.version) updates.finish()
+                    if (ready) updates.finish()
                     else updates.start(file)
                 }, enabled = reason == null && !progress.isWorking,
-                    modifier = Modifier.testTag("startup-update-install")) { Text("立即更新") }
+                    modifier = Modifier.testTag("startup-update-install")) {
+                        Text(when {
+                            !restart -> "立即更新"
+                            ready -> reviewText("重启并更新", "Restart and update")
+                            else -> reviewText("下载更新", "Download update")
+                        })
+                    }
             },
             dismissButton = {
                 Row {
@@ -93,6 +104,6 @@ internal fun StartupUpdatePrompt(runtime: TradingRuntime, updates: AppUpdates, b
                 AppUpdateRows(updates, runtime.registry, busy)
             }
         },
-        confirmButton = { TextButton(onClick = { showProgress = false }) { Text("关闭") } },
+        confirmButton = { TextButton(onClick = { showProgress = false }) { Text(if (updates.install == UpdateInstall.RESTART) "稍后" else "关闭") } },
     )
 }

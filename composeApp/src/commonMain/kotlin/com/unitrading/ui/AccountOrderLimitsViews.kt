@@ -73,6 +73,7 @@ internal fun AccountOrderLimitSettings(
                 }
             }
         }, "account-order-limits-editor", "cancel-account-order-limits", "save-account-order-limits", dismissEnabled = !saving) {
+            if (desktopReview) ReviewNote("$accountName  ·  ${account.id}  /  ${broker.descriptor.environment.label}", TradingColors.Accent)
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 RiskIntro(accountName, account, LocalAccountAliases.current.login(broker.descriptor),
@@ -146,7 +147,10 @@ private fun FlattenAccountRow(target: FlattenTarget, wide: Boolean, snapshot: Ac
                 style = type.bodySmall, color = colors.Muted)
         }
         // A missing session is unknown. Never display a fabricated zero balance of positions or orders.
-        Text(detail, Modifier.widthIn(max = 206.dp), style = type.bodyMedium, color = colors.Ink)
+        if (desktopReview && snapshot != null) {
+            Text(snapshot.positions.size.toString(), Modifier.width(64.dp), style = type.titleSmall)
+            Text(snapshot.orders.size.toString(), Modifier.width(64.dp), style = type.titleSmall)
+        } else Text(detail, Modifier.widthIn(max = 206.dp), style = type.bodyMedium, color = colors.Ink)
     }
 }
 
@@ -191,6 +195,13 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
                                 }
                             }
                         }
+                        if (wide && desktopReview && snapshots.isNotEmpty()) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(reviewText("子账户 / 环境", "Account / Environment"), Modifier.weight(1f), color = colors.Muted)
+                                Text("持仓", Modifier.width(64.dp), color = colors.Muted)
+                                Text("挂单", Modifier.width(64.dp), color = colors.Muted)
+                            }
+                        }
                         review.targets.forEachIndexed { index, target ->
                             if (index > 0) HorizontalDivider(color = colors.Border.copy(alpha = .55f))
                             Box(Modifier.padding(vertical = 10.dp)) { FlattenAccountRow(target, wide, snapshots[index]) }
@@ -198,7 +209,10 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
                         if (review.targets.isEmpty()) Text("没有可以处理的子账户。", Modifier.padding(vertical = 12.dp),
                             style = type.bodyMedium, color = colors.Muted)
                         else {
-                            Text("将处理以上 ${review.targets.size} 个子账户的全部持仓和未成交挂单，包括确认后在执行前进入券商快照的订单。",
+                            if (desktopReview) ReviewNote(reviewText(
+                                "范围为以上 ${review.targets.size} 个账户，包含确认后、执行前新增的订单。",
+                                "Includes orders received before execution across ${review.targets.size} listed accounts."), colors.Loss)
+                            else Text("将处理以上 ${review.targets.size} 个子账户的全部持仓和未成交挂单，包括确认后在执行前进入券商快照的订单。",
                                 Modifier.padding(top = 12.dp), style = type.bodyMedium, color = colors.Ink)
                             Text("先撤会开仓、加仓或反手的挂单；止损、止盈等减仓单由应用保留到平仓确认后再撤。" +
                                 "Tradovate 的平仓请求本身也会撤掉该合约的挂单，平仓失败后请到券商核对止损。",
@@ -217,13 +231,14 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
                     }
                     DividerLine()
                     FlowRow(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                        OutlinedButton(onCancel, Modifier.testTag("cancel-bulk-flatten"), shape = RoundedCornerShape(8.dp)) {
+                        OutlinedButton(onCancel, Modifier.testTag("cancel-bulk-flatten").reviewConfirmation(false), shape = RoundedCornerShape(8.dp)) {
                             Text("取消", color = colors.Ink)
                         }
-                        Button(onConfirm, Modifier.testTag("confirm-bulk-flatten"), enabled = review.targets.isNotEmpty(),
+                        Button(onConfirm, Modifier.testTag("confirm-bulk-flatten").reviewConfirmation(), enabled = review.targets.isNotEmpty(),
                             shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = contentOn(fill))) {
-                            Text(if (review.all) "确认平仓全部子账户" else "确认平仓此子账户")
+                            Text(if (desktopReview && review.all) reviewText("确认平仓全部 ${review.targets.size} 个子账户", "Flatten all ${review.targets.size} subaccounts")
+                                else if (review.all) "确认平仓全部子账户" else "确认平仓此子账户")
                         }
                     }
                 }
@@ -232,6 +247,7 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FlattenResults(outcomes: List<FlattenOutcome>, skipped: List<Pair<FlattenTarget, FlattenSkip>> = emptyList(),
     onClose: () -> Unit) {
@@ -251,7 +267,14 @@ internal fun FlattenResults(outcomes: List<FlattenOutcome>, skipped: List<Pair<F
                 Text("已确认空仓且无挂单 $count / ${outcomes.size} 个子账户", style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
                 Text("子账户总数 ${outcomes.size + skipped.size} · 未确认或失败 ${outcomes.size - count} · 跳过 ${skipped.size}",
                     Modifier.testTag("flatten-result-counts"), style = MaterialTheme.typography.bodySmall)
-                outcomes.forEach { result ->
+                if (desktopReview) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ReviewLabel(reviewText("待核对 ${outcomes.size-count}", "Check ${outcomes.size-count}"), TradingColors.Caution)
+                    ReviewLabel(reviewText("已确认 $count", "Confirmed $count"), TradingColors.Profit)
+                    ReviewLabel(reviewText("跳过 ${skipped.size}", "Skipped ${skipped.size}"), TradingColors.Muted)
+                }
+                val ordered = if (desktopReview) outcomes.sortedBy { it.confirmed } else outcomes
+                ordered.forEach { result ->
                     val (broker, child) = result.target
                     val message = listOfNotNull(result.note ?: (if (result.confirmed) FlattenStatus.FLAT else FlattenStatus.FAILED).text(),
                         result.cancellation, if (!result.confirmed) "请立即核对" else null).joinToString(" · ")
@@ -287,10 +310,10 @@ internal fun ResetLayoutConfirmation(onCancel: () -> Unit, onConfirm: () -> Unit
                     }
                 }
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                    OutlinedButton(onCancel, Modifier.testTag("cancel-reset-desktop-layout"), shape = RoundedCornerShape(8.dp)) {
+                    OutlinedButton(onCancel, Modifier.testTag("cancel-reset-desktop-layout").reviewConfirmation(false), shape = RoundedCornerShape(8.dp)) {
                         Text("取消", color = colors.Ink)
                     }
-                    Button(onConfirm, Modifier.testTag("confirm-reset-desktop-layout"), shape = RoundedCornerShape(8.dp)) {
+                    Button(onConfirm, Modifier.testTag("confirm-reset-desktop-layout").reviewConfirmation(), shape = RoundedCornerShape(8.dp)) {
                         Text("确定重置")
                     }
                 }

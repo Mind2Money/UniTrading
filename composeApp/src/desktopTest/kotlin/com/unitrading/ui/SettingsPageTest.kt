@@ -105,13 +105,13 @@ class SettingsPageTest {
         compose.onNodeWithTag("settings-candle-cache").performScrollTo().performClick()
         compose.onNodeWithTag("candle-cache-count-input").performTextClearance()
         compose.onNodeWithTag("candle-cache-count-input").performTextInput("9999")
-        compose.onNodeWithTag("candle-cache-count-save").performClick()
-        compose.onNodeWithText("请输入 10000 至 50000 之间的数量。").assertExists()
+        compose.onNodeWithTag("candle-cache-count-save").assertIsNotEnabled()
+        compose.onNodeWithText("范围 10000–50000 根", substring = true).assertExists()
         compose.onNodeWithTag("candle-cache-count-input").performTextClearance()
         compose.onNodeWithTag("candle-cache-count-input").performTextInput("12000")
         compose.onNodeWithTag("candle-cache-count-save").performClick()
         compose.waitUntil(5_000) { runtime.candleCacheSettings.size.value == 12_000 }
-        compose.onNodeWithText("当前没有可清理的图表缓存。").assertExists()
+        compose.onNodeWithText("没有匹配的品种").assertExists()
     }
 
     @Test fun tabletCanSaveReplayRetentionSeparatelyFromChartRetention() {
@@ -309,7 +309,8 @@ class SettingsPageTest {
         compose.onNodeWithTag("nav-1").performClick()
         compose.onNodeWithTag("open-order").performClick()
         compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithText("确认模拟下单").assertExists()
+        compose.onNodeWithTag("desktop-order-confirmation").assertExists()
+        compose.onNodeWithTag("confirm-action").assertIsEnabled()
     }
 
     @Test fun enableHotkeysSwitchHasOneCustomEditorAndNoPresetSelector() {

@@ -49,12 +49,15 @@ internal fun SavedLoginControls(runtime: TradingRuntime, grouped: Boolean = fals
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("清除已保存登录") }
         }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("清除已保存登录？") },
-        text = { Text(when {
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(if (browser) reviewText("清除全部已保存登录？", "Clear all saved logins?") else "清除已保存登录？") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (browser) ReviewNote(reviewText("涉及全部已保存连接及 Demo 和 Live 网页记录。不会平仓或撤单。",
+                "Includes both Demo and Live. Orders and positions will remain open."), TradingColors.Loss)
+            Text(when {
             browser && english -> "Disconnect saved Tradovate, Rithmic and Hyperprop accounts. Remove saved sign-ins, API keys and cached closed trades, including saved passwords, form entries and site data in both Tradovate sign-in windows (Demo and Live). External browsers, orders and positions are unaffected."
             browser -> "将断开本机已保存的 Tradovate、Rithmic 和 Hyperprop 连接，删除登录状态、API 密钥和本机缓存的平仓记录。\n\n同时清除 Tradovate 模拟和实盘登录窗口中的所有账号、密码和网站数据。外部浏览器、服务器订单和仓位不受影响。"
             else -> "清除后将断开本机已保存的 Tradovate、Rithmic 和 Hyperprop 连接，并删除保存的登录状态、API 密钥和本机缓存的交易分析平仓记录。浏览器密码、服务器订单和仓位不受影响。"
-        }) },
+        }) } },
         confirmButton = { TextButton({
             confirm = false
             busy = true
@@ -69,6 +72,6 @@ internal fun SavedLoginControls(runtime: TradingRuntime, grouped: Boolean = fals
                     }
                 } finally { busy = false }
             }
-        }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("确认清除") } },
+        }, modifier = Modifier.reviewConfirmation(), colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text(if (browser) reviewText("断开并全部清除", "Disconnect and clear all") else "确认清除") } },
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }
