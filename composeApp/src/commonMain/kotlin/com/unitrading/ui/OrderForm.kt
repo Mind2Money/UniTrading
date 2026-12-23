@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.app.AccountBrackets
+import com.unitrading.app.ORDER_SIZE_LIMIT
 import com.unitrading.broker.*
 
 internal data class OrderMessages(val error: String?, val closedMessage: Boolean, val visibleErrors: List<String>)
@@ -185,7 +186,7 @@ internal fun OrderForm(
                 }
             } else separateRows()
             if (editor != null && reducible == null) {
-                if (!editor.saved.enabled) TicketSizing(editor, instrument, draft, onDraft, capacity, busy, bracketOrder)
+                if (!editor.saved.enabled) TicketSizing(editor, instrument, draft, onDraft, capacity, busy, bracketOrder, quote)
             }
             if (capacity.onDemand && reducible == null) {
                 if (capacity.reference?.status != "EMPTY") Text(capacity.reference?.message ?: "等待风险配置",
@@ -223,7 +224,8 @@ internal fun OrderForm(
                 if (editor == null) PriceInput("止损价 SL（可在图表拖动）", draft.stopLoss, { onDraft(draft.withProtectionPrice(true, it)) },
                     "order-risk-sizing-sl", enabled = !busy)
                 val lots = bracketOrder?.lotsHundredths?.let { "${instrument.formatQuantity(it)} ${instrument.quantityUnit}" } ?: "—"
-                Text("自动手数 $lots · 风险 ${money(sizingRisk)} ${instrument.currency}" + (capacity.sizedUnder?.let { " · 受${it}限制" } ?: ""),
+                val limit = capacity.sizedUnder?.takeUnless { editor?.terms?.risk != null && it == ORDER_SIZE_LIMIT }
+                Text("自动手数 $lots · 风险 ${money(sizingRisk)} ${instrument.currency}" + (limit?.let { " · 受${it}限制" } ?: ""),
                     Modifier.testTag("order-risk-sized-quantity"), color = colors.Accent, style = type.bodySmall)
             } else if (brackets.enabled) {
                 // A built order that came back without the prices the amounts set is one against the position: it goes as it is.

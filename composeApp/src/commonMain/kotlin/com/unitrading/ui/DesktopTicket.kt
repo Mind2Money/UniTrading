@@ -67,7 +67,7 @@ private fun TicketPaint.number(value: String, tag: String, enabled: Boolean, mod
         textStyle = TextStyle(color = ink, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, textAlign = align),
         cursorBrush = SolidColor(blue), decorationBox = { inner ->
             Box(Modifier.fillMaxSize().padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty() && !focused) Label(if (tag == "ticket-limit") "填写" else "—", size, grey, Modifier.align(Alignment.Center))
+                if (value.isEmpty() && !focused) Label("—", size, grey, Modifier.align(Alignment.Center))
                 inner()
             }
         })
@@ -93,7 +93,7 @@ private fun currencyMark(code: String) = when (code) {
 
 @Composable
 private fun TicketPaint.sizing(editor: TicketEditor, spec: Instrument, draft: OrderDraft, change: (OrderDraft) -> Unit,
-    cap: QuantityCapacityState, busy: Boolean, order: OrderRequest?) {
+    cap: QuantityCapacityState, busy: Boolean, order: OrderRequest?, quote: Quote?) {
     val terms = editor.terms
     val risk = terms.risk != null
     val sizing = risk && cap.reducible == null
@@ -128,6 +128,8 @@ private fun TicketPaint.sizing(editor: TicketEditor, spec: Instrument, draft: Or
     Spacer(Modifier.height(11.dp))
     if (sizing) {
         presets(editor,busy,currency)
+        Spacer(Modifier.height(10.dp))
+        RiskLimitField(editor, spec, cap, busy, order, quote, compact = false)
     } else {
         val sizes = if (spec.quantityDecimals == 0) listOf(100L,200L,300L,500L,1000L) else listOf(1L,5L,10L,50L,100L)
         val choices = sizes.filter { it in spec.minLotsHundredths..spec.maxLotsHundredths && spec.lotStepHundredths > 0 && it % spec.lotStepHundredths == 0L }
@@ -425,7 +427,7 @@ internal fun DesktopTicket(
                             }
                             Spacer(Modifier.height(11.dp))
                         }
-                        sizing(editor,spec,draft,change,cap,busy,order)
+                        sizing(editor,spec,draft,change,cap,busy,order,quote)
                         Spacer(Modifier.height(11.dp))
                         if (cap.reducible != null) {
                             Text("减仓单 · 最多 ${spec.formatQuantity(cap.reducible)} ${spec.quantityUnit}，按输入数量下单，不附加止损",
@@ -450,7 +452,7 @@ internal fun DesktopTicket(
                                     formatFixed((profit.toDouble() / -loss * 100).toLong(),2) else "—")
                             }
                         }
-                        if (cap.sizedUnder != null) Text("受${cap.sizedUnder}限制",color = blue,fontSize = 15.sp)
+                        if (cap.sizedUnder != null && !(risk && cap.sizedUnder == ORDER_SIZE_LIMIT)) Text("受${cap.sizedUnder}限制",color = blue,fontSize = 15.sp)
                         if (cap.onDemand && cap.reference?.status != "EMPTY") cap.reference?.message?.let {
                             Text(it,Modifier.testTag("capacity-reference"),fontSize = 15.sp,color = grey)
                         }
@@ -467,20 +469,10 @@ internal fun DesktopTicket(
                         env == BrokerEnvironment.LOCAL_DEMO -> "模拟上限"
                         else -> "当前最多"
                     }
-                    if (risk && env.remote && maximum != null) {
-                        Label("$maximumLabel ${spec.formatQuantity(maximum)} ${spec.quantityUnit}",15,grey,
-                            Modifier.testTag("capacity-confirm-status"))
-                    }
                     Row(Modifier.fillMaxWidth().height(43.dp),verticalAlignment = Alignment.CenterVertically) {
-                        if (risk) {
-                            Label(if (env == BrokerEnvironment.LOCAL_DEMO) "模拟上限" else "单笔上限",15,grey)
-                            number(editor.terms.ceiling,"ticket-limit",!busy,Modifier.width(if (editor.terms.ceiling.length in 1..2) 32.dp else 64.dp)
-                                .height(34.dp).then(if (editor.terms.ceiling.isBlank()) Modifier.panel(fill,7) else Modifier),15,bold = false) {
-                                editor.terms = editor.terms.copy(ceiling = it)
-                            }
-                            Label(spec.quantityUnit,15,grey)
-                            Spacer(Modifier.weight(1f))
-                        } else Label("$maximumLabel ${maximum?.let(spec::formatQuantity) ?: "—"} ${spec.quantityUnit}",15,grey,
+                        if (risk && env.remote && maximum != null) Label("券商",15,grey,Modifier.padding(end = 4.dp))
+                        if (risk && maximum == null) Spacer(Modifier.weight(1f))
+                        else Label("$maximumLabel ${maximum?.let(spec::formatQuantity) ?: "—"} ${spec.quantityUnit}",15,grey,
                             Modifier.weight(1f).testTag("capacity-confirm-status"))
                         if (refresh != null && cap.reducible == null) {
                             Label(if (cap.loading) "计算中…" else "刷新",15,blue,Modifier.testTag(if (risk) "capacity-confirm" else "capacity-refresh")

@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.unitrading.app.UiLanguage
 
 internal class CommunityActions(val account: () -> Unit, val layouts: (String) -> Unit) {
+    var saveLayout: ((String) -> Unit)? = null
     var observe: (suspend (String,(Boolean) -> Unit) -> Unit)? = null
     var anchored: ((String, Rect) -> Unit)? = null
     val progress = mutableStateMapOf<String,Triple<String,Long,String>>()
@@ -32,6 +33,7 @@ internal class CommunityActions(val account: () -> Unit, val layouts: (String) -
     var forgetLocal: ((String) -> Unit)? = null
     var menu: (@Composable (String, () -> Unit, () -> Unit) -> Unit)? = null
     var localNames by mutableStateOf<Map<String,String>>(emptyMap())
+    var authorName: (() -> String)? = null
     var pine: CommunityPine? = null
     var drawingTemplates: com.unitrading.chart.drawing.AccountDrawingTemplates? = null
     var focusTab: ((String) -> Boolean)? = null
@@ -93,9 +95,10 @@ internal fun LayoutIndicator(phone: Boolean = false) {
 internal fun DeviceMenuAnchor(actions: CommunityActions, tab: String, cloud: () -> Unit, content: @Composable (() -> Unit) -> Unit) {
     var open by remember(actions,tab) { mutableStateOf(false) }
     val linked = actions.names[tab]
-    var dirty by remember(actions,tab,linked) { mutableStateOf(false) }
-    LaunchedEffect(actions,tab,linked) {
-        if (linked != null) actions.observe?.invoke(tab) { dirty = it }
+    val local = actions.localNames[tab]
+    var dirty by remember(actions,tab,linked,local) { mutableStateOf(false) }
+    LaunchedEffect(actions,tab,linked,local) {
+        if (linked != null || local != null) actions.observe?.invoke(tab) { dirty = it }
     }
     Box {
         val progress = actions.progress[tab]?.takeIf { it.first == linked && it.second == actions.drawingTemplates?.session?.invoke() }
@@ -103,7 +106,7 @@ internal fun DeviceMenuAnchor(actions: CommunityActions, tab: String, cloud: () 
         val en = LocalLanguage.current == UiLanguage.ENGLISH
         val hint = when (status) {
             "link" -> if (en) "Layout link not saved" else "布局绑定未保存"
-            "unsaved" -> if (en) "Unsaved changes" else "布局有未保存的修改"
+            "unsaved" -> if (en) "Unsaved layout changes" else "布局改动未保存"
             "saving" -> if (en) "Saving layout…" else "正在保存布局…"
             "failed" -> if (en) "Save failed. Open layouts to retry." else "保存失败，打开布局菜单重试"
             else -> if (en) "Layout settings" else "布局设置"

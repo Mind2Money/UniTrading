@@ -13,7 +13,7 @@ class Look{
         hover=color(0xf1f3f7,0x29313f);accent=color(0x245cda,0x5488ff);
     }
     Color color(int a,int b){return new Color(dark?b:a);}
-    static Font font(int size,boolean bold){return new Font(System.getProperty("os.name").startsWith("Windows")?"Microsoft YaHei UI":"Noto Sans CJK SC",bold?1:0,size);}
+    static Font font(int size,boolean bold){return new Font(System.getProperty("os.name").startsWith("Windows")?"Microsoft YaHei UI":System.getProperty("os.name").startsWith("Mac")?"PingFang SC":"Noto Sans CJK SC",bold?1:0,size);}
     JPanel box(){var p=new JPanel();p.setLayout(new BoxLayout(p,BoxLayout.Y_AXIS));p.setBackground(bg);return p;}
     // Same 12 logical pixels as the desktop chart tool menus. Keep the outline
     // outside the scroll pane so it cannot move with a long list of layouts.

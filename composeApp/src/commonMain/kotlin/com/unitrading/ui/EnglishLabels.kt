@@ -82,6 +82,16 @@ private val english by lazy {
 
 private fun populate(addLabels: (String) -> Unit) {
     addLabels("""
+单笔风险|Risk per trade
+预估盈亏|Est. P&L
+添加止损|Add stop
+添加止盈|Add target
+未计费用及滑点|Excl. fees & slippage
+收起合约信息|Hide details
+检查买入|Review buy
+检查卖出|Review sell
+请填写符合步长的单笔上限|Enter a valid size limit per order
+请填写有效风险金额|Enter a valid risk amount
 布局设置|Layout settings
 云端布局|Cloud layouts
 启用快捷键|Enable hotkeys

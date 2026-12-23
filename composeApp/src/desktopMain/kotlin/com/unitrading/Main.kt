@@ -96,12 +96,24 @@ fun main(args: Array<String>) {
     desktopApplication(args)
 }
 
+internal fun desktopCommunityEnabled(localDemo: Boolean, os: String) =
+    !localDemo && (os.startsWith("Windows", true) || os.startsWith("Mac", true))
+
 private fun desktopApplication(args: Array<String>) = application {
     val localDemo = "--local-demo" in args
-    val communityEnabled = !localDemo && System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+    val communityEnabled = desktopCommunityEnabled(localDemo, System.getProperty("os.name"))
     val diskStore = remember {
         // Restore any interrupted legacy import before a controller reads the workspace.
-        if (communityEnabled) com.unitrading.license.Snapshot.startup(defaultDataDirectory())
+        if (communityEnabled) {
+            val dir = defaultDataDirectory()
+            val vault = if (!isMacOs) null else object : com.unitrading.license.Snapshot.LoginVault {
+                private val seal = KeychainSeal(dir, "community-login.keychain")
+                override fun seal(bytes: ByteArray) = seal.seal(bytes)
+                override fun open(bytes: ByteArray) = seal.open(bytes)
+                override fun forget() = seal.forget()
+            }
+            com.unitrading.license.Snapshot.startup(dir, vault)
+        }
         DesktopSnapshotStore()
     }
     val demoValues = remember { mutableMapOf<String, String>() }

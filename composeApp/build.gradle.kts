@@ -231,11 +231,12 @@ compose.desktop {
 
 apply(from = rootProject.file("gradle/desktop-run.gradle.kts"))
 
-// Fail the standard Windows packaging task if the runtime classpath drops the community client.
-if (isWindows) {
-    val appDirectory = layout.buildDirectory.dir("compose/binaries/main/app/UniTrading/app")
+// Both desktop launchers must ship the complete community bridge.
+if (isWindows || isMac) {
+    val appDirectory = layout.buildDirectory.dir(if (isMac) "compose/binaries/main/app/UniTrading.app/Contents/app"
+        else "compose/binaries/main/app/UniTrading/app")
     tasks.matching { it.name == "createDistributable" }.configureEach {
-        dependsOn(":community-desktop:test")
+        if (isWindows) dependsOn(":community-desktop:test")
         doLast {
             val root = appDirectory.get().asFile
             val missing = mutableSetOf("Community", "Layouts", "Live", "Session", "Tab", "Snapshot", "Picker", "Look")
@@ -245,7 +246,7 @@ if (isWindows) {
                     missing.removeAll { zip.getEntry("com/unitrading/license/$it.class") != null }
                 }
             }
-            check(missing.isEmpty()) { "Community client missing from Windows launcher classpath: $missing" }
+            check(missing.isEmpty()) { "Community client missing from desktop launcher classpath: $missing" }
         }
     }
 }

@@ -12,7 +12,7 @@ import javax.swing.SwingUtilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
-/** Only the Windows app installs this bridge. No broker or login data is exposed to the layout client. */
+/** Desktop community bridge for Windows and macOS. No broker or login data is exposed to the layout client. */
 internal class WindowsCommunity(
     private val runtime: TradingRuntime,
     private val session: DesktopWorkspaceSessionStore,
@@ -40,6 +40,8 @@ internal class WindowsCommunity(
         runCatching { links.forget(tab) }.onFailure { actions.linkWarning = true }
     }
     val actions = CommunityActions(Live::openCommunity, Live::openLayouts).apply {
+        saveLayout = Live::saveLayout
+        authorName = { LayoutTabs.owner() }
         aliasSync = { epoch, save, select ->
             com.unitrading.cloud.syncSelectedAliases(runtime,LayoutTabs.owner(),save,
                 { epoch >= 0 && LayoutTabs.activeSession() == epoch }, select) { LayoutTabs.aliases(epoch,it) }

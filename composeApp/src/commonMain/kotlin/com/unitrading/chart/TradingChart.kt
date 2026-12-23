@@ -228,6 +228,8 @@ fun TradingChart(
     /** Whether key presses reach the chart: the trading keys only trade while they do. */
     var chartFocused by remember { mutableStateOf(false) }
     val chartFocus = remember { FocusRequester() }
+    val saveLayout = com.unitrading.ui.LocalCommunity.current?.saveLayout
+    val saveKey = remember { ChartSaveKey() }
     // A confirmation can take the release event without taking focus from this Compose root.
     // Reset when bindings are suspended for a dialog, never while an instant order is in flight.
     val heldTradingKeys = remember(actions.shortcuts) { mutableSetOf<Key>() }
@@ -997,6 +999,10 @@ fun TradingChart(
                                 }
                             }
                         }
+                        .onPreviewKeyEvent { event ->
+                            saveLayout != null && chrome.onReplayKey == null &&
+                                saveKey.handle(event, chrome.chartViewId, saveLayout)
+                        }
                         .then(drawingLayer?.takeIf { chrome.onPineInputAnchor == null }?.let { Modifier.drawingCursor(it).drawingInput(it) } ?: Modifier)
                         .semantics {
                             contentDescription = instrument.name + (if (chinese) "K线。" else " chart. ") + language.render("双指张合缩放，双指移动平移；拖动图表平移；" + (if (locked) "图表已锁定，滚轮前后移动图表；" else "滚轮缩放时间，在右侧价格轴上滚动缩放价格；") + "上下滑动右侧价格轴缩放价格，左右滑动底部时间轴缩放时间。拖动指标窗口上沿调整高度。订单线可拖动预览，线上按钮可平仓或撤单，右键或长按打开同样的操作，从 TP、SL 按钮拖动到目标价设置止盈止损。在空白处点右键或长按可选择订单并打开下单栏。" +
@@ -1104,6 +1110,7 @@ fun TradingChart(
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     if (event.type == PointerEventType.Press) {
+                                        if (nativeDesktop && event.buttons.isPrimaryPressed) chartFocus.requestFocus()
                                         lastChartPressWasTouch = event.changes.firstOrNull()?.type == PointerType.Touch
                                         val down = event.changes.singleOrNull { it.pressed }
                                         if (down != null && (down.type == PointerType.Touch || event.buttons.isPrimaryPressed))
@@ -1327,6 +1334,7 @@ fun TradingChart(
                         }
                         .focusRequester(chartFocus)
                         .onFocusChanged { chartFocused = it.isFocused; if (!it.isFocused) {
+                            saveKey.reset()
                             heldTradingKeys.clear()
                             chrome.onReplayBlur?.invoke()
                         } }

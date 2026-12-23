@@ -56,12 +56,16 @@ internal class DeviceLayouts(private val disk: SnapshotStore) {
             disk.write(file,payload)
         }
     }
-    fun open(tab: String, title: String, phone: Boolean): Pair<Map<String,String>,Map<String,String>> {
+    internal fun snapshot(title: String): CloudArchive {
         val text = checkNotNull(disk.read(key(title)))
         val data = Json.decodeFromString<Map<String,String>>(text)
         require(data.keys.all { CloudArchive.allowed(it,0) } && data.size in 1..2000)
+        return CloudArchive(0,data)
+    }
+    fun open(tab: String, title: String, phone: Boolean): Pair<Map<String,String>,Map<String,String>> {
+        val data = snapshot(title)
         val before = synchronized(disk) { captureLayouts(disk,0) }
-        return before to CloudArchive(0,data).transplant("main",tab,before,phone)
+        return before to data.transplant("main",tab,before,phone)
     }
 }
 

@@ -10,7 +10,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -128,7 +135,7 @@ private fun Presets(editor: TicketEditor, busy: Boolean) {
 
 @Composable
 internal fun TicketSizing(editor: TicketEditor, spec: Instrument, draft: OrderDraft, change: (OrderDraft) -> Unit,
-    cap: QuantityCapacityState, busy: Boolean, order: OrderRequest?) {
+    cap: QuantityCapacityState, busy: Boolean, order: OrderRequest?, quote: Quote? = null) {
     val terms = editor.terms
     val risk = terms.risk != null
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -155,9 +162,89 @@ internal fun TicketSizing(editor: TicketEditor, spec: Instrument, draft: OrderDr
     }
     if (risk) {
         Presets(editor, busy)
-        TicketNumber(terms.ceiling, "ticket-limit", !busy, Modifier.fillMaxWidth(), spec.quantityDecimals == 0, "单笔上限（${spec.quantityUnit}）") {
-            editor.terms = terms.copy(ceiling = it)
+        RiskLimitField(editor, spec, cap, busy, order, quote, compact = true)
+    }
+}
+
+@Composable
+internal fun RiskLimitField(editor: TicketEditor, spec: Instrument, cap: QuantityCapacityState,
+    busy: Boolean, order: OrderRequest?, quote: Quote?, compact: Boolean) {
+    val terms = editor.terms
+    val settings = terms.brackets(editor.saved, spec)
+    val missing = terms.ceiling.isBlank()
+    val invalid = !missing && settings.sizingMaxLots == null
+    val capped = cap.sizedUnder == ORDER_SIZE_LIMIT && order != null
+    val language = LocalLanguage.current
+    fun label(zh: String, en: String) = if (language == UiLanguage.ENGLISH) en else zh
+    val unit = language.render(spec.quantityUnit)
+    val title = label("单笔上限", "Max per order")
+    val badge = when {
+        missing -> label("必填", "Required")
+        invalid -> label("请修改", "Invalid")
+        capped -> label("上限生效", "Capped")
+        else -> null
+    }
+    val hint = when {
+        missing -> label("填写上限并设置止损后，自动计算手数。", "Enter a limit and set a stop to calculate size.")
+        invalid -> {
+            val range = "${spec.formatQuantity(spec.minLotsHundredths)}–${spec.formatQuantity(spec.maxLotsHundredths)} $unit"
+            val step = spec.formatQuantity(spec.lotStepHundredths)
+            label("请输入 $range，步长为 $step。", "Enter $range in steps of $step.")
         }
+        capped -> {
+            val estimated = settings.riskEstimate(order, spec, quote)
+            val size = language.render("${spec.formatQuantity(order.lotsHundredths)} ${spec.quantityUnit}")
+            if (estimated != null && estimated > order.lotsHundredths) {
+                val raw = language.render("${spec.formatQuantity(estimated)} ${spec.quantityUnit}")
+                label("按风险计算为 $raw，受上限限制，本单 $size。", "Risk estimate: $raw. Capped at $size.")
+            } else label("受单笔上限限制，本单 $size。", "Size capped at $size per order.")
+        }
+        else -> label("按风险金额和止损距离自动计算，手数不超过此上限。", "Size is based on risk and stop distance, up to this limit.")
+    }
+    val colors = TradingColors
+    val dark = colors.Surface.luminance() < .4f
+    val tone = when {
+        invalid -> colors.Loss
+        capped -> if (dark) Color(0xffffc978) else Color(0xff8b4b00)
+        else -> colors.Accent
+    }
+    var focused by remember(editor) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(8.dp)
+    val card = RoundedCornerShape(12.dp)
+    val textSize = if (compact) 13 else 16
+    Column(Modifier.fillMaxWidth().background(tone.copy(alpha = if (dark) .1f else .055f), card)
+        .border(1.dp, tone.copy(alpha = .32f), card).padding(horizontal = 12.dp, vertical = 9.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, color = colors.Ink, fontSize = (textSize + 2).sp, fontWeight = FontWeight.Bold)
+                if (badge != null) Text(badge, Modifier.background(tone.copy(alpha = .12f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp), color = tone, fontWeight = FontWeight.Bold,
+                    fontSize = (textSize - 1).sp, lineHeight = (textSize + 3).sp)
+            }
+            BasicTextField(terms.ceiling, { editor.terms = editor.terms.copy(ceiling = it) },
+                Modifier.width(if (compact) 112.dp else 155.dp).testTag("ticket-limit")
+                    .semantics { contentDescription = "$title ($unit)" }
+                    .onFocusChanged { focused = it.isFocused }.background(colors.Surface, shape)
+                    .border(if (focused) 2.dp else 1.dp, if (focused) colors.Accent else tone.copy(alpha = .72f), shape),
+                enabled = !busy, singleLine = true, cursorBrush = SolidColor(colors.Accent),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.Ink, fontWeight = FontWeight.Bold,
+                    fontSize = (textSize + 4).sp, textAlign = TextAlign.Center),
+                keyboardOptions = KeyboardOptions(keyboardType = if (spec.quantityDecimals == 0) KeyboardType.Number else KeyboardType.Decimal),
+                decorationBox = { inner ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            if (missing && !focused) Text(label("请输入", "Enter"), color = colors.Muted, fontSize = textSize.sp)
+                            inner()
+                        }
+                        Text(unit, color = colors.Muted, fontSize = (textSize - 1).sp)
+                    }
+                })
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(hint, Modifier.testTag("ticket-limit-hint"), color = if (badge != null) tone else colors.Muted,
+            fontSize = textSize.sp, lineHeight = (textSize + 5).sp, letterSpacing = 0.sp)
     }
 }
 

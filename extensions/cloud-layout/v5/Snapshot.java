@@ -96,7 +96,14 @@ public final class Snapshot {
             replace(decode(Files.readAllBytes(backup())));Files.deleteIfExists(pending());Files.delete(journal);throw ex;
         }
     }
-    public static void startup(Path dir){
+    public interface LoginVault {
+        byte[] seal(byte[] plain);
+        byte[] open(byte[] sealed);
+        void forget();
+    }
+    public static void startup(Path dir){ startup(dir,null); }
+    public static void startup(Path dir,LoginVault vault){
+        Session.vault=vault;
         root=dir;Session.start();
         try{apply();}
         catch(Exception e){

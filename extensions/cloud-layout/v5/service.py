@@ -65,7 +65,7 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 def device(db, sid, platform, now):
-    if platform not in ('android', 'windows'):
+    if platform not in ('android', 'windows', 'macos'):
         platform = 'unknown'
     db.execute('INSERT INTO devices VALUES(?,?,?,?,?)', (sid,secrets.token_hex(12),platform,now,now))
 
@@ -300,9 +300,12 @@ def pine(db, action, now, owner):
         before = data.get('before',0)
         if type(before) != int or not 0 <= before < 2**63:
             return reply('FORMAT',400)
-        rows = db.execute("""SELECT id,title,owner=? FROM community_pine
+        rows = db.execute("""SELECT id,title,owner=?,owner FROM community_pine
             WHERE access='open' AND (?=0 OR id<?) ORDER BY id DESC LIMIT 31""",(owner,before,before)).fetchall()
-        return output(dict(items=[dict(id=i,title=t,mine=bool(m),access='open') for i,t,m in rows[:30]],
+        # Older clients use strict JSON decoding. Only opt-in readers receive the authenticated author.
+        authors = data.get('authors') is True
+        return output(dict(items=[dict(id=i,title=t,mine=bool(m),access='open',
+                                       **({'author': author} if authors else {})) for i,t,m,author in rows[:30]],
                            more=len(rows)>30))
     ident = data.get('id')
     if type(ident) != int or not 0 < ident < 2**63:

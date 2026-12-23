@@ -172,7 +172,7 @@ public final class Community {
                     notice.setText("请确认新密码一致，至少 12 位且不同于账号和临时密码");return;
                 }
                 String data="name="+URLEncoder.encode(user,UTF_8)+"&password="+URLEncoder.encode(first,UTF_8)
-                    +"&platform=windows"+(changing?"&new_password="+URLEncoder.encode(chosen,UTF_8):"");
+                    +"&platform="+(Session.vault==null?"windows":"macos")+(changing?"&new_password="+URLEncoder.encode(chosen,UTF_8):"");
                 request((changing?"activate":"login")+(keep?"?remember=1":""),data,null,value->{
                     if(value.equals("CHANGE_REQUIRED")){
                         account=user;changing=true;draw();
@@ -180,7 +180,7 @@ public final class Community {
                     }
                     if(value.matches("[a-zA-Z0-9_-]{43}")){
                         account=user;token=value;changing=false;Session.clear();
-                        if(keep&&!Session.remember(user,value))JOptionPane.showMessageDialog(window,"Windows 加密存储不可用，本次仅临时登录");
+                        if(keep&&!Session.remember(user,value))JOptionPane.showMessageDialog(window,"系统加密存储不可用，本次仅临时登录");
                         Live.restoreLinks();draw();refresh();return;
                     }
                     notice.setText("请检查社区服务配置");
@@ -201,7 +201,7 @@ public final class Community {
         for(var line:response.substring(5).split("\n")){
             var f=line.split("\t");
             if(f.length!=5||!f[0].matches("[a-f0-9]{24}")||!f[4].matches("[01]"))throw new IllegalArgumentException();
-            String platform=switch(f[1]){case "windows" -> "Windows";case "android" -> "Android";default -> "旧版设备";};
+            String platform=switch(f[1]){case "windows" -> "Windows";case "android" -> "Android";case "macos" -> "macOS";default -> "旧版设备";};
             var seen=Instant.ofEpochSecond(Long.parseLong(f[3])).atZone(ZoneId.systemDefault());
             boolean local=f[4].equals("1");
             rows.add(new Device(f[0],platform+" · "+f[0].substring(18)+"     "+

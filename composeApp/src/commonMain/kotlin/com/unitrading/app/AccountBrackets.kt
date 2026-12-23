@@ -3,6 +3,8 @@ package com.unitrading.app
 import com.unitrading.broker.*
 import kotlinx.serialization.Serializable
 
+internal const val ORDER_SIZE_LIMIT = "单笔最大数量"
+
 /**
  * The cash amounts of one sub-account, each for a whole order. [loss] and [profit] put the stop loss and the take
  * profit where the order loses or makes that much. [sizingRisk] sizes the order from the stop the user gives instead,
@@ -70,11 +72,14 @@ internal data class AccountBrackets(
         return entry
     }
 
-    /** The lots [risk] buys at the order's stop, never above a ceiling, and the name of the ceiling when one decided. */
-    private fun sizedQuantity(
-        order: OrderRequest, spec: Instrument, entry: Long, risk: Long, lotRoom: Long? = null, capacity: Long? = null,
-    ): Pair<Long, String?> {
-        val ceiling = requireNotNull(sizingMaxLots) { "请先在设置中填写风险计算手数的单笔最大数量" }
+    /** For display only. Never use this uncapped estimate as an order quantity. */
+    fun riskEstimate(order: OrderRequest, spec: Instrument, quote: Quote?): Long? = try {
+        sizingRisk?.let { affordableLots(order, spec, entryPrice(order, quote), it) }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun affordableLots(order: OrderRequest, spec: Instrument, entry: Long, risk: Long): Long {
         val stop = order.stopLoss
         require(stop != null && stop > 0) { "请输入有效止损价 SL" }
         val tick = spec.tickSize
@@ -85,8 +90,17 @@ internal data class AccountBrackets(
         require(distance > 0) { if (order.side == Side.BUY) "买入止损价须低于入场价" else "卖出止损价须高于入场价" }
         val ticks = distance / tick
         require(ticks >= maxOf(1L, spec.minStopTicks)) { "止损距离小于合约允许的最小距离" }
-        val affordable = checkedMultiply(risk, 100) / spec.tickValueMicrosPerLot / ticks / step * step
-        val (limit, name) = listOfNotNull(ceiling to "单笔最大数量", lotRoom?.let { it to "子账户最大持仓" },
+        return checkedMultiply(risk, 100) / spec.tickValueMicrosPerLot / ticks / step * step
+    }
+
+    /** The lots [risk] buys at the order's stop, never above a ceiling, and the name of the ceiling when one decided. */
+    private fun sizedQuantity(
+        order: OrderRequest, spec: Instrument, entry: Long, risk: Long, lotRoom: Long? = null, capacity: Long? = null,
+    ): Pair<Long, String?> {
+        val ceiling = requireNotNull(sizingMaxLots) { "请先在设置中填写风险计算手数的单笔最大数量" }
+        val step = spec.lotStepHundredths
+        val affordable = affordableLots(order, spec, entry, risk)
+        val (limit, name) = listOfNotNull(ceiling to ORDER_SIZE_LIMIT, lotRoom?.let { it to "子账户最大持仓" },
             capacity?.let { it to "可下单上限" }, spec.maxLotsHundredths to "合约最大手数").minBy { it.first }
         val lots = minOf(affordable, limit / step * step)
         // Name what left too little: the amount, or the ceiling that cut the quantity below one lot.

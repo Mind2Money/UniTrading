@@ -271,11 +271,17 @@ public final class Layouts extends JDialog {
     void saveNow(){
         Binding b=bound.get(tab);
         if(token==null||b==null||busy||editing||!token.equals(Community.token))return;
-        var epoch=LayoutTabs.activeSession();
         if(indexed&&(selectedItem()==null||!selectedItem().revision.equals(b.item.revision))){
             message="云端已更新，请重新打开或另存";renderMenu();return;
         }
-        busy=true;message="正在保存…";renderMenu();
+        message="正在保存…";renderMenu();
+        saveLinked(tab,b,token,this,promptOwner());
+    }
+    static void saveLinked(String tab,Binding b,String token,Layouts menu,Window owner){
+        if(busy || token==null || !token.equals(Community.token) || bound.get(tab)!=b || !tab.equals(Live.id()))return;
+        var epoch=LayoutTabs.activeSession();
+        String account=Community.account.toLowerCase(java.util.Locale.ROOT);
+        busy=true;
         Live.localHost().layoutSaving(tab,b.item.title,epoch,"saving");
         new SwingWorker<java.util.Map.Entry<Item,String>,Void>(){
             boolean valid(){return epoch==LayoutTabs.activeSession()&&token.equals(Community.token)&&bound.get(tab)==b&&Live.id().equals(tab);}
@@ -297,15 +303,19 @@ public final class Layouts extends JDialog {
                     if(!bound.replace(tab,b,new Binding(saved,b.flags,b.auto)))return;
                     hashes.put(tab,result.getValue());
                     Live.linksChanged();
-                    codes.remove(saved.title);archived.add(saved.title);
-                    for(int i=0;i<model.size();i++)if(model.get(i).title.equals(saved.title))model.set(i,saved);
-                    cachedText=null;message="已保存到云端";
+                    cachedText=null;
+                    if(menu==null)return;
+                    menu.codes.remove(saved.title);menu.archived.add(saved.title);
+                    for(int i=0;i<menu.model.size();i++)if(menu.model.get(i).title.equals(saved.title))menu.model.set(i,saved);
+                    menu.message="已保存到云端";
                 }catch(Exception ex){
                     var cause=ex.getCause();
-                    message=cause instanceof IOException?cause.getMessage():"保存失败，请重试";
+                    String failure=cause instanceof IOException?cause.getMessage():"保存失败，请重试";
                     Live.localHost().layoutSaving(tab,b.item.title,epoch,"failed");
+                    if(menu==null){LayoutSheet.notice(owner,failure);return;}
+                    menu.message=failure;
                 }
-                if(isDisplayable())renderMenu();
+                if(menu.isDisplayable())menu.renderMenu();
             }
         }.execute();
     }
@@ -423,9 +433,10 @@ public final class Layouts extends JDialog {
             if(on){setAutomatic(tab,linked,false);renderMenu();}
             else saveMenu(false);
         });
-        if(token!=null&&linked!=null)entry(menu,"立即保存","save","Ctrl + S",null,this::saveNow);
+        String saveKey=Session.vault==null?"Ctrl + S":"⌘ S";
+        if(token!=null&&linked!=null)entry(menu,"立即保存","save",saveKey,null,this::saveNow);
         String localTitle=Live.localHost().localTitle(tab);
-        if(localTitle!=null&&!localTitle.isBlank())entry(menu,"覆盖本地 · "+localTitle,"save","",null,()->localAction(localTitle,"replace"));
+        if(localTitle!=null&&!localTitle.isBlank())entry(menu,"覆盖本地 · "+localTitle,"save",linked==null?saveKey:"",null,()->localAction(localTitle,"replace"));
         if(now!=null){
         entry(menu,"分享布局","link","",now!=null&&codes.containsKey(now.title),()->share(now));
         if(now!=null&&codes.containsKey(now.title))entry(menu,"查看分享码","link","",null,()->showCode(codes.get(now.title)));
@@ -684,7 +695,7 @@ public final class Layouts extends JDialog {
             }
         });
         tab=selected;
-        getRootPane().registerKeyboardAction(e->{if(!busy&&!full){if(editing)dialog(this::save);else if(bound.get(tab)!=null)saveNow();else if(!Live.localHost().localTitle(tab).isBlank())localAction(Live.localHost().localTitle(tab),"replace");}},KeyStroke.getKeyStroke("control S"),JComponent.WHEN_IN_FOCUSED_WINDOW);
+        getRootPane().registerKeyboardAction(e->{if(!busy&&!full){if(editing)dialog(this::save);else if(bound.get(tab)!=null)saveNow();else if(!Live.localHost().localTitle(tab).isBlank())localAction(Live.localHost().localTitle(tab),"replace");}},KeyStroke.getKeyStroke(Session.vault==null?"control S":"meta S"),JComponent.WHEN_IN_FOCUSED_WINDOW);
         if(token!=null && cachedSession==LayoutTabs.activeSession() && cachedText!=null)
             populate(cachedText,"","");else renderMenu();
         if(token!=null)poll.start();

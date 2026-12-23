@@ -21,7 +21,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 @Serializable
-internal data class Listing(val id: Long, val title: String, val mine: Boolean, val access: String)
+internal data class Listing(val id: Long, val title: String, val mine: Boolean, val access: String, val author: String = "")
 @Serializable
 internal data class PinePage(val items: List<Listing>, val more: Boolean)
 internal class PineHttpError(val status: Int) : Exception()
@@ -38,7 +38,7 @@ internal class CommunityPine(
         bytes.decodeToString(throwOnInvalidSequence = true)
     }
     suspend fun list(epoch: Long, before: Long = 0): PinePage {
-        val page = Json.decodeFromString<PinePage>(call(epoch,"pine-index",buildJsonObject { put("before",before) }))
+        val page = Json.decodeFromString<PinePage>(call(epoch,"pine-index",buildJsonObject { put("before",before); put("authors",true) }))
         require(page.items.size <= 30 && (!page.more || page.items.isNotEmpty()))
         require(page.items.all { it.id > 0 && (before == 0L || it.id < before) && it.title.length in 1..192 })
         return page.copy(items = page.items.filter { it.access == "open" })
@@ -192,7 +192,13 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                     TextButton({ work { id -> text=api.source(id,entry); selected=entry } },
                         Modifier.fillMaxWidth().testTag("pine-entry-${entry.id}"),enabled=ready) {
                         Text(entry.title, Modifier.weight(1f), maxLines=2,overflow=TextOverflow.Ellipsis)
-                        Text(if(entry.mine) t("我的","Mine") else t("开源","Open"),style=MaterialTheme.typography.labelSmall)
+                        val author = entry.author.ifBlank {
+                            if (entry.mine) LocalCommunity.current?.authorName?.invoke().orEmpty() else ""
+                        }
+                        Text(if(entry.mine) t("我的","Mine") else t("开源","Open"), style=MaterialTheme.typography.labelSmall)
+                        if (author.isNotBlank()) Text(author, Modifier.padding(start = 10.dp).widthIn(max = 128.dp)
+                            .testTag("pine-author-${entry.id}"), color = TradingColors.Muted,
+                            style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     HorizontalDivider(color=TradingColors.Border)
                 }

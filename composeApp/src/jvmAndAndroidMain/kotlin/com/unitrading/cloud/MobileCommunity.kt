@@ -48,6 +48,7 @@ fun AndroidLayoutHost(runtime: TradingRuntime, layouts: AndroidLayouts, content:
                     select) { layouts.client.aliases(epoch,it) }
             }
             observe = { id,notify -> layouts.storage.marks.observe(id,{ layouts.client.user },notify) }
+            authorName = { layouts.client.user }
             pine = layouts.client.pine
             drawingTemplates = layouts.client.drawingTemplates
             val device = DeviceLayouts(layouts.storage)
@@ -498,6 +499,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     Column(Modifier.weight(1f)) {
                                         val platform = when (device.platform) {
                                             "windows" -> "Windows"
+                                            "macos" -> "macOS"
                                             "android" -> "Android"
                                             else -> t("旧版设备","Older client")
                                         }
