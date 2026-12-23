@@ -1,6 +1,14 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -108,7 +116,7 @@ internal class CommunityPine(
 
 @Composable
 internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndicator>, query: String,
-    draft: String, chartFull: Boolean, enabled: Boolean, login: () -> Unit, add: (String) -> Unit) {
+    draft: String, chartFull: Boolean, enabled: Boolean, login: () -> Unit, onQuery: (String) -> Unit = {}, add: (String) -> Unit) {
     val en = LocalLanguage.current == UiLanguage.ENGLISH
     fun t(cn: String, english: String) = if (en) english else cn
     val scope = rememberCoroutineScope()
@@ -118,6 +126,8 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
         "protected" -> t("加密源码","Protected")
         else -> t("邀请制","Invite only")
     }
+    var access by remember(epoch) { mutableStateOf("") }
+    var mineOnly by remember(epoch) { mutableStateOf(false) }
     var mode by remember(epoch) { mutableStateOf("") }
     var members by remember(epoch) { mutableStateOf(emptyList<PineMember>()) }
     var username by remember(epoch) { mutableStateOf("") }
@@ -180,10 +190,18 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
         } else if (publishing || item != null) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 TextButton({ reset() },enabled=ready) { Text(t("返回","Back")) }
-                Text(item?.title ?: checked.ifEmpty { t("发布指标","Publish") },maxLines=1,overflow=TextOverflow.Ellipsis,
+                Text(if (item != null) t("指标详情", "Indicator details") else checked.ifEmpty { t("发布指标","Publish") },maxLines=2,overflow=TextOverflow.Ellipsis,
                     style=MaterialTheme.typography.titleSmall, modifier=Modifier.weight(1f))
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                if (item != null) {
+                    Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AccessBadge(item.access, accessLabel(item.access))
+                        Text(item.displayAuthor(LocalCommunity.current?.authorName?.invoke().orEmpty()),
+                            Modifier.weight(1f), textAlign = TextAlign.End, color = TradingColors.Muted)
+                    }
+                }
                 if (publishing && checked.isEmpty() && scripts.isNotEmpty()) {
                     Text(t("选择已保存的 Pine，或在下方粘贴源码","Choose a saved script or paste below"),style=MaterialTheme.typography.bodySmall)
                     LazyColumn(Modifier.heightIn(max=116.dp)) {
@@ -201,9 +219,9 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                     label={ Text(t("Pine 源码","Pine source")) })
                 if (publishing) {
                     if (checked.isNotEmpty()) {
-                        Text(t("发布方式","Access"), style=MaterialTheme.typography.labelLarge,
+                        Text(t("本地编译通过 · 发布方式","Compiled locally · Access"), style=MaterialTheme.typography.labelLarge,
                             modifier=Modifier.padding(top=10.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                             val modes = if (api.protection != null) listOf("open","protected","invite") else listOf("open")
                             for (choice in modes) {
                                 FilterChip(selected=mode == choice, onClick={ mode=choice }, enabled=ready,
@@ -231,12 +249,11 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                             if (published.access == "invite") selected=published
                             status=t("已发布","Published")
                         }
-                    },Modifier.testTag("pine-publish"),enabled=ready && mode.isNotEmpty()) {
+                    },Modifier.testTag("pine-publish"),shape = RoundedCornerShape(8.dp),enabled=ready && mode.isNotEmpty()) {
                         Text(if (mode == "open") t("确认公开源码","Publish source") else t("确认发布","Publish"))
                     }
                 } else if (item != null) {
                     if (item.access != "open") {
-                        Text(accessLabel(item.access) + " · " + item.author, style=MaterialTheme.typography.titleSmall)
                         Text(if (item.allowed || item.mine || item.access == "protected")
                             t("仅供本地运行，无法查看源码。断网后可用至当前许可到期，最长 15 分钟。","Run locally without source. Offline until the current license expires, up to 15 minutes.")
                         else t("尚未获得授权，请联系作者添加你的社区账号。","Ask the author to grant your community account access."),
@@ -250,7 +267,7 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                             if (item.access == "open") { if (api.session()==epoch) add(text) }
                             else work { id -> add(api.reference(id,item)) }
                         },
-                            Modifier.testTag("pine-use"),enabled=ready && !chartFull && (item.access != "invite" || item.mine || item.allowed)) { Text(t("添加到图表","Add to chart")) }
+                            Modifier.testTag("pine-use"),shape = RoundedCornerShape(8.dp),enabled=ready && !chartFull && (item.access != "invite" || item.mine || item.allowed)) { Text(t("添加到图表","Add to chart")) }
                         else TextButton({ deleting=false }) { Text(t("取消","Cancel")) }
                         if (item.mine) TextButton({
                             if (!deleting) deleting=true else work { id ->
@@ -303,34 +320,134 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                 }
             }
         } else {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Button({ publishing=true; text=draft.takeUnless { it.startsWith(LICENSED_PINE) }.orEmpty(); status="" },Modifier.testTag("pine-upload"),enabled=ready) {
-                    Text(t("发布指标","Publish"))
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton({ load() },enabled=ready) { Text(t("刷新","Refresh")) }
+            val own = LocalCommunity.current?.authorName?.invoke().orEmpty()
+            val shown = remember(entries, query, access, mineOnly, own) {
+                entries.filter { it.matchesCatalog(query, access, mineOnly, own) }
             }
-            val shown = entries.filter { it.title.contains(query.trim(),ignoreCase=true) }
-            LazyColumn(Modifier.fillMaxSize()) {
-                if (shown.isEmpty() && !busy) item { Text(t("暂无匹配的指标","No matching indicators"),color=TradingColors.Muted) }
-                items(shown,key={it.id}) { entry ->
-                    TextButton({ work { id -> text=if(entry.access=="open") api.source(id,entry) else ""
-                        members=if(entry.mine && entry.access=="invite") api.members(id,entry) else emptyList()
-                        selected=entry } },
-                        Modifier.fillMaxWidth().testTag("pine-entry-${entry.id}"),enabled=ready) {
-                        Text(entry.title, Modifier.weight(1f), maxLines=2,overflow=TextOverflow.Ellipsis)
-                        val author = entry.author.ifBlank {
-                            if (entry.mine) LocalCommunity.current?.authorName?.invoke().orEmpty() else ""
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val compact = maxWidth < 510.dp
+                val tiny = maxHeight < 220.dp
+                val tools: @Composable () -> Unit = {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            PanelSearch(query, t("搜索指标或作者","Name or author"), "indicator-search", onQuery)
                         }
-                        Text((if(entry.mine) t("我的 · ","Mine · ") else "") + accessLabel(entry.access), style=MaterialTheme.typography.labelSmall)
-                        if (author.isNotBlank()) Text(author, Modifier.padding(start = 10.dp).widthIn(max = 128.dp)
-                            .testTag("pine-author-${entry.id}"), color = TradingColors.Muted,
-                            style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton({ load() }, Modifier.testTag("pine-refresh"), enabled = ready) {
+                            Icon(AppIcons.Sync, t("刷新","Refresh"), tint = TradingColors.Accent)
+                        }
+                        Button({
+                            publishing = true
+                            text = draft.takeUnless { it.startsWith(LICENSED_PINE) }.orEmpty()
+                            status = ""
+                        }, Modifier.testTag("pine-upload"), enabled = ready, shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)) {
+                            if (!compact) Icon(SettingsGlyph.upload, null, Modifier.padding(end = 6.dp).size(17.dp))
+                            Text(if (compact) t("发布","Publish") else t("发布指标","Publish"))
+                        }
                     }
-                    HorizontalDivider(color=TradingColors.Border)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            var menu by remember { mutableStateOf(false) }
+                            TextButton({ menu = true }, Modifier.testTag("pine-type-filter"), contentPadding = PaddingValues(5.dp)) {
+                                Text(if (access.isEmpty()) t("全部类型","All types") else accessLabel(access))
+                                Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp))
+                            }
+                            DropdownMenu(menu, { menu = false }) {
+                                for (option in listOf("", "open", "protected", "invite")) DropdownMenuItem(
+                                    text = { Text(if (option.isEmpty()) t("全部类型","All types") else accessLabel(option)) },
+                                    modifier = Modifier.testTag("pine-filter-$option"), onClick = { access = option; menu = false })
+                            }
+                        }
+                        Box {
+                            var menu by remember { mutableStateOf(false) }
+                            TextButton({ menu = true }, Modifier.testTag("pine-author-filter"), contentPadding = PaddingValues(5.dp)) {
+                                Text(if (mineOnly) t("仅看我的","Mine") else t("全部作者","All authors"))
+                                Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp))
+                            }
+                            DropdownMenu(menu, { menu = false }) {
+                                for (mine in listOf(false, true)) DropdownMenuItem(
+                                    text = { Text(if (mine) t("仅看我的","Mine") else t("全部作者","All authors")) },
+                                    onClick = { mineOnly = mine; menu = false })
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(if (more) t("已加载 ${shown.size} 项","${shown.size} loaded") else t("${shown.size} 个指标","${shown.size} results"),
+                            style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
+                    }
+                    if (!compact) Row(Modifier.fillMaxWidth().background(TradingColors.Raised, RoundedCornerShape(7.dp))
+                        .padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(t("指标名称","Indicator"), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                        Text(t("发布方式","Access"), Modifier.width(122.dp), style = MaterialTheme.typography.labelMedium)
+                        Text(t("作者","Author"), Modifier.width(104.dp), textAlign = TextAlign.End, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
-                if (more) item { TextButton({ load(true) },enabled=ready) { Text(t("加载更多","Load more")) } }
+                Column {
+                    if (!tiny) tools()
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("pine-results")) {
+                        if (tiny) item { tools() }
+                        if (shown.isEmpty() && !busy) item {
+                            Text(if (more) t("已加载的指标中没有匹配项","No matches in loaded items")
+                                else t("暂无匹配的指标","No matching indicators"), color = TradingColors.Muted)
+                        }
+                        items(shown, key = { it.id }) { entry ->
+                            val author = entry.displayAuthor(own).ifBlank { "—" }
+                            val name: @Composable (Modifier) -> Unit = { m ->
+                                Text(entry.title, m, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.SemiBold, color = TradingColors.Ink, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            val byline: @Composable (Modifier) -> Unit = { m ->
+                                Text(author, m.testTag("pine-author-${entry.id}"), color = TradingColors.Muted,
+                                    textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
+                                .testTag("pine-entry-${entry.id}").clickable(enabled = ready) {
+                                    work { id ->
+                                        text = if (entry.access == "open") api.source(id, entry) else ""
+                                        members = if (entry.mine && entry.access == "invite") api.members(id, entry) else emptyList()
+                                        selected = entry
+                                    }
+                                }.padding(horizontal = if (compact) 3.dp else 10.dp, vertical = 12.dp)) {
+                                if (compact) name(Modifier.padding(bottom = 6.dp))
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    if (!compact) name(Modifier.weight(1f).padding(end = 12.dp))
+                                    Box(if (compact) Modifier else Modifier.width(122.dp)) {
+                                        AccessBadge(entry.access, accessLabel(entry.access))
+                                    }
+                                    byline(if (compact) Modifier.weight(1f) else Modifier.width(104.dp))
+                                }
+                            }
+                            HorizontalDivider(color = TradingColors.Border)
+                        }
+                        if (more) item {
+                            TextButton({ load(true) }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text(t("加载更多","Load more")) }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+internal fun Listing.displayAuthor(own: String) = author.ifBlank { if (mine) own else "" }
+
+internal fun Listing.matchesCatalog(query: String, filter: String, mineOnly: Boolean, own: String): Boolean {
+    val key = query.trim()
+    return (!mineOnly || mine) && (filter.isEmpty() || filter == access) &&
+        (title.contains(key, ignoreCase = true) || displayAuthor(own).contains(key, ignoreCase = true))
+}
+
+@Composable
+private fun AccessBadge(mode: String, label: String) {
+    val dark = TradingColors.Surface.luminance() < .4f
+    val (icon, color) = when (mode) {
+        "open" -> SettingsGlyph.world to if (dark) Color(0xff7cdec6) else Color(0xff116751)
+        "protected" -> SettingsGlyph.access to TradingColors.Accent
+        else -> SettingsGlyph.key to if (dark) Color(0xffc5a2ff) else Color(0xff7044a2)
+    }
+    Row(Modifier.background(color.copy(alpha = .10f), RoundedCornerShape(6.dp)).padding(7.dp, 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Icon(icon, null, Modifier.size(15.dp), tint = color)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
     }
 }

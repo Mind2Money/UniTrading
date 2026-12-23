@@ -190,6 +190,7 @@ class ReplayConsistencyUiTest {
         compose.onNodeWithTag("replay-report-trade-count").assertTextContains("2 笔", substring = true)
         click("replay-report-close")
         click("replay-close")
+        click("confirm-close-replay")
         renderAfter {
             compose.runOnUiThread {
                 assertTrue(exited.get())

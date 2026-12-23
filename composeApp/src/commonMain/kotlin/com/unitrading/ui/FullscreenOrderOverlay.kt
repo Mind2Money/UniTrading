@@ -24,10 +24,12 @@ internal val LocalTicketHandle = compositionLocalOf<Modifier> { Modifier }
 /** Non-modal in-window ticket; only the ticket itself handles input, leaving the remaining chart interactive. */
 @Composable
 internal fun FullscreenOrderOverlay(symbol: String, onClose: () -> Unit, compact: Boolean = false, integrated: Boolean = false, content: @Composable (Modifier) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (compact) Modifier.imePadding() else Modifier)) {
+        val touch = compact && integrated
+        val portrait = touch && maxHeight > maxWidth
         val colors = TradingColors
-        val w = minOf(if (compact) 288.dp else if (integrated) 420.dp else 380.dp, (maxWidth - 16.dp).coerceAtLeast(1.dp))
-        val h = minOf(if (compact) 460.dp else if (integrated) w * (876f / 520f) else 720.dp, (maxHeight - 16.dp).coerceAtLeast(1.dp))
+        val w = minOf(if (touch) 384.dp else if (compact) 288.dp else if (integrated) 420.dp else 380.dp, (maxWidth - 16.dp).coerceAtLeast(1.dp))
+        val h = minOf(if (touch) 740.dp else if (compact) 460.dp else if (integrated) w * (876f / 520f) else 720.dp, (maxHeight - 16.dp).coerceAtLeast(1.dp))
         val density = LocalDensity.current
         val maxX = with(density) { (maxWidth - w).toPx().coerceAtLeast(0f) }
         var measured by remember { mutableIntStateOf(0) }
@@ -36,8 +38,8 @@ internal fun FullscreenOrderOverlay(symbol: String, onClose: () -> Unit, compact
         }
         var left by remember { mutableFloatStateOf(Float.NaN) }
         var top by remember { mutableFloatStateOf(Float.NaN) }
-        val x = if (left.isNaN()) maxX / 2f else left.coerceIn(0f, maxX)
-        val y = if (top.isNaN()) maxY / 2f else top.coerceIn(0f, maxY)
+        val x = if (left.isNaN()) { if (touch && !portrait) (maxX - with(density) { 62.dp.toPx() }).coerceAtLeast(0f) else maxX / 2f } else left.coerceIn(0f, maxX)
+        val y = if (top.isNaN()) { if (portrait) maxY else maxY / 2f } else top.coerceIn(0f, maxY)
         val handle = Modifier.pointerInput(maxX, maxY) {
             detectDragGestures { change, amount ->
                 left = ((if (left.isNaN()) x else left) + amount.x).coerceIn(0f, maxX)

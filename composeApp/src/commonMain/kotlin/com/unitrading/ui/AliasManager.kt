@@ -19,14 +19,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import com.unitrading.app.UiLanguage
 import kotlinx.coroutines.*
 
 internal data class AliasChange(val key: Pair<String,String>, val local: String, val cloud: String)
 internal typealias AliasSelector = suspend (List<AliasChange>) -> Set<Pair<String,String>>?
 
+internal enum class AliasRequest { LOAD, SAVE }
+
 @Composable
-internal fun AliasManager(actions: CommunityActions) {
+internal fun AliasManager(actions: CommunityActions, request: AliasRequest) {
     val english = LocalLanguage.current == UiLanguage.ENGLISH
     fun t(zh: String, en: String) = if (english) en else zh
     val scope = rememberCoroutineScope()
@@ -34,13 +38,13 @@ internal fun AliasManager(actions: CommunityActions) {
     var preview by remember { mutableStateOf(emptyList<AliasChange>()) }
     var selected by remember { mutableStateOf(emptySet<Pair<String,String>>()) }
     var answer by remember { mutableStateOf<CompletableDeferred<Set<Pair<String,String>>?>?>(null) }
-    var confirm by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(request == AliasRequest.SAVE && session != null) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     fun close() {
         if (!busy || answer != null) {
             answer?.complete(null)
-            actions.manageAliases = false
+            actions.aliasRequest = null
         }
     }
     fun sync(save: Boolean) {
@@ -75,11 +79,10 @@ internal fun AliasManager(actions: CommunityActions) {
     val reviewing = answer != null
     val shape = RoundedCornerShape(9.dp)
     val canDismiss = !busy || reviewing
-    fun back() {
-        if (reviewing) answer?.complete(null)
-        else if (confirm) confirm = false
-        else close()
+    LaunchedEffect(request, session) {
+        if (request == AliasRequest.LOAD && session != null) sync(false)
     }
+    fun back() = close()
     Dialog(::back, DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.padding(12.dp).widthIn(max = 458.dp).fillMaxWidth().testTag("alias-dialog"),
             shape = RoundedCornerShape(16.dp), color = colors.Surface,
@@ -91,9 +94,8 @@ internal fun AliasManager(actions: CommunityActions) {
                     }
                     Column(Modifier.weight(1f)) {
                         Text(when {
-                            confirm -> t("保存子账户别名","Save aliases")
-                            reviewing -> t("加载子账户别名","Load aliases")
-                            else -> t("别名管理","Manage aliases")
+                            request == AliasRequest.SAVE -> t("保存子账户别名","Save aliases")
+                            else -> t("加载子账户别名","Load aliases")
                         },Modifier.semantics { heading() },style = type.titleMedium,color = colors.Ink)
                         Text(if (reviewing) t("已选 ${selected.size} / ${preview.size}","Selected ${selected.size} / ${preview.size}")
                             else "TDV · Rithmic · TL",style = type.bodySmall,color = colors.Muted)
@@ -143,17 +145,15 @@ internal fun AliasManager(actions: CommunityActions) {
                                     else t("将本机非空别名保存到云端，同一子账户的云端别名将被覆盖。","Replace matching cloud aliases with non-empty local names?"),
                                     Modifier.padding(16.dp),style = type.bodyMedium,color = colors.Ink)
                             }
-                            else -> {
-                                item {
-                                    AliasAction(true,t("保存子账户别名","Save aliases"),t("将本机别名保存到云端","Save local names to the cloud")) { confirm = true }
-                                    HorizontalDivider(Modifier.padding(start = 48.dp),color = colors.Border)
-                                    AliasAction(false,t("加载子账户别名","Load aliases"),t("预览云端别名，选择要更新的子账户","Preview and select accounts to update")) { sync(false) }
-                                }
+                            else -> item {
+                                Text(note.ifEmpty { t("正在检查…", "Checking…") }, Modifier.padding(16.dp), color = colors.Ink)
                             }
                         }
                     }
                 }
-                if (note.isNotEmpty() && !confirm) Text(note,style = type.bodySmall,color = colors.Muted)
+                if (!busy && session != null && !confirm) {
+                    TextButton(::close, Modifier.align(Alignment.End)) { Text(t("关闭","Close")) }
+                }
                 if (session == null || confirm || reviewing) {
                     FlowRow(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp,Alignment.End)) {
                         OutlinedButton(::back,Modifier.testTag("alias-cancel"),shape = shape) {
@@ -178,16 +178,31 @@ internal fun AliasManager(actions: CommunityActions) {
 }
 
 @Composable
-private fun AliasAction(save: Boolean,title: String,subtitle: String,action: () -> Unit) {
+internal fun AliasActions(phone: Boolean, select: (AliasRequest) -> Unit) {
+    val en = LocalLanguage.current == UiLanguage.ENGLISH
     val colors = TradingColors
-    Row(Modifier.fillMaxWidth().testTag("aliases-$save").clickable(role = Role.Button,onClick = action)
-        .padding(horizontal = 14.dp,vertical = 13.dp),verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(AppIcons.Download,null,Modifier.size(21.dp).rotate(if (save) 180f else 0f),tint = colors.Accent)
-        Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title,style = MaterialTheme.typography.labelLarge,color = colors.Ink)
-            Text(subtitle,style = MaterialTheme.typography.bodySmall,color = colors.Muted)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp).testTag("alias-management"),
+        horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        for (action in AliasRequest.entries) {
+            val save = action == AliasRequest.SAVE
+            val title = if (en) { if (save) "Save aliases" else "Load aliases" }
+                else if (save) "保存子账户别名" else "加载子账户别名"
+            val hint = if (en) { if (save) "Upload to cloud" else "Preview & select" }
+                else if (save) "将本机别名保存到云端" else "预览云端别名，选择更新"
+            Surface(onClick = { select(action) }, Modifier.weight(1f).testTag("aliases-$save"),
+                shape = RoundedCornerShape(8.dp), color = colors.Raised) {
+                Row(Modifier.heightIn(min = if (phone) 48.dp else 58.dp)
+                    .padding(horizontal = if (phone) 5.dp else 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(AppIcons.Download, null, Modifier.size(if (phone) 15.dp else 18.dp)
+                        .rotate(if (save) 180f else 0f), tint = colors.Accent)
+                    Column(Modifier.weight(1f)) {
+                        Text(title, fontSize = if (phone) 12.sp else 13.sp, lineHeight = 17.sp,
+                            fontWeight = FontWeight.SemiBold, color = colors.Ink)
+                        Text(hint, fontSize = if (phone) 10.sp else 11.sp, lineHeight = 14.sp, color = colors.Muted)
+                    }
+                }
+            }
         }
-        Icon(AppIcons.ChevronRight,null,Modifier.size(17.dp),tint = colors.Muted)
     }
 }

@@ -2,11 +2,21 @@
 
 ## 简体中文
 
+- 下单确认合并相同价格，突出账户、方向、数量和保护价格。手机使用底部确认面板，常规说明可展开。
+- 下单面板支持按券商、子账户和币种在本机保存风险或金额止损参数。再次打开时重新计算，不保存绝对价格和订单。
+- 回放普通窗口和全屏使用统一下单面板。平板可拖动全屏下单浮窗，竖屏回放可收起底部订单面板。
+- 重新绘制外观和图表设置图标，缓存列表支持搜索、排序、选择和清理前核对占用。
+- 社区指标可按已加载的名称、作者和发布方式筛选。子账户列表直接提供别名加载和保存，新建布局菜单直接列出云布局和本地模板。
 - 桌面端在设置的图表显示中新增图表超采样。可选择 1×、1.25×、1.5× 或 2×，默认使用原生画质，本机保存。多图表或大画布超出资源预算时自动降档。
 - 优化 K 线实体、影线、十字光标、网格和订单线的像素对齐，调整坐标轴文字位置和 Pine 实线转折处的绘制。密集 K 线保留原有子像素绘制。
 
 ## English
 
+- Order review highlights account, side, quantity and protection levels. Duplicate prices are folded together. Phones use a bottom sheet.
+- Save relative risk and protection settings locally per broker, subaccount and currency. Price levels and orders are never restored from these settings.
+- Reuse the order ticket in regular and fullscreen replay with a draggable tablet overlay and a collapsible portrait replay sheet.
+- Distinguish appearance settings with dedicated icons. Search and sort cached instruments and review the selection before clearing.
+- Search loaded community indicators by name or author and filter by access. Load and save aliases directly from the subaccount list. Cloud layouts and local templates appear in a single menu.
 - Added desktop chart supersampling in Chart display settings. Choose 1× (native), 1.25×, 1.5× or 2×. The device retains the preference and can reduce sampling for large charts or multiple windows.
 - Aligned candle bodies, wicks, crosshairs, grid lines, order lines and axis text to the pixel grid. Smoothed joins on continuous solid Pine plots. Dense candles retain subpixel rendering.
 

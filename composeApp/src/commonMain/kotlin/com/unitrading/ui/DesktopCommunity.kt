@@ -26,7 +26,7 @@ internal class CommunityActions(val account: () -> Unit, val layouts: (String) -
         if (drawingTemplates?.session?.invoke() != epoch) return
         if (status.isEmpty()) progress.remove(tab) else progress[tab] = Triple(title,epoch,status)
     }
-    var manageAliases by mutableStateOf(false)
+    var aliasRequest by mutableStateOf<AliasRequest?>(null)
     var aliasSync: (suspend (Long, Boolean, AliasSelector) -> Int)? = null
     var mobile = false
     var linkWarning by mutableStateOf(false)

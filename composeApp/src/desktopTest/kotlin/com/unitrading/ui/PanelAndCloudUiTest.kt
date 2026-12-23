@@ -44,7 +44,8 @@ class PanelAndCloudUiTest {
         val actions = CommunityActions({ signed = true },{}).apply { mobile = true; aliasSync = { _,_,_ -> 0 } }
         setContent { CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.ANDROID,LocalCommunity provides actions) { TradingScreen(runtime) } }
         onNodeWithTag("quick-account-picker").performClick()
-        onNodeWithTag("alias-management").performClick()
+        onNodeWithTag("aliases-true").assertIsDisplayed()
+        onNodeWithTag("aliases-false").performClick()
         onNodeWithText("登录社区").assertExists()
         onNodeWithText("关闭").performClick()
         onNodeWithTag("nav-3").performClick()
@@ -79,7 +80,10 @@ class PanelAndCloudUiTest {
         actions.aliasSync = { _,save,select ->
             if (save) { writes++; 1 } else select(changes)?.size?.also { writes += it } ?: -1
         }
-        setContent { TradingTheme { AliasManager(actions) } }
+        setContent { TradingTheme {
+            AliasActions(phone = true) { actions.aliasRequest = it }
+            actions.aliasRequest?.let { AliasManager(actions, it) }
+        } }
         onNodeWithTag("aliases-true").assertIsDisplayed().performClick()
         onNodeWithTag("alias-cancel").performClick()
         onNodeWithTag("aliases-false").assertIsDisplayed().performClick()

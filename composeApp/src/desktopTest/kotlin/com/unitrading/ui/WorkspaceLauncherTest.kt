@@ -57,10 +57,11 @@ class WorkspaceLauncherTest {
             System.getProperty("unitrading.capture.launcher")?.let { file ->
                 ImageIO.write(onNodeWithTag("workspace-new-menu").captureToImage().toAwtImage(),"png",File(file))
             }
-            tap("workspace-all")
+            onNodeWithTag("workspace-all").assertDoesNotExist()
             onNodeWithTag("workspace-template-4").assertExists()
-            tap("workspace-back")
-            tap("workspace-all-local")
+            onNodeWithTag("workspace-back").assertDoesNotExist()
+            onNodeWithTag("workspace-all-local").assertDoesNotExist()
+            onNodeWithTag("workspace-local-2").performScrollTo().assertIsDisplayed()
             tap("workspace-local-1")
             loaded("c1")
             onNodeWithTag("workspace-layout-c1",useUnmergedTree=true).assertDoesNotExist()

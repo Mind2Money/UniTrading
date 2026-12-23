@@ -246,6 +246,7 @@ internal fun OrderForm(
                     } else if (editor == null && !brackets.controls(stop) && (!stop || sizingRisk == null)) OrderProtectionControl(stop, instrument, quote, draft, onDraft, !busy, Modifier.weight(1f))
                 }
             }
+            if (editor != null && reducible == null) SaveTicketSettings(editor, instrument, draft, busy)
             if (editor != null && bracketOrder != null && (stopPrice != null || targetPrice != null)) {
                 TicketTotals(instrument, bracketOrder, entryPrice)
             } else if (protection.ticks && (!showEstimates || !details || (docked && !dockAdvanced)) &&

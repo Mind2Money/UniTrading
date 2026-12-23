@@ -191,7 +191,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     TradingTheme(theme) {
         // The account toolbar can leave composition when the IME opens or the layout changes.
         // Keep the editor here so it survives that transition on both mobile platforms.
-        LocalCommunity.current?.let { if (it.manageAliases) AliasManager(it) }
+        LocalCommunity.current?.let { actions -> actions.aliasRequest?.let { AliasManager(actions, it) } }
         var renaming by remember { mutableStateOf<AliasEdit?>(null) }
         renaming?.let { AliasDialog(it) { renaming = null } }
         var busy by remember { mutableStateOf(false) }
@@ -526,7 +526,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val orderSessions = remember(accountKey) { mutableMapOf<String, MobileOrderSession>() }
         val orderSession = remember(accountKey, activeChart, symbol, executionSymbol) { orderSessions.getOrPut("$activeChart/$symbol/$executionSymbol") { MobileOrderSession(instrument) } }
         var draft by orderSession.draft
-        val ticket = remember(orderSession, savedBrackets) {
+        val ticket = remember(orderSession, savedBrackets, plugin, session.account) {
             orderSession.editor?.takeIf { it.saved == savedBrackets && it.plugin === plugin && it.account == session.account }
                 ?: TicketEditor(runtime, plugin, session.account, savedBrackets).also { orderSession.editor = it }
         }
@@ -1565,7 +1565,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 fun closeOrder() {
                     focusManager.clearFocus()
                     orderPanelState = MobileOrderPanelState.CLOSED
-                    ticket.terms = TicketTerms()
+                    ticket.terms = ticket.initialTerms()
                     // The sheet clears the draft once it has slid away, so its form does not change while it leaves.
                     if (orderLayout != OrderPanelLayout.SHEET) draft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
                     showDraft = false
@@ -2536,12 +2536,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         is Confirmation.Place -> actionFill(if (action.request.side == Side.BUY) colors.Up else colors.Down)
                         else -> actionFill(MaterialTheme.colorScheme.error)
                     }
-                    if (desktopStyle && desktop && action is Confirmation.Place) {
+                    if (action is Confirmation.Place) {
                         val r = liveOrder ?: action.request
                         val bracketsApply = orderRule.bracketsApply(account, hedging, r)
                         DesktopOrderConfirmation(title, loginName, accountName, environment.label, instrument, r, livePreview,
                             placeConfirmationDisclosure(r, bracketsApply, brackets.enabled, sizeByRisk), action.fromKeys, busy,
-                            onCancel = { confirmation = null }, onConfirm = { confirmation = null; executeTrade(action) })
+                            onCancel = { confirmation = null }, onConfirm = { confirmation = null; executeTrade(action) },
+                            phone = phoneScreen, special = action.reversing != null,
+                            reduction = newOrderExposure(account, hedging, r).reduces)
                     } else AlertDialog(
                         onDismissRequest = { if (!busy) confirmation = null },
                         title = { Text(title) },
@@ -2549,26 +2551,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("$loginName / $accountName / ${environment.label}", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             when (action) {
-                                is Confirmation.Place -> {
-                                    val r = liveOrder ?: action.request
-                                    r.sourceSymbol?.let { Text("图表 / 指标 $it → 下单 ${r.symbol}", color = colors.Accent, style = MaterialTheme.typography.bodySmall) }
-                                    Text("${r.symbol} · ${r.side.label()}${r.kind.label()} · ${instrument.formatQuantity(r.lotsHundredths)} ${instrument.quantityUnit}", style = MaterialTheme.typography.titleSmall)
-                                    EstimateRow("当前预估入场", livePreview?.entryPrice?.let(instrument::formatPrice) ?: "—")
-                                    // Until a market order fills, its stop and target are estimates: the account's brackets are priced again
-                                    // from the quote as it is sent, and a broker that places them by distance moves them with the fill.
-                                    val estimated = if (r.kind == OrderKind.MARKET) "（预估）" else ""
-                                    val levels = protectionDisplay(instrument, r.side, r.entryPrice ?: livePreview?.entryPrice)
-                                    EstimateRow("止损价$estimated", levels.price(r.stopLoss, "未设置"))
-                                    EstimateRow("止盈价$estimated", levels.price(r.takeProfit, "未设置"))
-                                    EstimateRow("预计保证金 USD", livePreview?.takeIf { it.marginKnown }?.let { money(it.marginMicros) } ?: "未知 / 服务器校验")
-                                    val bracketsApply = orderRule.bracketsApply(account, hedging, r)
-                                    Text(placeConfirmationDisclosure(r, bracketsApply, brackets.enabled, sizeByRisk),
-                                        style = MaterialTheme.typography.bodySmall, color = colors.Muted)
-                                    if (action.fromKeys) Text("键盘下单：按 Enter 确认，按 Esc 取消。", Modifier.testTag("confirm-keys-hint"), style = MaterialTheme.typography.bodySmall, color = colors.Muted)
-                                    // An error says why 确认 is disabled, so it comes before the broker's notes.
-                                    livePreview?.errors?.forEach { Text(it, Modifier.testTag("confirm-error"), color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
-                                    livePreview?.warnings?.forEach { Text(it, Modifier.testTag("confirm-warning"), color = colors.Caution, style = MaterialTheme.typography.bodySmall) }
-                                }
+                                is Confirmation.Place -> Unit // Handled by the shared order review above.
                                 is Confirmation.Close -> {
                                     Text("平掉 ${action.position.symbol} 的 #${shortId(action.position.id)} 全部 ${catalog.instruments.first { it.symbol == action.position.symbol }.formatQuantity(action.position.lotsHundredths)} ${catalog.instruments.first { it.symbol == action.position.symbol }.quantityUnit}，按当前可成交报价执行。")
                                     Text(TradingAction.CLOSE.help, style = MaterialTheme.typography.bodySmall, color = colors.Muted)
@@ -2584,8 +2567,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 executeTrade(action)
                             }, enabled = !busy && (livePreview == null || livePreview.valid), modifier = Modifier.testTag("confirm-action").focusRequester(confirmFocus),
                                 colors = ButtonDefaults.buttonColors(containerColor = confirmColor, contentColor = contentOn(confirmColor))) { Text(confirmLabel) }
-                            // An order asked for by a key is confirmed by one: Enter presses the focused button, Esc dismisses the dialog.
-                            if ((action as? Confirmation.Place)?.fromKeys == true) LaunchedEffect(action) { runCatching { confirmFocus.requestFocus() } }
                         },
                         dismissButton = { TextButton({ confirmation = null }, enabled = !busy) { Text("取消") } },
                     )
@@ -3171,12 +3152,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                                     if (activeChart != target) Button({ activateChart(target) }, Modifier.testTag("activate-workspace-order-$target")) { Text("激活此窗口") }
                                 }
-                            } else OrderTicket(instrument, quote, plugin.capabilities, draft, ::changeDraft, preview, busy,
-                                { submitWorkspaceOrder.value(target) },
-                                m.background(colors.Surface), environment = environment, capacity = capacity,
-                                onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation,
-                                onClose = minimize, closeLabel = "收起下单面板", closeTag = "desktop-order-minimize", brackets = brackets, bracketOrder = request,
-                                accountName = accountName, floating = floating || (nativeDesktop && !savedBrackets.enabled), compactFloating = tablet, market = market, platformName = loginName)
+                            } else CompositionLocalProvider(LocalTouchTicket provides tablet) {
+                                OrderTicket(instrument, quote, plugin.capabilities, draft, ::changeDraft, preview, busy,
+                                    { submitWorkspaceOrder.value(target) },
+                                    m.background(colors.Surface), environment = environment, capacity = capacity,
+                                    onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation,
+                                    onClose = minimize, closeLabel = "收起下单面板", closeTag = "desktop-order-minimize", brackets = brackets, bracketOrder = request,
+                                    accountName = accountName, floating = floating || (desktopStyle && !savedBrackets.enabled), compactFloating = tablet, market = market, platformName = loginName)
+                            }
                         }
                         @Composable fun workspaceTerminal(target: String, m: Modifier) {
                             val (targetSession, targetSnapshot) = workspaceAccount(workspaceOf(target))
@@ -3260,7 +3243,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().testTag("fullscreen-chart-workspace")) {
                                 chart(Modifier.fillMaxSize())
                                 if (fullscreenTicket) FullscreenOrderOverlay(mainSlot?.symbol ?: symbol, { fullscreenTicket = false }, compact = tablet,
-                                    integrated = nativeDesktop && readyForWorkspace(mainTarget) && !savedBrackets.enabled) { m ->
+                                    integrated = desktopStyle && readyForWorkspace(mainTarget) && !savedBrackets.enabled) { m ->
                                     workspaceOrder(mainTarget, m, { fullscreenTicket = false }, floating = true)
                                 }
                             }
@@ -3276,7 +3259,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             ticketOverlay = {
                                 if (floatingMode && fullscreenTicket) {
                                     FullscreenOrderOverlay(mainSlot?.symbol ?: symbol, { fullscreenTicket = false }, compact = tablet,
-                                        integrated = nativeDesktop && readyForWorkspace(mainTarget) && !savedBrackets.enabled) { m ->
+                                        integrated = desktopStyle && readyForWorkspace(mainTarget) && !savedBrackets.enabled) { m ->
                                         workspaceOrder(mainTarget, m, { fullscreenTicket = false }, floating = true)
                                     }
                                 }
@@ -3430,7 +3413,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                                 onActivate = ::activateDetached, fullscreen = childFull)
                                             if ((childFull || floatingMode) && detachedFullscreenTicket[id] == true)
                                                 FullscreenOrderOverlay(slot?.symbol.orEmpty(), { detachedFullscreenTicket.remove(id) }, compact = tablet,
-                                                    integrated = nativeDesktop && readyForWorkspace(target) && !savedBrackets.enabled) { m ->
+                                                    integrated = desktopStyle && readyForWorkspace(target) && !savedBrackets.enabled) { m ->
                                                     workspaceOrder(target, m, { detachedFullscreenTicket.remove(id) }, floating = true)
                                                 }
                                         }

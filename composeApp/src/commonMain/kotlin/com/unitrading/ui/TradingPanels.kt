@@ -112,7 +112,7 @@ internal fun OrderTicket(
     platformName: String? = null,
 ) = DesktopPanelTheme {
     val editor = LocalTicketEditor.current
-    if (floating && desktopPanel && !compactFloating && editor != null && !editor.saved.enabled) {
+    if (floating && (LocalTouchTicket.current || desktopPanel && !compactFloating) && editor != null && !editor.saved.enabled) {
         DesktopTicket(editor, instrument, quote, capabilities, draft, onDraft, preview, busy, onSubmit, modifier,
             environment, capacity, onRefreshCapacity, skipConfirmation, onClose, bracketOrder, accountName, platformName,
             rememberOrderMarketSession(instrument, market, environment))

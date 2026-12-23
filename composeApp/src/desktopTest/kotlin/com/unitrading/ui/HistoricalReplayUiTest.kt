@@ -161,13 +161,14 @@ class HistoricalReplayUiTest {
         val panel = compose.onNodeWithTag("replay-side-panel").fetchSemanticsNode().boundsInRoot
         val ticket = compose.onNodeWithTag("replay-order-ticket").fetchSemanticsNode().boundsInRoot
         val fields = compose.onNodeWithTag("order-fields").fetchSemanticsNode().boundsInRoot
-        val actions = compose.onNodeWithTag("order-actions").fetchSemanticsNode().boundsInRoot
+        val actions = compose.onNodeWithTag("review-order").fetchSemanticsNode().boundsInRoot
         assertTrue(ticket.bottom > panel.bottom - 30f, "The ticket should use the available panel height")
         assertTrue(fields.bottom <= actions.top + 1f, "Scrolling fields and the order actions must not overlap")
         compose.onNodeWithTag("order-kind-LIMIT").performScrollTo().performClick()
         compose.onNodeWithTag("order-sl-enabled").performScrollTo().performClick()
         compose.onNodeWithTag("order-tp-enabled").performScrollTo().performClick()
-        compose.onNodeWithTag("reference-protection").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("order-sl").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("order-tp").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("review-order").assertIsDisplayed()
         val folder = File(System.getenv("GITHUB_WORKSPACE") ?: ".", "composeApp/build/replay-consistency-ui").also { it.mkdirs() }
         ImageIO.write(compose.onNodeWithTag("replay-side-panel").captureToImage().toAwtImage(), "png", File(folder, "replay-order.png"))

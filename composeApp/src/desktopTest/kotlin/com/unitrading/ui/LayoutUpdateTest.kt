@@ -100,7 +100,7 @@ class LayoutUpdateTest {
             check(op == "pine-index" && body.decodeToString().contains("\"authors\":true"))
             """{"items":[{"id":2,"title":"NW Gauss","mine":true,"access":"open","author":"Alice"},{"id":1,"title":"EMA","mine":false,"access":"open"}],"more":false}""".encodeToByteArray()
         }
-        setContent { TradingTheme { CommunityPinePanel(api,emptyList(),"","",true,true,{},{}) } }
+        setContent { TradingTheme { CommunityPinePanel(api,emptyList(),"","",true,true,{},add = {}) } }
         waitUntil(timeoutMillis = 10000) { onAllNodesWithTag("pine-entry-2").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("pine-author-2",useUnmergedTree=true).assertTextContains("Alice")
         onNodeWithTag("pine-entry-1").assertIsDisplayed()

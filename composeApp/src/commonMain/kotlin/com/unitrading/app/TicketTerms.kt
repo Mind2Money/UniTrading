@@ -100,6 +100,7 @@ internal class TicketReview(val input: OrderRequest, val terms: TicketTerms, val
 }
 
 internal class RiskPresets(private val store: SnapshotStore) {
+    val defaults = TicketDefaults(store)
     private val lock = Mutex()
     private val key = "ticket-risk-presets-v1"
     private fun load(): Map<String,List<String>> = store.read(key)?.let { Json.decodeFromString<Map<String,List<String>>>(it) }.orEmpty()
@@ -113,6 +114,50 @@ internal class RiskPresets(private val store: SnapshotStore) {
                 val next = load() + (id to values.map { it.trim() })
                 store.write(key, Json.encodeToString(next))
                 data.value = next
+            }
+            true
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    }
+}
+
+/** This format deliberately has no place for a symbol, price, direction, quantity or order ID. */
+internal fun TicketTerms.relativeDefaults(): TicketTerms? {
+    fun leg(unit: TicketUnit, text: String) = when (unit) {
+        TicketUnit.PRICE -> true
+        TicketUnit.CASH -> riskAmount(text) != null
+        TicketUnit.TICKS -> (text.toLongOrNull() ?: 0L) > 0
+        TicketUnit.R -> (parseFixed(text, 2) ?: 0L) > 0
+    }
+    if (sl == TicketUnit.R || !leg(sl, stop) || !leg(tp, target)) return null
+    if (risk != null && (sl == TicketUnit.CASH || riskAmount(risk) == null ||
+            (parseFixed(ceiling, 2) ?: 0L) <= 0L)) return null
+    return copy(ceiling = if (risk == null) "" else ceiling,
+        stop = if (sl == TicketUnit.PRICE) "" else stop,
+        target = if (tp == TicketUnit.PRICE) "" else target)
+}
+
+internal class TicketDefaults(private val store: SnapshotStore) {
+    private val key = "ticket-relative-settings-v1"
+    private val lock = Mutex()
+    private fun read() = store.read(key)?.let { Json.decodeFromString<Map<String, List<String>>>(it) }.orEmpty()
+    private fun decode(v: List<String>): TicketTerms? = runCatching {
+        require(v.size == 6)
+        TicketTerms(v[0].ifEmpty { null }, v[1], TicketUnit.valueOf(v[2]), v[3], TicketUnit.valueOf(v[4]), v[5]).relativeDefaults()
+    }.getOrNull()
+    private fun values(raw: Map<String, List<String>>) = raw.mapNotNull { (id, v) ->
+        decode(v)?.let { id to it }
+    }.toMap()
+    private val current = MutableStateFlow(runCatching { values(read()) }.getOrDefault(emptyMap()))
+    val state = current.asStateFlow()
+
+    suspend fun save(id: String, terms: TicketTerms): Boolean = lock.withLock {
+        val v = terms.relativeDefaults() ?: return false
+        try {
+            withContext(NonCancellable + Dispatchers.Default) {
+                val next = if (!v.active) read() - id else read() +
+                    (id to listOf(v.risk.orEmpty(), v.ceiling, v.sl.name, v.stop, v.tp.name, v.target))
+                store.write(key, Json.encodeToString(next))
+                current.value = values(next)
             }
             true
         } catch (e: CancellationException) { throw e } catch (_: Exception) { false }

@@ -30,9 +30,16 @@ import kotlinx.coroutines.launch
 
 internal val LocalTicketEditor = compositionLocalOf<TicketEditor?> { null }
 
-internal class TicketEditor(val runtime: TradingRuntime, val plugin: BrokerPlugin, val account: AccountInfo, val saved: AccountBrackets) {
-    var terms by mutableStateOf(TicketTerms())
-    val id = runtime.ticketPresets.id(plugin.descriptor.id, account.id, account.currency)
+internal class TicketEditor(
+    val presets: RiskPresets, val plugin: BrokerPlugin?, val account: AccountInfo, val saved: AccountBrackets,
+) {
+    constructor(runtime: TradingRuntime, plugin: BrokerPlugin, account: AccountInfo, saved: AccountBrackets) :
+        this(runtime.ticketPresets, plugin, account, saved)
+
+    val replay get() = plugin == null
+    val id = presets.id(plugin?.descriptor?.id ?: "replay", account.id, account.currency)
+    fun initialTerms() = if (replay || saved.enabled) TicketTerms() else presets.defaults.state.value[id] ?: TicketTerms()
+    var terms by mutableStateOf(initialTerms())
     var lastRisk = ""
     fun switch(risk: Boolean, spec: Instrument, draft: OrderDraft, order: OrderRequest?, change: (OrderDraft) -> Unit) {
         if (saved.enabled || risk == (terms.risk != null)) return
@@ -76,7 +83,7 @@ private fun TicketNumber(value: String, tag: String, enabled: Boolean, modifier:
 
 @Composable
 private fun Presets(editor: TicketEditor, busy: Boolean) {
-    val repository = editor.runtime.ticketPresets
+    val repository = editor.presets
     val all by repository.state.collectAsState()
     val defaults = all[editor.id] ?: listOf("50", "100", "250", "500")
     var input by remember(editor) { mutableStateOf<List<String>?>(null) }
@@ -332,4 +339,82 @@ internal fun TicketTotals(spec: Instrument, order: OrderRequest, entry: Long?) {
             }
         }
     }
+}
+
+@Composable
+internal fun SaveTicketSettings(editor: TicketEditor, spec: Instrument, draft: OrderDraft, busy: Boolean,
+    accountName: String? = null) {
+    if (editor.replay || editor.saved.enabled) return
+    val accountLabel = accountName ?: editor.plugin?.let { LocalAccountAliases.current.account(it.descriptor.id, editor.account) } ?: editor.account.name
+    val repository = editor.presets.defaults
+    val saved by repository.state.collectAsState()
+    val previous = saved[editor.id]
+    val terms = editor.terms
+    if (!terms.active && previous == null) return
+    val value = terms.relativeDefaults()
+    val valid = value != null && (value.risk == null || value.brackets(editor.saved, spec).sizingMaxLots != null)
+    val matches = value != null && value == previous
+    val language = LocalLanguage.current
+    fun t(cn: String, en: String) = if (language == UiLanguage.ENGLISH) en else cn
+    val scope = rememberCoroutineScope()
+    var saving by remember(editor) { mutableStateOf(false) }
+    var failed by remember(editor, terms) { mutableStateOf(false) }
+    var prompt by remember(editor, terms, spec.symbol) { mutableStateOf(false) }
+    val colors = TradingColors
+    val manualPrice = (terms.sl == TicketUnit.PRICE && (draft.stopLossEnabled || terms.risk != null)) ||
+        (terms.tp == TicketUnit.PRICE && draft.takeProfitEnabled)
+    val clear = !terms.active
+    fun persist() {
+        val snapshot = value ?: return
+        prompt = false
+        saving = true
+        scope.launch {
+            try { failed = !repository.save(editor.id, snapshot) } finally { saving = false }
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(t("仅用于 $accountLabel", "Only for $accountLabel"), Modifier.weight(1f), color = colors.Muted,
+            style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { if (previous == null || manualPrice || clear) prompt = true else persist() },
+            enabled = !busy && !saving && !matches && valid,
+            shape = RoundedCornerShape(8.dp), modifier = Modifier.testTag("ticket-settings-save"),
+            colors = ButtonDefaults.textButtonColors(containerColor = colors.Selection,
+                contentColor = colors.Accent, disabledContentColor = if (matches) colors.Up else colors.Muted)) {
+            Text(when {
+                saving -> t("保存中…", "Saving…")
+                matches -> t("✓ 已保存", "✓ Saved")
+                clear -> t("清除已保存设置", "Clear saved settings")
+                else -> t("保存设置", "Save settings")
+            })
+        }
+    }
+    if (failed) Text(t("保存失败，请重试", "Save failed. Try again."), color = colors.Loss)
+    if (manualPrice) Text(t("绝对价格不保存，下次请重新设置。", "Re-enter absolute prices next time."),
+        color = colors.Caution, style = MaterialTheme.typography.bodySmall)
+    if (prompt && valid) AlertDialog(onDismissRequest = { prompt = false },
+        shape = RoundedCornerShape(16.dp), containerColor = colors.Surface,
+        title = { Text(if (clear) t("清除下单设置？", "Clear ticket settings?") else t("保存下单设置", "Save order settings")) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text("$accountLabel · ${editor.plugin?.descriptor?.environment?.label} · ${editor.account.currency}", fontWeight = FontWeight.Bold)
+            if (!clear) {
+                EstimateRow(t("下单模式", "Sizing"), if (value.risk != null) t("风险", "Risk") else t("手数", "Quantity"))
+                if (value.risk != null) {
+                    EstimateRow(t("单笔风险", "Risk"), value.risk + " " + editor.account.currency)
+                    EstimateRow(t("单笔上限", "Order limit"), value.ceiling + " " + spec.quantityUnit)
+                }
+                fun format(unit: TicketUnit, input: String) = input + " " + when (unit) {
+                    TicketUnit.CASH -> editor.account.currency
+                    TicketUnit.R -> "R"
+                    else -> "ticks"
+                }
+                if (value.sl != TicketUnit.PRICE) EstimateRow(t("止损", "Stop"), format(value.sl, value.stop))
+                if (value.tp != TicketUnit.PRICE) EstimateRow(t("止盈", "Target"), format(value.tp, value.target))
+                Text(t("仅保存到本机。重新打开时按新报价计算，不保存绝对价格。",
+                    "On this device only. Recalculate on reopening. Absolute prices are excluded."), color = colors.Muted)
+            } else Text(t("仅移除此子账户的下单设置，不影响当前持仓和挂单。", "Remove defaults only for this account. Existing positions and orders stay unchanged."))
+        } },
+        confirmButton = { Button({ persist() }, enabled = !busy && !saving, shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.testTag("ticket-settings-confirm")) {
+            Text(if (clear) t("确认清除", "Clear") else t("保存到当前子账户", "Save to this account"))
+        } }, dismissButton = { TextButton({ prompt = false }) { Text("取消") } })
 }
