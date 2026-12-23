@@ -39,6 +39,69 @@ class SettingsPageTest {
         return runtime
     }
 
+    @Test fun desktopSearchReturnsUsableRowsAcrossCategories() {
+        render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
+        compose.onNodeWithTag("open-settings").performClick()
+        val search = compose.onNodeWithTag("settings-search")
+        fun query(text: String) {
+            search.assertIsDisplayed().performTextReplacement(text)
+            compose.waitForIdle()
+        }
+        for (term in listOf("品控", "手数", "品种限制", "手数与品控限制")) {
+            query(term)
+            compose.onNodeWithTag("edit-account-order-limits").assertIsDisplayed()
+            compose.onNodeWithTag("settings-trade-sounds").assertDoesNotExist()
+        }
+        capture("desktop-settings-limits-result")
+        compose.onNodeWithTag("edit-account-order-limits").performClick()
+        assertFooter("cancel-account-order-limits", "save-account-order-limits")
+        capture("desktop-settings-limits-editor")
+        compose.onNodeWithTag("cancel-account-order-limits").performClick()
+        compose.onNodeWithTag("edit-account-order-limits").assertIsDisplayed()
+        for (term in listOf("快捷键", "HOTKEYS")) {
+            query(term)
+            compose.onNodeWithTag("settings-keyboard-trading").assertIsDisplayed()
+            compose.onNodeWithTag("settings-shortcuts").assertIsDisplayed()
+            compose.onNodeWithTag("settings-skip-confirmation").assertDoesNotExist()
+            compose.onNodeWithTag("edit-account-order-limits").assertDoesNotExist()
+        }
+        query("快捷键")
+        capture("desktop-settings-shortcuts-result")
+        compose.onNodeWithTag("settings-shortcuts").performClick()
+        assertFooter("settings-editor-cancel", "shortcuts-save")
+        compose.onNodeWithTag("settings-editor-cancel").performClick()
+        query("不存在的功能")
+        compose.onNodeWithText("没有匹配的设置").assertIsDisplayed()
+        compose.onNodeWithTag("settings-search-clear").performClick()
+        compose.onNodeWithTag("settings-account").assertExists()
+    }
+
+    private fun assertFooter(cancel: String, save: String) {
+        val pane = compose.onNodeWithTag("settings-page").fetchSemanticsNode().boundsInRoot
+        val left = compose.onNodeWithTag(cancel).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val right = compose.onNodeWithTag(save).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(left.right <= right.left && left.center.y in right.top..right.bottom)
+        assertTrue(pane.right - right.right in 0f..36f && pane.bottom - right.bottom in 0f..36f)
+    }
+
+    @Test fun desktopAppearanceAndCacheEditorsKeepFooterVisible() {
+        render(width = 1200, height = 780, platform = ChartPlatform.DESKTOP)
+        compose.onNodeWithTag("open-settings").performClick()
+        for ((query, open, confirm) in listOf(
+            Triple("主题", "open-theme", "theme-save"),
+            Triple("K线颜色", "settings-candle-colors", "theme-save"),
+            Triple("线条样式", "settings-axis-colors", "axis-colors-save"),
+            Triple("交易日", "settings-trading-day-divider", "trading-day-divider-save"),
+            Triple("K线缓存", "settings-candle-cache", "candle-cache-count-save"),
+        )) {
+            compose.onNodeWithTag("settings-search").performTextReplacement(query)
+            compose.onNodeWithTag(open).assertIsDisplayed().performClick()
+            val cancel = if (confirm == "theme-save") "theme-cancel" else "settings-editor-cancel"
+            assertFooter(cancel, confirm)
+            compose.onNodeWithTag(cancel).performClick()
+        }
+    }
+
     @Test fun bothPhonePlatformsKeepTheirSettingsAndStackedRiskEditor() {
         val platform = androidx.compose.runtime.mutableStateOf(ChartPlatform.ANDROID)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(OfflineOrderBroker())).apply { paused.value = true }

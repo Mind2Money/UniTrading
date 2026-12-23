@@ -221,7 +221,12 @@ private fun desktopApplication(args: Array<String>) = application {
     val customTitle = remember { System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || System.getProperty("unitrading.customTitleBar") == "true" }
     val titleSlot = remember { DesktopTitleBarSlot() }
     val preferences by runtime.tradingPreferences.preferences.collectAsState()
-    val windowTitle = preferences.language.render(if (localDemo) "UniTrading · 本地模拟 · 不连接真实账户" else "UniTrading · 交易终端")
+    // Optional marker for side-by-side portable test builds. Release titles and update versions stay unchanged.
+    val previewId = remember {
+        System.getProperty("unitrading.previewId")?.takeIf { it.matches(Regex("PR[0-9]{1,6}-[0-9a-f]{7,12}")) }
+    }
+    val windowTitle = preferences.language.render(if (localDemo) "UniTrading · 本地模拟 · 不连接真实账户" else "UniTrading · 交易终端") +
+        (previewId?.let { "  ·  $it" } ?: "")
     if (trayAvailable) {
         fun restore() { inTray = false; windowState.isMinimized = false }
         val windows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)

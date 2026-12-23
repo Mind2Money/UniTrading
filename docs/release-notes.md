@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 桌面设置可搜索具体功能并直接操作。搜索“品控”或“手数”可打开手数与品种限制，搜索“快捷键”可启用或自定义快捷键。各设置编辑页的取消、保存按钮固定在右下角。
 - 桌面端区分 Tradovate 切换账号和清除全部登录。修改挂单保护时对照原价与新价，移除已有保护需明确选择。批量平仓突出账户范围和待核对结果，活动记录可搜索核对消息。
 - 持仓面板随窗口宽度调整，分别核对止损、止盈数量。关联不清时标为待核对。增加账户与设置搜索、风控对象提示和快捷键冲突提示。
 - 桌面回放设置可折叠考核规则，开始按钮固定在底部。警报记录区分触发与各渠道送达结果。布局菜单区分当前和已打开的布局，社区指标发布前展示访问权限。账户分析单列待确认的交易。
@@ -19,6 +20,7 @@
 
 ## English
 
+- Search desktop settings for individual controls such as lot limits and keyboard shortcuts. Editors keep Cancel and Save at the bottom right while the form scrolls.
 - Desktop distinguishes switching Tradovate logins from clearing all sign-ins. Compare old and new pending exit prices and explicitly select removals. Review flatten scope, outstanding results and searchable reconciliation messages.
 - Responsive desktop positions compare each linked stop and target with the remaining size and flag uncertain links. Search accounts and settings, see which account a risk rule affects and review shortcut conflicts inline.
 - Desktop replay keeps Start visible and groups optional rules. Alerts separate triggers from delivery results. Layouts distinguish current and open tabs, Pine publishing explains access and analytics separates pending results.

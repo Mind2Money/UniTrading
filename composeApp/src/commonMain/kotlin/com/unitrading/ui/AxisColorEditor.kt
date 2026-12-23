@@ -123,7 +123,7 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
         }
     }
     if (navigation != null) {
-        SettingsPane("标签与线条样式", navigation, !busy, "axis-colors-back", actions = { saveButton() }) { fields(); reset() }
+        SettingsPane("标签与线条样式", navigation, !busy, "axis-colors-back", saveAction = { saveButton() }) { fields(); reset() }
     } else {
         fun dismiss() { if (!busy) close() }
         Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {

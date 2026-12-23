@@ -98,9 +98,10 @@ internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNaviga
             else ThemeSettings(preset, colors = theme.colors.filterKeys { it in candleKeys }, independentCandleParts = true)
     }
     Box(Modifier.fillMaxSize().testTag("theme-settings")) {
-        SettingsPane(if (candles) "K 线颜色" else "外观与主题", navigation, !busy, "theme-cancel", scroll = false, actions = {
+        SettingsPane(if (candles) "K 线颜色" else "外观与主题", navigation, !busy, cancelTag = "theme-cancel", scroll = false, actions = {
             ActionIcon(AppIcons.RestartAlt, "恢复此主题默认颜色", "theme-reset", enabled = !busy,
                 tint = colors.Muted, iconSize = 20.dp) { reset(draft.preset) }
+        }, saveAction = {
             SettingsSave("theme-save", invalid.isEmpty() && !busy) {
                 busy = true
                 scope.launch {

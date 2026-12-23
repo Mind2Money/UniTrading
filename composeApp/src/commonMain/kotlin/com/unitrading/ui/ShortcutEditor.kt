@@ -90,6 +90,7 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
             record(null)
             draft = TradingShortcuts.from(initial.tradingKeys)
         }
+    }, saveAction = {
         SettingsSave("shortcuts-save", !saving && draft.valid && recording == null && !recordingHold) {
             scope.launch { if (controller.setShortcuts(draft)) navigation.finish() }
         }
