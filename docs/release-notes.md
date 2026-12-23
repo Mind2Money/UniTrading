@@ -5,7 +5,7 @@
 - 手机端点铃铛从底部打开警报面板，拖动顶部横条可展开或收起。点警报管理规则，切换到“日志”查看触发历史。桌面和手机均可在每条警报旁点眼睛，单独隐藏或显示该条警报的线、价签和触发标记。本机记住选择，监控、通知和历史记录照常保留。
 - 移除独立 DOM 面板和入口。旧布局会跳过该面板，保留买卖报价和订单流。设置置顶当前交易账户，集中管理添加连接和本机登录。
 - 新建订单在买卖报价下方显示点差。可选择价格差、跳数、双单位或关闭。
-- 成交音效新增经典提示音、经典语音、品种语音和自定义 WAV 或 MP3。支持中文和英文试听、品种全名或代码、音量控制。实际开仓方向以成交证据为准。
+- 设置菜单可直接打开成交音效，集中切换开关、选择模式、试听和保存。新增经典提示音、经典语音、品种语音和自定义 WAV 或 MP3。支持中文和英文试听、品种全名或代码、音量控制。实际开仓方向以成交证据为准。
 - 桌面端点警报从右侧展开，再点收起。切换到“日志”可按日期查看触发消息和各渠道发送结果，警报与日志可以分别搜索。
 - 桌面设置可搜索具体功能并直接操作。搜索“品控”或“手数”可打开手数与品种限制，搜索“快捷键”可启用或自定义快捷键。各设置编辑页的取消、保存按钮固定在右下角。
 - 桌面端区分 Tradovate 切换账号和清除全部登录。修改挂单保护时对照原价与新价，移除已有保护需明确选择。批量平仓突出账户范围和待核对结果，活动记录可搜索核对消息。
@@ -28,7 +28,7 @@
 - On phones, tap the bell for a bottom sheet with Alerts and Log. Drag the handle to expand or collapse it. Tap a rule to manage it. Use the eye on each alert on phones and desktop to hide or show only its chart line, price label and trigger markers. This device remembers the choice. Monitoring, notifications and history continue.
 - Remove the standalone DOM panel and skip it when opening older layouts. Quotes and order flow remain available. Settings now puts the trading account first and groups connections and saved sign-ins.
 - Show the bid–ask spread below order quotes in price units, ticks or both, or turn it off.
-- Choose classic tones, order or instrument speech, or custom WAV and MP3 clips for fills. Preview Chinese and English voices, select names or codes, and adjust volume. A position direction is announced only for a confirmed entry.
+- Open Fill sounds directly from the settings menu to enable and preview alerts for trades. Choose classic tones, order or instrument speech, or custom WAV and MP3 clips for fills. Preview Chinese and English voices, select names or codes, and adjust volume. A position direction is announced only for a confirmed entry.
 - Toggle the desktop Alerts panel from the right rail. Switch to Log for dated triggers and delivery details by channel. Search rules and events separately.
 - Search desktop settings for individual controls such as lot limits and keyboard shortcuts. Editors keep Cancel and Save at the bottom right while the form scrolls.
 - Desktop distinguishes switching Tradovate logins from clearing all sign-ins. Compare old and new pending exit prices and explicitly select removals. Review flatten scope, outstanding results and searchable reconciliation messages.

@@ -125,7 +125,9 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     }
     internal val audioFiles = FillAudioFiles(store)
     suspend fun setSpreadDisplay(mode: SpreadDisplay) = update { it.copy(spreadDisplay = mode) }
-    suspend fun setFillAudio(value: FillAudio) = update { it.copy(fillAudio = value) }
+    suspend fun setFillAudio(value: FillAudio, enabled: Boolean? = null) = update {
+        it.copy(fillAudio = value, tradeSounds = enabled ?: it.tradeSounds)
+    }
     suspend fun setTradeSounds(enabled: Boolean): Boolean = update { it.copy(tradeSounds = enabled) }
     suspend fun setSaveWorkspaceOnExit(enabled: Boolean): Boolean = update { it.copy(saveWorkspaceOnExit = enabled) }
     suspend fun setAutoCheckUpdates(enabled: Boolean): Boolean = update { it.copy(autoCheckUpdates = enabled) }

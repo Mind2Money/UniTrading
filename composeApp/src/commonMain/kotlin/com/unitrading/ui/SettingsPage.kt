@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -148,6 +149,10 @@ internal fun SettingsPage(
     val savingTradingPreferences by runtime.tradingPreferences.saving.collectAsState()
     val tradingPreferencesError by runtime.tradingPreferences.error.collectAsState()
     val preferenceScope = rememberCoroutineScope()
+    var showFillAudio by remember { mutableStateOf(false) }
+    if (showFillAudio) FillAudioSettings(runtime.tradingPreferences, tradingPreferences, savingTradingPreferences) {
+        showFillAudio = false
+    }
     var showSettingsGuide by remember { mutableStateOf(false) }
     var settingsGuideDismissed by remember { mutableStateOf(false) }
     fun finishSettingsGuide() {
@@ -229,7 +234,7 @@ internal fun SettingsPage(
                 feature("settings-skip-confirmation", "跳过交易确认 下单确认 skip confirmation")
                 feature("settings-keyboard-trading", "启用快捷键 键盘下单 热键 enable hotkeys keyboard shortcuts")
                 feature("settings-shortcuts", "自定义快捷键 快捷键设置 键盘绑定 热键 数量预设 custom hotkeys keyboard shortcuts")
-                feature("settings-trade-sounds", "成交音效 声音 搞笑 经典 自定义 音量 品种语音 成交播报 trade sounds voice volume audio")
+                feature("settings-trade-sounds", "成交音效设置 音效设置与试听 声音 提示音 经典语音 自定义音效 音量 品种语音 成交播报 语音播报 MP3 WAV fill sounds trade sounds voice volume audio preview")
                 feature("settings-spread", "点差 跳数 价格差 spread ticks")
                 feature("settings-floating", "盈亏显示 金额 跳数 ticks floating P&L")
             }
@@ -367,7 +372,8 @@ internal fun SettingsPage(
                 Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("trading-preferences-error"),
                     color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             }
-            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f), findFeatures) {
+            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f), findFeatures,
+                onFillAudio = { showFillAudio = true }) {
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
@@ -458,6 +464,22 @@ internal fun SettingsPage(
                 }
 
                 SettingsSection(tradingTitle, GuideTarget.SETTINGS_TRADING, Modifier.testTag("settings-trading-section")) {
+                    if (showFeature("settings-trade-sounds")) PreferenceRow(
+                        headlineContent = { Text("成交音效") },
+                        supportingContent = {
+                            Text(fillModeLabel(tradingPreferences.fillAudio.mode) + reviewText(" · 设置与试听", " · Configure and preview"),
+                                color = colors.Accent)
+                        },
+                        leadingContent = { Icon(AppIcons.VolumeUp, contentDescription = null) },
+                        trailingContent = {
+                            CompactSwitch(tradingPreferences.tradeSounds, { enabled ->
+                                preferenceScope.launch { runtime.tradingPreferences.setTradeSounds(enabled) }
+                            }, Modifier.testTag("settings-trade-sounds").semantics {
+                                contentDescription = if (language == UiLanguage.ENGLISH) "Enable fill sounds" else "启用成交音效"
+                            }, enabled = !savingTradingPreferences)
+                        },
+                        modifier = Modifier.testTag("fill-audio-settings").clickable(role = Role.Button) { showFillAudio = true },
+                    )
                     if (!phone && !showOrderLayout) {
                         val mode by runtime.tradingPreferences.desktopOrderMode.collectAsState()
                         DisplaySetting("下单面板", AppIcons.ViewQuilt, DesktopOrderMode.entries, mode,
@@ -502,16 +524,6 @@ internal fun SettingsPage(
                         SettingsRow("自定义快捷键", "下单、持仓、数量预设与图表定位", AppIcons.Tune, "settings-shortcuts",
                             { navigation.detail = SettingsDetail.SHORTCUTS }, enabled = !savingTradingPreferences, navigates = true)
                     }
-                    if (showFeature("settings-trade-sounds")) PreferenceRow(
-                        headlineContent = { Text("成交音效") },
-                        supportingContent = { Text(fillModeLabel(tradingPreferences.fillAudio.mode)) },
-                        leadingContent = { Icon(AppIcons.VolumeUp, contentDescription = null) },
-                        trailingContent = { CompactSwitch(tradingPreferences.tradeSounds, onCheckedChange = null, enabled = !savingTradingPreferences) },
-                        modifier = Modifier.toggleable(tradingPreferences.tradeSounds, enabled = !savingTradingPreferences, role = Role.Switch,
-                            onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setTradeSounds(enabled) } })
-                            .testTag("settings-trade-sounds"),
-                    )
-                    if (showFeature("settings-trade-sounds")) FillAudioSettings(runtime.tradingPreferences, tradingPreferences, savingTradingPreferences)
                     DisplaySetting("盈亏显示", AppIcons.TrendingUp,
                         FloatingUnit.entries, tradingPreferences.floatingUnit, "settings-floating", !savingTradingPreferences,
                         hint = if (tradingPreferences.floatingUnit == FloatingUnit.TICKS)
@@ -1042,7 +1054,8 @@ private val LocalSettingsPage = staticCompositionLocalOf<GuideTarget?> { null }
 
 @Composable
 private fun SettingsLayout(
-    steps: List<GuideStep>, dialog: Boolean, modifier: Modifier, findFeatures: (String) -> FeatureMatches, content: @Composable ColumnScope.() -> Unit,
+    steps: List<GuideStep>, dialog: Boolean, modifier: Modifier, findFeatures: (String) -> FeatureMatches,
+    onFillAudio: () -> Unit, content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = TradingColors
     var selected by rememberSaveable { mutableStateOf(GuideTarget.SETTINGS_ACCOUNT) }
@@ -1086,6 +1099,18 @@ private fun SettingsLayout(
                     Text(if (target == GuideTarget.SETTINGS_OTHER) "更多" else step.title,
                         color = if (chosen) colors.Accent else colors.Muted,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal))
+                }
+                // A direct action from every settings category, even with the master switch off.
+                if (target == GuideTarget.SETTINGS_TRADING) {
+                    Row(size.heightIn(min = 42.dp).clip(RoundedCornerShape(8.dp))
+                        .testTag("settings-nav-fill-audio").clickable(role = Role.Button, onClick = onFillAudio)
+                        .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (wide) {
+                            Icon(AppIcons.VolumeUp, null, Modifier.size(18.dp), tint = colors.Muted)
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        Text("成交音效", color = colors.Muted, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
         }

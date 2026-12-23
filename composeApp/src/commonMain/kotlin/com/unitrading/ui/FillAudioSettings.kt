@@ -1,6 +1,8 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -72,14 +74,10 @@ private fun <T> AudioChoice(title: String, selected: T, values: List<T>, tag: St
 }
 
 @Composable
-internal fun FillAudioSettings(controller: TradingPreferencesController, prefs: TradingPreferences, saving: Boolean) {
-    var open by remember { mutableStateOf(false) }
-    TextButton({ open = true }, Modifier.padding(start = 51.dp).testTag("fill-audio-settings"), enabled = !saving) {
-        Icon(AppIcons.Tune, null, Modifier.size(17.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(reviewText("音效设置与试听", "Configure and preview sounds"))
-    }
-    if (!open) return
+internal fun FillAudioSettings(
+    controller: TradingPreferencesController, prefs: TradingPreferences, saving: Boolean, dismiss: () -> Unit,
+) {
+    var enabled by remember { mutableStateOf(prefs.tradeSounds) }
     val english = LocalLanguage.current == UiLanguage.ENGLISH
     fun label(zh: String, en: String) = if (english) en else zh
     var audio by remember { mutableStateOf(prefs.fillAudio) }
@@ -135,13 +133,37 @@ internal fun FillAudioSettings(controller: TradingPreferencesController, prefs: 
             catch (_: Exception) { message = label("无法播放，请检查文件或音频设备。", "Check the audio file and output device.") }
         }
     }
-    fun close() { if (!processing) { stop(); open = false } }
+    fun close() { if (!processing) { stop(); dismiss() } }
     AlertDialog(onDismissRequest = ::close, modifier = Modifier.testTag("fill-audio-dialog"),
-        title = { Text(label("成交音效", "Fill sounds")) },
+        title = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(label("成交音效", "Fill sounds"), Modifier.weight(1f))
+                Row(Modifier.testTag("fill-enabled").toggleable(enabled, !processing, Role.Switch) { enabled = it }
+                    .heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (enabled) label("已开启", "On") else label("已关闭", "Off"),
+                        style = MaterialTheme.typography.bodyMedium)
+                    CompactSwitch(enabled, null)
+                }
+            }
+        },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                AudioChoice(label("提示方式", "Sound mode"), audio.mode, FillMode.entries, "fill-mode", { fillModeLabel(it) }) {
-                    stop(); audio = audio.copy(mode = it)
+                Text(label("提示方式", "Sound mode"), style = MaterialTheme.typography.labelLarge)
+                FlowRow(Modifier.fillMaxWidth().testTag("fill-mode"), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (mode in FillMode.entries) {
+                        FilterChip(selected = audio.mode == mode,
+                            onClick = { stop(); audio = audio.copy(mode = mode) },
+                            label = {
+                                Text(when (mode) {
+                                    FillMode.ORIGINAL -> label("原版音效", "Original")
+                                    FillMode.TONE -> label("经典提示音", "Tones")
+                                    FillMode.CLASSIC -> label("经典语音", "Order voice")
+                                    FillMode.PRODUCT -> label("品种语音", "Instrument voice")
+                                    FillMode.CUSTOM -> label("自定义", "Custom")
+                                })
+                            }, modifier = Modifier.testTag("fill-mode-$mode"))
+                    }
                 }
                 val voice = audio.mode == FillMode.PRODUCT || audio.mode == FillMode.CLASSIC
                 if (voice) {
@@ -204,8 +226,8 @@ internal fun FillAudioSettings(controller: TradingPreferencesController, prefs: 
                         Text(label("试听", "Preview"))
                     }
                 }
-                if (!prefs.tradeSounds) Text(label("当前开关已关闭，试听后请在设置中开启成交音效。",
-                    "Fill sounds are off. Turn them on in settings after previewing."),
+                if (!enabled) Text(label("当前仅供试听。打开右上角开关并保存，成交时即可播放。",
+                    "Preview only. Turn on the switch above and save to hear fills."),
                     Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall)
                 if (message.isNotEmpty()) Text(message, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall)
             }
@@ -217,7 +239,7 @@ internal fun FillAudioSettings(controller: TradingPreferencesController, prefs: 
                 scope.launch {
                     try {
                         changes.toMap().forEach { (key, clip) -> files.save(key, clip) }
-                        if (controller.setFillAudio(audio)) open = false
+                        if (controller.setFillAudio(audio, enabled)) dismiss()
                         else message = label("设置保存失败", "Could not save settings")
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { message = label("音频保存失败，请检查存储空间。", "Could not save audio. Check local storage.") }

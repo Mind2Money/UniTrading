@@ -84,6 +84,27 @@ class SettingsPageTest {
         assertTrue(pane.right - right.right in 0f..36f && pane.bottom - right.bottom in 0f..36f)
     }
 
+    @Test fun fillSoundsOpenFromMainNavigationWithoutSearchingAndFromTradingWithTheSwitchOff() {
+        val runtime = render(width = 1200, height = 800, light = true, platform = ChartPlatform.DESKTOP)
+        fun tap(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
+        tap("open-settings")
+        tap("settings-nav-fill-audio")
+        compose.onNodeWithTag("fill-enabled").assertIsOff()
+        FillMode.entries.forEach { compose.onNodeWithTag("fill-mode-$it").assertIsDisplayed() }
+        tap("fill-mode-PRODUCT")
+        tap("fill-enabled")
+        tap("fill-save")
+        compose.waitUntil(timeoutMillis = 5_000) { runtime.tradingPreferences.preferences.value.tradeSounds }
+        assertEquals(FillMode.PRODUCT, runtime.tradingPreferences.preferences.value.fillAudio.mode)
+        tap("settings-nav-SETTINGS_TRADING")
+        tap("settings-trade-sounds")
+        compose.waitUntil(timeoutMillis = 5_000) { !runtime.tradingPreferences.preferences.value.tradeSounds }
+        compose.onNodeWithTag("fill-audio-dialog").assertDoesNotExist()
+        tap("fill-audio-settings")
+        compose.onNodeWithTag("fill-enabled").assertIsOff()
+        compose.onNodeWithTag("fill-mode-PRODUCT").assertIsSelected()
+    }
+
     @Test fun spreadAndInstrumentVoiceCanBeConfiguredIndependently() {
         val runtime = render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
         fun click(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
@@ -94,7 +115,6 @@ class SettingsPageTest {
         compose.waitUntil(timeoutMillis = 5_000) { runtime.tradingPreferences.preferences.value.spreadDisplay == SpreadDisplay.TICKS }
         compose.onNodeWithTag("settings-search").performTextReplacement("品种语音")
         click("fill-audio-settings")
-        click("fill-mode")
         click("fill-mode-PRODUCT")
         compose.onNodeWithTag("fill-phrase").assertTextEquals("微型轻质原油期货空单已成交。")
         click("fill-language")
@@ -439,7 +459,8 @@ class SettingsPageTest {
         val spec = plugin.instruments.first()
         fun buy(id: String) = runBlocking { assertTrue(session.placeOrder(id, OrderRequest(spec.symbol, Side.BUY, OrderKind.MARKET, spec.minLotsHundredths, null)).accepted) }
         compose.onNodeWithTag("nav-3").performClick()
-        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOff().assertTextContains("原版音效", substring = true)
+        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOff()
+        compose.onNodeWithTag("fill-audio-settings").assertTextContains("原版音效", substring = true)
         buy("sounds-default-off")
         compose.waitForIdle()
         assertTrue(played.isEmpty())
