@@ -1886,6 +1886,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 // A normal desktop/tablet window has one alerts entry on its right rail.
                 // Keep the toolbar shortcut in windows without that rail.
                 fun hasAlertRail(workspace: String) = desktop && desktopStyle && !chartFullscreen && workspace !in detachedWorkspaces
+                var alertDockOpen by remember(plugin) { mutableStateOf(false) }
                 fun openAlertsFor(target: String, spec: Instrument, frame: Timeframe) {
                     alertEntry = AlertEntry(chartSourceId, target, spec, frame, chartFeed.market.value.quotes[spec.executionSymbol])
                 }
@@ -2472,8 +2473,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val tradeDialogs: @Composable () -> Unit = {
                 alertEntry?.let { entry ->
                     val indicators by runtime.indicatorsForChart(entry.chart).settings.collectAsState()
-                    PhonePanelScale(phoneScreen, .88f) {
-                        AlertCenter(runtime.alerts, entry, player, indicators.indicators, indicatorLibrarySettings.scripts) {
+                    val fromBell = entry.price == null && entry.drawing == null && entry.signal == null &&
+                        entry.editId == null && entry.copyId == null
+                    if (nativeDesktop && fromBell) {
+                        // Full-screen and detached charts have no rail.
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+                            AlertDockFrame(Modifier.width(380.dp).fillMaxHeight()) {
+                                AlertCenter(runtime.alerts, entry, player, indicators.indicators,
+                                    indicatorLibrarySettings.scripts, docked = true) { alertEntry = null }
+                            }
+                        }
+                    } else PhonePanelScale(phoneScreen, .88f) {
+                        AlertCenter(runtime.alerts, entry, player, indicators.indicators, indicatorLibrarySettings.scripts,
+                            editorOnly = nativeDesktop && alertDockOpen && hasAlertRail(workspaceOf(entry.chart))) {
                             alertEntry = null
                         }
                     }
@@ -3311,9 +3323,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onNewChartWindow = if (nativeDesktop || tabletWorkspaces) ({ openChart() }) else null,
                             newChartWindowEnabled = !chartOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS,
                             onOpenAlerts = if (hasAlertRail(mainWorkspace)) ({
-                                openAlertsFor(mainTarget, mainInstrument ?: instrument, mainSlot?.timeframe ?: timeframe)
+                                if (nativeDesktop) alertDockOpen = !alertDockOpen
+                                else openAlertsFor(mainTarget, mainInstrument ?: instrument, mainSlot?.timeframe ?: timeframe)
                             }) else null,
-                            alertsOpen = alertEntry != null,
+                            alertsOpen = if (nativeDesktop) alertDockOpen else alertEntry != null,
+                            alerts = if (nativeDesktop && hasAlertRail(mainWorkspace)) { { modifier ->
+                                val spec = mainInstrument ?: instrument
+                                val entry = AlertEntry(chartSourceId, mainTarget, spec, mainSlot?.timeframe ?: timeframe,
+                                    chartFeed.market.value.quotes[spec.executionSymbol])
+                                val indicators by runtime.indicatorsForChart(mainTarget).settings.collectAsState()
+                                AlertDockFrame(modifier) {
+                                    AlertCenter(runtime.alerts, entry, player, indicators.indicators,
+                                        indicatorLibrarySettings.scripts, docked = true) { alertDockOpen = false }
+                                }
+                            } } else null,
                             onOpenSettings = if (desktopStyle) ({ openChartSettings(primaryWorkspace) }) else null,
                             onResetLayout = if (desktopStyle) ({ showResetLayout = true }) else null,
                             windowMenuExtra = {})

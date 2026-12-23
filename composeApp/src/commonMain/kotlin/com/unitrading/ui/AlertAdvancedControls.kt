@@ -26,18 +26,23 @@ internal fun AlertRule.summary(language: UiLanguage): String {
 }
 
 @Composable
-internal fun AlertMonitorDetails(rule: AlertRule, health: AlertHealth?, status: String) {
+internal fun AlertMonitorDetails(rule: AlertRule, health: AlertHealth?, status: String, summary: String?) {
     val c = TradingColors
     val language = LocalLanguage.current
     var expanded by remember(rule.id) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().clip(AlertShape).background(alertFill).testTag("alert-health-${rule.id}")
-        .clickable { expanded = !expanded }.padding(horizontal = 10.dp, vertical = 7.dp),
+    val inset = if (summary == null) Modifier.clip(AlertShape).background(alertFill) else Modifier
+    Column(Modifier.fillMaxWidth().then(inset).testTag("alert-health-${rule.id}")
+        .clickable(onClickLabel = language.render("运行详情")) { expanded = !expanded }
+        .padding(horizontal = if (summary == null) 10.dp else 0.dp, vertical = if (summary == null) 7.dp else 2.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("运行详情", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = c.Accent)
+            if (summary == null) Text("运行详情", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = c.Accent)
+            else Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = c.Muted,
+                maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             Icon(if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore, null, Modifier.size(18.dp), c.Muted)
         }
         if (expanded) {
+            if (summary != null) AlertLabel(rule.feed + "  ·  " + language.render(rule.frequency.label))
             fun stamp(time: Long?) = time?.let(::alertTime) ?: "—"
             AlertLabel(language.render("最后行情") + "   " + stamp(health?.quoteTime))
             AlertLabel(language.render("最后计算") + "   " + stamp(health?.calculated))
