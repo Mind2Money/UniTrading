@@ -71,7 +71,7 @@ internal fun DrawScope.drawOrderTag(tag: PlacedTag, style: OrderTagStyle, lineEn
                     drawRect((if (kind == CellKind.CLOSE) colors.Loss else colors.Ink).copy(alpha = .28f), placed.bounds.topLeft, placed.bounds.size)
             }
             group.zipWithNext().filter { (left, _) -> left.cell.kind != CellKind.TITLE }.forEach { (left, _) ->
-                drawLine(edge.copy(alpha = .4f * strength), Offset(left.bounds.right, box.top), Offset(left.bounds.right, box.bottom), 1f)
+                drawPixelRule(edge.copy(alpha = .4f * strength), Offset(left.bounds.right, box.top), Offset(left.bounds.right, box.bottom), 1f)
             }
         }
         drawPath(shape, edge.copy(alpha = .8f * strength), style = Stroke(1f))
@@ -89,7 +89,7 @@ internal fun DrawScope.drawOrderTag(tag: PlacedTag, style: OrderTagStyle, lineEn
                 }
             } else {
                 val text = style.text(placed.cell.text)
-                drawText(text, color = ink, topLeft = Offset(placed.bounds.center.x - text.size.width / 2f, placed.bounds.center.y - text.size.height / 2f))
+                drawText(text, color = ink, topLeft = pixelOrigin(placed.bounds.center.x - text.size.width / 2f, placed.bounds.center.y - text.size.height / 2f))
             }
         }
     }

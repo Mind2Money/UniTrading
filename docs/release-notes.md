@@ -1,3 +1,13 @@
+# Unreleased
+
+## 简体中文
+
+- 优化 K 线实体、影线、十字光标、网格和订单线的像素对齐，调整坐标轴文字位置和 Pine 实线转折处的绘制。密集 K 线保留原有子像素绘制。
+
+## English
+
+- Aligned candle bodies, wicks, crosshairs, grid lines, order lines and axis text to the pixel grid. Smoothed joins on continuous solid Pine plots. Dense candles retain subpixel rendering.
+
 # v1.9.7
 
 ## 简体中文

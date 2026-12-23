@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -411,6 +412,30 @@ internal fun pineValueBounds(
     return if (low <= high) low..high else null
 }
 
+// Stroke adjacent, same-color segments together. This avoids antialiased seams at
+// bends. Keep original floating point samples, clipping and individual hit segments.
+private class PineLineRun(private val canvas: DrawScope, width: Float) {
+    private val stroke = Stroke(width, join = StrokeJoin.Round)
+    private val path = Path()
+    private var last = Offset.Unspecified
+    private var ink = Color.Unspecified
+
+    fun append(start: Offset, end: Offset, color: Color) {
+        if (color != ink) flush()
+        if (last != start) path.moveTo(start.x, start.y)
+        path.lineTo(end.x, end.y)
+        last = end
+        ink = color
+    }
+
+    fun flush() {
+        if (last == Offset.Unspecified) return
+        canvas.drawPath(path, ink, style = stroke)
+        path.reset()
+        last = Offset.Unspecified
+    }
+}
+
 private class PineWindow(val left: Float, val right: Float, val top: Float, val bottom: Float, val hit: PineVisualHit? = null,
     val chinese: Boolean = true) {
     val valid = left.isFinite() && right.isFinite() && top.isFinite() && bottom.isFinite() &&
@@ -432,6 +457,7 @@ private class PineWindow(val left: Float, val right: Float, val top: Float, val 
     fun DrawScope.segment(
         x1: Float, y1: Float, x2: Float, y2: Float, color: Color, width: Float,
         effect: PathEffect? = null, extend: PineExtend = PineExtend.NONE,
+        run: PineLineRun? = null, alignRule: Boolean = false,
     ) {
         if (!x1.isFinite() || !x2.isFinite() || !y1.isFinite() || !y2.isFinite() || !width.validSize()) return
         val a = minOf(x1, x2).toDouble()
@@ -454,7 +480,11 @@ private class PineWindow(val left: Float, val right: Float, val top: Float, val 
         val start = Offset((a + dx * enter).toFloat(), (c + dy * enter).toFloat())
         val end = Offset((a + dx * exit).toFloat(), (c + dy * exit).toFloat())
         if (start.x.isFinite() && start.y.isFinite() && end.x.isFinite() && end.y.isFinite()) {
-            drawLine(color, start, end, strokeWidth = width, pathEffect = effect)
+            when {
+                run != null -> run.append(start, end, color)
+                alignRule -> drawPixelRule(color, start, end, width, effect)
+                else -> drawLine(color, start, end, strokeWidth = width, pathEffect = effect)
+            }
             hit?.segment(start, end, width)
         }
     }
@@ -596,7 +626,7 @@ internal fun DrawScope.drawPineVisuals(
             val width = pineStrokeWidth(level.width)
             if (!level.displayed || !width.validSize() || !level.value.isFinite()) return
             val row = y(level.value)
-            segment(left, row, right, row, Color(color), width, pineEffect(level.pattern, width))
+            segment(left, row, right, row, Color(color), width, pineEffect(level.pattern, width), alignRule = true)
         }
         fun paintPlot(plot: PinePlot) {
             if (geometryBudget.exhausted || !plot.displayed) return
@@ -605,7 +635,7 @@ internal fun DrawScope.drawPineVisuals(
             val trackIndex = plot.trackIndex
             if (trackIndex >= 0 && geometryBudget.take()) plot.colorAt(trackIndex).visibleColor()?.let {
                 val row = y(plot.values[trackIndex])
-                segment(left, row, right, row, Color(it), width, pineEffect(PineStroke.DOTTED, width))
+                segment(left, row, right, row, Color(it), width, pineEffect(PineStroke.DOTTED, width), alignRule = true)
             }
             val baseline = if (plot.hasBaseline()) pineBaselineY(plot.baseline, nonPositiveBaselineY, y) else Float.NaN
             if (plot.hasBaseline() && !baseline.isFinite()) return
@@ -625,17 +655,21 @@ internal fun DrawScope.drawPineVisuals(
             }
             if (plot.isLine() || plot.joinsMarkers()) {
                 val lineWidth = if (plot.joinsMarkers()) 1f else width
+                val joined = if (plot.isLine() && !plot.isStep() && plot.pattern == PineStroke.SOLID)
+                    PineLineRun(this@drawPineVisuals, lineWidth) else null
                 var distance = 0.0
                 var previous = Offset.Unspecified
                 plot.forEachSegment(slots, geometryBudget) { x1, y1, x2, y2, color ->
                     val start = Offset(x(x1), y(y1))
                     val end = Offset(x(x2), y(y2))
                     if (previous != start) distance = 0.0
-                    segment(start.x, start.y, end.x, end.y, Color(color), lineWidth, pineEffect(plot.pattern, lineWidth, distance))
+                    segment(start.x, start.y, end.x, end.y, Color(color), lineWidth, pineEffect(plot.pattern, lineWidth, distance),
+                        run = joined, alignRule = plot.isStep())
                     if (plot.pattern != PineStroke.SOLID && start.x.isFinite() && start.y.isFinite() && end.x.isFinite() && end.y.isFinite())
                         distance += kotlin.math.hypot(end.x.toDouble() - start.x, end.y.toDouble() - start.y)
                     previous = end
                 }
+                joined?.flush()
                 if (plot.isLine() && plot.style != PinePlotStyle.STEPLINE_DIAMOND) return
             }
             val targets = if (plot.offset == 0) slots.intersect(range) else slots
@@ -886,7 +920,7 @@ private fun DrawScope.drawPinePolyline(drawing: PineDrawing.Polyline, x: (Double
     val width = pineStrokeWidth(drawing.width)
     if (outline != null && width.validSize()) {
         val ink = Color(outline)
-        drawPath(path, ink, style = Stroke(width, pathEffect = pineEffect(drawing.pattern, width)))
+        drawPath(path, ink, style = Stroke(width, join = StrokeJoin.Round, pathEffect = pineEffect(drawing.pattern, width)))
         if (hit != null) {
             if (drawing.curved) hit.path(path, filled = false, strokeWidth = width)
             else points.polylineEdges(drawing.closed) { _, a, b, _ -> hit.segment(a.offset(), b.offset(), width) }

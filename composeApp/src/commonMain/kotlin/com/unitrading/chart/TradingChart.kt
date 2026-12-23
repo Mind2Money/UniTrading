@@ -1373,7 +1373,7 @@ fun TradingChart(
                 ) {
                     fun text(value: String, x: Float, y: Float, color: Color = colors.Muted) {
                         val layout = textMeasurer.measure(language.render(value), labelStyle.copy(color = color))
-                        drawText(layout, topLeft = Offset(x, y.coerceIn(0f, (size.height - layout.size.height).toFloat().coerceAtLeast(0f))))
+                        drawText(layout, topLeft = pixelOrigin(x, y.coerceIn(0f, (size.height - layout.size.height).toFloat().coerceAtLeast(0f))))
                     }
                     val barStart = plotViewport.start(candles.size)
                     val overlayTextBudget = PineTextBudget()
@@ -1420,7 +1420,7 @@ fun TradingChart(
                     val drawnPriceLabels = mutableSetOf<String>()
                     if (showPricePane) for (i in 0..priceIntervals) {
                         val y = top + (plotBottom - top) * i / priceIntervals
-                        drawLine(colors.Grid, Offset(left, y), Offset(right, y), 1f)
+                        drawPixelRule(colors.Grid, Offset(left, y), Offset(right, y), 1f)
                         val label = axisPrice(scale.price(y, instrument.tickSize))
                         if (drawnPriceLabels.add(label)) {
                             val labelX = if (axis.left) (left - textMeasurer.measure(label, labelStyle).size.width - 8f).coerceAtLeast(0f) else right + 8f
@@ -1439,7 +1439,7 @@ fun TradingChart(
                             val width = textMeasurer.measure(label, labelStyle).size.width.toFloat()
                             val labelLeft = (x - width / 2).coerceIn(left, maxOf(left, right - width))
                             if (x !in left..right || labelLeft < rightOfLabel + 8.dp.toPx() || labelLeft + width > right) continue
-                            drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
+                            drawPixelRule(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
                             timeTick(label, labelLeft)
                             rightOfLabel = labelLeft + width
                         }
@@ -1452,14 +1452,14 @@ fun TradingChart(
                             val stamp = slotTime(candles, index, periodMs) ?: continue
                             val label = axisTimeLabel(stamp, timeframe, chrome.chartTimeZone.zoneId)
                             val width = textMeasurer.measure(label, labelStyle).size.width.toFloat()
-                            drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
+                            drawPixelRule(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
                             if (width <= plotWidth) timeTick(label, (x - width / 2).coerceIn(left, maxOf(left, right - width)))
                         }
                     } else for (i in 0..4) {
                         if (visible.isEmpty()) break
                         val index = ((visible.size - 1) * i / 4)
                         val x = left + (range.first + index - plotViewport.start(candles.size) + .5).toFloat() * step
-                        drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
+                        drawPixelRule(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
                         if (right - left >= 28f) {
                             timeTick(axisTimeLabel(visible[index].timeMs, timeframe, chrome.chartTimeZone.zoneId), (x - 14f).coerceIn(left, right - 28f))
                         }
@@ -1471,7 +1471,7 @@ fun TradingChart(
                         clipRect(left, top, right, bottom) {
                             for (index in dividerSlots) {
                                 val x = barX(index - .5)
-                                drawLine(color, Offset(x, top), Offset(x, bottom), strokeWidth = stroke, pathEffect = effect)
+                                drawPixelRule(color, Offset(x, top), Offset(x, bottom), strokeWidth = stroke, pathEffect = effect)
                             }
                         }
                     }
@@ -1546,9 +1546,9 @@ fun TradingChart(
                     alertGestures.drag?.let { move ->
                         val y = scale.y(move.price).coerceIn(top, plotBottom)
                         val tint = alertTint(colors.Chart)
-                        drawLine(tint, Offset(left, y), Offset(right, y), 2.dp.toPx())
+                        drawPixelRule(tint, Offset(left, y), Offset(right, y), 2.dp.toPx())
                         val previewText = textMeasurer.measure(instrument.formatPrice(move.price), labelStyle.copy(color = colors.Chart))
-                        val pos = Offset((left + right - previewText.size.width) / 2, y - previewText.size.height / 2)
+                        val pos = pixelOrigin((left + right - previewText.size.width) / 2, y - previewText.size.height / 2)
                         drawRoundRect(tint, pos - Offset(6.dp.toPx(), 3.dp.toPx()),
                             Size(previewText.size.width + 12.dp.toPx(), previewText.size.height + 6.dp.toPx()), CornerRadius(5.dp.toPx()))
                         drawText(previewText, topLeft = pos)
@@ -1558,10 +1558,10 @@ fun TradingChart(
                         val isReference = referenceQuote
                         val lineColor = if (isReference) colors.Muted else colors.Accent
                         val y = scale.y(it.bid)
-                        if (axis.showPriceLine) drawLine(parseHexColor(axisPopup.colors.priceLine) ?: lineColor.copy(alpha = .65f),
+                        if (axis.showPriceLine) drawPixelRule(parseHexColor(axisPopup.colors.priceLine) ?: lineColor.copy(alpha = .65f),
                             Offset(left, y), Offset(right, y), 1f, pathEffect = linePatternEffect(axisPopup.colors.priceLinePattern, 1f))
                         if (axis.showBidAsk) it.ask?.let { ask ->
-                            drawLine(parseHexColor(axisPopup.colors.askLine) ?: colors.Muted.copy(alpha = .35f), Offset(left, scale.y(ask)), Offset(right, scale.y(ask)), 1f,
+                            drawPixelRule(parseHexColor(axisPopup.colors.askLine) ?: colors.Muted.copy(alpha = .35f), Offset(left, scale.y(ask)), Offset(right, scale.y(ask)), 1f,
                                 pathEffect = linePatternEffect(axisPopup.colors.askLinePattern, 1f))
                         }
                         if (axis.showLastPrice) {
@@ -1618,7 +1618,7 @@ fun TradingChart(
                         val y = scale.y(line.price)
                         if (y !in top..plotBottom) return@forEach
                         val color = colors.lineColor(line.tone)
-                        drawLine(color.copy(alpha = line.alpha), Offset(left, y), Offset(right, y), strokeWidth = if (line.moving) 2.2f else 1.3f,
+                        drawPixelRule(color.copy(alpha = line.alpha), Offset(left, y), Offset(right, y), strokeWidth = if (line.moving) 2f else 1f,
                             pathEffect = if (line.dashed) PathEffect.dashPathEffect(floatArrayOf(7f, 5f)) else null)
                         priceTags.add(PriceTag(line.price, contentOn(color), color))
                     }
@@ -1634,8 +1634,8 @@ fun TradingChart(
                             pineTooltip, pineTableTooltip, pineClick, chinese, ::barX)
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) >= paneRank } + listOfNotNull(frame.draft), plotRect, bounds.top, bounds.bottom) }
                     }
-                    drawLine(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))
-                    drawLine(colors.Border, Offset(left, bottom), Offset(right, bottom))
+                    drawPixelRule(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))
+                    drawPixelRule(colors.Border, Offset(left, bottom), Offset(right, bottom))
                     drawingLayer?.let { drawLayerMarks(it, labelStyle, textMeasurer, if (axis.left) 0f else right + 4.dp.toPx(), if (axis.left) left - 4.dp.toPx() else this.size.width, bottom + 1f) { price -> axisPrice(price.roundToLong()) } }
                     val tagGap = labelHeight + labelPadding * 2 + 2.dp.toPx()
                     val capacity = ((plotBottom - top) / tagGap).toInt().coerceAtLeast(1)
@@ -1672,7 +1672,7 @@ fun TradingChart(
                     cursorX?.let { x ->
                         val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
                         val line = colors.Ink.copy(alpha = if (drawingLayer?.showsCrosshairLines != false) .55f else 0f)
-                        drawLine(line, Offset(x, top), Offset(x, bottom), 1f, pathEffect = dash)
+                        drawPixelRule(line, Offset(x, top), Offset(x, bottom), 1f, pathEffect = dash)
                         if (badge != null) {
                             val height = badge.size.height + labelPadding * 2
                             val preferred = minOf(bottom + 1f, size.height - height)
@@ -1680,7 +1680,7 @@ fun TradingChart(
                             val y = crosshairLabelTop(Rect(badgeLeft, preferred, badgeLeft + badgeWidth, preferred + height),
                                 controls, 4.dp.toPx())
                             drawRect(colors.Ink, Offset(badgeLeft, y), Size(badgeWidth, height))
-                            drawText(badge, topLeft = Offset(badgeLeft + labelPadding, y + labelPadding))
+                            drawText(badge, topLeft = pixelOrigin(badgeLeft + labelPadding, y + labelPadding))
                         }
                         val y = displayedCursorY ?: return@let
                         val value = when {
@@ -1688,7 +1688,7 @@ fun TradingChart(
                             y in top..bottom -> paneValueLabel(panes, y, paneLayout, range, instrument, labelHeight, labelPadding, slots, periodMs, candles)
                             else -> null
                         } ?: return@let
-                        drawLine(line, Offset(left, y), Offset(right, y), 1f, pathEffect = dash)
+                        drawPixelRule(line, Offset(left, y), Offset(right, y), 1f, pathEffect = dash)
                         drawRect(colors.Ink, Offset(tagLeft, y - lineHeight / 2), Size(tagWidth, lineHeight))
                         text(value, tagLeft + labelPadding, y - labelHeight / 2, colors.Surface)
                     }
@@ -1701,7 +1701,7 @@ fun TradingChart(
                         val above = button.bounds.top - box.height - labelPadding
                         val tipTop = if (above >= top) above else button.bounds.bottom + labelPadding
                         drawRoundRect(colors.Ink, Offset(tipLeft, tipTop), box, CornerRadius(labelPadding, labelPadding))
-                        drawText(tip, topLeft = Offset(tipLeft + labelPadding, tipTop + labelPadding))
+                        drawText(tip, topLeft = pixelOrigin(tipLeft + labelPadding, tipTop + labelPadding))
                     }
                 }
                 if (showPricePane && chrome.replayAxisSession == null && chrome.rangeBars == null && chrome.alertHits.isNotEmpty()) {
@@ -2121,7 +2121,7 @@ fun crosshairTimeLabel(timeMs: Long, timeframe: Timeframe, zoneId: String = "Asi
 
 
 // The pending preview uses exactly the same renderer. It has no interaction or indicator inputs.
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.paintBars(
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.paintBars(
     visible: List<Candle>, displayVisible: List<Candle>, first: Int, style: ChartStyle,
     colors: com.unitrading.ui.TradingPalette, scale: PriceScale, plotBottom: Float, step: Float,
     candleWidth: CandleWidths, barX: (Double) -> Float, tintAt: (Int) -> Color?,
@@ -2144,18 +2144,25 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.paintBars(
         val height = maxOf(abs(scale.y(candle.open) - scale.y(candle.close)), 1.6f)
         when (style) {
             ChartStyle.CANDLES, ChartStyle.HOLLOW, ChartStyle.VOLUME_CANDLES, ChartStyle.HEIKIN_ASHI -> {
-                drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
                 val hollow = style == ChartStyle.HOLLOW && rising && step >= 2f
+                // Very dense bars or a fractional volume body need the original coverage.
+                if (step >= 4f && width >= 1f) {
+                    drawAlignedCandle(center, step, width, minOf(candleWidth.wick, width), y,
+                        maxOf(scale.y(candle.open), scale.y(candle.close)), scale.y(candle.high),
+                        scale.y(candle.low), color, border, wick, hollow)
+                    return@forEachIndexed
+                }
+                drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
                 if (!hollow) drawRect(if (step < 2f) border else color, Offset(center - width / 2, y), Size(width, height))
                 if (step >= 2f) drawRect(border, Offset(center - width / 2, y), Size(width, height),
                     style = Stroke(width = minOf(density, width, (step - width) * .5f)))
             }
             ChartStyle.BARS -> {
-                drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
-                drawLine(border, Offset(center - width / 2, scale.y(candle.open)), Offset(center, scale.y(candle.open)), candleWidth.wick)
-                drawLine(border, Offset(center, scale.y(candle.close)), Offset(center + width / 2, scale.y(candle.close)), candleWidth.wick)
+                drawPixelRule(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), candleWidth.wick)
+                drawPixelRule(border, Offset(center - width / 2, scale.y(candle.open)), Offset(center, scale.y(candle.open)), candleWidth.wick)
+                drawPixelRule(border, Offset(center, scale.y(candle.close)), Offset(center + width / 2, scale.y(candle.close)), candleWidth.wick)
             }
-            ChartStyle.HIGH_LOW -> drawLine(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), maxOf(candleWidth.wick, width * .35f))
+            ChartStyle.HIGH_LOW -> drawPixelRule(wick, Offset(center, scale.y(candle.high)), Offset(center, scale.y(candle.low)), maxOf(candleWidth.wick, width * .35f))
             ChartStyle.COLUMNS -> {
                 val closeY = scale.y(candle.close)
                 drawRect(color, Offset(center - width / 2, closeY), Size(width, (plotBottom - closeY).coerceAtLeast(1f)))
@@ -2169,8 +2176,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.paintBars(
                     val lineColor = if (candle.close >= if (style == ChartStyle.BASELINE) (baseline ?: previous.close) else previous.close)
                         colors.UpBorder else colors.DownBorder
                     if (style == ChartStyle.STEP) {
-                        drawLine(lineColor, Offset(previousX, previousY), Offset(center, previousY), 1.5f)
-                        drawLine(lineColor, Offset(center, previousY), Offset(center, closeY), 1.5f)
+                        drawPixelRule(lineColor, Offset(previousX, previousY), Offset(center, previousY), 1.5f)
+                        drawPixelRule(lineColor, Offset(center, previousY), Offset(center, closeY), 1.5f)
                     } else {
                         if (style == ChartStyle.AREA || style == ChartStyle.BASELINE) {
                             val floor = if (style == ChartStyle.BASELINE && baseline != null) scale.y(baseline) else plotBottom
