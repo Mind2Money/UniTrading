@@ -431,6 +431,7 @@ fun TradingChart(
     var paneFractions by remember(indicatorPaneFractions) { mutableStateOf(indicatorPaneFractions) }
     val minimumPaneHeight = with(density) { 56.dp.toPx() }
     val splitLayout = indicatorPaneLayout(top, bottom, splitPanes.map { it.config.id }, paneFractions, minimumPaneHeight)
+    val samplers = rememberChartSamplers(nativeDesktop, panes.size + if (showPricePane) 1 else 0)
     val paneLayout = when (focusedPane) {
         null -> splitLayout
         ChartPaneTarget.Price -> emptyList()
@@ -1484,7 +1485,7 @@ fun TradingChart(
                         }
                         drawingFrame?.scenes?.forEach { add(PriceObject.Drawing(it, objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L)) }
                     }.sortedBy { it.rank } else emptyList()
-                    fun paintPriceObjects(behindCandles: Boolean) {
+                    fun androidx.compose.ui.graphics.drawscope.DrawScope.paintPriceObjects(behindCandles: Boolean) {
                         priceObjects.forEach { item ->
                             if ((item.rank < 0L) == behindCandles) when (item) {
                                 is PriceObject.Indicator -> {
@@ -1531,10 +1532,12 @@ fun TradingChart(
                             }
                         }
                     }
-                    paintPriceObjects(true)
-                    paintBars(visible, displayVisible, range.first, chrome.chartStyle, colors, scale, plotBottom, step,
-                        candleWidth, ::barX) { index -> pineCandleTints.firstNotNullOfOrNull { it.candleColor(index) } }
-                    paintPriceObjects(false)
+                    drawChartContent(samplers.firstOrNull(), plotRect) {
+                        paintPriceObjects(true)
+                        paintBars(visible, displayVisible, range.first, chrome.chartStyle, colors, scale, plotBottom, step,
+                            candleWidth, ::barX) { index -> pineCandleTints.firstNotNullOfOrNull { it.candleColor(index) } }
+                        paintPriceObjects(false)
+                    }
                     computedIndicators.forEach { indicator ->
                         val pane = indicator.pine ?: return@forEach
                         if (pane.result.priceTables.isEmpty()) return@forEach
@@ -1631,7 +1634,8 @@ fun TradingChart(
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) < paneRank }, plotRect, bounds.top, bounds.bottom) }
                         drawIndicatorPanes(listOf(pane), candles, range, range.first + readoutIndex, instrument, left, right, listOf(bounds), step,
                             textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit,
-                            pineTooltip, pineTableTooltip, pineClick, chinese, ::barX)
+                            pineTooltip, pineTableTooltip, pineClick, chinese, ::barX,
+                            samplers.getOrNull(index + if (showPricePane) 1 else 0))
                         drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) >= paneRank } + listOfNotNull(frame.draft), plotRect, bounds.top, bounds.bottom) }
                     }
                     drawPixelRule(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))

@@ -227,6 +227,9 @@ internal fun SettingsPage(
         }
     }
     val chartDisplay: @Composable () -> Unit = {
+        com.unitrading.chart.desktopSampling?.let { sampling ->
+            ChartSamplingRow(sampling) { mode -> preferenceScope.launch { sampling.select(mode) } }
+        }
         SettingsRow("图表时区", appearance.chartTimeZone.labelAt(marketTime), AppIcons.History, "settings-chart-timezone",
             { navigation.detail = SettingsDetail.TIME_ZONE }, navigates = true)
         SettingsRow("K 线颜色", "实体、边框与影线", AppIcons.Candlestick, "settings-candle-colors",
@@ -722,6 +725,22 @@ internal fun <T : Enum<T>> DisplayOptions(
             }
         }
     }
+}
+
+@Composable
+internal fun ChartSamplingRow(
+    settings: com.unitrading.chart.ChartSamplingSettings,
+    select: (com.unitrading.chart.ChartSampling) -> Unit,
+) {
+    val english = LocalLanguage.current == UiLanguage.ENGLISH
+    val hint = when {
+        settings.failed -> if (english) "Could not save. Previous setting kept." else "保存失败，已保留原设置。"
+        english -> "1× uses native pixels. Large charts may use a lower scale to limit memory."
+        else -> "1× 为原生画质。倍率越高，渲染开销越大。大图表可能自动降档。"
+    }
+    DisplaySetting(if (english) "Chart supersampling" else "图表超采样", AppIcons.Candlestick,
+        com.unitrading.chart.ChartSampling.entries, settings.selected, "settings-chart-sampling",
+        !settings.saving, hint = hint, label = { it.label }, onSelect = select)
 }
 
 @Composable

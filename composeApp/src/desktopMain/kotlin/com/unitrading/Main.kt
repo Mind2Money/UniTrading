@@ -121,6 +121,15 @@ private fun desktopApplication(args: Array<String>) = application {
         override fun read(key: String) = demoValues[key]
         override fun write(key: String, value: String) { demoValues[key] = value }
     } }
+    val samplingSettings = remember(diskStore, demoStore) {
+        com.unitrading.chart.ChartSamplingSettings(if (localDemo) demoStore else diskStore) { DesktopChartSampler(it) }
+    }
+    DisposableEffect(samplingSettings) {
+        com.unitrading.chart.desktopSampling = samplingSettings
+        onDispose {
+            if (com.unitrading.chart.desktopSampling === samplingSettings) com.unitrading.chart.desktopSampling = null
+        }
+    }
     val workspaceStore = remember {
         if (localDemo) DesktopWorkspaceSessionStore(demoStore) { demoValues.remove(it) }
         else DesktopWorkspaceSessionStore(diskStore, diskStore::delete)
