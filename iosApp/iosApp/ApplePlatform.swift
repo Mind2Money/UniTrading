@@ -73,6 +73,10 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
     func clear_() -> NativeStorageResult { keychain.clear() }
 
     #if DEBUG
+    private func reportUI(_ event: String) {
+        FileHandle.standardError.write(Data(("NATIVE_UI_SELF_TEST " + event + "\n").utf8))
+    }
+
     // Keep the main queue free while UIKit completes its transitions on slower simulators.
     private func waitForUI(_ failure: String, attempts: Int = 150,
                            until ready: @escaping () -> Bool, then next: @escaping () -> Void) {
@@ -84,9 +88,13 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
     }
 
     func runUISelfTest() {
-        waitForUI("Compose root did not attach to a window", until: {
-            self.presentingController?.viewIfLoaded?.window != nil
+        reportUI("waiting for foreground scene")
+        waitForUI("Compose root did not become active", until: {
+            guard let root = self.presentingController, let window = root.viewIfLoaded?.window else { return false }
+            return window.windowScene?.activationState == .foregroundActive &&
+                root.transitionCoordinator == nil && !window.isHidden
         }) {
+            self.reportUI("foreground scene ready")
             // Exercise the exported presenter protocol and the real WebKit controller without account credentials.
             self.bridge.presenter?.open(environment: "demo", script: "/* UI host smoke test */")
             guard let window = self.loginWindow, let login = window.topViewController as? TradovateWebLogin else {
@@ -97,13 +105,19 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
                     !window.isBeingPresented && window.transitionCoordinator == nil
             }) {
                 precondition(window.view.window != nil && login.bridgeIsInstalled, "Login bridge missing")
+                self.reportUI("login presented and bridge installed")
                 self.close()
                 self.waitForUI("Native login dismissal did not return to the app", until: {
                     self.loginWindow == nil && window.presentingViewController == nil &&
                         window.viewIfLoaded?.window == nil && self.presentingController?.viewIfLoaded?.window != nil
                 }) {
-                    print("NATIVE_UI_SELF_TEST PASS")
-                    exit(0)
+                    self.reportUI("login dismissed")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        precondition(self.loginWindow == nil && window.presentingViewController == nil &&
+                                     self.presentingController?.viewIfLoaded?.window != nil, "App lost after closing login")
+                        self.reportUI("PASS")
+                        exit(0)
+                    }
                 }
             }
         }
