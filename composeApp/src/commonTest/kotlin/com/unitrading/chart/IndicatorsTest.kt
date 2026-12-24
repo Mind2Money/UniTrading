@@ -187,7 +187,11 @@ class IndicatorsTest {
         for (key in listOf("30", "25.50", "025.5", "NaN", "", "100")) {
             assertFailsWith<IllegalArgumentException>(key) { custom.copy(referenceColors = mapOf(key to "#123456")).validate() }
         }
-        for (color in listOf("", "red", "#FFF", "123456", "#12345G", "#12345678")) {
+        val translucent = rsi.copy(referenceColors = mapOf("30" to "#12345678"))
+        translucent.validate()
+        assertEquals("#12345678", translucent.guideColor(30.0))
+        assertEquals(0x78 / 255f, assertNotNull(parseHexColor(translucent.guideColor(30.0))).alpha, .0001f)
+        for (color in listOf("", "red", "#FFF", "123456", "#12345G", "#1234567", "#1234567Z", "#123456789")) {
             assertFailsWith<IllegalArgumentException>(color) { rsi.copy(referenceColors = mapOf("30" to color)).validate() }
         }
         assertFailsWith<IllegalArgumentException> { defaults.copy(referenceLevels = emptyList()).validate() }

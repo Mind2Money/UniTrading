@@ -53,10 +53,11 @@ class MobileOrderDockTest {
     private val session = plugin.openSession(plugin.accounts.first().id)
     private var shown by mutableStateOf(runtime)
 
-    private fun render(width: Dp = 400.dp, height: Dp = 800.dp, fontScale: Float = 1f, first: TradingRuntime = runtime) {
+    private fun render(width: Dp = 400.dp, height: Dp = 800.dp, fontScale: Float = 1f, first: TradingRuntime = runtime,
+        platform: ChartPlatform = ChartPlatform.DESKTOP) {
         runBlocking { assertTrue(first.tradingPreferences.setOrderPanelLayout(OrderPanelLayout.DOCKED)) }
         shown = first
-        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.75f, fontScale)) {
+        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.75f, fontScale), LocalChartPlatform provides platform) {
             Box(Modifier.requiredSize(width, height).testTag("test-host")) { key(shown) { TradingScreen(shown) } }
         } }
         compose.waitForIdle()
@@ -113,9 +114,10 @@ class MobileOrderDockTest {
     @Test fun stopLossAndTakeProfitAreShownWithoutUnfoldingAndOnlyTheRestWaitsBehindMoreSettings() = phoneTest {
         render()
         compose.onNodeWithTag("open-order").performClick()
-        // A market order with no protection yet: everything the folded dock offers is on screen without scrolling.
-        for (tag in listOf("order-side-BUY", "order-quantity", "order-sl-enabled", "order-tp-enabled", "order-more")) assertShownWhole(tag)
-        compose.onNodeWithTag("order-sl-enabled").assertIsOff().performClick()
+        // Core controls fit without scrolling. The template and additional settings share the scroll area.
+        for (tag in listOf("order-side-BUY", "order-quantity", "order-sl-enabled", "order-tp-enabled")) assertShownWhole(tag)
+        compose.onNodeWithTag("order-more").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("order-sl-enabled").performScrollTo().assertIsOff().performClick()
         compose.onNodeWithTag("order-tp-enabled").assertIsOff().performClick()
         compose.onNodeWithTag("order-sl").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("order-tp").performScrollTo().assertIsDisplayed()
@@ -321,12 +323,13 @@ class MobileOrderDockTest {
     }
 
     @Test fun confirmedOrderClosesTheDock() = phoneTest {
-        render()
+        render(platform = ChartPlatform.ANDROID)
         val before = session.state.value.positions.size
         compose.onNodeWithTag("open-order").performClick()
         compose.onNodeWithTag("order-quantity").performTextReplacement("0.10")
         compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithText("确认模拟下单").assertExists()
+        compose.onNodeWithTag("mobile-order-confirmation").assertIsDisplayed()
+        compose.onNodeWithText("确认订单").assertIsDisplayed()
         compose.onNodeWithTag("order-panel").assertExists()
         compose.onNodeWithTag("confirm-action").performClick()
         compose.waitUntil(timeoutMillis = 5_000) { session.state.value.positions.size == before + 1 }
@@ -353,7 +356,7 @@ class MobileOrderDockTest {
     }
 
     @Test fun compactArrowConfirmsTheCurrentDraftWithoutExpandingTheEditor() = phoneTest {
-        render()
+        render(platform = ChartPlatform.ANDROID)
         val before = session.state.value
         compose.onNodeWithTag("open-order").performClick()
         compose.onNodeWithTag("order-side-SELL").performClick()
@@ -362,10 +365,14 @@ class MobileOrderDockTest {
         compose.onNodeWithTag("order-sl-enabled").performScrollTo().performClick()
         compose.onNodeWithTag("minimize-order").performClick()
         compose.onNodeWithTag("compact-submit-order").assertIsEnabled().performClick()
-        compose.onNodeWithText("确认模拟下单").assertExists()
-        compose.onNodeWithText("${plugin.instruments.first().symbol} · 卖出限价 · 0.23 手").assertExists()
+        compose.onNodeWithTag("mobile-order-confirmation").assertIsDisplayed()
+        compose.onNodeWithText("确认订单").assertIsDisplayed()
+        val inReview = hasAnyAncestor(hasTestTag("mobile-order-confirmation"))
+        compose.onNode(hasText(plugin.instruments.first().symbol) and inReview).assertIsDisplayed()
+        compose.onNode(hasText(OrderKind.LIMIT.label()) and inReview).assertIsDisplayed()
+        compose.onNodeWithTag("confirm-action").assertTextEquals("确认卖出 0.23 手").assertIsEnabled()
         assertEquals(before, session.state.value, "The arrow uses the existing confirmation flow")
-        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithTag("cancel-order-review").performClick()
         compose.onNodeWithTag("minimized-order").assertIsDisplayed()
         compose.onNodeWithTag("order-panel").assertDoesNotExist()
         compose.onNodeWithTag("compact-sl").assertIsOn()

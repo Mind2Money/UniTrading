@@ -35,7 +35,12 @@ class IndicatorDraftTest {
     }
 
     @Test fun invalidIndividualColorsBlockSaving() {
-        for (color in listOf("", "red", "#FFF", "123456", "#12345G", "#12345678")) {
+        val translucent = ReferenceLevelDraft("25.5", "#12345678")
+        assertTrue(translucent.colorValid())
+        val config = assertNotNull(rsi.copy(referenceLevels = rsi.referenceLevels + translucent).toConfig())
+        assertEquals("#12345678", config.guideColor(25.5))
+        assertTrue(translucent in IndicatorDraft.from(config).referenceLevels)
+        for (color in listOf("", "red", "#FFF", "123456", "#12345G", "#1234567", "#1234567Z", "#123456789")) {
             val row = ReferenceLevelDraft("25.5", color)
             assertFalse(row.colorValid(), color)
             assertNull(rsi.copy(referenceLevels = rsi.referenceLevels + row).toConfig(), color)

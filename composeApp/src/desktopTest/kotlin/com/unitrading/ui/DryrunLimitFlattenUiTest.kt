@@ -95,17 +95,21 @@ class DryrunLimitFlattenUiTest {
                     onNodeWithTag("api-percent").performScrollTo().assertIsDisplayed()
                     onNodeWithTag("api-budget-notice").assertDoesNotExist()
                 }
-                // The mounted ticket no longer spends a probe or raises a quota notice by itself.
+                // A refresh at the limit must not consume more dry runs or block liquidation.
                 onNodeWithTag("trade-notice").assertDoesNotExist()
-                onNodeWithTag("capacity-maximum").assertIsEnabled().performClick()
+                waitUntil(timeoutMillis = 5_000) {
+                    scope.advanceTimeBy(25)
+                    onAllNodes(hasTestTag("capacity-refresh") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                }
+                onNodeWithTag("capacity-refresh").assertIsEnabled().performClick()
                 mainClock.advanceTimeBy(400)
                 waitUntil(timeoutMillis = 5_000) {
                     scope.advanceTimeBy(25)
                     onAllNodesWithText("右上角的平仓功能", substring = true).fetchSemanticsNodes().isNotEmpty()
                 }
-                onNodeWithTag("capacity-confirm-status").assertTextContains("右上角的平仓功能", substring = true)
+                onNodeWithText("本次未确认数量上限，可使用右上角的平仓功能。").assertExists()
                 onNodeWithTag("trade-notice").assertDoesNotExist()
-                onNodeWithText("400 / 400", substring = true).assertDoesNotExist()
+                onNodeWithText("当前额度 400 / 400", substring = true).assertIsDisplayed()
                 fun press(tag: String) {
                     val button = onNodeWithTag(tag).assertIsEnabled()
                     if (!repeatClicks) button.performClick() else {

@@ -80,8 +80,12 @@ class KeyboardTradingUiTest {
         confirm().assertDoesNotExist()
 
         press(Key.W)
-        compose.onNodeWithText("确认 Tradovate Demo 下单").assertExists()
-        compose.onNodeWithText("TESTZ6 · 买入市价 · 1 张").assertExists()
+        val inReview = hasAnyAncestor(hasTestTag("desktop-order-confirmation"))
+        compose.onNode(hasText("确认订单") and inReview).assertIsDisplayed()
+        compose.onNode(hasText("Tradovate Demo") and inReview).assertIsDisplayed()
+        compose.onNode(hasText("TESTZ6") and inReview).assertIsDisplayed()
+        compose.onNode(hasText(OrderKind.MARKET.label()) and inReview).assertIsDisplayed()
+        confirm().assertTextEquals("确认买入 1 张")
         compose.onNodeWithTag("confirm-keys-hint").assertExists()
         ImageIO.write(compose.onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(folder, "keyboard-trading-confirm.png"))
         assertTrue(broker.placed.isEmpty(), "Nothing reaches the broker before the confirmation")
@@ -94,7 +98,9 @@ class KeyboardTradingUiTest {
         // The chart has the keys again without another click.
         hint().assertTextEquals("W 市价买入 · S 市价卖出 · 1 张 · 按键后确认")
         press(Key.S)
-        compose.onNodeWithText("TESTZ6 · 卖出市价 · 1 张").assertExists()
+        compose.onNode(hasText("TESTZ6") and inReview).assertIsDisplayed()
+        compose.onNode(hasText(OrderKind.MARKET.label()) and inReview).assertIsDisplayed()
+        confirm().assertTextEquals("确认卖出 1 张")
         // Escape is handled by the dialog's window layer, which injected keys do not pass through; Cancel takes the same path.
         compose.onNodeWithText("取消").performClick()
         confirm().assertDoesNotExist()

@@ -197,7 +197,8 @@ class TradeListUiTest {
         compose.setContent { TradingTheme {
             ActivityLogPage("测试账户", emptyList(), { returned = true }, Modifier.fillMaxSize())
         } }
-        compose.onNodeWithText("暂无活动").assertIsDisplayed()
+        compose.onNodeWithTag("activity-search").assertIsDisplayed()
+        compose.onNodeWithText("暂无匹配记录").assertIsDisplayed()
         compose.onNodeWithTag("activity-back").performClick()
         assertTrue(returned)
     }

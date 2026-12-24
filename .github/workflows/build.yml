@@ -651,7 +651,7 @@ jobs:
           VERSION_NAME: ${{ needs.build-android.outputs.version_name }}
         run: |
           set -euo pipefail
-          if [ "$TAG" = "v1.8.4" ] || [ "$TAG" = "v1.8.5" ] || [ "$TAG" = "v1.9.1" ] || [ "$TAG" = "v1.9.2" ] || [ "$TAG" = "v1.9.3" ] || [ "$TAG" = "v1.9.4" ] || [ "$TAG" = "v1.9.5" ] || [ "$TAG" = "v1.9.6" ] || [ "$TAG" = "v1.9.7" ]; then
+          if [ "$TAG" = "v1.8.4" ] || [ "$TAG" = "v1.8.5" ] || [ "$TAG" = "v1.9.1" ] || [ "$TAG" = "v1.9.2" ] || [ "$TAG" = "v1.9.3" ] || [ "$TAG" = "v1.9.4" ] || [ "$TAG" = "v1.9.5" ] || [ "$TAG" = "v1.9.6" ] || [ "$TAG" = "v1.9.7" ] || [ "$TAG" = "v2.0.0" ]; then
             python3 scripts/release-notes.py "$TAG" > release-notes.md
           else
             python3 scripts/release-notes.py "$TAG" --commits > release-notes.md
@@ -877,6 +877,11 @@ jobs:
             "$(escape "$REF")" "$(escape "${COMMIT_MSG:-?}")" "${VERSION_NAME:-?}" "${VERSION_CODE:-?}" \
             "${SHORT_SHA:-?}" "${COMMIT_COUNT:-?}" "$(status "$APK")" "$RUN_URL")
 
+          # The bundled 2.0.0 APK exceeds the bot upload limit. Link to the verified release.
+          if [ "$VERSION_NAME" = '2.0.0' ]; then
+            CAPTION=$(printf '<b>UniTrading v2.0.0</b>\n\n<a href="%s/%s/releases/tag/v2.0.0">下载与完整更新日志</a>' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY")
+          fi
+
           API="https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}"
 
           if [ -n "$APK" ] && [ -f "$APK" ] && [ "$(wc -c < "$APK")" -lt 50000000 ]; then
@@ -889,7 +894,7 @@ jobs:
               -F "caption=<${CAPTION_FILE}" \
               -F parse_mode=HTML
           else
-            curl -sS --fail-with-body --connect-timeout 15 --max-time 60 -X POST "${API}/sendMessage" \
+            curl -sS --fail --output /dev/null --connect-timeout 15 --max-time 60 -X POST "${API}/sendMessage" \
               -H 'Content-Type: application/json' \
               --data "$(jq -n --arg c "$TELEGRAM_CHAT_ID" --arg t "$CAPTION" \
                 '{"chat_id":$c,"text":$t,"parse_mode":"HTML"}')"
