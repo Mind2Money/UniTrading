@@ -50,7 +50,7 @@ internal class WindowsCommunity(
         observe = { tab, notify -> session.marks.observe(tab, { LayoutTabs.owner() }, notify) }
         localNames = device.links()
         pine = com.unitrading.ui.CommunityPine({ LayoutTabs.activeSession().takeIf { it >= 0 } }) { epoch, op, bytes ->
-            try { LayoutTabs.pine(epoch,op,bytes) }
+            try { com.unitrading.cloud.resolveMedia(op,LayoutTabs.pine(epoch,op,bytes)) }
             catch (e: LayoutTabs.PineError) { throw com.unitrading.ui.PineHttpError(e.status) }
         }.enableLicenses()
         drawingTemplates = com.unitrading.chart.drawing.AccountDrawingTemplates({ LayoutTabs.activeSession().takeIf { it >= 0 } }) { epoch, bytes ->

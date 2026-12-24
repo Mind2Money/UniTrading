@@ -575,6 +575,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var accountTab by remember { mutableStateOf(0) }
         var showSettings by remember { mutableStateOf(false) }
         var showCommunity by remember { mutableStateOf(false) }
+        var communityOpen by remember { mutableStateOf(false) }
+        val communityTab = remember(communityOpen) { CommunityTabState() }
+        fun showSocialTab(value: Boolean) {
+            if (value) communityOpen = true
+            showCommunity = value
+        }
         var communityQuery by remember { mutableStateOf<String?>(null) }
         var settingsWorkspace by remember { mutableStateOf("main") }
         var settingsChart by remember { mutableStateOf("main") }
@@ -2424,7 +2430,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 ChartLayoutMenu(layoutOf(workspace), syncSettings(workspace), { changeChartSync(workspace, it) }) {
                                     selectSplitLayout(workspace, it)
                                 }
-                                LocalCommunity.current?.let { community -> CommunityLayoutButton(community, workspace) }
+                                LocalCommunity.current?.takeUnless { it.socialOnly }?.let { community -> CommunityLayoutButton(community, workspace) }
                             }
                             if (desktopStyle) ChartSessionControls(
                                 if (rangeTicksFor(target) != null) ChartSession.ELECTRONIC else chartPreferences.sessionForChart(target),
@@ -2931,11 +2937,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         workspaceTabData(id, tabSymbol, tabInstrument, tabInstrument?.priceSymbol?.let { market.quotes[it] }, market.connected)
                     } else emptyList()
                 val replaySymbol = replayTab?.takeUnless { it.detached }?.symbol
-                val titleTabsData = if (tabs.isEmpty() && replayTab != null)
+                val titleTabsData = if (tabs.isEmpty() && (replayTab != null || communityOpen))
                     listOf(workspaceTabData(primaryWorkspace, instrument.symbol, instrument, quote, market.connected)) else tabs
-                val currentTab = if (replayActive) REPLAY_TAB else primaryWorkspace
+                val currentTab = if (showCommunity) COMMUNITY_TAB else if (replayActive) REPLAY_TAB else primaryWorkspace
                 fun selectTitleTab(id: String) {
                     if (accountOperationPending()) return
+                    if (showCommunity != (id == COMMUNITY_TAB)) focusManager.clearFocus(force = true)
+                    showCommunity = id == COMMUNITY_TAB
+                    if (showCommunity) {
+                        replayTab?.takeUnless { it.detached }?.active = false
+                        return
+                    }
                     if (replayActive != (id == REPLAY_TAB)) focusManager.clearFocus(force = true)
                     replayTab?.takeUnless { it.detached }?.active = id == REPLAY_TAB
                     if (id != REPLAY_TAB && chartWindowsShown) selectWorkspace(id)
@@ -2947,11 +2959,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     } else detachWorkspace(id)
                 }
                 fun closeTitleTab(id: String) {
-                    if (id == REPLAY_TAB) replayTab?.requestClose() else closeChart(id)
+                    when (id) {
+                        COMMUNITY_TAB -> { showCommunity = false; communityOpen = false }
+                        REPLAY_TAB -> replayTab?.requestClose()
+                        else -> closeChart(id)
+                    }
                 }
                 fun addTitleTab() {
                     if (accountOperationPending()) return
-                    if (replayActive) focusManager.clearFocus(force = true)
+                    if (replayActive || showCommunity) focusManager.clearFocus(force = true)
+                    showCommunity = false
                     replayTab?.takeUnless { it.detached }?.active = false
                     openChart()
                 }
@@ -2962,7 +2979,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val canCreate by rememberUpdatedState(!chartOpening && !cloudOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS)
                     val createLocal by rememberUpdatedState<(Boolean,ChartTemplate?) -> Unit>({ copy, template ->
                         if (!accountOperationPending() && canCreate) {
-                            if (replayActive) focusManager.clearFocus(force = true)
+                            if (replayActive || showCommunity) focusManager.clearFocus(force = true)
+                            showCommunity = false
                             replayTab?.takeUnless { it.detached }?.active = false
                             openChart(duplicate = if (copy) primaryWorkspace else null, blank = !copy && template == null,
                                 template = template)
@@ -3029,7 +3047,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 SideEffect {
                     if (titleBarSlot != null && showDesktopTitle) {
                         val titleTabs = DesktopTitleTabs(titleTabsData, currentTab, canDetachWorkspaces && chartWindowsShown, tabletWorkspaces,
-                            allowPlus, guideAnchors.takeIf { trackGuideAnchors }, replaySymbol, launcher)
+                            allowPlus, guideAnchors.takeIf { trackGuideAnchors }, replaySymbol, launcher, communityOpen)
                         titleBarSlot.publish(titleOwner, titleTabs,
                             ::selectTitleTab, ::detachTitleTab, ::closeTitleTab, ::reorderWorkspaces, ::addTitleTab)
                     } else titleBarSlot?.clear(titleOwner)
@@ -3038,7 +3056,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     WorkspaceTabStrip(titleTabsData, currentTab, ::selectTitleTab, ::detachTitleTab, ::closeTitleTab, ::reorderWorkspaces,
                         Modifier.fillMaxWidth(), canDetach = canDetachWorkspaces && chartWindowsShown, touchSized = tabletWorkspaces,
                         onAdd = ::addTitleTab, canAdd = allowPlus, launcher = launcher,
-                        titleBarStyle = tabletWorkspaces, replaySymbol = replaySymbol)
+                        titleBarStyle = tabletWorkspaces, replaySymbol = replaySymbol, communityOpen = communityOpen)
                 }
                 DisposableEffect(titleBarSlot, nativeDesktop, desktop, titleOwner) {
                     onDispose { titleBarSlot?.clear(titleOwner) }
@@ -3118,7 +3136,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val socialApi = LocalCommunity.current
                 val socialWindow: @Composable (Modifier) -> Unit = { modifier ->
                     if (socialApi?.pine != null) CommunityWorkspace(socialApi, runtime, plugin, accountId, modifier,
-                        close = { showCommunity=false }, openLibrary = { title ->
+                        tab = communityTab, close = { showCommunity=false }, openLibrary = { title ->
                             showCommunity=false
                             showSettings=false
                             if (phoneScreen) selectTab(1)
@@ -3200,8 +3218,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         DividerLine()
                     }
                     },
-                    replayActive = replayActive,
+                    replayActive = replayActive || (nativeDesktop && showCommunity),
                     replayContent = {
+                        if (nativeDesktop && showCommunity) socialWindow(Modifier.fillMaxSize())
                         replayTab?.let { tab ->
                             WorkspacePage(tab.active && !tab.detached) {
                                 replayView(tab.ready, tab.input, tab.feed, tab.guide, tab) {
@@ -3239,7 +3258,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         showOrderFlow = false; runtime.desktopLayout.reset(); scope.launch { runtime.desktopLayout.save() }
                                     }
                                     ActionIcon(AppIcons.Settings, "设置", "open-settings") { openChartSettings(workingChart) }
-                                    LocalCommunity.current?.let { ActionIcon(AppIcons.AccountCircle, "社区", "open-community", onClick = { if(it.pine!=null)showCommunity=true else it.account() }) }
+                                    LocalCommunity.current?.let { ActionIcon(AppIcons.AccountCircle, "社区", "open-community", onClick = { if(it.pine!=null)showSocialTab(true) else it.account() }) }
                                 }
                                 if (!wide && !tablet) Button({
                                     showDraft = true
@@ -3445,7 +3464,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 }
                             }
                         } else DesktopWorkspace(runtime.desktopLayout, wide || contextOrderSidebar, Modifier.weight(1f).fillMaxWidth(),
-                            socialVisible = showCommunity, showSocial = { showCommunity=it }, socialView = socialWindow,
+                            socialVisible = showCommunity && !nativeDesktop, showSocial = ::showSocialTab, socialView = socialWindow,
                             contextOrderRequest = contextOrderRequest,
                             floatingOrder = fullscreenTicket,
                             toggleFloatingOrder = if (floatingMode) ({
@@ -3761,8 +3780,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                     }
                 }) {
-                if (showCommunity && (!desktop || chartFullscreen)) socialWindow(Modifier.fillMaxSize())
-                if (immersive && (cleanLandscape || focusedPlot) && !orderActive)
+                if (showCommunity && !nativeDesktop && (!desktop || chartFullscreen)) socialWindow(Modifier.fillMaxSize())
+                if (!showCommunity && immersive && (cleanLandscape || focusedPlot) && !orderActive)
                     LandscapeRestore(landscapeLeft) { cleanLandscape = false; focusedPlot = false }
                 if (noticeWindow.value == null) notices(if (desktop) 72.dp else if (keyboardOpen) 8.dp else 56.dp, observedHeight * .65f, desktop)
                 if (desktop && showOverview) {
@@ -3823,7 +3842,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (desktopStyle) InterfaceGuideOverlay(guideAnchors, workspaceSteps,
                     "workspace-guide", offer = showWorkspaceGuide, request = workspaceGuideRequest,
                     // The introductory card must not cover the chart legend while editing a compact order.
-                    visible = !replayActive && (desktop || chartFirst && !orderOnChart) && !showSettings && !showOverview &&
+                    visible = !showCommunity && !replayActive && (desktop || chartFirst && !orderOnChart) && !showSettings && !showOverview &&
                         !dialogsOpen && !chartFullscreen && activeWindow == null,
                     onFinish = { finishGuide(InterfaceGuide.WORKSPACE) })
                 }

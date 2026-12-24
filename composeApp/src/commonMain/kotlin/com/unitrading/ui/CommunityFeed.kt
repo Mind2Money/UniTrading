@@ -18,15 +18,28 @@ internal data class SocialPost(
     val likes:Int=0,val liked:Boolean=false,val saved:Boolean=false,val replies:Int=0,
     val origin:String="",val board:String="",val amount:Long=0,val ccy:String="USD",val asOf:Long=0,
     val alias:String="",val day:String="",val note:String="",val public:Boolean=true,val rank:Boolean=false,
+    val body:String="", val visibility:String="public", val pinned:Boolean=false, val views:Int=0,
+    val photos:List<String> = emptyList(),val topics:List<String> = emptyList(),
     val place:Int=0,val verified:Boolean=false,val fee:Long?=null,
 ) {
+    val notePost get()=item.startsWith('n')
     val script get()=item.startsWith('s')
     val id get()=item.drop(1).toLong()
 }
-@Serializable internal data class SocialReply(val author:String,val body:String,val stamp:Long)
+@Serializable internal data class SocialReply(val author:String,val body:String,val stamp:Long,val id:Long=0)
 @Serializable internal data class SocialReplies(val comments:List<SocialReply>)
+@Serializable internal data class SocialProfile(val name:String="",val nick:String="",val bio:String="",
+    val symbols:String="",val style:String="",val avatar:String="",val cover:String="")
+@Serializable internal data class SocialMessage(val id:Long,val author:String,val kind:String,val item:String,
+    val stamp:Long,val seen:Boolean)
+@Serializable internal data class SocialReport(val id:Long,val author:String,val item:String,val reason:String,
+    val stamp:Long,val decision:String,val body:String)
 @Serializable
 internal data class SocialPage(
+    val phase:Int=0, val limit:Int=30, val admin:Boolean=false,val unread:Int=0,
+    val profiles:Map<String,SocialProfile> = emptyMap(), val messages:List<SocialMessage> = emptyList(),
+    val reports:List<SocialReport> = emptyList(),val blocked:List<String> = emptyList(),
+    val muted:List<String> = emptyList(), val topics:List<String> = emptyList(),
     val me:SocialPerson=SocialPerson(),val profile:SocialPerson=SocialPerson(),
     val people:List<SocialPerson> = emptyList(),val posts:List<SocialPost> = emptyList(),
     val top:List<SocialPost> = emptyList(),val mine:SocialPost?=null,val day:String="",val more:Boolean=false
@@ -84,16 +97,44 @@ internal fun socialSnapshot(env:BrokerEnvironment, child:AccountInfo, data:Accou
     return SocialSnapshot(shareProvider(env),shareGroup(env),key,child.currency.uppercase(),daily?.tradingDay.orEmpty(),amount,stamp/1000)
 }
 
+internal class CommunityTabState {
+    private var current:CommunityFeed?=null
+    fun clear(){ current=null }
+    fun get(api:CommunityPine,epoch:Long,viewer:String):CommunityFeed =
+        current?.takeIf { it.api===api && it.epoch==epoch && it.viewer==viewer }
+            ?: CommunityFeed(api,epoch,viewer).also { current=it }
+}
+
 internal class CommunityFeed(val api:CommunityPine,val epoch:Long,val viewer:String) {
     private val json=Json {ignoreUnknownKeys=true}
     var page by mutableStateOf(SocialPage(me=SocialPerson(viewer)))
+    var unread by mutableIntStateOf(0)
+    var hidden by mutableStateOf("")
+    var draft by mutableStateOf("")
+    var tags by mutableStateOf("")
+    var privacy by mutableStateOf("public")
+    var photos by mutableStateOf(listOf<String>())
+    var write by mutableStateOf(false)
+    var editing by mutableStateOf(false)
+    var preferences by mutableStateOf(false)
+    var preview by mutableStateOf("")
+    var report by mutableStateOf<Pair<String,Long>?>(null)
+    var modal by mutableStateOf<SocialPost?>(null)
+    var search by mutableStateOf("")
+    var messageFilter by mutableStateOf("all")
+    var uploading by mutableStateOf(false)
+    val scroll = androidx.compose.foundation.lazy.LazyListState()
+    val images=SocialImages(api,epoch)
+    val modern get()=page.phase>=1
     private var currentRoute by mutableStateOf(SocialQuery())
     var route: SocialQuery
         get() = currentRoute
         set(value) {
             if (value == currentRoute) return
             // Never render posts from a different tab or group as ranked entries while loading.
-            page = SocialPage(me=page.me, mine=page.mine, day=page.day,
+            scroll.requestScrollToItem(0)
+            page = page.copy(posts=emptyList(),people=emptyList(),profile=SocialPerson(),
+                blocked=emptyList(),reports=emptyList(),messages=emptyList(),more=false,
                 top=if (value.board==currentRoute.board) page.top else emptyList())
             currentRoute=value
         }
@@ -108,13 +149,45 @@ internal class CommunityFeed(val api:CommunityPine,val epoch:Long,val viewer:Str
     var rules by mutableStateOf(false)
     private val history=ArrayDeque<SocialQuery>()
     fun go(next:SocialQuery,remember:Boolean=false) {
-        if(remember)history.addLast(route) else history.clear()
+        if(remember && next!=route) {
+            if(history.size>=30)history.removeFirst()
+            history.addLast(route)
+        } else if(!remember) history.clear()
+        if(next.page!="search" && next.page!="item")search=""
         route=next
         details=null
     }
     fun back(){route=history.removeLastOrNull()?:SocialQuery()}
+    suspend fun poll() {
+        if(!modern || loading || sending || api.session()!=epoch) return
+        val count = json.parseToJsonElement(rpc(buildJsonObject { put("op","unread") })).jsonObject
+            .getValue("unread").jsonPrimitive.int
+        currentCoroutineContext().ensureActive()
+        if(!loading && !sending && api.session()==epoch) {
+            if(route.page=="inbox" && count!=unread) reload++
+            unread=count
+        }
+    }
+    fun upload(scope:CoroutineScope, bytes:ByteArray, done:(String)->Unit) {
+        if(uploading || sending)return
+        uploading=true
+        notice=""
+        scope.launch {
+            try {
+                val id=api.media(epoch,bytes).decodeToString()
+                require(id.matches(Regex("[a-f0-9]{32}")))
+                if(api.session()==epoch)done(id)
+            } catch(e:CancellationException){throw e}
+            catch(e:Exception){notice="图片上传失败，请检查图片格式、大小和网络连接"}
+            finally{uploading=false}
+        }
+    }
+    fun change(scope:CoroutineScope,op:String,fields:JsonObjectBuilder.()->Unit={},success:()->Unit={}) =
+        act(scope,buildJsonObject {put("op",op);fields()},success)
     private suspend fun rpc(body:JsonObject)=api.call(epoch,"pine-social",body)
     private fun problem(e:Exception):String = when((e as? PineHttpError)?.status) {
+        400->"内容格式有误，请检查文字长度、标签及图片"
+        403->"当前账户无权执行此操作"
         401->"请重新登录社区账户"
         404->"社区服务尚未升级，或该内容已撤回"
         409->"此子账户今日已有其他社区账户分享"
@@ -139,7 +212,7 @@ internal class CommunityFeed(val api:CommunityPine,val epoch:Long,val viewer:Str
         loading=true;notice=""
         try {
             val body=buildJsonObject {
-                put("op","read");put("page",q.page);put("author",q.author);put("query",q.query)
+                put("op","read");put("limit",20);put("phase",1);put("page",q.page);put("author",q.author);put("query",q.query)
                 put("board",q.board);put("only",q.only);put("offset",q.offset);put("filter",q.filter)
             }
             val next=try {
@@ -152,9 +225,12 @@ internal class CommunityFeed(val api:CommunityPine,val epoch:Long,val viewer:Str
                 legacyRead(q)
             }
             currentCoroutineContext().ensureActive()
-            if(route==q && api.session()==epoch) page=next
+            if(route==q && api.session()==epoch) {
+                page=next
+                unread=next.unread
+            }
         } catch(e:CancellationException){ throw e }
-        catch(e:Exception){notice=problem(e);page=SocialPage(me=page.me)}
+        catch(e:Exception){notice=problem(e);page=SocialPage(me=page.me,phase=page.phase)}
         finally { loading=false }
     }
     fun act(scope:CoroutineScope,body:JsonObject,success:()->Unit={}) {
@@ -186,5 +262,10 @@ internal class CommunityFeed(val api:CommunityPine,val epoch:Long,val viewer:Str
     fun inspect(scope:CoroutineScope,p:SocialPost) {
         details=p;replies=emptyList()
         if(!legacy)act(scope,buildJsonObject { put("op","comments");put("item",p.item) })
+        if(modern) scope.launch {
+            try { rpc(buildJsonObject { put("op","view");put("item",p.item) }) }
+            catch(e:CancellationException){ throw e }
+            catch(_:Exception) { /* A view count must not block comments. */ }
+        }
     }
 }

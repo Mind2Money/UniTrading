@@ -41,7 +41,7 @@ internal fun WindowScope.WindowsTitleBar(slot: DesktopTitleBarSlot, state: Windo
             WindowDraggableArea(Modifier.fillMaxSize().testTag("window-title-drag-area")) { }
             WorkspaceTabStrip(tabs.tabs, tabs.selected, slot::select, slot::detach, slot::close, slot::reorder,
                 Modifier.align(Alignment.CenterStart), canDetach = tabs.canDetach, touchSized = tabs.touchSized,
-                onAdd = slot::add, canAdd = tabs.canAdd, titleBarStyle = true, guideAnchors = tabs.guideAnchors, replaySymbol = tabs.replaySymbol, launcher = tabs.launcher)
+                onAdd = slot::add, canAdd = tabs.canAdd, titleBarStyle = true, guideAnchors = tabs.guideAnchors, replaySymbol = tabs.replaySymbol, launcher = tabs.launcher, communityOpen = tabs.communityOpen)
         }
         WindowDraggableArea(Modifier.width(55.dp).fillMaxHeight().testTag("window-title-drag-spacer")) { }
         WindowButton("最小化", "window-minimize", "−") { state.isMinimized = true }

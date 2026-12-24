@@ -39,11 +39,14 @@ import com.unitrading.broker.Quote
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal const val COMMUNITY_TAB = "community"
+
 internal data class WorkspaceTabData(val id: String, val symbol: String, val price: String, val change: String, val direction: Int)
 
 internal data class DesktopTitleTabs(
     val tabs: List<WorkspaceTabData>, val selected: String, val canDetach: Boolean, val touchSized: Boolean, val canAdd: Boolean = true,
     val guideAnchors: GuideAnchors? = null, val replaySymbol: String? = null, val launcher: WorkspaceLauncher? = null,
+    val communityOpen: Boolean = false,
 )
 
 /** Publishes data to the native title row; its actions always point to the current workspace. */
@@ -125,6 +128,7 @@ internal fun WorkspaceTabStrip(
     modifier: Modifier = Modifier, canDetach: Boolean = true, touchSized: Boolean = false,
     onAdd: (() -> Unit)? = null, canAdd: Boolean = true, titleBarStyle: Boolean = false,
     guideAnchors: GuideAnchors? = null, replaySymbol: String? = null, launcher: WorkspaceLauncher? = null,
+    communityOpen: Boolean = false,
 ) {
     val language = LocalLanguage.current
     val detach by rememberUpdatedState(onDetach)
@@ -138,12 +142,12 @@ internal fun WorkspaceTabStrip(
     val edgeZone = with(density) { 40.dp.toPx() }
     val speed = with(density) { 300.dp.toPx() }
     val scroll = rememberScrollState()
-    LaunchedEffect(tabs.size, replaySymbol != null) {
+    LaunchedEffect(tabs.size, replaySymbol != null, communityOpen) {
         withFrameNanos { }
         scroll.animateScrollTo(scroll.maxValue)
     }
     LaunchedEffect(selected) {
-        if (selected == REPLAY_TAB) {
+        if (selected == REPLAY_TAB || selected == COMMUNITY_TAB) {
             withFrameNanos { }
             scroll.animateScrollTo(scroll.maxValue)
         }
@@ -264,6 +268,24 @@ internal fun WorkspaceTabStrip(
                 }
                 IconButton({ onClose(REPLAY_TAB) }, Modifier.size(25.dp).testTag("close-workspace-replay")) {
                     Icon(AppIcons.Close, "关闭回放", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                }
+            }
+        }
+        // Virtual tabs never participate in chart ordering, persistence or limits.
+        if (communityOpen) {
+            val active = selected == COMMUNITY_TAB
+            val ink = if (active) colors.primary else colors.onSurfaceVariant
+            Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp)
+                .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
+                .background(if (active) colors.surface else colors.surfaceContainerHigh)
+                .clickable { onSelect(COMMUNITY_TAB) }.testTag("workspace-tab-community")
+                .padding(start = 13.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(AppIcons.AccountCircle, null, Modifier.size(17.dp), tint = ink)
+                Text("社区", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink)
+                IconButton({ onClose(COMMUNITY_TAB) }, Modifier.size(if (touchSized) 36.dp else 25.dp)
+                    .testTag("close-workspace-community")) {
+                    Icon(AppIcons.Close, "关闭社区", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
                 }
             }
         }

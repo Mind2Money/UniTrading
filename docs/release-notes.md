@@ -1,3 +1,17 @@
+# Unreleased
+
+## 简体中文
+
+- 桌面端新增软件内「社区」标签页，切换图表可保留社区浏览位置与草稿。手机支持竖屏导航和横屏左右手侧栏。
+- 支持图文动态、话题、个人资料、分享码、收藏、互动通知及消息设置，新增屏蔽、举报与社区管理。交易盈亏仍需单独确认分享。
+- 优化社区分页和盈利日榜查询，增加受限图片分发、缩略图缓存及可选的每日加密备份。新版社区功能需要配套升级服务端。
+
+## English
+
+- Open Community in a dedicated desktop tab and keep your place and draft when switching charts. Phone navigation adapts to portrait and left- or right-handed landscape use.
+- Share posts and pictures, follow topics, edit profiles, copy post codes and manage notifications. Blocking, reporting and moderation are supported. Sharing P&L still requires separate confirmation.
+- Batch feed queries, cache public daily ranks and load thumbnails on demand. The matching service upgrade adds private image delivery and optional daily encrypted backups.
+
 # v2.0.0
 
 ## 简体中文

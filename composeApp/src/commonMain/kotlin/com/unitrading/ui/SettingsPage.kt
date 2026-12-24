@@ -497,7 +497,7 @@ internal fun SettingsPage(
                     SettingsSection("社区", GuideTarget.SETTINGS_ACCOUNT, anchor = false) {
                         if (onCommunityFeed!=null && community.pine!=null) SettingsRow("社区动态", "搜索与关注 · 脚本库 · 分享盈亏 · 日榜",
                             AppIcons.TrendingUp, "community-feed-entry", onCommunityFeed, navigates = true)
-                        SettingsRow("社区账户", "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
+                        SettingsRow("社区账户", if(community.socialOnly)"登录社区 · 管理本次会话" else "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
                             "open-community", community.account, navigates = true)
                     }
                 }

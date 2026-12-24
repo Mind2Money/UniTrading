@@ -13,6 +13,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -27,17 +29,17 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 
 private val channels=listOf("home","following","scripts","rank")
-private fun channel(id:String)=when(id) {
+internal fun channel(id:String)=when(id) {
     "following"->"关注";"rank"->"盈利日榜";"scripts"->"脚本库";"profile"->"个人主页";"search"->"搜索结果";"saved"->"我的收藏";else->"发现"
 }
 private fun groupLabel(g:String)=when(g) {"live"->"实盘";"demo"->"本地模拟";else->"模拟考核"}
-private fun moment(t:Long)=if(t<=0)"" else Instant.fromEpochSeconds(t).toString().take(16).replace("T"," ")+" UTC"
+internal fun moment(t:Long)=if(t<=0)"" else Instant.fromEpochSeconds(t).toString().take(16).replace("T"," ")+" UTC"
 private fun accessLabel(mode:String)=when(mode){"open"->"开放源码";"invite"->"仅限邀请";else->"受保护"}
 private fun cash(value:Long,ccy:String)=(if(value>0)"+" else if(value<0)"−" else "")+
     (if(ccy=="USD")"$" else "$ccy ")+money(kotlin.math.abs(value))
 
 @Composable
-private fun FeedButton(name:String,icon:ImageVector?=null,primary:Boolean=false,soft:Boolean=false,
+internal fun FeedButton(name:String,icon:ImageVector?=null,primary:Boolean=false,soft:Boolean=false,
                        enabled:Boolean=true,tag:String="",click:()->Unit) {
     val c=TradingColors
     val bg=when {primary->c.Brand;soft->c.Selection;else->Color.Transparent}
@@ -51,14 +53,14 @@ private fun FeedButton(name:String,icon:ImageVector?=null,primary:Boolean=false,
 }
 
 @Composable
-private fun FeedCard(modifier:Modifier=Modifier,body:@Composable ColumnScope.()->Unit) {
+internal fun FeedCard(modifier:Modifier=Modifier,body:@Composable ColumnScope.()->Unit) {
     val c=TradingColors
     Surface(modifier.fillMaxWidth(),shape=RoundedCornerShape(15.dp),color=c.Surface,border=BorderStroke(1.dp,c.Border)) {
         Column(Modifier.padding(17.dp),verticalArrangement=Arrangement.spacedBy(12.dp),content=body)
     }
 }
 @Composable
-private fun Avatar(name:String,small:Boolean=false) {
+internal fun Avatar(name:String,small:Boolean=false) {
     val tones=listOf(0xff2a68c8,0xff0d8977,0xff7458bc,0xffad633f,0xff356683)
     val ink=Color(tones[(name.hashCode() and Int.MAX_VALUE)%tones.size])
     Box(Modifier.size(if(small)32.dp else 42.dp).background(ink.copy(alpha=.14f), CircleShape),contentAlignment=Alignment.Center) {
@@ -66,7 +68,7 @@ private fun Avatar(name:String,small:Boolean=false) {
     }
 }
 @Composable
-private fun PersonRow(feed:CommunityFeed,name:String,caption:String,following:Boolean,small:Boolean=false,
+internal fun PersonRow(feed:CommunityFeed,name:String,caption:String,following:Boolean,small:Boolean=false,
                       tail:(@Composable ()->Unit)?=null) {
     val scope=rememberCoroutineScope()
     val c=TradingColors
@@ -74,9 +76,10 @@ private fun PersonRow(feed:CommunityFeed,name:String,caption:String,following:Bo
         Row(Modifier.weight(1f).clickable {
             feed.go(SocialQuery("profile",name),remember=true)
         },verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            Avatar(name,small)
+            AuthorAvatar(feed,name,small)
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                WideLabel(name, size=if(small)14 else 15,bold=true)
+                val nick=feed.page.profiles[name]?.nick.orEmpty()
+                WideLabel(if(nick.isBlank())name else "$nick  @$name", size=if(small)14 else 15,bold=true)
                 if(caption.isNotEmpty())WideLabel(caption,size=12,color=c.Muted)
             }
         }
@@ -114,11 +117,16 @@ private fun ProfitSummary(post:SocialPost) {
 private fun FeedPost(feed:CommunityFeed,p:SocialPost) {
     val c=TradingColors
     val scope=rememberCoroutineScope()
+    val clipboard=LocalClipboardManager.current
     FeedCard(Modifier.testTag("feed-${p.item}")) {
-        PersonRow(feed,p.author, (if(p.script)"发布了 Pine 脚本" else "分享了今日盈亏")+
+        PersonRow(feed,p.author, (when {
+            p.script->"发布了 Pine 脚本"
+            p.notePost->(if(p.pinned)"已置顶  ·  " else "")+privacyLabel(p.visibility)
+            else->"分享了今日盈亏"
+        })+
             (if(p.stamp>0)"  ·  "+moment(p.stamp) else ""),p.following)
         Column(Modifier.fillMaxWidth().clickable {feed.inspect(scope,p)},verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            if(p.script) {
+            if(p.notePost) NoteBody(feed,p) else if(p.script) {
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.size(43.dp).background(c.Selection,RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center) {
                         WideLabel("ƒx",size=18,color=c.Accent,bold=true)
@@ -139,11 +147,20 @@ private fun FeedPost(feed:CommunityFeed,p:SocialPost) {
                 FeedButton(if(p.likes>0)p.likes.toString() else "点赞",if(p.liked)AppIcons.Check else null,soft=p.liked,
                     enabled=!feed.sending){feed.mark(scope,p.item,"like",!p.liked)}
                 FeedButton(if(p.replies>0)"评论 ${p.replies}" else "评论",AppIcons.Edit){feed.inspect(scope,p)}
-                if(p.script)FeedButton("收藏",if(p.saved)AppIcons.Star else AppIcons.StarBorder,soft=p.saved,
+                if(p.script || feed.modern)FeedButton(if(p.saved)"已收藏" else "收藏",if(p.saved)AppIcons.Star else AppIcons.StarBorder,soft=p.saved,
                     enabled=!feed.sending){feed.mark(scope,p.item,"save",!p.saved)}
             }
             Spacer(Modifier.weight(1f))
-            FeedButton(if(p.script)"查看脚本" else "核验详情",soft=true){feed.inspect(scope,p)}
+            if(feed.modern) {
+                IconButton({
+                    clipboard.setText(AnnotatedString("UT:"+p.item))
+                    feed.notice="分享码已复制，可粘贴到社区搜索框"
+                },Modifier.size(32.dp)) { Icon(AppIcons.Link,"复制分享码",Modifier.size(17.dp),tint=c.Muted) }
+                if(p.views>0)WideLabel("${p.views} 浏览",Modifier.weight(.75f),size=12,color=c.Muted,end=true)
+                if(p.notePost || p.author!=feed.viewer) IconButton({feed.modal=p},Modifier.size(34.dp).testTag("post-menu-${p.item}")){
+                    Icon(AppIcons.ExpandMore,"更多操作",Modifier.size(19.dp),tint=c.Muted)
+                }
+            } else FeedButton(if(p.script)"查看脚本" else "核验详情",soft=true){feed.inspect(scope,p)}
         }
     }
 }
@@ -177,7 +194,7 @@ private fun RankSelector(feed:CommunityFeed) {
     }
 }
 @Composable
-private fun ProfileCard(feed:CommunityFeed,p:SocialPerson) {
+internal fun ProfileCard(feed:CommunityFeed,p:SocialPerson) {
     FeedCard {
         PersonRow(feed,p.name,"@"+p.name,p.following)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
@@ -192,7 +209,7 @@ private fun ProfileCard(feed:CommunityFeed,p:SocialPerson) {
 }
 
 @Composable
-private fun SideFeed(feed:CommunityFeed,account:()->Unit,openLibrary:(String)->Unit) {
+internal fun SideFeed(feed:CommunityFeed,account:()->Unit,openLibrary:(String)->Unit) {
     val c=TradingColors
     val page=feed.page
     Column(Modifier.width(304.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(bottom=20.dp),
@@ -236,7 +253,7 @@ private fun SideFeed(feed:CommunityFeed,account:()->Unit,openLibrary:(String)->U
 }
 
 @Composable
-private fun FeedSearch(input:String,edit:(String)->Unit,submit:()->Unit,modifier:Modifier) {
+internal fun FeedSearch(input:String,edit:(String)->Unit,submit:()->Unit,modifier:Modifier) {
     val c=TradingColors
     Row(modifier.height(38.dp).background(c.Shell,RoundedCornerShape(10.dp)),verticalAlignment=Alignment.CenterVertically) {
         IconButton(submit,Modifier.size(34.dp)) {Icon(AppIcons.Search,"搜索",Modifier.size(18.dp),tint=c.Muted)}
@@ -244,14 +261,14 @@ private fun FeedSearch(input:String,edit:(String)->Unit,submit:()->Unit,modifier
             textStyle=LocalTextStyle.current.copy(color=c.Ink,fontSize=14.sp),cursorBrush=SolidColor(c.Accent),
             singleLine=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
             keyboardActions=androidx.compose.foundation.text.KeyboardActions(onSearch={submit()}),
-            decorationBox={field->if(input.isEmpty()) WideLabel("搜索账户或脚本",size=13,color=c.Muted);field()})
+            decorationBox={field->if(input.isEmpty()) WideLabel("搜索账户、动态或脚本",size=13,color=c.Muted);field()})
         if(input.isNotBlank())IconButton({edit("")},Modifier.size(31.dp)){Icon(AppIcons.Close,"清空",Modifier.size(16.dp))}
     }
 }
 
 @Composable
 internal fun CommunityWorkspace(actions:CommunityActions, runtime:TradingRuntime, active:BrokerPlugin,
-    childId:String, modifier:Modifier, close:()->Unit, openLibrary:(String)->Unit) {
+    childId:String, modifier:Modifier, close:()->Unit, openLibrary:(String)->Unit, tab:CommunityTabState?=null) {
     val c=TradingColors
     val api=actions.pine ?: return
     var epoch by remember(api) {mutableStateOf(api.session())}
@@ -259,6 +276,7 @@ internal fun CommunityWorkspace(actions:CommunityActions, runtime:TradingRuntime
     Surface(modifier.testTag("community-workspace"),color=c.Shell) {
         val current=epoch
         if(current==null) {
+            SideEffect { tab?.clear() }
             Box(Modifier.fillMaxSize().padding(20.dp),contentAlignment=Alignment.Center) {
                 FeedCard(Modifier.widthIn(max=430.dp)) {
                     WideLabel("UniTrading 社区",size=20,bold=true)
@@ -268,16 +286,22 @@ internal fun CommunityWorkspace(actions:CommunityActions, runtime:TradingRuntime
                 }
             }
         } else key(current) {
-            val feed=remember(api,current) {CommunityFeed(api,current,actions.authorName?.invoke().orEmpty())}
+            val feed=remember(api,current,tab) {
+                val name=actions.authorName?.invoke().orEmpty()
+                tab?.get(api,current,name) ?: CommunityFeed(api,current,name)
+            }
             val route=feed.route
-            var input by remember {mutableStateOf("")}
+            var input by remember {mutableStateOf(feed.search)}
             fun search(){if(input.trim().isNotEmpty())feed.go(SocialQuery("search",query=input.trim().removePrefix("@")))}
             LaunchedEffect(route,feed.reload) {feed.read(route)}
-            LaunchedEffect(input) {
+            LaunchedEffect(input,feed.modern) {
+                if(feed.modern)return@LaunchedEffect
                 if(input.isNotBlank()) {delay(520);search()}
                 else if(feed.route.page=="search")feed.go(SocialQuery())
             }
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+            if(feed.modern) {
+                CommunityPanels(feed,runtime,actions.account,close,openLibrary)
+            } else BoxWithConstraints(Modifier.fillMaxSize()) {
                 val tight=maxWidth<840.dp
                 val narrow=maxWidth<560.dp
                 val side=maxWidth>=961.dp
@@ -323,12 +347,13 @@ internal fun CommunityWorkspace(actions:CommunityActions, runtime:TradingRuntime
             if(feed.sharing) ShareDialog(feed,runtime,active,childId)
             if(feed.rules) RuleDialog { feed.rules=false }
             feed.details?.let { detail->key(detail.item){ DetailDialog(feed,detail,openLibrary) } }
+            if(feed.modern)CommunityOverlays(feed)
         }
     }
 }
 
 @Composable
-private fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Unit) {
+internal fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Unit) {
     val c=TradingColors
     val q=feed.route
     val page=feed.page
@@ -345,11 +370,11 @@ private fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Uni
         else->listOf("all" to "全部","scripts" to "Pine 脚本","pnl" to "今日盈亏")
     }
     val scope=rememberCoroutineScope()
-    val scroll=rememberLazyListState()
-    LaunchedEffect(q){scroll.scrollToItem(0)}
+    val scroll=feed.scroll
     LazyColumn(Modifier.fillMaxSize().testTag("community-feed"),scroll,verticalArrangement=Arrangement.spacedBy(12.dp),
         contentPadding=PaddingValues(bottom=20.dp)) {
-        item {
+        if(feed.modern) item { PhaseHeader(feed) }
+        else item {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 if(q.page=="profile")IconButton({feed.back()},Modifier.size(30.dp)){Icon(AppIcons.ArrowBack,"返回")}
                 WideLabel(if(q.page=="home") "社区动态" else channel(q.page),Modifier.weight(1f),if(narrow)16 else 19,bold=true)
@@ -360,14 +385,17 @@ private fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Uni
                 }
             }
         }
-        if(q.page=="profile")item { ProfileCard(feed,page.profile) }
-        if(q.page=="scripts"||q.page=="saved") item {
+        if(q.page=="profile")item {
+            if(feed.modern)ModernProfile(feed) else ProfileCard(feed,page.profile)
+        }
+        if(feed.modern)phaseItems(feed)
+        if(q.page=="scripts"||q.page=="saved"&&!feed.modern) item {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 WideLabel("社区 Pine",Modifier.weight(1f),14,c.Muted)
                 FeedButton("发布与管理脚本",AppIcons.Add,soft=true){openLibrary("")}
             }
         }
-        if(q.page=="search" || q.filter=="people") {
+        if(q.page=="search" || q.filter=="people" || q.page=="fans") {
             items(page.people,key={"u-"+it.name}) { u->
                 FeedCard { PersonRow(feed,u.name,"${u.followers} 粉丝  ·  ${u.scripts} 脚本",u.following) }
             }
@@ -389,13 +417,14 @@ private fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Uni
             }
         }
         if(q.filter!="people"&&!rank)items(page.posts,key={it.item}) {p->FeedPost(feed,p)}
-        if(empty)item(key="community-empty") {
+        if(empty && q.page !in listOf("inbox","admin","blocked","fans"))item(key="community-empty") {
             if(!loading)FeedCard {
                 WideLabel(when(q.page) {
                     "rank"->"暂无符合条件的日榜记录"
                     "search"->"没有匹配的账户或脚本"
                     "following"->"关注交易者，在这里查看更新"
-                    "saved"->"还没有收藏的脚本"
+                    "item"->"内容已移除或当前账户不可见"
+                    "saved"->"还没有收藏的内容"
                     else->"暂时没有动态"
                 },color=c.Muted)
                 if(!rank)FeedButton("浏览脚本库",AppIcons.Layers,soft=true){feed.go(SocialQuery("scripts"))}
@@ -403,15 +432,15 @@ private fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Uni
         }
         if(q.offset>0||page.more)item {
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                if(q.offset>0)FeedButton("上一页",soft=true){feed.route=q.copy(offset=q.offset-30)}
-                if(page.more)FeedButton("下一页",soft=true){feed.route=q.copy(offset=q.offset+30)}
+                if(q.offset>0)FeedButton("上一页",soft=true){feed.route=q.copy(offset=(q.offset-page.limit).coerceAtLeast(0))}
+                if(page.more)FeedButton("下一页",soft=true){feed.route=q.copy(offset=q.offset+page.limit)}
             }
         }
     }
 }
 
 @Composable
-private fun FeedDialog(title:String,close:()->Unit,actions:@Composable RowScope.()->Unit={},
+internal fun FeedDialog(title:String,close:()->Unit,actions:@Composable RowScope.()->Unit={},
                        content:@Composable ColumnScope.()->Unit) {
     val c=TradingColors
     Dialog(close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
@@ -457,13 +486,14 @@ private fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit)
     var source by remember {mutableStateOf<String?>(null)}
     var fetching by remember {mutableStateOf(false)}
     val close={feed.details=null}
-    FeedDialog(if(p.script)"脚本详情" else "盈亏与核验详情",close,{
-        if(p.script)FeedButton(if(p.access=="invite"&&!p.allowed)"查看授权说明" else "在图表中打开",AppIcons.Candlestick,primary=true){
+    val canOpen=!p.script || p.access=="open" || feed.api.protection!=null
+    FeedDialog(if(p.script)"脚本详情" else if(p.notePost)"动态详情" else "盈亏与核验详情",close,{
+        if(p.script && canOpen)FeedButton(if(p.access=="invite"&&!p.allowed)"查看授权说明" else "在图表中打开",AppIcons.Candlestick,primary=true){
             close();library(p.title)
         } else FeedButton("完成",primary=true,click=close)
     }) {
         WideLabel("@"+p.author+"  ·  "+moment(p.stamp),color=c.Muted)
-        if(p.script) {
+        if(p.notePost) NoteBody(feed,p,true) else if(p.script) {
             Text(p.title,color=c.Ink,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
             WideLabel(accessLabel(p.access),color=c.Accent)
             if(p.access=="open") {
@@ -479,7 +509,7 @@ private fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit)
                 }
                 source?.let { Text(it,Modifier.fillMaxWidth().background(c.Shell,RoundedCornerShape(10.dp)).padding(10.dp),
                     fontSize=13.sp,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace,color=c.Ink) }
-            } else Text("源码不公开。使用指标时仍需通过原有授权检查。",color=c.Muted,fontSize=14.sp)
+            } else Text(if(canOpen)"源码不公开。使用指标时仍需通过原有授权检查。" else "该设备暂不支持受保护脚本。",color=c.Muted,fontSize=14.sp)
         } else {
             ProfitSummary(p)
             if(p.note.isNotBlank())Text(p.note,color=c.Ink)
@@ -492,7 +522,10 @@ private fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit)
             HorizontalDivider(color=c.Border)
             WideLabel("评论",bold=true)
             feed.replies.forEach { r->
-                WideLabel("@${r.author}   ${moment(r.stamp)}",size=12,color=c.Muted)
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    WideLabel("@${r.author}   ${moment(r.stamp)}",Modifier.weight(1f),size=12,color=c.Muted)
+                    if(feed.modern&&r.author!=feed.viewer&&r.id>0)FeedButton("举报"){feed.report=p.item to r.id}
+                }
                 Text(r.body,color=c.Ink,fontSize=14.sp)
             }
             OutlinedTextField(comment,{comment=it.replace(Regex("[\\r\\n]")," ").take(200)},Modifier.fillMaxWidth(),

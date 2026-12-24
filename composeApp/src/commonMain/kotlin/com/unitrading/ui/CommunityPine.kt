@@ -41,10 +41,16 @@ internal class PineHttpError(val status: Int) : Exception()
 /** Only the open protocol can transmit source. Protected products require a different delivery path. */
 internal class CommunityPine(
     val session: () -> Long?,
-    private val exchange: (Long, String, ByteArray) -> ByteArray
+    private val exchange: suspend (Long, String, ByteArray) -> ByteArray
 ) {
     var protection: PineLicenses? = null
         internal set
+    internal suspend fun media(epoch: Long, body: ByteArray) = withContext(Dispatchers.IO) {
+        if (epoch != session()) throw PineHttpError(401)
+        val bytes = exchange(epoch,"pine-media",body)
+        if (epoch != session()) throw PineHttpError(401)
+        bytes
+    }
     internal suspend fun call(epoch: Long, op: String, body: JsonObject) = withContext(Dispatchers.IO) {
         if (epoch != session()) throw PineHttpError(401)
         val bytes = exchange(epoch,op,body.toString().encodeToByteArray())
