@@ -37,7 +37,7 @@ internal fun OrderSpread(spec: Instrument, quote: Quote?, session: MarketSession
     val english = LocalLanguage.current == UiLanguage.ENGLISH
     val current = quote.takeIf { replay || session == null || session == MarketSessionState.OPEN }
     val detail = spreadLabel(spec, current, LocalSpreadDisplay.current, english) ?: return
-    Row(Modifier.fillMaxWidth().testTag("order-spread").padding(vertical = 5.dp),
+    Row(Modifier.fillMaxWidth().testTag("order-spread").padding(vertical = if (LocalLandscapeTicket.current) 1.dp else 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider(Modifier.weight(1f), color = TradingColors.Border)
         Text(if (english) "Spread" else "点差", color = TradingColors.Muted, fontSize = 13.sp)

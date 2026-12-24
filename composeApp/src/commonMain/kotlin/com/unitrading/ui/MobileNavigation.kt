@@ -1,6 +1,12 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.*
@@ -38,6 +44,27 @@ internal fun MobileNavigation(selected: Int, onSelect: (Int) -> Unit) {
 /** Side navigation once a compact window is at least 600dp wide (landscape phones, portrait tablets). */
 @Composable
 internal fun MobileNavigationRail(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, dense: Boolean = false) {
+    if (dense && LocalChartPlatform.current != ChartPlatform.DESKTOP) {
+        val colors = MaterialTheme.colorScheme
+        Column(modifier.width(52.dp).fillMaxHeight().background(colors.surfaceContainer).testTag("mobile-navigation"),
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            destinations.forEach { destination ->
+                val current = selected == destination.id
+                Box(Modifier.weight(1f, fill = false).size(48.dp).clip(RoundedCornerShape(14.dp))
+                    .selectable(current, role = Role.Tab) { onSelect(destination.id) }
+                    .testTag("nav-${destination.id}")
+                    .then(if (destination.id == 0) Modifier.guideAnchor(GuideTarget.PANELS) else Modifier),
+                    contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(40.dp).background(if (current) colors.primaryContainer else colors.surfaceContainer,
+                        RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                        Icon(if (current) destination.selectedIcon() else destination.icon(), destination.label,
+                            Modifier.size(22.dp), tint = if (current) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        return
+    }
     NavigationRail(modifier.width(if (dense) 56.dp else 80.dp).testTag("mobile-navigation"), windowInsets = WindowInsets(0, 0, 0, 0)) {
         Spacer(Modifier.weight(1f))
         destinations.forEach { destination ->

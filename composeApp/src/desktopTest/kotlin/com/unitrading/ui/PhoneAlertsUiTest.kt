@@ -35,6 +35,7 @@ class PhoneAlertsUiTest {
             }
         }
         waitForIdle()
+        if (width > height) onNodeWithTag("expand-chart-accounts").performClick()
         onNodeWithTag("open-alerts").performClick()
         waitForIdle()
         verify(runtime, broker)

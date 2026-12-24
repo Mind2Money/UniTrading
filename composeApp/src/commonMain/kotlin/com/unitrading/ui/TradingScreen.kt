@@ -31,6 +31,8 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -318,7 +320,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         if (requestedChild != null) SideEffect { requestedChild = null }
         // Detached workspaces may select a different subaccount without replacing the main window's selection.
-        var activeChart by remember(plugin) { mutableStateOf(MAIN_CHART) }
+        // The chart slots below are rebuilt from disk on a workspace reload. Start with the root slot,
+        // then activate the restored selection so it cannot inherit the previous root's instrument.
+        var activeChart by remember(plugin, workspaceRevision) { mutableStateOf(MAIN_CHART) }
         val supportsDetachedAccounts = LocalChartPlatform.current == ChartPlatform.DESKTOP && LocalPanelWindowHost.current != null
         val mainAccountId = chosenAccountId.takeIf { id -> catalog.accounts.any { it.id == id } } ?: catalog.accounts.first().id
         val detachedAccounts = remember(plugin, supportsDetachedAccounts) { mutableStateMapOf<String, String>().apply {
@@ -514,7 +518,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         fun cellId(workspace: String, index: Int): String = if (index == 0) workspace
             else if (workspace == MAIN_CHART) "split$index" else "${workspace}s$index"
         fun layoutOf(workspace: String) = workspaceLayouts[workspace] ?: ChartSplitLayout.SINGLE
-        fun splitIds(workspace: String) = (0 until layoutOf(workspace).count).map { cellId(workspace, it) }
+        var tabletWorkspaceTabsVisible by remember { mutableStateOf(false) }
+        val phoneWorkspace = LocalChartPlatform.current != ChartPlatform.DESKTOP && !tabletWorkspaceTabsVisible
+        fun livePaneCount(workspace: String) = layoutOf(workspace).count.let { if (phoneWorkspace) minOf(it, PHONE_MAX_CHARTS) else it }
+        fun splitIds(workspace: String) = (0 until livePaneCount(workspace)).map { cellId(workspace, it) }
         val localLinks = LocalCommunity.current?.forgetLocal
         val communityTabs = LocalCommunity.current?.takeIf { it.catalog != null }
         var cloudOpening by remember(plugin) { mutableStateOf(false) }
@@ -525,12 +532,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val watchSymbols = watchLists[chartSourceId].orEmpty().toSet()
         // Open tabs own live chart series even while another tab is selected. Keep only the cells in each
         // workspace's current split layout; parked cells from an old larger layout are not open charts.
-        var tabletWorkspaceTabsVisible by remember { mutableStateOf(false) }
         val tabsEnabled = (LocalChartPlatform.current == ChartPlatform.DESKTOP && LocalPanelWindowHost.current != null) || tabletWorkspaceTabsVisible
         val liveWorkspaces = if (tabsEnabled) workspaceOrder.toSet() else detachedWorkspaces + selectedWorkspace
         val liveParkedCharts = parkedCharts.filterKeys { id ->
             val workspace = workspaceOf(id)
-            workspace in liveWorkspaces && (0 until layoutOf(workspace).count).any { cellId(workspace, it) == id }
+            workspace in liveWorkspaces && (0 until livePaneCount(workspace)).any { cellId(workspace, it) == id }
         }
         val chartSymbols = liveParkedCharts.values.mapTo(mutableSetOf()) { it.symbol }
         if (chartFeed is RangeChartFeed) chartSymbols.add(restoring ?: symbol)
@@ -564,6 +570,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var confirmation by remember(accountKey, symbol, executionSymbol) { mutableStateOf<Confirmation?>(null) }
         var mobileTab by remember { mutableStateOf(1) }
         // A user fold is independent of the temporary hiding used by the order panel and keyboard.
+        var landscapeLeft by rememberSaveable { mutableStateOf(false) }
         var phoneChartAccountsCollapsed by rememberSaveable { mutableStateOf(false) }
         var showOverview by remember { mutableStateOf(false) }
         var accountTab by remember { mutableStateOf(0) }
@@ -1499,8 +1506,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         scope.launch { runtime.chartPreferences.savePriceAxis() }
                     }
                 }
-                val primaryWorkspace = if (chartWindowsShown || MAIN_CHART !in workspaceOrder) selectedWorkspace else MAIN_CHART
-                val splitAvailable = desktop || (maxWidth >= 600.dp && layoutHeight >= 550.dp)
+                val primaryWorkspace = if (chartWindowsShown || phoneScreen || MAIN_CHART !in workspaceOrder) selectedWorkspace else MAIN_CHART
+                val splitAvailable = desktop || phoneScreen || (maxWidth >= 600.dp && layoutHeight >= 550.dp)
+                val phoneLandscape = phoneScreen && maxWidth > layoutHeight
+                val savedLayout = layoutOf(primaryWorkspace)
+                val phoneLayout = if (phoneLandscape && savedLayout in listOf(ChartSplitLayout.THREE_LEFT, ChartSplitLayout.THREE_TOP, ChartSplitLayout.TWO_ROWS)) savedLayout
+                    else phoneChartLayout(savedLayout.count, phoneLandscape)
+                val phoneSplit = phoneScreen && phoneLayout.count > 1
                 val guideAnchors = remember(runtime) { GuideAnchors() }
                 var workspaceGuideRequest by remember(runtime) { mutableIntStateOf(0) }
                 var showTemplateFiles by remember(runtime) { mutableStateOf(false) }
@@ -1533,16 +1545,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 LaunchedEffect(chartWindowsShown) {
                     if (chartWindowsShown) activateChart(workspaceSelected[selectedWorkspace] ?: selectedWorkspace)
                 }
+                LaunchedEffect(plugin, phoneScreen, primaryWorkspace) {
+                    if (phoneScreen) {
+                        val selected = workspaceSelected[primaryWorkspace]
+                        activateChart(selected?.takeIf { it in splitIds(primaryWorkspace) } ?: primaryWorkspace)
+                    }
+                }
                 LaunchedEffect(chartWindowsShown, splitAvailable, activeChart, primaryWorkspace) {
                     val workspace = workspaceOf(activeChart)
                     val visibleSplit = splitAvailable && workspace == primaryWorkspace &&
-                        (0 until layoutOf(primaryWorkspace).count).any { cellId(primaryWorkspace, it) == activeChart }
-                    if (!chartWindowsShown && !visibleSplit) activateChart(primaryWorkspace)
+                        activeChart in splitIds(primaryWorkspace)
+                    if (!chartWindowsShown && !visibleSplit && !phoneScreen) activateChart(primaryWorkspace)
                 }
                 val compactShort = compact && layoutHeight < 550.dp
                 // Compact windows wide enough for side navigation: landscape phones and portrait tablets.
                 val rail = compact && (maxWidth >= 600.dp || (maxWidth >= 480.dp && maxWidth > layoutHeight))
-                val denseLandscape = compactShort && rail
+                val denseLandscape = (compactShort || phoneLandscape) && rail
                 val landscapeDock = rail && maxWidth > layoutHeight
                 val environment = plugin.descriptor.environment
                 val syncAction: (() -> Unit)? = if (plugin.capabilities.resynchronize) ({ syncAccount() }) else null
@@ -1562,7 +1580,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 // the chart surface and never dims it, the dock measured alongside the chart, or a dialog.
                 val chartFirst = compact && mobileTab == 1 && !showOrderFlow
                 val unifiedChartBar = desktop || (tablet && chartFirst)
-                val orderLayout = tradingPreferences.orderPanelLayout.forScreen(phoneScreen)
+                val immersive = chartFirst && phoneLandscape
+                if (phoneScreen) ChartFullscreenEffect(immersive)
+                var cleanLandscape by remember(plugin, primaryWorkspace, immersive, orderActive) { mutableStateOf(false) }
+                val singleTicketChart = phoneSplit && orderActive && (!immersive || orderOpen &&
+                    (maxWidth < 710.dp || phoneLayout == ChartSplitLayout.THREE_COLUMNS && maxWidth < 910.dp))
+                var focusedPlot by remember(plugin, primaryWorkspace, immersive, orderActive) { mutableStateOf(false) }
+                NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
+                    isBackEnabled = (focusedPlot || cleanLandscape) && !keyboardOpen,
+                    onBackCompleted = { if (focusedPlot) focusedPlot = false else cleanLandscape = false })
+                val orderLayout = if (immersive) OrderPanelLayout.DOCKED else tradingPreferences.orderPanelLayout.forScreen(phoneScreen)
                 val keyboardTrading = !replayActive && !phoneScreen && tradingPreferences.keyboardTrading
                 val useOrderPopup = orderLayout == OrderPanelLayout.POPUP
                 // Context-menu orders use the right-hand ticket even in a narrower desktop/tablet workspace.
@@ -1576,14 +1603,25 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val orderOnChart = orderActive && !useOrderPopup
                 // Portrait phones keep their footer outside the sheet and dock. Compact desktop
                 // windows keep navigation inside the animated idle bar to avoid a chart height jump.
-                val showBottomNavigation = compact && !rail && (phoneScreen || !chartFirst)
+                val showBottomNavigation = compact && !immersive && !rail && (phoneScreen || !chartFirst)
                 val popupVisible = chartFirst && useOrderPopup && orderOpen && confirmation !is Confirmation.Place
                 val panelOpen = popupVisible || chartFirst && orderOnChart && orderOpen
                 @Composable fun phoneAccountRestore() {
-                    if (phoneScreen && chartFirst && phoneChartAccountsCollapsed && !orderOnChart)
-                        ActionIcon(AppIcons.ExpandMore, "展开账户栏", "expand-chart-accounts",
-                            modifier = Modifier.size(40.dp), iconSize = 20.dp) { phoneChartAccountsCollapsed = false }
+                    if (phoneScreen && chartFirst && phoneChartAccountsCollapsed && !orderOnChart) {
+                        val description = LocalLanguage.current.render("展开账户栏")
+                        Row(Modifier.height(40.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(9.dp))
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button) { phoneChartAccountsCollapsed = false }
+                            .testTag("expand-chart-accounts").semantics { contentDescription = description }
+                            .padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+                            Icon(AppIcons.ExpandMore, null, Modifier.size(20.dp), tint = colors.Muted)
+                        }
+                    }
                 }
+                val phonePicker: (@Composable () -> Unit)? = if (!phoneScreen || orderActive) null else ({
+                    PhoneLayoutMenu(phoneLayout, phoneLandscape, syncSettings(primaryWorkspace),
+                        { changeChartSync(primaryWorkspace, it) }, { selectSplitLayout(primaryWorkspace, it) })
+                })
                 // The receipt inside the dock's and the popup's form; the sheet shows it above its form, as it always did.
                 val orderNotice: @Composable () -> Unit = {
                     shownNotice()?.takeUnless { desktopStyle }?.let { current ->
@@ -1908,6 +1946,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 fun openAlertsFor(target: String, spec: Instrument, frame: Timeframe) {
                     alertEntry = AlertEntry(chartSourceId, target, spec, frame, chartFeed.market.value.quotes[spec.executionSymbol])
                 }
+                @Composable fun chartToolbarEnd(rangeChart: String?, narrowCloud: Boolean) {
+                    val endSlot = if (narrowCloud) Modifier.widthIn(max = 32.dp) else Modifier
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (narrowCloud) 0.dp else 4.dp)) {
+                        if (rangeChart != null) ChartSessionControls(ChartSession.ELECTRONIC,
+                            onSession = { value -> selectChartSession(rangeChart, value) })
+                        if (compact && orderFlowSupported) ActionIcon(AppIcons.TrendingUp, "订单流分析", "open-order-flow") {
+                            closeOrder(); showOrderFlow = true
+                        }
+                        if (!localDemo) Box(if (tradingWarning == null) endSlot else Modifier) {
+                            ConnectionStatusControl(statusMarket, compact = true, busy, syncAction, tradingWarning)
+                        }
+                        if (!immersive) { if (narrowCloud) Box(endSlot) { phoneAccountRestore() } else phoneAccountRestore() }
+                    }
+                }
+                val narrowPhoneCloud = phoneScreen && maxWidth < 400.dp && LocalCommunity.current?.mobile == true
                 val chartView: @Composable (String, Modifier, Boolean) -> Unit = { chartId, m, shared ->
                     val chartData = remember(openChartData, chartId) { openChartData.getOrPut(chartId) { OpenChartData(ChartPineState(scope)) } }
                     val active = chartId == workingChart
@@ -2117,9 +2171,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     // Split cells can be narrower than the desktop window that contains them.
                     val chartCompact = compact || maxWidth < 600.dp
                     val chartShort = chartCompact && maxHeight < 550.dp
-                    val narrowCloud = phoneScreen && maxWidth < 400.dp && LocalCommunity.current?.mobile == true
                     Row(Modifier.fillMaxSize()) {
-                    if (!workspaceFullscreen(chartWorkspace) && !shared) {
+                    if (!workspaceFullscreen(chartWorkspace) && !shared && !focusedPlot && !cleanLandscape && !(immersive && orderActive)) {
                         if (tablet && drawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
                             { scope.launch { indicatorController.apply(com.unitrading.app.IndicatorSettings()) } })
                         else if (!tablet && (!chartCompact || drawings.toolbarOpen)) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
@@ -2134,6 +2187,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     }
                     CompositionLocalProvider(LocalChartPineState provides chartData.pine,
                         LocalTradingPalette provides chartColors,
+                        LocalLandscapePlot provides if (!immersive) null else LandscapePlot(
+                            interactive = active && !focusedPlot && !orderActive,
+                            pickEntry = active && orderOpen && !busy && confirmation == null &&
+                                (draft.kind == OrderKind.LIMIT || draft.kind == OrderKind.STOP),
+                            toggleFocus = if (orderActive) null else ({ focusedPlot = !focusedPlot }),
+                        ),
                         com.unitrading.chart.LocalAxisWorkspace provides chartWorkspace) {
                     TradingChart("$brokerId/$displayedAccountId/${plugin.hashCode()}", shownInstrument, shownQuote, shownCandles, shownTimeframe, { frame -> selectTimeframe(chartId, frame) },
                         displayedAccount.positions.filter { it.symbol == shownExecution },
@@ -2159,19 +2218,21 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         // The legend's fold is remembered once the user toggles it; until then short phone screens start folded.
                         chrome = ChartChrome(chartCompact, if (desktopStyle) chartPreferences.chartLegendCollapsed[chartId] ?: false else chartPreferences.legendCollapsed ?: (compactShort || chartShort),
                             { folded -> scope.launch { if (desktopStyle) runtime.chartPreferences.setChartLegendCollapsed(chartId, folded) else runtime.chartPreferences.setLegendCollapsed(folded) } },
-                            ordering = compact && orderOnChart && orderOpen, drawings = drawings, showDrawingFavorites = active && !shared, views = runtime.chartViews,
+                            ordering = compact && orderOnChart && orderOpen && (!immersive || active), drawings = drawings, showDrawingFavorites = active && !shared && !focusedPlot && !cleanLandscape && !(immersive && orderActive), views = runtime.chartViews,
                             chartViewId = if (chartId == MAIN_CHART) null
                                 else "$chartId:${chartPreferences.drawingLayoutEpochs[chartWorkspace] ?: 0L}",
                             showHistory = historyVisible, onShowHistory = { visible ->
                                 runtime.chartPreferences.selectHistoryVisible(visible)
                                 scope.launch { runtime.chartPreferences.saveHistoryVisibility() }
                             },
-                            sharedToolbar = shared, layerState = if (shared) layersFor(chartId) else null,
+                            sharedToolbar = shared || immersive, layerState = if (shared || phoneSplit || immersive) layersFor(chartId) else null,
+                            phoneLayout = if (!shared) phonePicker else null,
                             chartStyle = chartPreferences.styleForChart(chartId),
                             rangeBars = rangeBars, rangeSeries = rangeKey,
                             onChartStyle = { style -> scope.launch { runtime.chartPreferences.setChartStyleFor(chartId, style) } },
                             desktopAxisStyle = desktopStyle, tabletCompactAxis = tablet,
-                            showDrawingToolbarToggle = !workspaceFullscreen(chartWorkspace), showNavigation = !desktopStyle || tablet,
+                            showDrawingToolbarToggle = !immersive && !workspaceFullscreen(chartWorkspace) && (!phoneScreen || !shared || active),
+                            showNavigation = (!desktopStyle || tablet) && !(phoneScreen && shared),
                             statusQuote = shownInstrument.priceSymbol?.let { market.quotes[it] },
                             sessionCalendar = market.sessionCalendar,
                             showWatermark = appearance.showChartWatermark,
@@ -2271,19 +2332,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             } },
                             locked = chartPreferences.chartLocked && !chartCompact,
                             onLocked = if (chartCompact) null else { locked: Boolean -> scope.launch { runtime.chartPreferences.setChartLocked(locked) }; Unit }, toolbarEnd = {
-                                val endSlot = if (narrowCloud) Modifier.widthIn(max = 32.dp) else Modifier
-                                Row(verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(if (narrowCloud) 0.dp else 4.dp)) {
-                                    if (!shared && rangeTicks != null) ChartSessionControls(ChartSession.ELECTRONIC,
-                                        onSession = { value -> selectChartSession(chartId, value) })
-                                    if (compact && orderFlowSupported) ActionIcon(AppIcons.TrendingUp, "订单流分析", "open-order-flow") {
-                                        closeOrder(); showOrderFlow = true
-                                    }
-                                    if (!localDemo) Box(if (tradingWarning == null) endSlot else Modifier) {
-                                        ConnectionStatusControl(statusMarket, compact = true, busy, syncAction, tradingWarning)
-                                    }
-                                    if (narrowCloud) Box(endSlot) { phoneAccountRestore() } else phoneAccountRestore()
-                                }
+                                chartToolbarEnd(chartId.takeIf { !shared && rangeTicks != null }, narrowPhoneCloud)
                             }))
                     }
 
@@ -2343,7 +2392,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         ),
                         ChartToggle(if (indicatorSettings.indicators.isEmpty()) "指标" else "指标 ${indicatorSettings.indicators.size}",
                             indicatorSettings.indicators.any { it.visible }) { work { indicatorChartId = target; editingIndicator = null; showIndicators = true } },
-                        modifier, compact = compact && !singleLine, trailing = { phoneAccountRestore() },
+                        modifier, compact = compact && !singleLine, trailing = {
+                            if (phoneScreen) chartToolbarEnd(target.takeIf { rangeTicksFor(it) != null }, narrowPhoneCloud)
+                        }, phoneLayout = phonePicker,
                         onAlerts = if (hasAlertRail(workspace)) null else ({ openAlertsFor(target, selectedInstrument, selectedFrame) }),
                         chartStyleControl = {
                             ChartStyleMenu(chartPreferences.styleForChart(target), framed = !phoneScreen) { style ->
@@ -2351,11 +2402,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                         },
                         additionalControls = {
-                            ChartLayoutMenu(layoutOf(workspace), syncSettings(workspace), { changeChartSync(workspace, it) }) {
-                                selectSplitLayout(workspace, it)
-                            }
-                            LocalCommunity.current?.let { community ->
-                                CommunityLayoutButton(community, workspace)
+                            if (phoneScreen) {
+                                LocalCommunity.current?.takeIf { it.mobile }?.let { PhoneCommunityLayoutButton(it, workspace) }
+                            } else {
+                                ChartLayoutMenu(layoutOf(workspace), syncSettings(workspace), { changeChartSync(workspace, it) }) {
+                                    selectSplitLayout(workspace, it)
+                                }
+                                LocalCommunity.current?.let { community -> CommunityLayoutButton(community, workspace) }
                             }
                             if (desktopStyle) ChartSessionControls(
                                 if (rangeTicksFor(target) != null) ChartSession.ELECTRONIC else chartPreferences.sessionForChart(target),
@@ -2426,27 +2479,32 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val currentDrawings = runtime.drawingsForChart(selected)
                     runtime.undoForChart(selected, scope)
                     Column(m) {
-                        if (ownToolbar || !unifiedChartBar) {
-                            sharedChartBar(workspace, Modifier.fillMaxWidth().padding(horizontal = 4.dp), ownToolbar)
+                        if (!immersive && (ownToolbar || !unifiedChartBar)) {
+                            sharedChartBar(workspace, Modifier.fillMaxWidth().padding(horizontal = if (phoneScreen) 0.dp else 4.dp), ownToolbar)
                             DividerLine()
                         }
                         Row(Modifier.weight(1f).fillMaxWidth()) {
-                            if (!workspaceFullscreen(workspace)) {
-                                if (!tablet || currentDrawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(currentDrawings, indicatorSettings.indicators.size,
+                            if (!workspaceFullscreen(workspace) && !(immersive && (cleanLandscape || orderActive))) {
+                                if ((!tablet && !phoneScreen) || currentDrawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(currentDrawings, indicatorSettings.indicators.size,
                                     { scope.launch { indicatorController.apply(IndicatorSettings()) } })
                             }
                             key(workspace) {
-                                ChartSplitWorkspace(layoutOf(workspace), selected, { id, cellModifier -> chartView(id, cellModifier, true) },
+                                ChartSplitWorkspace(if (phoneScreen) phoneLayout else layoutOf(workspace), selected, { id, cellModifier -> chartView(id, cellModifier, true) },
                                     Modifier.weight(1f).fillMaxHeight(), chartId = { id ->
                                         if (id == "main") workspace else cellId(workspace, id.removePrefix("split").toInt())
-                                    }, ratiosOverride = workspaceRatios[workspace], favoriteDrawings = currentDrawings, showFrames = !phoneScreen)
+                                    }, ratiosOverride = workspaceRatios[workspace], favoriteDrawings = currentDrawings.takeUnless { immersive && (cleanLandscape || orderActive) },
+                                    showFrames = !phoneScreen, phone = phoneScreen, lockSelection = immersive && orderActive)
                             }
                         }
                     }
                 }
                 val chart: @Composable (Modifier) -> Unit = { m ->
-                    if (!splitAvailable) chartView(primaryWorkspace, if (phoneScreen) m else m.chartFrame(), false)
-                    else workspaceView(primaryWorkspace, m, false)
+                    when {
+                        focusedPlot || singleTicketChart -> chartView(workingChart, m, false)
+                        phoneScreen && !phoneSplit -> chartView(primaryWorkspace, m, false)
+                        !splitAvailable -> chartView(primaryWorkspace, m.chartFrame(), false)
+                        else -> workspaceView(primaryWorkspace, m, false)
+                    }
                 }
                 // Notifications occupy overlay space, never alter chart/panel constraints, and do not dim the workspace.
                 fun BoxScope.tradeNoticePosition(notice: TradingNotice): Modifier =
@@ -3027,7 +3085,48 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     desktop = desktop,
                     tabletFont = display.fontSize.takeIf { tablet },
                     guideAnchors = guideAnchors.takeIf { trackGuideAnchors },
-                    navigationRail = { if (rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape) },
+                    railAtEnd = immersive && !landscapeLeft,
+                    navigationRail = {
+                        if (immersive && !cleanLandscape && !focusedPlot && !orderActive) {
+                            val drawings = runtime.drawingsForChart(workingChart)
+                            LandscapeChartRail(
+                                layout = { phonePicker?.invoke() }, onBack = { selectTab(0) },
+                                left = landscapeLeft, onHand = { landscapeLeft = !landscapeLeft },
+                                onClean = { cleanLandscape = true },
+                                onIndicators = {
+                                    indicatorChartId = workingChart
+                                    editingIndicator = null
+                                    initialPineAnchors = emptyList()
+                                    showIndicators = true
+                                },
+                                drawing = drawings.toolbarOpen, onDraw = { drawings.toolbarOpen = !drawings.toolbarOpen },
+                                onAlerts = { openAlertsFor(workingChart, instrument, timeframe) },
+                                onPositions = { accountTab = 1; selectTab(4) },
+                                onOrder = {
+                                    draft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
+                                    openOrderEditor()
+                                },
+                                onAccount = { accountTab = 0; selectTab(4) }, onSettings = { selectTab(3) },
+                                accounts = {
+                                    AccountContextBar(registry, plugin, accountId, ::chooseBroker, ::chooseAccount,
+                                        Modifier.fillMaxWidth(), enabled = !busy, dense = true, aliases = runtime.accountAliases,
+                                        phone = true, onRename = { renaming = it })
+                                },
+                                tools = {
+                                    val layers = layersFor(workingChart)
+                                    ChartStyleMenu(chartPreferences.styleForChart(workingChart), framed = false) { style ->
+                                        scope.launch { runtime.chartPreferences.setChartStyleFor(workingChart, style) }
+                                    }
+                                    com.unitrading.chart.LayerMenu(listOf(
+                                        ChartToggle("仓位", layers.showPositions) { layers.showPositions = !layers.showPositions },
+                                        ChartToggle("挂单", layers.showOrders) { layers.showOrders = !layers.showOrders },
+                                        ChartToggle("数据表", layers.showData) { layers.showData = !layers.showData },
+                                    ), compact = true)
+                                    LocalCommunity.current?.takeIf { it.mobile }?.let { PhoneCommunityLayoutButton(it, primaryWorkspace) }
+                                    chartToolbarEnd(workingChart.takeIf { rangeTicksFor(it) != null }, false)
+                                })
+                        } else if (!immersive && rail) MobileNavigationRail(mobileTab, selectTab, dense = denseLandscape)
+                    },
                     footer = {
                         if (showBottomNavigation) MobileNavigation(mobileTab, selectTab)
                         else if (desktop && !tablet && !chartFullscreen) {
@@ -3112,7 +3211,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                         DividerLine()
                     }
-                    if (compact && !unifiedChartBar) {
+                    if (compact && !unifiedChartBar && !immersive) {
                         val showAccountBar = !(chartFirst && (orderOnChart || phoneScreen && phoneChartAccountsCollapsed)) && (!keyboardOpen || popupVisible)
                         val accountBarHeight by animateDpAsState(
                             if (showAccountBar) { if (denseLandscape) 41.dp else if (phoneScreen) 49.dp else 57.dp } else 0.dp, tween(180), label = "account-bar-height")
@@ -3486,7 +3585,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         when (mobileTab) {
                             4 -> accountHub(Modifier.weight(1f).fillMaxWidth())
                             0 -> MarketWatch(plugin, market, account, symbol, ::chooseSymbol, Modifier.weight(1f), runtime.marketWatch, accountName) { barStatus() }
-                            1 -> MobileChartTab(orderSession, rail, phoneScreen, denseLandscape) { dock ->
+                            1 -> MobileChartTab(orderSession, rail, phoneScreen, denseLandscape,
+                                splitWorkspace = primaryWorkspace.takeIf { phoneSplit && !singleTicketChart }) { dock ->
                                 val tradeBar: @Composable () -> Unit = {
                                     Column(Modifier.fillMaxWidth()) {
                                         MobileTradeBar(account, onOpen = {
@@ -3537,7 +3637,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         })
                                 } else MobileOrderDockLayout(
                                     Modifier.weight(1f).fillMaxWidth().then(if (orderOnChart && orderOpen) Modifier.imePadding() else Modifier),
-                                    editing = orderOnChart && orderOpen, landscape = landscapeDock,
+                                    editing = orderOnChart && orderOpen, landscape = landscapeDock || immersive,
+                                    immersive = immersive, minimized = immersive && orderOnChart && !orderOpen, dockLeft = immersive && landscapeLeft,
                                     keyboardOpen = keyboardOpen, advanced = advancedOrder,
                                     bottomHeight = if (orderOnChart) MobileOrderDockPeekHeight else dock.idleHeight,
                                     chart = { chart(Modifier.fillMaxSize()) },
@@ -3545,7 +3646,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         if (orderOnChart) {
                                             MobileOrderDock(instrument, quote, plugin.capabilities, accountName, draft, ::changeDraft,
                                                 orderPanelState, { orderPanelState = it }, { closeOrder() }, ::reviewMobileOrder,
-                                                canSubmitDraft, busy, skipConfirmation, keyboardOpen, brackets = brackets, calculatedLots = request?.lotsHundredths,
+                                                canSubmitDraft, busy, skipConfirmation, keyboardOpen, immersive = immersive, dockLeft = immersive && landscapeLeft, brackets = brackets, calculatedLots = request?.lotsHundredths,
                                                 reduction = reduction) {
                                                 OrderForm(instrument, quote, plugin.capabilities, draft, ::changeDraft, preview, busy,
                                                     ::reviewMobileOrder, Modifier.weight(1f),
@@ -3564,7 +3665,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                                     orderNotice = if (orderOpen) orderNotice else ({}),
                                                     marketSession = rememberOrderMarketSession(instrument, market, environment))
                                             }
-                                        } else tradeBar()
+                                        } else if (!immersive) tradeBar()
                                     })
                             }
                             else -> if (showActivity) {
@@ -3586,6 +3687,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                     }
                 }) {
+                if (immersive && (cleanLandscape || focusedPlot) && !orderActive)
+                    LandscapeRestore(landscapeLeft) { cleanLandscape = false; focusedPlot = false }
                 if (noticeWindow.value == null) notices(if (desktop) 72.dp else if (keyboardOpen) 8.dp else 56.dp, observedHeight * .65f, desktop)
                 if (desktop && showOverview) {
                     Dialog(onDismissRequest = { showOverview = false }) {
@@ -3678,6 +3781,7 @@ private fun TradingWorkspaceFrame(
     desktop: Boolean,
     tabletFont: UiFontSize?,
     guideAnchors: GuideAnchors?,
+    railAtEnd: Boolean,
     navigationRail: @Composable () -> Unit,
     footer: @Composable () -> Unit,
     header: @Composable ColumnScope.() -> Unit,
@@ -3694,7 +3798,7 @@ private fun TradingWorkspaceFrame(
         val content = if (desktop) desktopContent else mobileContent
         Box(Modifier.fillMaxSize().imePadding()) {
             Row(Modifier.fillMaxSize()) {
-                navigationRail()
+                if (!railAtEnd) navigationRail()
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     header()
                     if (LocalChartPlatform.current == ChartPlatform.DESKTOP) {
@@ -3710,6 +3814,7 @@ private fun TradingWorkspaceFrame(
                         footer()
                     }
                 }
+                if (railAtEnd) navigationRail()
             }
             overlays()
         }

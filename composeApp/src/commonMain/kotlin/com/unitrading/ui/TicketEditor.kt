@@ -76,7 +76,7 @@ private fun TicketNumber(value: String, tag: String, enabled: Boolean, modifier:
         BasicTextField(value, change, Modifier.weight(1f).testTag(tag), enabled = enabled, singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.Ink, textAlign = TextAlign.Center),
             keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal),
-            decorationBox = { inner -> Box(Modifier.fillMaxWidth().heightIn(min = if (LocalPhoneTicket.current) 44.dp else 36.dp),
+            decorationBox = { inner -> Box(Modifier.fillMaxWidth().heightIn(min = if (LocalLandscapeTicket.current) 29.dp else if (LocalPhoneTicket.current) 44.dp else 36.dp),
                 contentAlignment = Alignment.Center) { inner() } })
     }
 }
@@ -141,6 +141,16 @@ private fun Presets(editor: TicketEditor, busy: Boolean) {
 }
 
 @Composable
+internal fun TicketMode(editor: TicketEditor, spec: Instrument, draft: OrderDraft, order: OrderRequest?,
+    change: (OrderDraft) -> Unit, busy: Boolean) {
+    val landscape = LocalLandscapeTicket.current
+    SegmentedChoice(listOf(false,true), editor.terms.risk != null, { if (it) "风险" else "手数" },
+        { if (it) "ticket-mode-risk" else "ticket-mode-size" }, { editor.switch(it, spec, draft, order, change) },
+        Modifier.width(if (landscape) 104.dp else 110.dp), enabled = !busy,
+        height = if (landscape) 34.dp else if (LocalPhoneTicket.current) 44.dp else 36.dp)
+}
+
+@Composable
 internal fun TicketSizing(editor: TicketEditor, spec: Instrument, draft: OrderDraft, change: (OrderDraft) -> Unit,
     cap: QuantityCapacityState, busy: Boolean, order: OrderRequest?, quote: Quote? = null) {
     val terms = editor.terms
@@ -155,17 +165,19 @@ internal fun TicketSizing(editor: TicketEditor, spec: Instrument, draft: OrderDr
             for (lots in choices) {
                 val selected = spec.parseQuantity(draft.quantity) == lots
                 TextButton({ change(draft.copy(quantity = spec.formatQuantity(lots))) },
-                    modifier = Modifier.weight(1f).testTag("order-quantity-preset-$lots"),
+                    modifier = Modifier.weight(1f).testTag("order-quantity-preset-$lots")
+                        .then(if (LocalLandscapeTicket.current) Modifier.height(30.dp) else Modifier),
                     shape = RoundedCornerShape(7.dp), contentPadding = PaddingValues(0.dp),
                     enabled = !busy && (cap.checkedMaximum?.let { lots <= it } != false),
-                    colors = ButtonDefaults.textButtonColors(containerColor = if (selected) TradingColors.Selection else TradingColors.Shell)) {
+                    colors = if (LocalLandscapeTicket.current) ButtonDefaults.textButtonColors(
+                        containerColor = if (selected) MaterialTheme.colorScheme.primary else TradingColors.Shell,
+                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else TradingColors.Ink)
+                    else ButtonDefaults.textButtonColors(containerColor = if (selected) TradingColors.Selection else TradingColors.Shell)) {
                     Text(spec.formatQuantity(lots), fontSize = 12.sp)
                 }
             }
         }
-        SegmentedChoice(listOf(false,true), risk, { if (it) "风险" else "手数" },
-            { if (it) "ticket-mode-risk" else "ticket-mode-size" }, { editor.switch(it, spec, draft, order, change) },
-            Modifier.width(110.dp), enabled = !busy, height = if (LocalPhoneTicket.current) 44.dp else 36.dp)
+        if (!LocalLandscapeTicket.current || risk) TicketMode(editor, spec, draft, order, change, busy)
     }
     if (risk) {
         Presets(editor, busy)
@@ -271,25 +283,35 @@ internal fun TicketLeg(stop: Boolean, editor: TicketEditor, spec: Instrument, dr
         change(draft.withProtectionPrice(stop, ""))
         select(next, if (next == TicketUnit.R) "2" else "")
     }
+    fun enable(next: Boolean) {
+        change(draft.withProtectionEnabled(spec, quote, stop, next))
+        if (!next) select(TicketUnit.PRICE, "")
+    }
     Column(modifier.border(1.dp, colors.Border, RoundedCornerShape(9.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).heightIn(min = if (LocalPhoneTicket.current) 44.dp else 36.dp)
-                .testTag("$tag-enabled").toggleable(active, enabled = enabled && !required, role = Role.Switch) { next ->
-                    if (next) change(draft.withProtectionEnabled(spec, quote, stop, true)) else {
-                        change(draft.withProtectionEnabled(spec, quote, stop, false))
-                        select(TicketUnit.PRICE, "")
-                    }
-                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                CompactSwitch(active, onCheckedChange = null, enabled = enabled && !required)
-                Text(if (stop) "止损" else "止盈", fontSize = 12.sp)
+            Row(Modifier.weight(1f).heightIn(min = if (LocalLandscapeTicket.current) 30.dp else if (LocalPhoneTicket.current) 44.dp else 36.dp)
+                .testTag("$tag-enabled").toggleable(active, enabled = enabled && !required, role = Role.Switch,
+                    onValueChange = ::enable), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (LocalLandscapeTicket.current) {
+                    Text(if (stop) "止损" else "止盈", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (!active) colors.Muted else if (stop) colors.DownText else colors.UpText)
+                } else {
+                    CompactSwitch(active, onCheckedChange = null, enabled = enabled && !required)
+                    Text(if (stop) "止损" else "止盈", fontSize = 12.sp)
+                }
             }
             Box {
-                TextButton({ open = true }, Modifier.testTag("$tag-unit"), enabled = enabled,
+                TextButton({ open = true }, Modifier.testTag("$tag-unit")
+                    .then(if (LocalLandscapeTicket.current) Modifier.height(30.dp) else Modifier), enabled = enabled,
                     contentPadding = PaddingValues(horizontal = 2.dp)) {
-                    Text(unit.label, fontSize = 12.sp, color = if (active) colors.Accent else colors.Muted)
+                    Text(if (LocalLandscapeTicket.current && !active) "关闭" else unit.label, fontSize = 12.sp, color = if (active) colors.Accent else colors.Muted)
                     Icon(AppIcons.ExpandMore, null, Modifier.size(14.dp))
                 }
                 DropdownMenu(open, { open = false }, shape = RoundedCornerShape(10.dp), containerColor = colors.Surface) {
+                    if (LocalLandscapeTicket.current && active && !required) {
+                        DropdownMenuItem(text = { Text("关闭") }, onClick = { open = false; enable(false) },
+                            modifier = Modifier.testTag("$tag-off"))
+                    }
                     for (option in TicketUnit.entries) {
                         if (stop && (option == TicketUnit.R || required && option == TicketUnit.CASH)) continue
                         DropdownMenuItem(text = { Text(option.label) }, onClick = {
@@ -306,7 +328,7 @@ internal fun TicketLeg(stop: Boolean, editor: TicketEditor, spec: Instrument, dr
             fun update(next: String) {
                 if (unit == TicketUnit.PRICE) change(draft.withProtectionPrice(stop, next)) else select(unit, next)
             }
-            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(bottom = if (LocalLandscapeTicket.current) 1.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 val ticks = unit == TicketUnit.TICKS
                 if (ticks) TextButton({ update(((value.toLongOrNull() ?: 1L) - 1).coerceAtLeast(1).toString()) },
                     Modifier.width(36.dp), enabled = enabled && (value.toLongOrNull() ?: 0) > 1, contentPadding = PaddingValues(0.dp)) { Text("−") }

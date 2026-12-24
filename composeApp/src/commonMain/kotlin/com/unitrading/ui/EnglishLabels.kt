@@ -325,6 +325,14 @@ s/步|s/step
 三列|Three columns
 三列两行|3 × 2
 三图|Three charts
+净屏|Clean
+工具|Tools
+左右双图|Side by side
+上下双图|Stacked
+移到左侧|Move left
+移到右侧|Move right
+菜单|Menu
+主副图|1 + 2
 三行|Three rows
 三角形|Triangle
 三角形态|Triangle pattern

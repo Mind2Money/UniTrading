@@ -238,4 +238,46 @@ class PineWorkBudgetTest {
             assertEquals(if (alsoArray) 10L else 5L, metrics.intrabarRows)
         }
     }
+
+    @Test fun occasionalHistoryRebuildCompletesAndRaisesTheSameSignal() {
+        val budget = PineWorkBudget()
+        val app = runtime("""
+            var total = 0
+            if bar_index % 12 == 0
+                counts = array.new_int(64, 0)
+                for row = 0 to 59
+                    for col = 0 to 63
+                        counts.set(col, counts.get(col) + 1)
+                total += array.sum(counts)
+            plot(total)
+            alertcondition(total > nz(total[1]), "rebuilt", "rebuilt")
+        """, minutes(50), Timeframe.M1, PineSecurityContext(emptyMap()), budget)
+        val out = app.run()
+        for (i in 0..49) {
+            assertEquals(3840.0 * (1 + i / 12), out.plots.single().values[i])
+            assertEquals(i % 12 == 0, out.alerts.single().values[i])
+        }
+        assertTrue(budget.used > 5 * 25_000)
+    }
+
+    @Test fun countedBurstsCannotHideUnboundedOrSustainedWork() {
+        fun run(body: String, n: Int = 3, budget: PineWorkBudget = PineWorkBudget()) =
+            runtime(body, minutes(n), Timeframe.M1, PineSecurityContext(emptyMap()), budget).run()
+        val repeated = """
+            total = 0
+            for i = 1 to 9000
+                total += 1
+            plot(total)
+        """
+        assertEquals(9000.0, run(repeated).plots.single().values.last())
+        assertTrue("单根" in assertFailsWith<PineException> { run(repeated, 80) }.detail)
+        val absolute = PineWorkBudget()
+        assertTrue("单根" in assertFailsWith<PineException> {
+            run(repeated.replace("9000", "900000"), budget = absolute)
+        }.detail)
+        assertTrue(absolute.used in 499_990L..500_000L)
+        assertEquals("脚本总计算量超过限制", assertFailsWith<PineException> {
+            run(repeated, budget = PineWorkBudget(limit = 30_000))
+        }.detail)
+    }
 }

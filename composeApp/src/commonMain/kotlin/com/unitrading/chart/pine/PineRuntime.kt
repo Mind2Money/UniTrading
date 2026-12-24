@@ -113,6 +113,9 @@ private const val MAX_RUNTIME_CALL_SITES = 2048
 private const val MAX_EXPANDED_RUNTIME_STATE = 8_192
 private const val MAX_HISTORICAL_BAR_WORK = 25_000
 private const val MAX_LONG_SCRIPT_BAR_WORK = 125_000
+// Up to one ordinary array read/modify/write per counted iteration may draw on
+// the reserve. Count actual iterations, never the (possibly changing) loop bound.
+private const val BURST_PER_ITERATION = 32
 
 /** Snapshot replay makes the changing last bar deterministic: no speculative object or variable survives a replay. */
 internal fun runPine(
@@ -542,6 +545,10 @@ internal class PineRuntime(
     private var functionRange = Double.NaN
     private var barWork = 0
     private var barLimit = MAX_HISTORICAL_BAR_WORK
+    private var countedIterations = 0
+    // One bounded startup allowance, refilled only by unused historical work.
+    // Checkpoints copy the balance so rollback cannot accumulate credit.
+    private var loopReserve = MAX_PINE_BAR_WORK
     private var intrabarCounts: PineIntrabarCounts? = null
     private var activeLine = 1
     private var seriesCount = 0
@@ -577,7 +584,12 @@ internal class PineRuntime(
 
     private val charge: (Int) -> Unit = ::chargeWork
     private fun chargeWork(cost: Int) {
-        if (cost < 0 || cost > barLimit - barWork) throw PineException("单根 K 线的脚本计算量超过限制", activeLine)
+        if (cost < 0 || cost > barLimit - barWork) {
+            val extra = minOf(loopReserve, countedIterations * BURST_PER_ITERATION)
+            val ceiling = minOf(MAX_PINE_BAR_WORK, barLimit + extra)
+            if (cost < 0 || cost > ceiling - barWork)
+                throw PineException("单根 K 线的脚本计算量超过限制（第 ${bar + 1} 根）", activeLine)
+        }
         barWork += cost
         budget.charge(cost, activeLine, checkCancelled)
     }
@@ -681,6 +693,7 @@ internal class PineRuntime(
         functionPriceBar = -1
         states[index] = state
         barWork = 0
+        countedIterations = 0
         intrabarCounts?.clear()
         // Indicators such as Volume Profile build their geometry on the last bar.
         barLimit = when {
@@ -701,6 +714,13 @@ internal class PineRuntime(
             if (seeds.fields.isNotEmpty()) records.restoreIntrabar(seeds.fields, ::restoreIntrabarValue)
             if (seeds.randomStates.isNotEmpty()) functions.restoreRandomStates(seeds.randomStates)
             block(script.program.statements, scope)
+            // Intrabar data and last-bar drawing allowances are not transferable.
+            if (!state.last) {
+                val ordinary = if (script.hasManyDeclarations) MAX_LONG_SCRIPT_BAR_WORK else MAX_HISTORICAL_BAR_WORK
+                val unused = (ordinary - barWork).coerceAtLeast(0)
+                val borrowed = (barWork - barLimit).coerceAtLeast(0)
+                loopReserve = (loopReserve + unused - borrowed).coerceIn(0, MAX_PINE_BAR_WORK)
+            }
         } catch (error: PineException) {
             throw script.program.locate(error)
         }
@@ -836,6 +856,7 @@ internal class PineRuntime(
         copy.states = states.checkpoint(nextCandles.size)
         copy.bar = bar
         copy.barLimit = barLimit
+        copy.loopReserve = loopReserve
         return copy
     }
 
@@ -1291,6 +1312,7 @@ internal class PineRuntime(
         while (if (ascending) index <= to else index >= to) {
             activeLine = statement.line
             chargeWork(1)
+            countedIterations++
             variable.setNumber(bar, index, charge)
             scope.enter()
             scope.define(variable)
@@ -1331,6 +1353,7 @@ internal class PineRuntime(
         while (index < (array?.values?.size ?: matrix?.let { collections.loopRows(it, statement.line) } ?: keys!!.size)) {
             activeLine = statement.line
             chargeWork(1)
+            countedIterations++
             val key = keys?.get(index)
             val element = when {
                 array != null -> array.values[index]
