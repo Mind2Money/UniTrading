@@ -28,6 +28,7 @@ import com.unitrading.cloud.AndroidLayoutHost
 import com.unitrading.cloud.AndroidLayouts
 import com.unitrading.ui.LicenseGate
 import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.AndroidChartWindow
 import com.unitrading.ui.TradingScreen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +62,9 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalLanguage provides preferences.language) {
                 LicenseGate(model.license, model.runtime.theme, model.runtime.tradingPreferences) {
                     AndroidLayoutHost(model.runtime, model.layouts) {
-                        TradingScreen(model.runtime, login, updates = model.updates)
+                        AndroidChartWindow(window) {
+                            TradingScreen(model.runtime, login, updates = model.updates)
+                        }
                     }
                 }
             }

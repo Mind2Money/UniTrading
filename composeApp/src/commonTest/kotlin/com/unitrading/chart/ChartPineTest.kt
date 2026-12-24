@@ -3,7 +3,10 @@ package com.unitrading.chart
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.chart.pine.MAX_PINE_BARS
+import com.unitrading.chart.pine.PineChartContext
+import kotlinx.coroutines.test.advanceTimeBy
 import com.unitrading.chart.pine.PinePlot
+import com.unitrading.chart.pine.PinePlotSamples
 import com.unitrading.chart.pine.PinePlotStyle
 import com.unitrading.chart.pine.PineResult
 import com.unitrading.chart.pine.PineWorkers
@@ -22,6 +25,51 @@ import kotlin.test.assertNull
 class ChartPineTest {
     private fun bar(time: Long) = Candle(time, 10_000, 10_100, 9_900, 10_000)
     private val candles = (1L..8).map { bar(it * 60_000) }
+
+    private fun input(left: Long) = ChartPineInput(candles, false, true, emptyMap(), null, emptySet(),
+        emptyMap(), emptyList(), emptyMap(), emptyMap(), emptyList(), null, emptySet(),
+        PineChartContext(leftTime = left, rightTime = candles.last().timeMs))
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun boundsCoalesceButReleaseFlushesAndAnOldTimerCannotOverwriteNewerData() = runTest {
+        val feed = PineChartFeed(this, input(0))
+        repeat(12) { i ->
+            feed.submit(input(i + 1L), pressed = true)
+            advanceTimeBy(4)
+            assertEquals(0L, feed.value.chart.leftTime)
+        }
+        val latest = input(13).copy(clock = 890L, bars = candles.dropLast(1) + candles.last().copy(close = 10_050))
+        feed.submit(latest, pressed = true)
+        assertEquals(890L, feed.value.clock)
+        assertEquals(10_050L, feed.value.bars.last().close)
+        assertEquals(0L, feed.value.chart.leftTime)
+        feed.submit(latest, pressed = false)
+        assertEquals(latest, feed.value)
+        advanceTimeBy(100)
+        assertEquals(latest, feed.value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun wheelsHaveBoundedLatencyAndBarChangesBypassTheTimer() = runTest {
+        val feed = PineChartFeed(this, input(0))
+        repeat(8) {
+            feed.submit(input(it + 1L), false)
+            advanceTimeBy(8)
+        }
+        runCurrent()
+        assertEquals(input(8), feed.value)
+        feed.submit(input(9), false)
+        val closed = input(10).copy(confirmed = true)
+        feed.submit(closed, false)
+        assertEquals(closed, feed.value)
+        val next = input(11).copy(bars = candles + bar(540_000))
+        feed.submit(next, false)
+        assertEquals(next, feed.value)
+        feed.submit(next.copy(chart = input(12).chart), false)
+        feed.clear()
+        advanceTimeBy(100)
+        assertEquals(next, feed.value)
+    }
 
     @Test fun pineWorkersReserveACoreAndCapConcurrencyByPlatform() {
         assertEquals(1, pineWorkerParallelism(1, ChartPlatform.DESKTOP))
@@ -70,7 +118,9 @@ class ChartPineTest {
 
     @Test fun pricesCanExpandTheAxisButArbitraryOutputsCannotFlattenIt() {
         fun pane(vararg values: Double): ChartPinePanel {
-            val plot = PinePlot(1, "Line", values, Array(values.size) { 0xFF000000.toInt() }, PinePlotStyle.LINE, 1f, 0, 0.0, true)
+            val plot = PinePlot(1, "Line", PinePlotSamples(values.size).apply {
+                values.forEachIndexed { i, value -> write(i, value, 0xFF000000.toInt()) }
+            }, PinePlotStyle.LINE, 1f, 0, 0.0, true)
             val result = PineResult("Overlay", true, listOf(plot), emptyList(), emptyList(), emptyList(), emptyList(), emptyArray(), emptyArray())
             return ChartPinePanel(result, 0)
         }
@@ -87,7 +137,7 @@ class ChartPineTest {
         val warmup = pineChartWarmupSample(current, candles, 8)
         assertEquals(candles, warmup)
         fun result(size: Int): PineResult {
-            val plot = PinePlot(1, "Line", DoubleArray(size) { it.toDouble() }, Array(size) { -1 },
+            val plot = PinePlot(1, "Line", PinePlotSamples(size).apply { repeat(size) { write(it, it.toDouble(), -1) } },
                 PinePlotStyle.LINE, 1f, 0, 0.0, true)
             return PineResult("Overlay", true, listOf(plot), emptyList(), emptyList(), emptyList(), emptyList(),
                 emptyArray(), emptyArray())

@@ -22,6 +22,23 @@ class AppUpdatesTest {
 
     private fun assertInvalid(text: String) = assertEquals("UPDATE_INVALID", assertFailsWith<UpdateFailure> { parseLatestRelease(text, windows) }.code)
 
+    @Test fun onlyTheUniqueMatchingVerifiedIndexEnablesDesktopIncrementalTransfer() {
+        val name = "UniTrading-1.4.0-windows-x64.zip.index.json"
+        val good = asset(name, size = 54000)
+        val win = parseLatestRelease(release(assets = listOf(asset(), good)), windows)
+        assertEquals(name, win.packageFile?.index?.name)
+        assertEquals("notes", win.notes)
+        for (extras in listOf(listOf(good, good), listOf(asset(name, size = 4194305)),
+            listOf(asset(name, digest = null)), listOf(asset(name, size = 512, direct = "https://example.org/foreign")),
+            listOf(asset("UniTrading-1.4.0-macos-arm64.zip.index.json", size = 512)))) {
+            val pkg = assertNotNull(parseLatestRelease(release(assets = listOf(asset()) + extras), windows).packageFile)
+            assertNull(pkg.index)
+        }
+        val apk = "UniTrading-1.4.0-79768fe.apk"
+        val phone = parseLatestRelease(release(assets = listOf(asset(apk), asset("$apk.index.json", size = 200))), android)
+        assertNull(assertNotNull(phone.packageFile).index)
+    }
+
     @Test fun readsThisPlatformsFileOfARelease() {
         val apk = asset("UniTrading-1.4.0-79768fe.apk", url = "https://api.github.com/repos/Mind2Money/UniTrading/releases/assets/9", size = 3_221_147)
         val text = release(assets = listOf(apk, asset(), asset("UniTrading-1.4.0-android-mapping.txt", size = 51_926_129)))

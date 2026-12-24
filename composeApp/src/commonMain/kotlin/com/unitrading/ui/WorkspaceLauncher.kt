@@ -15,8 +15,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.DpOffset
 import com.unitrading.app.UiLanguage
 import kotlinx.coroutines.CancellationException
+
+private const val DIRECT_LAYOUT_LIMIT = 5
 
 internal data class LayoutEntry(val title: String, val revision: String, val favorite: Boolean, val session: Long)
 internal class LayoutCatalog(
@@ -34,6 +37,7 @@ internal class WorkspaceLauncher(
     val local: () -> List<ChartTemplate>,
     val applyLocal: (ChartTemplate) -> Unit,
     val canCreate: () -> Boolean,
+    val current: () -> String? = { null },
 )
 
 @Composable
@@ -45,7 +49,7 @@ internal fun WorkspaceAddButton(modifier: Modifier, enabled: Boolean, launcher: 
             LocalizedIcon(AppIcons.Add, "新建标签", Modifier.size(20.dp))
         }
         if (launcher != null && expanded && enabled) {
-            DropdownMenu(true, { expanded = false }, Modifier.width(268.dp).heightIn(max = 460.dp).testTag("workspace-new-menu"),
+            DropdownMenu(true, { expanded = false }, Modifier.width(300.dp).heightIn(max = 540.dp).testTag("workspace-new-menu"),
                 shape = RoundedCornerShape(12.dp), containerColor = TradingColors.Surface,
                 border = BorderStroke(1.dp, TradingColors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp) {
                 WorkspaceChoices(launcher, english) { expanded = false }
@@ -57,8 +61,6 @@ internal fun WorkspaceAddButton(modifier: Modifier, enabled: Boolean, launcher: 
 @Composable
 internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismiss: () -> Unit) {
     val catalog = action.community.catalog
-    var page by remember { mutableIntStateOf(0) }
-    val all = page != 0
     val local = action.local().asReversed()
     val canCreate = action.canCreate()
     var items by remember { mutableStateOf<List<LayoutEntry>?>(null) }
@@ -75,13 +77,14 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
     }
     fun t(cn: String, en: String) = if (english) en else cn
     @Composable fun choice(label: String, icon: ImageVector, tag: String, tint: Color = TradingColors.Muted,
-        end: ImageVector? = null, enabled: Boolean = true, select: () -> Unit) {
+        end: ImageVector? = null, openedElsewhere: Boolean = false, enabled: Boolean = true, select: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = 38.dp)
             .clip(RoundedCornerShape(7.dp)).clickable(enabled = enabled, onClick = select).testTag(tag).padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(icon, null, Modifier.size(17.dp), tint = tint)
-            Text(label, Modifier.weight(1f), maxLines = if (all) 2 else 1, overflow = TextOverflow.Ellipsis,
+            Text(label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (enabled) TradingColors.Ink else TradingColors.Muted, style = MaterialTheme.typography.bodyMedium)
+            if (openedElsewhere) Text(t("已打开", "Open"), style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
             if (end != null) Icon(end, null, Modifier.size(16.dp), tint = TradingColors.Muted)
         }
     }
@@ -89,21 +92,38 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
         Text(label, Modifier.padding(horizontal = 17.dp, vertical = 7.dp),
             color = TradingColors.Muted, style = MaterialTheme.typography.labelMedium)
     }
-    if (all) {
-        choice(if(page == 1) t("全部云布局", "All cloud layouts") else t("全部本地模板", "All local templates"),
-            AppIcons.ArrowBack, "workspace-back") { page = 0 }
-    } else {
-        choice(t("空白布局", "Blank layout"), AppIcons.Add, "workspace-blank", TradingColors.Ink, enabled = canCreate) {
-            dismiss(); action.blank()
+    val desktop = LocalChartPlatform.current == ChartPlatform.DESKTOP
+    @Composable fun group(count: Int, heading: String, title: String, icon: ImageVector,
+        tag: String, list: @Composable () -> Unit) {
+        if (!desktop || count <= DIRECT_LAYOUT_LIMIT) {
+            caption("$heading  ·  $count")
+            list()
+            return
         }
-        choice(t("复制此布局", "Duplicate this layout"), AppIcons.Layers, "workspace-copy", enabled = canCreate) {
-            dismiss(); action.copy()
+        var expanded by remember(action) { mutableStateOf(false) }
+        Box {
+            choice("$title  ·  $count", icon, tag, end = AppIcons.ChevronRight) { expanded = true }
+            DropdownMenu(expanded, { expanded = false },
+                Modifier.width(300.dp).heightIn(max = 490.dp).testTag("$tag-menu"),
+                offset = DpOffset(300.dp, (-38).dp), shape = RoundedCornerShape(12.dp),
+                containerColor = TradingColors.Surface, border = BorderStroke(1.dp, TradingColors.Border),
+                tonalElevation = 0.dp, shadowElevation = 8.dp) {
+                caption(title)
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = TradingColors.Border)
+                list()
+            }
         }
+    }
+    choice(t("空白布局", "Blank layout"), AppIcons.Add, "workspace-blank", TradingColors.Ink, enabled = canCreate) {
+        dismiss(); action.blank()
+    }
+    choice(t("复制此布局", "Duplicate this layout"), AppIcons.Layers, "workspace-copy", enabled = canCreate) {
+        dismiss(); action.copy()
     }
     HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = TradingColors.Border)
     if (!canCreate) caption(t("标签已满，可切换已打开的云布局","Tab limit reached. Switch to an open layout."))
     val entries = items
-    if (page != 2) when {
+    when {
         loading -> caption(t("正在读取云布局…", "Loading layouts…"))
         failed -> choice(t("读取失败，点击重试","Could not load. Retry"), AppIcons.Sync,"workspace-retry") { refresh++ }
         entries == null -> choice(t("登录社区查看云布局","Sign in to view layouts"),AppIcons.AccountCircle,"workspace-login") {
@@ -111,31 +131,28 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
         }
         entries.isEmpty() -> caption(t("在「布局设置」中保存第一份布局","Save a layout in Layout settings"))
         else -> {
-            if (!all) caption(t("从云布局开始", "Start from a cloud layout"))
-            (if (all) entries else entries.take(3)).forEachIndexed { index, entry ->
-                val opened = entry.title in action.community.names.values
-                choice(entry.title, if (entry.favorite) AppIcons.Star else AppIcons.ViewQuilt, "workspace-template-$index",
-                    if (entry.favorite) Color(0xffdf9b21) else TradingColors.Accent,
-                    end = if (opened) AppIcons.Check else null, enabled = canCreate || opened) {
-                    dismiss(); action.open(entry)
+            group(entries.size, t("从云布局开始", "Start from a cloud layout"),
+                t("全部云布局", "All cloud layouts"), AppIcons.Folder, "workspace-all") {
+                entries.sortedByDescending { it.favorite }.forEachIndexed { index, entry ->
+                    val opened = entry.title in action.community.names.values
+                    val active = !desktop || action.current()?.let { action.community.names[it] } == entry.title
+                    choice(entry.title, if (entry.favorite) AppIcons.Star else AppIcons.ViewQuilt, "workspace-template-$index",
+                        if (entry.favorite) Color(0xffdf9b21) else TradingColors.Accent,
+                        end = if (opened && active) AppIcons.Check else null, openedElsewhere = opened && !active, enabled = canCreate || opened) {
+                        dismiss(); action.open(entry)
+                    }
                 }
             }
-            if (!all) choice(t("全部云布局","All cloud layouts") + "  ·  " + entries.size, AppIcons.Folder, "workspace-all",
-                end = AppIcons.ChevronRight) { page = 1 }
         }
     }
-    if (page != 1) {
-        if (!all) {
-            HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = TradingColors.Border)
-            caption(t("从本地模板开始", "Start from a local template"))
-        }
+    HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = TradingColors.Border)
+    group(local.size, t("从本地模板开始", "Start from a local template"),
+        t("全部本地模板", "All local templates"), AppIcons.Layers, "workspace-all-local") {
         if (local.isEmpty()) caption(t("尚未保存本地模板","No local templates yet"))
-        (if (all) local else local.take(2)).forEachIndexed { index, item ->
-            choice(item.name, AppIcons.Candlestick, "workspace-local-$index", enabled = canCreate) {
+        local.forEachIndexed { index, item ->
+            choice(item.name, SettingsGlyph.template, "workspace-local-$index", enabled = canCreate) {
                 dismiss(); action.applyLocal(item)
             }
         }
-        if (!all && local.size > 2) choice(t("全部本地模板", "All local templates") + "  ·  " + local.size,
-            AppIcons.Layers, "workspace-all-local", end = AppIcons.ChevronRight) { page = 2 }
     }
 }

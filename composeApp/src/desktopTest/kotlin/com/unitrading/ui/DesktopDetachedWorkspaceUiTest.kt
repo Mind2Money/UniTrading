@@ -107,7 +107,7 @@ class DesktopDetachedWorkspaceUiTest {
         onNode(hasTestTag("detached-account-toolbar-c1") and child).assertExists()
         onNode(hasTestTag("detached-account-strip-c1") and child).assertExists()
         onNode(hasTestTag("chart-new-workspace") and child).assertDoesNotExist()
-        onNode(hasTestTag("quick-login-picker") and child).assertExists()
+        onNode(hasTestTag("quick-login-picker") and child).assertDoesNotExist()
         onNode(hasTestTag("quick-account-picker") and child).assertExists()
         val bar = onNode(hasTestTag("detached-account-toolbar-c1") and child).fetchSemanticsNode().boundsInRoot
         val tools = onNode(hasTestTag("chart-toolbar") and child).fetchSemanticsNode().boundsInRoot
@@ -131,7 +131,7 @@ class DesktopDetachedWorkspaceUiTest {
         onNode(hasText("OTHRZ6", substring = true) and hasAnyAncestor(hasTestTag("detached-side-panel-c1"))).assertExists()
         onNode(hasTestTag("review-order") and child).performClick()
         onNodeWithTag("desktop-order-confirmation").assertExists()
-        onNode(hasText("OTHRZ6 ·", substring = true) and hasAnyAncestor(hasTestTag("desktop-order-confirmation"))).assertExists()
+        onNode(hasText("OTHRZ6") and hasAnyAncestor(hasTestTag("desktop-order-confirmation"))).assertExists()
         onNodeWithTag("cancel-order-review").performClick()
         assertTrue(source.placed.isEmpty(), "Reviewing and cancelling a child-window order never submits it")
 
@@ -141,9 +141,7 @@ class DesktopDetachedWorkspaceUiTest {
         onNode(hasTestTag("order-fields") and child).assertExists()
         assertTrue(source.placed.isEmpty(), "Switching focus between workspaces never submits the old ticket")
 
-        onNodeWithTag("detached-rail-dom-c1").performScrollTo().performClick()
-        onNode(hasTestTag("dom-panel") and child).assertExists()
-        waitUntil(timeoutMillis = 5_000) { depthWatches.contains("OTHRZ6") }
+        onNodeWithTag("detached-rail-dom-c1").assertDoesNotExist()
         onNodeWithTag("detached-rail-terminal-c1").performScrollTo().performClick()
         onNode(hasTestTag("desktop-trade-tab-POSITIONS") and child).assertExists()
         onNode(hasTestTag("desktop-trade-tab-ORDERS") and child).assertExists()
@@ -172,7 +170,7 @@ class DesktopDetachedWorkspaceUiTest {
         waitUntil(timeoutMillis = 10_000) { "chart-c1" in windows.open }
         val child = hasAnyAncestor(hasTestTag("fake-window-chart-c1"))
         val main = hasAnyAncestor(hasTestTag("app-toolbar"))
-        onNode(hasTestTag("quick-login-picker") and child).assertIsNotEnabled()
+        onNode(hasTestTag("quick-account-picker") and child).assertContentDescriptionContains("主账户由主窗口切换")
         onNode(hasContentDescription("主账户由主窗口切换") and child, useUnmergedTree = true).assertExists()
         onNode(hasTestTag("quick-account-picker") and child).performClick()
         onNodeWithTag("rename-account-${second.id}").assertDoesNotExist()
@@ -181,7 +179,7 @@ class DesktopDetachedWorkspaceUiTest {
         onNode(hasTestTag("quick-account-picker") and main).assertTextContains("主窗口账户", substring = true)
         onNode(hasTestTag("flatten-selected-account") and child).assertIsEnabled().performMouseInput { click() }
         onNodeWithText("平仓此子账户？").assertExists()
-        onNodeWithText(second.id, substring = true).assertExists()
+        onNode(hasText(second.id, substring = true) and hasAnyAncestor(hasTestTag("flatten-review-list"))).assertExists()
         onNodeWithTag("cancel-bulk-flatten").performClick()
         onNode(hasTestTag("flatten-all-accounts") and child).performMouseInput { click() }
         onNodeWithText("平仓全部子账户？").assertExists()
@@ -208,8 +206,10 @@ class DesktopDetachedWorkspaceUiTest {
         onNodeWithTag("workspace-tab-main").performClick()
         onNode(hasTestTag("quick-account-picker") and main).assertTextContains("主窗口账户", substring = true)
         onNode(hasTestTag("quick-account-picker") and child).assertTextContains("子窗口账户", substring = true)
-        onNodeWithTag("rail-order").performSemanticsAction(SemanticsActions.OnClick)
         val mainTicket = hasAnyAncestor(hasTestTag("desktop-order")) and !child
+        if (onAllNodes(hasTestTag("review-order") and mainTicket).fetchSemanticsNodes().isEmpty()) {
+            onNodeWithTag("rail-order").performSemanticsAction(SemanticsActions.OnClick)
+        }
         onNode(hasTestTag("order-platform") and mainTicket).assertExists()
         // Fake windows cover the main test surface. Invoke the main button's action directly so
         // this test exercises its callback rather than clicking the child popup layered over it.
@@ -287,7 +287,7 @@ class DesktopDetachedWorkspaceUiTest {
         waitUntil(timeoutMillis = 10_000) { "chart-c1" in windows.open }
         onNode(hasTestTag("quick-account-picker") and child).assertTextContains("子窗口账户", substring = true)
         onNode(hasTestTag("quick-account-picker") and main).assertTextContains("主窗口账户", substring = true)
-        onNode(hasTestTag("quick-login-picker") and child).assertIsNotEnabled()
+        onNode(hasTestTag("quick-account-picker") and child).assertContentDescriptionContains("主账户由主窗口切换")
     }
 
     @Test fun mainWindowAloneChangesTheSharedLogin() = runDesktopComposeUiTest(width = 1600, height = 1000) {
@@ -307,13 +307,15 @@ class DesktopDetachedWorkspaceUiTest {
         waitUntil(timeoutMillis = 10_000) { "chart-c1" in windows.open && "c1" in runtime.chartPreferences.preferences.value.detachedWorkspaces }
         val child = hasAnyAncestor(hasTestTag("fake-window-chart-c1"))
         val main = hasAnyAncestor(hasTestTag("app-toolbar"))
-        onNode(hasTestTag("quick-login-picker") and child).assertIsNotEnabled().assertTextContains("平台甲", substring = true)
-        onNode(hasTestTag("quick-login-picker") and main).performClick()
+        onNode(hasTestTag("quick-account-picker") and child).assertContentDescriptionContains("主账户由主窗口切换").assertTextContains("平台甲", substring = true)
+        onNode(hasTestTag("quick-account-picker") and main).performClick()
         onNodeWithTag("quick-login-second-login").performClick()
+        onNode(hasTestTag("quick-account-picker") and main).assertTextContains("平台甲", substring = true)
+        onNodeWithTag("quick-account-300").performClick()
         waitUntil(timeoutMillis = 10_000) {
-            onAllNodes(hasTestTag("quick-login-picker") and hasText("平台乙", substring = true) and child).fetchSemanticsNodes().isNotEmpty()
+            onAllNodes(hasTestTag("quick-account-picker") and hasText("平台乙", substring = true) and child).fetchSemanticsNodes().isNotEmpty()
         }
-        onNode(hasTestTag("quick-login-picker") and child).assertIsNotEnabled().assertTextContains("平台乙", substring = true)
+        onNode(hasTestTag("quick-account-picker") and child).assertContentDescriptionContains("主账户由主窗口切换").assertTextContains("平台乙", substring = true)
         onNode(hasTestTag("quick-account-picker") and child).performClick()
         onNodeWithTag("rename-account-300").assertDoesNotExist()
     }

@@ -17,6 +17,11 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     enum class OrderReply { ACCEPT, ACCEPT_WITHOUT_BASKET, REJECT, SILENT }
     var orderReply = OrderReply.ACCEPT
     var maxOrderQuantity: Long? = 10
+    var accountBuyLimit: Int? = null
+    var accountSellLimit: Int? = null
+    var productSides = emptyMap<String, Pair<Int?, Int?>>()
+    var rejectProductRms = false
+    var rejectAccountRms = false
     var quote: Pair<Double, Double>? = 5500.0 to 5500.25
     var bars = 3
     var filterHistoryRange = false
@@ -151,7 +156,10 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
             }
             Rt.REQUEST_SHOW_BRACKETS -> parts(Rt.RESPONSE_SHOW_BRACKETS, bracketTargets.map { (basket, level) -> { string(Rf.BASKET_ID, basket); string(Rf.TARGET_TICKS, level.first.toString()); string(Rf.TARGET_QUANTITY, level.second.toString()) } })
             Rt.REQUEST_SHOW_BRACKET_STOPS -> parts(Rt.RESPONSE_SHOW_BRACKET_STOPS, bracketStops.map { (basket, level) -> { string(Rf.BASKET_ID, basket); string(Rf.STOP_TICKS, level.first.toString()); string(Rf.STOP_QUANTITY, level.second.toString()) } })
-            Rt.REQUEST_ACCOUNT_RMS_INFO -> reply(Rt.RESPONSE_ACCOUNT_RMS_INFO) {
+            Rt.REQUEST_ACCOUNT_RMS_INFO -> if (rejectAccountRms) reply(Rt.RESPONSE_ACCOUNT_RMS_INFO, codes = listOf("13", "denied"))
+            else reply(Rt.RESPONSE_ACCOUNT_RMS_INFO) {
+                accountBuyLimit?.let { int32(Rf.BUY_LIMIT, it) }
+                accountSellLimit?.let { int32(Rf.SELL_LIMIT, it) }
                 string(Rf.ACCOUNT_ID, m.str(Rf.ACCOUNT_ID) ?: ""); maxOrderQuantity?.let { int32(Rf.MAX_ORDER_QUANTITY, it.toInt()) }
                 autoLiqCriteria?.let { string(Rf.AUTO_LIQUIDATE_CRITERIA, it) }; autoLiqThreshold?.let { double(Rf.AUTO_LIQUIDATE_THRESHOLD, it) }; autoLiqMaxMin?.let { double(Rf.AUTO_LIQUIDATE_MAX_MIN_BALANCE, it) }
                 rmsLossLimit?.let { double(Rf.LOSS_LIMIT, it) }; rmsMinBalance?.let { double(Rf.MIN_ACCOUNT_BALANCE, it) }
@@ -206,7 +214,14 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 else -> reply(Rt.RESPONSE_FRONT_MONTH) { string(Rf.SYMBOL, m.str(Rf.SYMBOL) ?: ""); string(Rf.EXCHANGE, "CME"); string(Rf.TRADING_SYMBOL, "${m.str(Rf.SYMBOL)}$frontMonthSuffix"); string(Rf.TRADING_EXCHANGE, "CME"); bool(Rf.IS_FRONT_MONTH, true) }
             }
             Rt.REQUEST_PRODUCT_CODES -> parts(Rt.RESPONSE_PRODUCT_CODES, productCodes[m.str(Rf.EXCHANGE)].orEmpty().map { code -> { string(Rf.EXCHANGE, m.str(Rf.EXCHANGE) ?: ""); string(Rf.PRODUCT_CODE, code) } })
-            Rt.REQUEST_PRODUCT_RMS_INFO -> parts(Rt.RESPONSE_PRODUCT_RMS_INFO, productMaxOrder.map { (code, limit) -> { string(Rf.PRODUCT_CODE, code); int32(Rf.MAX_ORDER_QUANTITY, limit); productCommission[code]?.let { double(Rf.COMMISSION_FILL_RATE, it) } } })
+            Rt.REQUEST_PRODUCT_RMS_INFO -> if (rejectProductRms) reply(Rt.RESPONSE_PRODUCT_RMS_INFO, codes = listOf("13", "denied"))
+            else parts(Rt.RESPONSE_PRODUCT_RMS_INFO, (productMaxOrder.keys + productSides.keys).map { code -> {
+                string(Rf.PRODUCT_CODE, code)
+                productMaxOrder[code]?.let { int32(Rf.MAX_ORDER_QUANTITY, it) }
+                productSides[code]?.first?.let { int32(Rf.BUY_LIMIT, it) }
+                productSides[code]?.second?.let { int32(Rf.SELL_LIMIT, it) }
+                productCommission[code]?.let { double(Rf.COMMISSION_FILL_RATE, it) }
+            } })
             Rt.REQUEST_MARKET_DATA_UPDATE -> {
                 if (silentDepth && m.long(Rf.UPDATE_BITS) == RithmicEnums.UPDATE_ORDER_BOOK.toLong() && m.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE) return
                 if (denyDepth && m.long(Rf.UPDATE_BITS) == RithmicEnums.UPDATE_ORDER_BOOK.toLong() && m.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE) {

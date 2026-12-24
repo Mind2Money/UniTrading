@@ -45,8 +45,8 @@ fun LicenseGate(
         content()
         state.notice?.let { notice ->
             TradingTheme(settings) {
-                AlertDialog(onDismissRequest = license::dismissNotice, title = { Text("授权未保存") }, text = { Text(notice) },
-                    confirmButton = { TextButton(license::dismissNotice, Modifier.testTag("license-notice-ok")) { Text("知道了") } })
+                TradingFormDialog(onDismissRequest = license::dismissNotice, title = { Text("授权未保存") }, text = { Text(notice) },
+                    confirmButton = { DialogActionButton(license::dismissNotice, Modifier.testTag("license-notice-ok")) { Text("知道了") } })
             }
         }
     } else TradingTheme(settings) { LicenseScreen(license, state, preferences) }

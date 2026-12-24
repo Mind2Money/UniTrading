@@ -76,7 +76,7 @@ class UpdateControlsTest {
         compose.onNodeWithTag("startup-update-dialog").assertExists()
         compose.onNodeWithText("发现新版本 v1.4.0").assertExists()
         compose.onNodeWithTag("startup-update-later").assertTextContains("稍后")
-        compose.onNodeWithTag("startup-update-install").assertTextContains("立即更新")
+        compose.onNodeWithTag("startup-update-install").assertTextContains("下载更新")
         compose.onNodeWithTag("startup-update-open").assertTextContains("查看更新说明").performClick()
         assertEquals(listOf(page), opened)
         assertEquals(emptyList(), updates.started)
@@ -183,7 +183,7 @@ class UpdateControlsTest {
         val updates = FakeUpdates().also { it.check.value = available }
         show(updates)
         compose.onNodeWithTag("update-check").assertTextContains("发现新版本 v1.4.0", substring = true)
-        compose.onNodeWithTag("update-install").assertTextContains("更新到 v1.4.0", substring = true).assertTextContains("下载 69.7 MB，校验后替换程序并重启", substring = true)
+        compose.onNodeWithTag("update-install").assertTextContains("更新到 v1.4.0", substring = true).assertTextContains("下载 69.7 MB，校验后等待确认重启", substring = true)
         compose.onNodeWithTag("update-install").performClick()
         assertEquals(listOf(file), updates.started)
         compose.onNodeWithTag("update-release-page").performClick()
@@ -230,13 +230,26 @@ class UpdateControlsTest {
         compose.onNodeWithTag("update-install").assertIsNotEnabled()
     }
 
+    @Test fun verifiedWindowsPackageWaitsForManualRestart() {
+        val updates = FakeUpdates().also {
+            it.check.value = available
+            it.progress.value = UpdateProgress.Ready(file.version)
+        }
+        show(updates)
+        compose.onNodeWithTag("update-replay-status").assertTextContains("待检查", substring = true)
+        compose.onNodeWithTag("update-install").assertDoesNotExist()
+        assertEquals(0, updates.finishes)
+        compose.onNodeWithTag("update-finish").assertIsEnabled().performClick()
+        assertEquals(1, updates.finishes)
+    }
+
     @Test fun aRunningDownloadShowsProgressAndCanBeCancelled() {
         val updates = FakeUpdates().also { it.check.value = available; it.progress.value = UpdateProgress.Downloading("v1.4.0", 36_554_466, 73_108_933) }
         show(updates)
         compose.onNodeWithTag("update-install").assertDoesNotExist()
         compose.onNodeWithTag("update-check").assertIsNotEnabled()
         compose.onNodeWithTag("update-progress").assertExists()
-        compose.onNodeWithText("34.8 MB / 69.7 MB").assertExists()
+        compose.onNodeWithText("34.8 MB / 69.7 MB  ·  50%").assertExists()
         compose.onNodeWithTag("update-cancel").performClick()
         assertEquals(1, updates.cancels)
     }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -18,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.unitrading.app.UiLanguage
 
 internal class CommunityActions(val account: () -> Unit, val layouts: (String) -> Unit) {
+    var saveLayout: ((String) -> Unit)? = null
     var observe: (suspend (String,(Boolean) -> Unit) -> Unit)? = null
     var anchored: ((String, Rect) -> Unit)? = null
     val progress = mutableStateMapOf<String,Triple<String,Long,String>>()
@@ -25,18 +27,30 @@ internal class CommunityActions(val account: () -> Unit, val layouts: (String) -
         if (drawingTemplates?.session?.invoke() != epoch) return
         if (status.isEmpty()) progress.remove(tab) else progress[tab] = Triple(title,epoch,status)
     }
-    var manageAliases by mutableStateOf(false)
+    var aliasRequest by mutableStateOf<AliasRequest?>(null)
     var aliasSync: (suspend (Long, Boolean, AliasSelector) -> Int)? = null
     var mobile = false
     var linkWarning by mutableStateOf(false)
     var forgetLocal: ((String) -> Unit)? = null
     var menu: (@Composable (String, () -> Unit, () -> Unit) -> Unit)? = null
     var localNames by mutableStateOf<Map<String,String>>(emptyMap())
+    var authorName: (() -> String)? = null
     var pine: CommunityPine? = null
     var drawingTemplates: com.unitrading.chart.drawing.AccountDrawingTemplates? = null
     var focusTab: ((String) -> Boolean)? = null
     var catalog: LayoutCatalog? = null
     var names by mutableStateOf<Map<String,String>>(emptyMap())
+}
+
+@Composable
+internal fun PhoneCommunityLayoutButton(actions: CommunityActions, workspace: String) {
+    DeviceMenuAnchor(actions, workspace, { actions.layouts(workspace) }) { open ->
+        val label = LocalLanguage.current.render("布局设置")
+        IconButton(open, Modifier.size(44.dp).testTag("chart-layout-settings")
+            .semantics { contentDescription = label }) {
+            LayoutIndicator(phone = true)
+        }
+    }
 }
 
 @Composable
@@ -93,9 +107,10 @@ internal fun LayoutIndicator(phone: Boolean = false) {
 internal fun DeviceMenuAnchor(actions: CommunityActions, tab: String, cloud: () -> Unit, content: @Composable (() -> Unit) -> Unit) {
     var open by remember(actions,tab) { mutableStateOf(false) }
     val linked = actions.names[tab]
-    var dirty by remember(actions,tab,linked) { mutableStateOf(false) }
-    LaunchedEffect(actions,tab,linked) {
-        if (linked != null) actions.observe?.invoke(tab) { dirty = it }
+    val local = actions.localNames[tab]
+    var dirty by remember(actions,tab,linked,local) { mutableStateOf(false) }
+    LaunchedEffect(actions,tab,linked,local) {
+        if (linked != null || local != null) actions.observe?.invoke(tab) { dirty = it }
     }
     Box {
         val progress = actions.progress[tab]?.takeIf { it.first == linked && it.second == actions.drawingTemplates?.session?.invoke() }
@@ -103,7 +118,7 @@ internal fun DeviceMenuAnchor(actions: CommunityActions, tab: String, cloud: () 
         val en = LocalLanguage.current == UiLanguage.ENGLISH
         val hint = when (status) {
             "link" -> if (en) "Layout link not saved" else "布局绑定未保存"
-            "unsaved" -> if (en) "Unsaved changes" else "布局有未保存的修改"
+            "unsaved" -> if (en) "Unsaved layout changes" else "布局改动未保存"
             "saving" -> if (en) "Saving layout…" else "正在保存布局…"
             "failed" -> if (en) "Save failed. Open layouts to retry." else "保存失败，打开布局菜单重试"
             else -> if (en) "Layout settings" else "布局设置"

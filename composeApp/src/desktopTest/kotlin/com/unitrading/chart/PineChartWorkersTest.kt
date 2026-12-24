@@ -18,6 +18,78 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class PineChartWorkersTest {
+    @Test fun hidingAnActiveIndicatorKeepsIntrabarUpdatesAndTheSameWorker() = runBlocking<Unit> {
+        val state = ChartPineState(this)
+        val instrument = Instrument("MES", "MES", "Futures", 2, tickValueMicrosPerLot = 1)
+        val script = ChartPineState.Script("live", """
+            //@version=6
+            indicator("Hidden")
+            varip int ticks = 0
+            ticks += 1
+            plot(ticks)
+        """.trimIndent(), emptyMap(), emptyMap())
+        val context = ChartPineState.Context("live", instrument, Timeframe.M1, 0, 0, null, false, false)
+        try {
+            var initial: Long? = null
+            var owner: kotlinx.coroutines.Job? = null
+            for (i in 1..5) {
+                val bars = listOf(Candle(0L, 1000, 1200, 950, 1000L + i))
+                val input = ChartPineInput(bars, false, true, emptyMap(), i.toLong(), emptySet(), emptyMap(),
+                    emptyList(), emptyMap(), emptyMap(), emptyList(), null, emptySet(), PineChartContext.wholeFeed(bars))
+                state.submit(context, listOf(script), if (i in 2..4) emptySet() else setOf(script.id), input)
+                val worker = withTimeout(10_000) {
+                    state.snapshot.first { it.workers[script]?.run?.candles == bars }.workers.getValue(script)
+                }
+                if (i == 1) {
+                    owner = worker.owner
+                    initial = worker.run?.firstNanos
+                    assertTrue((initial ?: -1L) >= 0L)
+                }
+                assertEquals(initial, worker.run?.firstNanos)
+                assertTrue((worker.run?.latestNanos ?: -1L) >= 0L)
+                assertTrue(owner === worker.owner)
+                assertEquals(i.toDouble(), worker.run?.result?.plots?.single()?.samples?.get(0))
+            }
+        } finally {
+            state.clear()
+        }
+    }
+
+    @Test fun missingTimeframeIsPendingUntilItArrivesAndOnlySuccessfulCalculationsAreTimed() = runBlocking<Unit> {
+        val state = ChartPineState(this)
+        val instrument = Instrument("MES", "MES", "Futures", 2, tickValueMicrosPerLot = 1)
+        val context = ChartPineState.Context("live", instrument, Timeframe.M1, 0, 0, null, false, false)
+        val script = ChartPineState.Script("mtf", """
+            indicator("Slow")
+            plot(request.security("", "5", close))
+        """.trimIndent(), emptyMap(), emptyMap())
+        val bars = List(12) { Candle(it * 60_000L, 1000, 1200, 950, 1000L + it) }
+        val input = ChartPineInput(bars, false, true, emptyMap(), 666_000L, emptySet(), emptyMap(),
+            emptyList(), emptyMap(), emptyMap(), emptyList(), null, emptySet(), PineChartContext.wholeFeed(bars))
+        suspend fun awaitRun(predicate: (ChartPineRun) -> Boolean) = withTimeout(5_000) {
+            state.snapshot.first { it.workers[script]?.run?.let(predicate) == true }.workers.getValue(script).run!!
+        }
+        try {
+            state.submit(context, listOf(script), setOf(script.id), input)
+            val waiting = awaitRun { Timeframe.M5 in it.requests || it.error != null }
+            assertEquals(null, waiting.error)
+            assertTrue(waiting.pending.orEmpty().contains(Timeframe.M5.label))
+            assertEquals(null, waiting.firstNanos)
+            val feed = bars.filterIndexed { i, _ -> i % 5 == 0 }
+            state.submit(context, listOf(script), setOf(script.id), input.copy(feeds = mapOf(Timeframe.M5 to feed)))
+            val ready = awaitRun { it.result != null || it.error != null }
+            assertEquals(null, ready.error)
+            assertEquals(null, ready.pending)
+            assertEquals("Slow", ready.title)
+            assertEquals(bars.size, ready.candles.size)
+            assertTrue((ready.firstNanos ?: -1L) >= 0L)
+            assertEquals(ready.firstNanos, ready.latestNanos)
+            assertTrue(Timeframe.M5 in ready.requests)
+        } finally {
+            state.clear()
+        }
+    }
+
     @Test fun phoneCapsActualEvaluationAcrossLiveAndReplayWithoutChangingDesktop() = runBlocking<Unit> {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val state = ChartPineState(scope)

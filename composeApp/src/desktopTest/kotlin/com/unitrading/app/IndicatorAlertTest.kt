@@ -93,6 +93,26 @@ class IndicatorAlertTest {
         assertEquals(2, restored.book.value.history.size)
     }
 
+    @Test fun sameSymbolHeikinAlertsKeepTheRawTriggerPrice() = runBlocking {
+        val desk = controller()
+        val signal = pine("""request.security(ticker.heikinashi(syminfo.tickerid), "", close) > 5500""")
+        assertTrue(supportsAlertScript(signal.config.pineSource!!))
+        assertFalse(supportsAlertScript("""request.security(ticker.heikinashi("OTHER"), "5", close)"""))
+        assertTrue(desk.save(rule.copy(signal = signal, condition = AlertCondition.ABOVE, frequency = AlertFrequency.EVERY)))
+        desk.inspect(feed, market(549900, start + 1))
+        desk.inspect(feed, market(550300, start + 2))
+        assertEquals(550300L, desk.book.value.history.single().price)
+    }
+
+    @Test fun alertMonitorRunsPineInAlertMode() = runBlocking {
+        val desk = controller()
+        val signal = pine("runtime.calculation.mode == runtime.calculation.mode.alert and close > 5500")
+        assertTrue(desk.save(rule.copy(signal = signal, condition = AlertCondition.ABOVE, frequency = AlertFrequency.EVERY)))
+        desk.inspect(feed, market(549900, start + 1))
+        desk.inspect(feed, market(550100, start + 2))
+        assertEquals(start + 2, desk.book.value.history.single().time)
+    }
+
     @Test fun pineUsesNamedConditionAndOnlyFreshRisingEdges() = runBlocking {
         val desk = controller()
         val script = pine("close > 5500")
@@ -233,10 +253,4 @@ class IndicatorAlertTest {
         assertFalse(desk.book.value.rules.single().enabled)
     }
 
-    @Test fun markerNeverSnapsAcrossSessionBreaks() {
-        val bars = listOf(bar(-3), bar(0))
-        assertNull(alertHitIndex(bars, 60000, start - 1))
-        assertNull(alertHitIndex(bars, 60000, start + 60000))
-        assertEquals(1, alertHitIndex(bars, 60000, start + 23000))
-    }
 }

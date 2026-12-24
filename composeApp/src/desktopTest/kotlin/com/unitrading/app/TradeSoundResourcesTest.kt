@@ -8,6 +8,17 @@ import javax.sound.sampled.AudioSystem
 import kotlin.test.*
 
 class TradeSoundResourcesTest {
+    @Test fun originalClipsCanBeDecodedAtCustomVolume() = runBlocking {
+        for (path in listOf(TradeSounds.entry, TradeSounds.takeProfit) + TradeSounds.stopLoss) {
+            val bytes = Res.readBytes(path)
+            decodeFillAudio(bytes).use { audio ->
+                assertEquals(AudioFormat.Encoding.PCM_SIGNED, audio.format.encoding)
+                assertTrue(audio.frameLength / audio.format.frameRate in .1f..3f)
+                assertTrue(audio.readAllBytes().any { it != 0.toByte() })
+            }
+        }
+    }
+
     @Test fun allBundledClipsDecodeAsShortMonoPcmAudio() = runBlocking {
         val durations = (listOf(TradeSounds.takeProfit, TradeSounds.entry) + TradeSounds.stopLoss + AlertTone.entries.map { it.path }).map { path ->
             val bytes = Res.readBytes(path)

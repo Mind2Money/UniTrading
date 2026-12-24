@@ -23,6 +23,15 @@ internal sealed interface ChartLayoutPane {
     }
 }
 
+internal const val PHONE_MAX_CHARTS = 3
+
+/** Phone preferences store the number of panes. Reflow them without rewriting a synced desktop layout. */
+internal fun phoneChartLayout(count: Int, landscape: Boolean): ChartSplitLayout = when (count) {
+    1 -> ChartSplitLayout.SINGLE
+    2 -> if (landscape) ChartSplitLayout.TWO_COLUMNS else ChartSplitLayout.TWO_ROWS
+    else -> if (landscape) ChartSplitLayout.THREE_COLUMNS else ChartSplitLayout.THREE_ROWS
+}
+
 private val cell = ChartLayoutPane.Cell
 private fun columns(vararg sheets: ChartLayoutPane) = split(sheets.asList(), sideBySide = true)
 private fun rows(vararg sheets: ChartLayoutPane) = split(sheets.asList(), sideBySide = false)

@@ -90,6 +90,7 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
             record(null)
             draft = TradingShortcuts.from(initial.tradingKeys)
         }
+    }, saveAction = {
         SettingsSave("shortcuts-save", !saving && draft.valid && recording == null && !recordingHold) {
             scope.launch { if (controller.setShortcuts(draft)) navigation.finish() }
         }
@@ -138,6 +139,7 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
                         }
                         if (visible.isNotEmpty()) DividerLine()
                     }
+                    if (desktopReview && recordingHold && warning != null) ReviewNote(warning.orEmpty(), colors.Loss)
                     if (!showHold && visible.isEmpty()) Text("没有匹配的动作", Modifier.padding(20.dp), color = colors.Muted)
                     visible.forEachIndexed { index, action ->
                         if (index > 0) DividerLine()
@@ -149,6 +151,7 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
                                 record(null)
                                 draft = draft.copy(quantities = draft.quantities.mapIndexed { i, old -> if (i == preset) value else old })
                             }, onRecord = { record(if (active) null else action) }, onClear = { unbind(action) })
+                        if (desktopReview && active && warning != null) ReviewNote(warning.orEmpty(), colors.Loss)
                     }
                 }
             }

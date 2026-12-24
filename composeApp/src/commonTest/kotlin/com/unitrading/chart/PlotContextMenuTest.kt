@@ -14,26 +14,33 @@ class PlotContextMenuTest {
     private fun orders(price: Long, kinds: Set<OrderKind> = OrderKind.entries.toSet(), at: Quote? = quote) =
         plotOrders(price, at, kinds).map { it.side to it.kind }
 
-    @Test fun belowTheBidBothLimitsComeAfterTheMarketOrdersAndBeforeTheSellStop() {
-        assertEquals(market + limits + (Side.SELL to OrderKind.STOP), orders(550_000))
+    @Test fun desktopUsesLastTradeForLimitsAndSpreadForStops() {
+        val q = Quote(8196, 8198, 0, lastTrade = 8197)
+        assertEquals(market + limits.first() + (Side.SELL to OrderKind.STOP), orders(8188, at = q))
+        assertEquals(market + limits.first(), orders(8196, at = q))
+        assertEquals(market, orders(8197, at = q))
+        assertEquals(market + limits.last(), orders(8198, at = q))
+        assertEquals(market + limits.last() + (Side.BUY to OrderKind.STOP), orders(8206, at = q))
     }
 
-    @Test fun aboveTheAskBothLimitsComeAfterTheMarketOrdersAndBeforeTheBuyStop() {
-        assertEquals(market + limits + (Side.BUY to OrderKind.STOP), orders(551_000))
+    @Test fun noTradeUsesTheChartBidAndReplayHasNoLimitsAtTheMark() {
+        assertEquals(market + limits.first() + (Side.SELL to OrderKind.STOP), orders(550_000))
+        assertEquals(market, orders(550_500))
+        assertEquals(market + limits.last(), orders(550_525))
+        assertEquals(market, orders(550_500, at = Quote(550_500, 550_500, 0)))
+        assertTrue(orders(550_500, setOf(OrderKind.LIMIT)).isEmpty())
     }
 
-    @Test fun bothLimitsAreOfferedAtTheBidAndAskButStopsMustBeStrictlyBeyondTheSpread() {
-        assertEquals(market + limits, orders(550_500), "at the bid")
-        assertEquals(market + limits, orders(550_525), "at the ask")
-        assertEquals(market + limits, orders(550_550, at = Quote(550_500, 550_600, 0)), "inside a wide spread")
-        assertEquals(market + limits, orders(550_500, at = Quote(550_500, 550_500, 0)), "on a quote without a spread")
+    @Test fun touchRetainsBothDirections() {
+        val rows = plotOrders(550_500, quote, OrderKind.entries.toSet(), desktop = false)
+        assertEquals(market + limits, rows.map { it.side to it.kind })
     }
 
-    @Test fun nothingIsOfferedWithoutAQuoteOrOfAKindTheBrokerLacks() {
-        assertTrue(orders(550_000, at = null).isEmpty(), "not even a market order")
-        assertEquals(market + limits, orders(550_000, setOf(OrderKind.MARKET, OrderKind.LIMIT)))
-        assertEquals(limits, orders(551_000, setOf(OrderKind.LIMIT)))
-        assertEquals(listOf(Side.BUY to OrderKind.STOP), orders(551_000, setOf(OrderKind.STOP)), "a broker without market orders gets none")
+    @Test fun onlySupportedOrdersWithAQuoteAreOffered() {
+        assertTrue(orders(550_000, at = null).isEmpty())
+        assertEquals(market + limits.first(), orders(550_000, setOf(OrderKind.MARKET, OrderKind.LIMIT)))
+        assertEquals(listOf(limits.last()), orders(551_000, setOf(OrderKind.LIMIT)))
+        assertEquals(listOf(Side.BUY to OrderKind.STOP), orders(551_000, setOf(OrderKind.STOP)))
         assertEquals(market, orders(550_000, setOf(OrderKind.MARKET)))
         assertTrue(orders(550_000, emptySet()).isEmpty())
     }

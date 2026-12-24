@@ -73,6 +73,7 @@ kotlin {
             implementation(compose.desktop.currentOs)
             implementation(libs.coroutines.swing)
             implementation("net.java.dev.jna:jna-platform:5.14.0")
+            implementation("javazoom:jlayer:1.0.1") // Decode imported MP3s locally, including in the portable runtime.
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -132,6 +133,16 @@ providers.gradleProperty("pineAuditJunitDir").orNull?.let { destination ->
         if (name == "desktopTest") reports.junitXml.outputLocation.set(file(destination))
     }
 }
+tasks.register<JavaExec>("pineCommunityOfflineTest") {
+    group = "verification"
+    description = "Exercise protected Pine delivery with a temporary SQLite database and Flask test client."
+    dependsOn("desktopTestClasses")
+    classpath = files(desktopTestCompilation.output.allOutputs, desktopTestCompilation.runtimeDependencyFiles)
+    mainClass.set("com.unitrading.chart.pine.CommunityPhase2Test")
+    args(rootProject.file("extensions/cloud-layout/v5/tests/pine_bridge.py").absolutePath)
+    providers.gradleProperty("pineCommunitySamples").orNull?.let { args(rootProject.file(it).absolutePath) }
+}
+
 tasks.register<JavaExec>("pineV6Coverage") {
     group = "verification"
     description = "Extract native Pine signatures and execute local API coverage probes"
@@ -216,7 +227,7 @@ compose.desktop {
             appResourcesRootDir.set(layout.buildDirectory.dir("appResources"))
             targetFormats(TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Deb)
             packageName = "UniTrading"
-            packageVersion = "1.9.7"
+            packageVersion = "2.0.0"
             // jlink keeps only listed modules; `suggestRuntimeModules` lists what the jars need beyond the defaults.
             modules("java.instrument", "java.management", "jdk.unsupported")
             windows { iconFile.set(project.file("icons/unitrading.ico")) }
@@ -231,11 +242,12 @@ compose.desktop {
 
 apply(from = rootProject.file("gradle/desktop-run.gradle.kts"))
 
-// Fail the standard Windows packaging task if the runtime classpath drops the community client.
-if (isWindows) {
-    val appDirectory = layout.buildDirectory.dir("compose/binaries/main/app/UniTrading/app")
+// Both desktop launchers must ship the complete community bridge.
+if (isWindows || isMac) {
+    val appDirectory = layout.buildDirectory.dir(if (isMac) "compose/binaries/main/app/UniTrading.app/Contents/app"
+        else "compose/binaries/main/app/UniTrading/app")
     tasks.matching { it.name == "createDistributable" }.configureEach {
-        dependsOn(":community-desktop:test")
+        if (isWindows) dependsOn(":community-desktop:test")
         doLast {
             val root = appDirectory.get().asFile
             val missing = mutableSetOf("Community", "Layouts", "Live", "Session", "Tab", "Snapshot", "Picker", "Look")
@@ -245,7 +257,7 @@ if (isWindows) {
                     missing.removeAll { zip.getEntry("com/unitrading/license/$it.class") != null }
                 }
             }
-            check(missing.isEmpty()) { "Community client missing from Windows launcher classpath: $missing" }
+            check(missing.isEmpty()) { "Community client missing from desktop launcher classpath: $missing" }
         }
     }
 }

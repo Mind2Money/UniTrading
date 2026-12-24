@@ -4,7 +4,14 @@
 
 初版实现日期：2026-10-29；手机下单表单重做：2026-10-30；按钮入口、草稿会话与 Material 3 Sheet：2026-10-31；下单界面可在设置里选上滑面板、停靠下单栏或独立弹窗：2026-11-12。图表占据屏幕主体，下单默认使用 Material 3 `BottomSheetScaffold` 上滑面板。代码入口：[TradingScreen.kt](../composeApp/src/commonMain/kotlin/com/unitrading/ui/TradingScreen.kt)（布局切换与下单界面选择）、[MobileTradePanel.kt](../composeApp/src/commonMain/kotlin/com/unitrading/ui/MobileTradePanel.kt)（下单条、上滑面板、停靠下单栏与最小化条）、[OrderForm.kt](../composeApp/src/commonMain/kotlin/com/unitrading/ui/OrderForm.kt)（手机三种界面与桌面共用的下单表单）、[TradingPanels.kt](../composeApp/src/commonMain/kotlin/com/unitrading/ui/TradingPanels.kt)（独立弹窗和桌面下单面板的 `OrderTicket`）、[ChartOverlay.kt](../composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartOverlay.kt)（单行工具条、图层菜单、紧凑图例与缩放按钮）、[TradingChart.kt](../composeApp/src/commonMain/kotlin/com/unitrading/chart/TradingChart.kt)（`ChartChrome`）。
 
-宽度小于 900dp 或高度小于 600dp 时使用手机布局（Android、iOS 与窄窗口桌面相同）；其余窗口使用桌面多栏工作台。
+## 手机多图与横屏
+
+Android 和 iOS 在窗口短边小于 600 dp 时使用手机布局。平板保留工作区标签和原有多图菜单。Android 横屏图表自动隐藏系统栏，从屏幕边缘滑动可临时显示。
+
+- 横屏默认将净屏、布局、工具、持仓、下单放在右侧。从工具菜单可切换左右手、选择指标、绘图、警报、账户和设置。净屏时点角落的菜单恢复。双击价格图区空白处可放大或还原。
+- 竖屏按行显示。横屏支持单图、左右双图、上下双图、三列、左大右二或上大下二。通过分隔线调整比例。同步品种、周期、时间及十字线沿用工作区选项。
+- 下单面板与工具栏位于同侧。限价、突破单在价格图空白处点选价格，仍沿用原有检查和提交流程。编辑或最小化时锁定订单所属图，避免切换品种后误改订单。宽度不足时临时聚焦选中图，收起或关闭后恢复。竖屏沿用用户选择的下单界面。
+- 打开超过三图的桌面布局时，手机只展示前三张图，保留其他图表的配置。仅旋转手机不会修改已保存的布局类型。
 
 ## 图表页
 

@@ -169,7 +169,9 @@ class MobileLayoutTest {
         compose.onNodeWithTag("order-quantity").assertIsDisplayed()
         compose.onNodeWithTag("order-sl-enabled").performScrollTo().assertIsDisplayed().assertIsOff()
         compose.onNodeWithTag("order-tp-enabled").performScrollTo().assertIsDisplayed().assertIsOff()
-        compose.onNodeWithTag("order-quantity-slider").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("order-quantity-slider").assertDoesNotExist()
+        compose.onNodeWithTag("quantity-increase").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("quantity-decrease").assertIsDisplayed()
         capture("mobile-order-panel")
 
         compose.onNodeWithTag("close-order").performClick()
@@ -279,12 +281,13 @@ class MobileLayoutTest {
     }
 
     @Test fun confirmedOrderClosesThePanel() = phoneTest {
-        render()
+        render(platform = ChartPlatform.ANDROID)
         val before = session.state.value.positions.size
         compose.onNodeWithTag("open-order").performClick()
         compose.onNodeWithTag("order-quantity").performTextReplacement("0.10")
         compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithText("确认模拟下单").assertExists()
+        compose.onNodeWithTag("mobile-order-confirmation").assertIsDisplayed()
+        compose.onNodeWithText("确认订单").assertIsDisplayed()
         compose.onNodeWithTag("order-panel").assertExists()
         compose.onNodeWithTag("confirm-action").performClick()
         compose.waitUntil(timeoutMillis = 5_000) { session.state.value.positions.size == before + 1 }
@@ -297,7 +300,7 @@ class MobileLayoutTest {
         render()
         val before = session.state.value.positions.size
         compose.onNodeWithTag("open-order").performClick()
-        compose.onNodeWithTag("review-order").assertTextContains("模拟买入")
+        compose.onNodeWithTag("review-order").assertTextEquals("模拟买入 · 0.10 手")
         compose.onNodeWithTag("order-quantity").performTextReplacement("wrong")
         compose.onNodeWithTag("minimize-order").performClick()
         compose.onNodeWithTag("compact-submit-order").assertIsNotEnabled()
@@ -311,7 +314,7 @@ class MobileLayoutTest {
     }
 
     @Test fun compactArrowConfirmsTheCurrentDraftWithoutExpandingTheEditor() = phoneTest {
-        render()
+        render(platform = ChartPlatform.ANDROID)
         val before = session.state.value
         compose.onNodeWithTag("open-order").performClick()
         compose.onNodeWithTag("order-side-SELL").performClick()
@@ -320,10 +323,14 @@ class MobileLayoutTest {
         compose.onNodeWithTag("order-sl-enabled").performScrollTo().performClick()
         compose.onNodeWithTag("minimize-order").performClick()
         compose.onNodeWithTag("compact-submit-order").assertIsEnabled().performClick()
-        compose.onNodeWithText("确认模拟下单").assertExists()
-        compose.onNodeWithText("${plugin.instruments.first().symbol} · 卖出限价 · 0.23 手").assertExists()
+        compose.onNodeWithTag("mobile-order-confirmation").assertIsDisplayed()
+        compose.onNodeWithText("确认订单").assertIsDisplayed()
+        val inReview = hasAnyAncestor(hasTestTag("mobile-order-confirmation"))
+        compose.onNode(hasText(plugin.instruments.first().symbol) and inReview).assertIsDisplayed()
+        compose.onNode(hasText(OrderKind.LIMIT.label()) and inReview).assertIsDisplayed()
+        compose.onNodeWithTag("confirm-action").assertTextEquals("确认卖出 0.23 手").assertIsEnabled()
         assertEquals(before, session.state.value, "The arrow uses the existing confirmation flow")
-        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithTag("cancel-order-review").performClick()
         compose.onNodeWithTag("minimized-order").assertIsDisplayed()
         compose.onNodeWithTag("order-panel").assertDoesNotExist()
         compose.onNodeWithTag("compact-sl").assertIsOn()
@@ -524,7 +531,7 @@ class MobileLayoutTest {
         compose.onNodeWithTag("order-quantity").assertTextContains("0.11")
         compose.onNodeWithTag("quantity-decrease").performClick()
         compose.onNodeWithTag("order-quantity").assertTextContains("0.10")
-        compose.onNodeWithTag("reference-protection").performScrollTo().performClick()
+        compose.onNodeWithTag("order-sl-enabled").performScrollTo().assertIsOff().performClick().assertIsOn()
         val sl = compose.onNodeWithTag("order-sl").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
         compose.onNodeWithTag("order-side-BUY").performScrollTo().performClick()
         compose.onNodeWithTag("order-sl").assertTextContains(sl)
@@ -587,10 +594,12 @@ class MobileLayoutTest {
     }
 
     @Test fun quantitySliderDragsOnContractStepsAndTracksManualQuantity() = phoneTest {
+        runBlocking { assertTrue(runtime.tradingPreferences.setOrderPanelLayout(OrderPanelLayout.DOCKED)) }
         render()
         val instrument = plugin.instruments.first()
         val before = session.state.value
         compose.onNodeWithTag("open-order").performClick()
+        compose.onNodeWithTag("order-more").performScrollTo().performClick()
         compose.onNodeWithTag("order-quantity-slider").performScrollTo().performTouchInput {
             swipe(Offset(width * .1f, centerY), Offset(width * .65f, centerY))
         }

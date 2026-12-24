@@ -76,17 +76,39 @@ object ReleaseTransfer {
     }
 
     /** No credentials, no cookies, and each redirect checked before it is followed. */
-    private fun openAddress(url: String): InputStream {
+    private fun openAddress(url: String): InputStream = request(url, null, 0)
+
+    /** Only a complete, correctly addressed interval can be used to reconstruct an entry. */
+    internal fun matchesRange(status: Int, header: String?, length: Long, span: LongRange, size: Long): Boolean =
+        status == 206 && header == "bytes ${span.first}-${span.last}/$size" &&
+            (length == -1L || length == span.last - span.first + 1)
+
+    fun openRange(release: ReleasePackage, span: LongRange): InputStream {
+        require(!span.isEmpty() && span.first >= 0 && span.last < release.bytes)
+        // Use the public asset route first to avoid one REST API call per changed file.
+        return open(release.copy(urls = release.urls.asReversed())) { request(it, span, release.bytes) }
+    }
+
+    private fun request(url: String, span: LongRange?, size: Long): InputStream {
         var address = url
         repeat(6) {
             if (!allowedAddress(address)) throw UpdateFailure("UPDATE_DOWNLOAD", "Download address refused")
             val connection = connect(address, "application/octet-stream")
-            val status = connection.responseCode
-            if (status == 200) return connection.inputStream
-            val next = connection.getHeaderField("Location")
-            connection.disconnect()
-            if (status !in 300..399 || next == null) throw UpdateFailure("UPDATE_DOWNLOAD", "Download answered $status")
-            address = URI(address).resolve(next).toString()
+            var handedOff = false
+            try {
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                if (span != null) connection.setRequestProperty("Range", "bytes=${span.first}-${span.last}")
+                val status = connection.responseCode
+                if (if (span == null) status == 200 else matchesRange(status, connection.getHeaderField("Content-Range"),
+                    connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1, span, size)) {
+                    return connection.inputStream.also { handedOff = true }
+                }
+                val next = connection.getHeaderField("Location")
+                if (status !in 300..399 || next == null) throw UpdateFailure("UPDATE_DOWNLOAD", "Download answered $status")
+                address = URI(address).resolve(next).toString()
+            } finally {
+                if (!handedOff) connection.disconnect()
+            }
         }
         throw UpdateFailure("UPDATE_DOWNLOAD", "Too many download redirects")
     }
@@ -133,6 +155,11 @@ interface UpdateTarget {
     fun archive(release: ReleasePackage): File
     /** The platform's own checks of the verified download; throws [UpdateFailure]. */
     fun prepare(archive: File, release: ReleasePackage)
+    /** Desktop only. Return the transferred index + interval bytes after verifying the staged application. */
+    fun prepareIncremental(
+        release: ReleasePackage, open: (ReleasePackage) -> InputStream, alive: () -> Boolean,
+        report: (UpdateProgress) -> Unit,
+    ): Long? = null
     /** True once nothing is left behind by an earlier attempt. */
     fun clear(): Boolean
     /** Hands over to the installer. On a [UpdateInstall.RESTART] platform this ends with the application exiting. */
@@ -197,13 +224,14 @@ class ReleaseUpdater(
         if (blocked() != null) { state.value = UpdateProgress.Failed("UPDATE_TRADING_ACTIVE", release.version); return }
         val previous = work
         prepared = null
-        state.value = UpdateProgress.Downloading(release.version, 0, release.bytes)
+        state.value = UpdateProgress.Downloading(release.version, 0, release.bytes,
+            if (release.index == null) TransferMode.FULL else TransferMode.CHECKING_FILES)
         work = scope.launch {
             previous?.cancelAndJoin()
             try {
-                prepare(release)
+                val incrementalBytes = prepare(release)
                 prepared = release
-                state.value = UpdateProgress.Ready(release.version)
+                state.value = UpdateProgress.Ready(release.version, incrementalBytes)
             } catch (cancelled: CancellationException) {
                 withContext(NonCancellable) { runCatching { target.clear() } }
                 state.value = UpdateProgress.Idle
@@ -213,22 +241,38 @@ class ReleaseUpdater(
                 state.value = UpdateProgress.Failed((failure as? UpdateFailure)?.code ?: "UPDATE_DOWNLOAD", release.version)
                 return@launch
             }
-            handOff(release)
+            if (target.install != UpdateInstall.RESTART) handOff(release)
         }
     }
 
-    private suspend fun prepare(release: ReleasePackage) {
+    private suspend fun prepare(release: ReleasePackage): Long? {
         if (!target.clear()) throw UpdateFailure("UPDATE_FILES_BUSY", "An earlier update is still in use")
-        val archive = target.archive(release)
         val job = currentCoroutineContext().job
+        if (release.index != null) {
+            val bytes = try {
+                target.prepareIncremental(release, open, { job.isActive }) { state.value = it }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                if (failure is UpdateFailure && failure.code == "UPDATE_LOCATION") throw failure
+                null // Bad/missing index, invalid local file, unsupported ranges or failed preflight.
+            }
+            job.ensureActive()
+            if (bytes != null) return bytes
+            if (!target.clear()) throw UpdateFailure("UPDATE_FILES_BUSY", "Cannot discard incomplete update")
+        }
+        val mode = if (release.index == null) TransferMode.FULL else TransferMode.FALLBACK
+        state.value = UpdateProgress.Downloading(release.version, 0, release.bytes, mode)
+        val archive = target.archive(release)
         var percent = -1L
         ReleaseTransfer.download(open(release), archive, release, { job.isActive }) { received ->
             val now = received * 100 / release.bytes
-            if (now != percent) { percent = now; state.value = UpdateProgress.Downloading(release.version, received, release.bytes) }
+            if (now != percent) { percent = now; state.value = UpdateProgress.Downloading(release.version, received, release.bytes, mode) }
         }
         state.value = UpdateProgress.Preparing(release.version)
         target.prepare(archive, release)
         currentCoroutineContext().ensureActive()
+        return null
     }
 
     private suspend fun handOff(release: ReleasePackage) {

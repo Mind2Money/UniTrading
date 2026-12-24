@@ -68,18 +68,16 @@ internal class PlotMenuActions(
     val settings: (() -> Unit)?,
 )
 
-/**
- * With a quote, offer a market buy and sell first (no order price), then both limits at [price], even if one could
- * execute immediately. Buy stops still need a price strictly above the ask and sell stops strictly below the bid.
- * Without a quote nothing is offered. The broker still validates the chosen order when it is sent.
- */
-internal fun plotOrders(price: Long, quote: Quote?, kinds: Set<OrderKind>): List<PlotOrder> {
+/** Freeze the menu at open time. A feed without a trade price uses the chart's bid line.
+ * Long-press keeps both directions. Stop eligibility always uses the actual spread. */
+internal fun plotOrders(price: Long, quote: Quote?, kinds: Set<OrderKind>, desktop: Boolean = true): List<PlotOrder> {
     quote ?: return emptyList()
+    val reference = quote.lastTrade ?: quote.bid
     return listOfNotNull(
         PlotOrder(Side.BUY, OrderKind.MARKET),
         PlotOrder(Side.SELL, OrderKind.MARKET),
-        PlotOrder(Side.BUY, OrderKind.LIMIT),
-        PlotOrder(Side.SELL, OrderKind.LIMIT),
+        PlotOrder(Side.BUY, OrderKind.LIMIT).takeIf { !desktop || price < reference },
+        PlotOrder(Side.SELL, OrderKind.LIMIT).takeIf { !desktop || price > reference },
         PlotOrder(Side.BUY, OrderKind.STOP).takeIf { price > quote.ask },
         PlotOrder(Side.SELL, OrderKind.STOP).takeIf { price < quote.bid },
     ).filter { it.kind in kinds }

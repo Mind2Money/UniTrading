@@ -69,7 +69,7 @@ internal fun ThemeSettingsDialog(controller: ThemeController, onDismiss: () -> U
 
 @Composable
 internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNavigation,
-    chart: ChartPreferencesController? = null, workspace: String = "main") {
+    chart: ChartPreferencesController? = null, workspace: String = "main", openWorkspaces: Set<String> = setOf(workspace)) {
     val theme by controller.settings.collectAsState()
     val candles = chart != null
     val overrides = chart?.preferences?.collectAsState()?.value?.displayFor(workspace)?.candleColors.orEmpty()
@@ -97,23 +97,26 @@ internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNaviga
         draft = if (candles) theme.copy(colors = theme.colors - candleKeys)
             else ThemeSettings(preset, colors = theme.colors.filterKeys { it in candleKeys }, independentCandleParts = true)
     }
+    val canSave = invalid.isEmpty() && !busy
+    fun commit(all: Boolean) {
+        if (!canSave || busy) return
+        busy = true
+        scope.launch {
+            try {
+                val ok = if (chart == null) controller.apply(draft) else {
+                    val parts = candleParts.associate { it.name to colorHex(preview.color(it)) }
+                    chart.updateDisplays(if (all) openWorkspaces else setOf(workspace)) { it.copy(candleColors = parts) }
+                }
+                if (ok) navigation.finish()
+            } finally { busy = false }
+        }
+    }
     Box(Modifier.fillMaxSize().testTag("theme-settings")) {
-        SettingsPane(if (candles) "K 线颜色" else "外观与主题", navigation, !busy, "theme-cancel", scroll = false, actions = {
+        SettingsPane(if (candles) "K 线颜色" else "外观与主题", navigation, !busy, cancelTag = "theme-cancel", scroll = false, actions = {
             ActionIcon(AppIcons.RestartAlt, "恢复此主题默认颜色", "theme-reset", enabled = !busy,
                 tint = colors.Muted, iconSize = 20.dp) { reset(draft.preset) }
-            SettingsSave("theme-save", invalid.isEmpty() && !busy) {
-                busy = true
-                scope.launch {
-                    try {
-                        val ok = if (chart == null) controller.apply(draft) else {
-                            val parts = candleParts.associate { it.name to colorHex(preview.color(it)) }
-                            chart.updateDisplay(workspace) { it.copy(candleColors = parts) }
-                        }
-                        if (ok) navigation.finish()
-                    }
-                    finally { busy = false }
-                }
-            }
+        }, applyToAll = if (candles) ({ commit(true) }) else null, applyEnabled = canSave, saveAction = {
+            SettingsSave("theme-save", canSave) { commit(false) }
         }) {
             if (invalid.isNotEmpty() || error != null) Text(if (invalid.isNotEmpty()) "颜色须为 #RRGGBB" else error.orEmpty(),
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.Loss, style = MaterialTheme.typography.bodySmall)
@@ -280,17 +283,24 @@ internal fun ColorPicker(title: String, initial: Color, onDismiss: () -> Unit, s
     var blue by remember { mutableStateOf(initial.blue * 255) }
     var alpha by remember { mutableFloatStateOf(initial.alpha) }
     val selected = Color(red.toInt(), green.toInt(), blue.toInt()).copy(alpha = alpha)
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
+    TradingFormDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.fillMaxWidth().height(56.dp).background(selected, MaterialTheme.shapes.medium))
-            Text(colorHex(selected), style = MaterialTheme.typography.labelLarge)
-            if (showAlpha) TransparencySlider(alpha, "custom-color") { alpha = it }
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(colorHex(selected), style = MaterialTheme.typography.labelLarge)
+            }
+            if (showAlpha) TransparencySlider(alpha, "custom-color", fixedLabel = true) { alpha = it }
             listOf("红" to red, "绿" to green, "蓝" to blue).forEachIndexed { index, (label, value) ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("$label ${value.toInt()}", Modifier.width(56.dp), style = MaterialTheme.typography.labelMedium)
-                    Slider(value, { when (index) { 0 -> red = it; 1 -> green = it; else -> blue = it } }, Modifier.weight(1f), valueRange = 0f..255f)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(label, Modifier.width(68.dp), style = MaterialTheme.typography.labelMedium)
+                    ChartSettingsSlider(value / 255f, { fraction ->
+                        val next = (fraction * 255f).coerceIn(0f, 255f)
+                        when (index) { 0 -> red = next; 1 -> green = next; else -> blue = next }
+                    }, Modifier.weight(1f).height(36.dp))
+                    Text(value.toInt().toString(), Modifier.width(42.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
-    }, confirmButton = { TextButton({ onColor(selected) }) { Text("使用颜色") } }, dismissButton = { TextButton(onDismiss) { Text("取消") } })
+    }, confirmButton = { DialogActionButton({ onColor(selected) }) { Text("使用颜色") } }, dismissButton = { DialogCancelButton(onDismiss) { Text("取消") } })
 }

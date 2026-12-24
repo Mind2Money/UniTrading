@@ -20,11 +20,12 @@ import androidx.compose.ui.unit.dp
 /** Same track and thumb as Look.row. A toggleable parent owns the click when the callback is null. */
 @Composable
 internal fun CompactSwitch(
-    checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true
+    checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true,
+    checkedTrack: Color? = null,
 ) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < .5f
     val track = if (checked) {
-        if (dark) Color(0xFF5488FF) else Color(0xFF212327)
+        checkedTrack ?: if (dark) Color(0xFF5488FF) else Color(0xFF212327)
     } else if (dark) Color(0xFF4E5868) else Color(0xFFA1A5AE)
     val position by animateFloatAsState(if (checked) 1f else 0f, tween(115), label = "switch")
     val alpha = if (enabled) 1f else .42f

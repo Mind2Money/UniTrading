@@ -21,7 +21,7 @@ enum class DesktopPanel { MARKET, ORDER, TERMINAL }
 /** Every part of the desktop workspace; each can leave the main window for a window of its own. */
 @Serializable
 enum class WorkspacePanel(val title: String) {
-    CHART("图表"), MARKET("行情"), ORDER("下单"), TERMINAL("交易"), ORDER_FLOW("订单流"), DOM("DOM 盘口")
+    CHART("图表"), MARKET("行情"), ORDER("下单"), TERMINAL("交易"), ORDER_FLOW("订单流")
 }
 
 /** Where a window of the app sits on the desktop and how large it is, in dp. */
@@ -45,7 +45,6 @@ data class DesktopLayoutPreferences(
     val detached: Set<WorkspacePanel> = emptySet(),
     /** Last bounds of each window other than the main one, by its key: a panel's name, or a chart window's id. */
     val windows: Map<String, WindowBounds> = emptyMap(),
-    val domWidth: Float = 300f,
     val analyticsWidth: Float = 600f,
     /** Tablet widths are independent, so resizing one device does not change desktop defaults. */
     val tabletSidebarWidth: Float = 280f,
@@ -53,7 +52,7 @@ data class DesktopLayoutPreferences(
     val tabletAnalyticsWidth: Float = 460f,
 ) {
     fun validate() {
-        require(listOf(sidebarWidth, domWidth, orderWidth, terminalHeight, analyticsWidth,
+        require(listOf(sidebarWidth, orderWidth, terminalHeight, analyticsWidth,
             tabletSidebarWidth, tabletOrderWidth, tabletAnalyticsWidth).all { it.isFinite() && it in 1f..4000f }) {
             "面板尺寸超出范围"
         }
@@ -77,11 +76,12 @@ data class DesktopLayoutPreferences(
  */
 internal fun decodeDesktopLayout(text: String): DesktopLayoutPreferences {
     val json = Json { ignoreUnknownKeys = true }
-    val saved = json.parseToJsonElement(text).jsonObject
+    val saved = json.parseToJsonElement(text).jsonObject.toMutableMap()
+    saved["windows"]?.jsonObject?.let { saved["windows"] = JsonObject(it - "DOM") }
     val panels = WorkspacePanel.entries.map { it.name }.toSet()
     val detached = saved["detached"]?.jsonArray?.filter { it.jsonPrimitive.content in panels }
     return json.decodeFromJsonElement(DesktopLayoutPreferences.serializer(),
-        if (detached == null) saved else JsonObject(saved + ("detached" to JsonArray(detached))))
+        if (detached == null) JsonObject(saved) else JsonObject(saved + ("detached" to JsonArray(detached))))
 }
 
 class DesktopLayoutController(private val store: SnapshotStore) {

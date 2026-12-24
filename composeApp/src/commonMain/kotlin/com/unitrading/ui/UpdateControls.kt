@@ -39,18 +39,37 @@ internal fun AppUpdateRows(updates: AppUpdates, registry: BrokerRegistry, busy: 
     val manual = updates.install == UpdateInstall.MANUAL
     val canProceed = block == null && !busy
 
-    SettingsRow("检查更新", "当前版本 ${updates.currentVersion} · ${checkText(check, manual)}", AppIcons.Sync, "update-check", updates::checkNow,
+    var requested by remember(updates) { mutableStateOf(false) }
+    var prompt by remember(updates) { mutableStateOf<AppRelease?>(null) }
+    LaunchedEffect(check, requested) {
+        if (requested && check != UpdateCheck.Checking && check != UpdateCheck.Idle) {
+            requested = false
+            prompt = release
+        }
+    }
+    prompt?.let { UpdateDialog(it, updates, registry, busy) { prompt = null } }
+    SettingsRow("检查更新", "当前版本 ${updates.currentVersion} · ${checkText(check, manual)}", AppIcons.Sync, "update-check", { updates.checkNow(); requested = true },
         enabled = check != UpdateCheck.Checking && !working)
     checkedAt?.takeIf { check != UpdateCheck.Checking }?.let { UpdateNote("检查时间 ${dateTime(it)} UTC", "update-checked-at", TradingColors.Muted) }
+    if (restarts && (available != null || working || progress is UpdateProgress.Ready)) {
+        UpdateNote(reviewText("回放数据 · 待检查", "Replay data · Not verified"), "update-replay-status", TradingColors.Muted)
+        if (progress is UpdateProgress.Ready) ReviewNote(reviewText(
+            "校验完成。请先保存布局并核对交易连接，稍后也可在这里重启。",
+            "Verified. Save layouts and check trading connections. You can restart here later."), TradingColors.Accent)
+    }
     when (val current = progress) {
-        is UpdateProgress.Downloading -> UpdateWorkRow("正在下载 ${current.version}", "${megabytes(current.received)} / ${megabytes(current.total)}",
-            current.received.toFloat() / current.total, updates::cancel)
+        is UpdateProgress.Downloading -> UpdateWorkRow("${transferTitle(current)} ${current.version}", if (current.mode == TransferMode.CHECKING_FILES) null else "${megabytes(current.received)} / ${megabytes(current.total)}" +
+            if (restarts && current.total > 0) "  ·  ${(100.0 * current.received / current.total + .5).toInt().coerceIn(0, if (current.received < current.total) 99 else 100)}%" else "",
+            if (current.mode == TransferMode.CHECKING_FILES) null else current.received.toFloat() / current.total.coerceAtLeast(1L), updates::cancel)
         is UpdateProgress.Preparing -> UpdateWorkRow("正在校验 ${current.version}", null, null, null)
         is UpdateProgress.Restarting -> UpdateWorkRow("正在重启并更新到 ${current.version}", null, null, null)
         is UpdateProgress.Ready -> SettingsRow(if (restarts) "重启并更新到 ${current.version}" else "安装 ${current.version}",
-            if (restarts) "已下载并校验" else "已下载并校验，点击打开系统安装界面", AppIcons.Download, "update-finish", updates::finish, enabled = canProceed)
+            if (current.incrementalBytes != null) reviewText("已校验 · 增量下载 ${megabytes(current.incrementalBytes)}", "Verified · Downloaded ${megabytes(current.incrementalBytes)}")
+            else if (restarts) "已下载并校验" else "已下载并校验，点击打开系统安装界面", AppIcons.Download, "update-finish", updates::finish, enabled = canProceed)
         else -> available?.let { file ->
-            SettingsRow("更新到 ${file.version}", "下载 ${megabytes(file.bytes)}，校验后${if (restarts) "替换程序并重启" else "由系统安装"}", AppIcons.Download,
+            SettingsRow(if (restarts && progress is UpdateProgress.Failed) reviewText("重新下载 ${file.version}", "Retry download ${file.version}") else "更新到 ${file.version}",
+                if (file.index != null) reviewText("优先增量更新 · 完整包 ${megabytes(file.bytes)}", "Incremental preferred · Full package ${megabytes(file.bytes)}")
+                else "下载 ${megabytes(file.bytes)}，校验后${if (restarts) reviewText("等待确认重启", "confirm before restarting") else "由系统安装"}", AppIcons.Download,
                 "update-install", { updates.start(file) }, enabled = canProceed)
         }
     }
@@ -93,7 +112,16 @@ private fun UpdateNote(text: String, tag: String, color: androidx.compose.ui.gra
     Text(text, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag(tag), style = MaterialTheme.typography.bodySmall, color = color)
 }
 
-private fun megabytes(bytes: Long): String {
+@Composable
+internal fun transferTitle(download: UpdateProgress.Downloading) = when (download.mode) {
+    TransferMode.CHECKING_FILES -> reviewText("正在检查本地文件", "Checking local files")
+    TransferMode.INCREMENTAL -> reviewText("正在下载增量更新", "Downloading changes")
+    TransferMode.FALLBACK -> reviewText("已切换到完整包", "Downloading full package")
+    TransferMode.FULL -> reviewText("正在下载", "Downloading")
+}
+
+internal fun megabytes(bytes: Long): String {
+    if (bytes in 1..104857) return "${(bytes + 1023) / 1024} KB"
     val tenths = bytes * 10 / (1L shl 20)
     return "${tenths / 10}.${tenths % 10} MB"
 }
@@ -118,7 +146,7 @@ internal fun blockText(block: UpdateBlock): String = when (block) {
     UpdateBlock.ACCOUNT_UNCONFIRMED -> "账户未连接或未同步完成，无法确认没有持仓和挂单，暂时不能更新。"
 }
 
-private fun failureText(code: String): String = when (code) {
+internal fun failureText(code: String): String = when (code) {
     "UPDATE_DOWNLOAD" -> "下载失败，请检查网络和磁盘空间后重试。"
     "UPDATE_CORRUPT" -> "下载的文件大小或 SHA-256 与发布信息不符，已丢弃。"
     "UPDATE_PACKAGE" -> "新版本校验未通过，当前版本没有改动。"

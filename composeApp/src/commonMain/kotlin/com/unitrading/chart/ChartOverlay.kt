@@ -132,17 +132,21 @@ internal fun ChartToolbar(
     singleRow: Boolean = false,
     onAlerts: (() -> Unit)? = null,
     phoneWheel: Boolean = false,
+    phoneLayout: (@Composable () -> Unit)? = null,
 ) {
     val hasFolder = phoneWheel && compact && !singleRow && LocalCommunity.current?.mobile == true
-    val controls: @Composable (Boolean, Boolean, Modifier) -> Unit = { narrow, tight, slot ->
+    val controls: @Composable (Boolean, Boolean, Modifier, Boolean) -> Unit = { narrow, tight, slot, inlineLayout ->
         SymbolChip(instrument, instruments, onSymbol, showSearch = !narrow, tight = tight)
         if (tight) Spacer(Modifier.width(4.dp))
         IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow, phoneWheel = phoneWheel)
         indicators?.let { Box(slot) { IndicatorChip(it, compact) } }
         onAlerts?.let { Box(slot) { com.unitrading.ui.AlertButton(it) } }
-        if (layers.isNotEmpty()) Box(slot) { LayerMenu(layers, compact) }
+        // On narrow phones keep the layout picker in sight, with the cloud folder beside chart style.
+        if (inlineLayout) Box(slot) { phoneLayout?.invoke() }
+        else if (layers.isNotEmpty()) Box(slot) { LayerMenu(layers, compact) }
         chartStyleControl()
         if (hasFolder) Box(slot) { additionalControls() } else additionalControls()
+        if (inlineLayout && layers.isNotEmpty()) Box(slot) { LayerMenu(layers, compact) }
     }
     val toolbar = modifier.guideAnchor(GuideTarget.CHART)
     if (compact || singleRow) BoxWithConstraints(toolbar.height(48.dp).testTag("chart-toolbar")) {
@@ -150,7 +154,9 @@ internal fun ChartToolbar(
         // trailing button but must not change the symbol width or move the interval.
         val tight = phoneWheel && maxWidth < (if (hasFolder) 464.dp else 416.dp)
         val hideSearch = phoneWheel && maxWidth < (if (hasFolder) 488.dp else 432.dp)
-        val iconSize = if (phoneWheel && maxWidth < (if (hasFolder) 536.dp else 488.dp)) 40.dp else LocalMinimumInteractiveComponentSize.current
+        val compactIcons = phoneWheel && maxWidth < (if (hasFolder) 536.dp else 488.dp)
+        val inlineLayout = compactIcons && phoneLayout != null
+        val iconSize = if (compactIcons) 40.dp else LocalMinimumInteractiveComponentSize.current
         // Keep the wheel at 40 dp and budget space for both status and account restore even when expanded.
         val slot = if (hasFolder && maxWidth < 380.dp)
             Modifier.widthIn(max = ((maxWidth - 216.dp) / 4).coerceIn(36.dp, 40.dp)) else Modifier
@@ -168,12 +174,13 @@ internal fun ChartToolbar(
                     val narrow = onAlerts != null && (if (phoneWheel) hideSearch else maxWidth < 340.dp)
                     val gap = if (phoneWheel) phoneGap else if (narrow) 1.dp else 8.dp
                     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(gap)) { controls(narrow, tight, slot) }
+                        horizontalArrangement = Arrangement.spacedBy(gap)) { controls(narrow, tight, slot, inlineLayout) }
                 }
+                if (!inlineLayout) phoneLayout?.invoke()
                 trailing()
             }
         }
-    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls(false, false, Modifier) }
+    } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls(false, false, Modifier, false) }
 }
 
 /** Chart control chip; it stays legible when it floats over the candles. */
@@ -199,7 +206,7 @@ private fun IndicatorChip(toggle: ChartToggle, compact: Boolean) {
 
 /** Chart layers and the OHLC table behind one menu; it stays open so several layers can be switched in a row. */
 @Composable
-private fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
+internal fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
     val colors = TradingColors
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -209,7 +216,7 @@ private fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
             layers.forEachIndexed { index, layer ->
                 ChartToolItem(
                     text = { Text(layer.label, color = if (layer.active) colors.Ink else colors.Muted) },
-                    onClick = { layer.onToggle(); if (layer.label == "DOM 盘口") expanded = false },
+                    onClick = layer.onToggle,
                     trailingIcon = { if (layer.active) Icon(AppIcons.Check, contentDescription = "已显示", tint = colors.Accent) },
                     modifier = Modifier.testTag("layer-$index"),
                 )
@@ -220,7 +227,32 @@ private fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
 
 /** Current symbol with a menu over the market page's watch list, in its order. */
 @Composable
-private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit, showSearch: Boolean, tight: Boolean) {
+internal fun LandscapeLegend(instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit,
+    timeframe: Timeframe, intervals: IntervalOptions, onTimeframe: (Timeframe) -> Unit, interactive: Boolean,
+    lastPrice: Long? = null, toggleFocus: (() -> Unit)? = null) {
+    Row(Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (interactive) {
+            SymbolChip(instrument, instruments, onSymbol, showSearch = false, tight = true, inline = true)
+            Text("·", color = TradingColors.Muted)
+            Box(Modifier.testTag("interval-menu")) {
+                PhoneIntervalPicker(timeframe, intervals.range?.ticks, intervals, onTimeframe, inline = true)
+            }
+        } else {
+            Text("${instrument.symbol} · ${intervals.range?.ticks?.let { "${it}r" } ?: timeframe.shortLabel}",
+                Modifier.testTag("landscape-legend"), style = MaterialTheme.typography.titleSmall, maxLines = 1)
+        }
+        if (lastPrice != null) Text(instrument.formatPrice(lastPrice),
+            Modifier.padding(start = 6.dp).testTag("landscape-price"), style = MaterialTheme.typography.titleSmall,
+            color = TradingColors.Accent, maxLines = 1)
+        if (toggleFocus != null) Box(Modifier.size(30.dp, 28.dp).testTag("landscape-focus")
+            .clickable(role = Role.Button, onClick = toggleFocus), contentAlignment = Alignment.Center) {
+            Icon(AppIcons.Fullscreen, "全屏", Modifier.size(18.dp), tint = TradingColors.Muted)
+        }
+    }
+}
+
+@Composable
+private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit, showSearch: Boolean, tight: Boolean, inline: Boolean = false) {
     val language = LocalLanguage.current
     val colors = TradingColors
     val type = MaterialTheme.typography
@@ -228,7 +260,11 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
     var query by remember(expanded) { mutableStateOf("") }
     Box {
         val symbol = Modifier.semantics { contentDescription = language.render("选择品种") }
-        if (tight) {
+        if (inline) {
+            Text(instrument.symbol, symbol.testTag("chart-symbol").widthIn(max = 108.dp)
+                .clickable(role = Role.Button) { expanded = true }.padding(horizontal = 3.dp, vertical = 4.dp),
+                style = type.titleSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        } else if (tight) {
             val scheme = MaterialTheme.colorScheme
             Surface({ expanded = true }, symbol.widthIn(min = 48.dp).height(32.dp).testTag("chart-symbol"),
                 shape = MaterialTheme.shapes.small, color = scheme.surfaceContainerHigh, border = BorderStroke(1.dp, scheme.outlineVariant)) {
@@ -279,7 +315,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
     Box(Modifier.guideAnchor(GuideTarget.INTERVAL)) {
         if (phoneWheel) {
             ToolbarPill(Modifier.height(32.dp).testTag("interval-menu")) {
-                PhoneIntervalPicker(timeframe, range?.ticks, intervals, onTimeframe)
+                PhoneIntervalPicker(timeframe, range?.ticks, intervals, onTimeframe, inline = false)
             }
         } else {
             ToolbarPill(Modifier.height(32.dp)) {

@@ -218,6 +218,16 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         return PineArray(type, contents(), requested = requested).also(allocated::add)
     }
 
+    private fun checkedIndex(values: List<Any?>, args: PineArgs, allowEnd: Boolean): Int {
+        val requested = args.integer("index", 0, -MAX_ARRAY_SIZE, MAX_ARRAY_SIZE)
+        if (requested < 0 && version < 6) args.error("Pine v5 数组索引不能为负数")
+        val actual = if (requested < 0) values.size + requested else requested
+        if (actual < 0 || actual > values.size || (!allowEnd && actual == values.size)) args.error("数组索引 $requested 超出范围（数量 ${values.size}）")
+        return actual
+    }
+
+    fun get(array: PineArray, args: PineArgs): Any? = array.values[checkedIndex(array.values, args, false)]
+
     fun call(name: String, args: PineArgs, charge: (Int) -> Unit, records: PineRecords, elementType: String? = null,
         temporary: Boolean = false): Any? {
         if (name == "str.split") {
@@ -264,19 +274,14 @@ internal class PineArrays(private val objects: PineObjects, private val version:
             return slice
         }
         if (array.readOnly && name !in pineArrayReaders) args.error("绘图对象列表为只读数组")
-        fun index(allowEnd: Boolean = false): Int {
-            val requested = args.integer("index", 0, -MAX_ARRAY_SIZE, MAX_ARRAY_SIZE)
-            if (requested < 0 && version < 6) args.error("Pine v5 数组索引不能为负数")
-            val actual = if (requested < 0) values.size + requested else requested
-            if (actual < 0 || actual > values.size || (!allowEnd && actual == values.size)) args.error("数组索引 $requested 超出范围（数量 ${values.size}）")
-            return actual
-        }
+        fun index(allowEnd: Boolean = false) = checkedIndex(values, args, allowEnd)
         fun reserve(count: Int) {
             if (count > MAX_ARRAY_SIZE - array.sourceSize || count > MAX_ARRAY_ELEMENTS - elements) args.error("数组容量超过限制")
             elements += count
         }
         fun matches(value: Any?, target: Any?) = value == target || pineNa(value) && pineNa(target)
         return when (name) {
+            "array.get" -> values[index()]
             "array.size" -> values.size.toDouble()
             "array.indexof", "array.lastindexof", "array.includes" -> {
                 charge(values.size)
@@ -319,7 +324,6 @@ internal class PineArrays(private val objects: PineObjects, private val version:
                 reserve(1)
                 values.add(args["value"]); null
             }
-            "array.get" -> values[index()]
             "array.set" -> { validate(array.type, args["value"], args); values[index()] = args["value"]; null }
             "array.remove" -> { val i = index(); charge(1 + minOf(i, values.lastIndex - i)); elements--; values.removeAt(i) }
             "array.shift" -> {

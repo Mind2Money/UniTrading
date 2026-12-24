@@ -75,6 +75,7 @@ private val pineSettingLabels = mapOf(
     "bandmult_1" to "带宽倍数 1",
     "bandmult_2" to "带宽倍数 2",
     "bandmult_3" to "带宽倍数 3",
+    "bars to calculate" to "计算历史根数",
     "bands calculation mode" to "通道计算方式",
     "bands multiplier" to "通道带宽倍数",
     "bands settings" to "通道设置",

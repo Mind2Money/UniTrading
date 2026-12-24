@@ -38,8 +38,10 @@ class HyperpropSwitchUiTest {
         runtime.marketWatch.update(feed.descriptor.id, symbols)
         try {
             compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-            compose.onNodeWithTag("quick-login-picker").performClick()
+            compose.onNodeWithTag("quick-account-picker").performClick()
             compose.onNodeWithTag("quick-login-$HYPERPROP_BROKER_ID").performClick()
+            compose.onNodeWithTag("hyperprop-source-confirm").assertDoesNotExist()
+            compose.onNodeWithTag("quick-account-a").performClick()
             compose.onNodeWithTag("hyperprop-source-confirm").assertIsNotEnabled()
             compose.onNodeWithTag("hyperprop-source-${feed.descriptor.id}-${feed.catalog.value.accounts.first().id}").performClick()
             compose.onNodeWithTag("hyperprop-source-confirm").performClick()
@@ -47,11 +49,14 @@ class HyperpropSwitchUiTest {
             compose.waitForIdle()
             val bound = runtime.registry.plugins.filterIsInstance<HyperpropChartBroker>().single()
             compose.onNodeWithTag("quick-account-picker").performClick()
+            compose.onNodeWithTag("picker-hide-readonly").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("quick-account-b").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("quick-account-b").performClick()
             compose.onNodeWithTag("hyperprop-source-confirm").assertDoesNotExist()
             compose.runOnIdle { assertSame(bound, runtime.registry.plugins.filterIsInstance<HyperpropChartBroker>().single()) }
-            compose.onNodeWithTag("quick-login-picker").performClick()
+            compose.onNodeWithTag("quick-account-picker").performClick()
             compose.onNodeWithTag("quick-login-${feed.descriptor.id}").performClick()
+            compose.onNodeWithTag("quick-account-${feed.catalog.value.accounts.first().id}").performClick()
             compose.runOnIdle {
                 assertTrue(subscriptions.isNotEmpty())
                 assertTrue(subscriptions.none { it.isEmpty() }, "switching within the same feed must not unsubscribe it")

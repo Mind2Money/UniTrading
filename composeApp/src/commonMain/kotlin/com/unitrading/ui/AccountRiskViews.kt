@@ -102,6 +102,7 @@ private fun AccountRiskDialog(
     }
     SettingsForm(navigation, "交易锁定", editable && limits != null, { requestSave(false) },
         "risk-editor", "cancel-risk-settings", "save-risk-settings", dismissEnabled = !saving || fetchingDay) {
+        if (desktopReview) ReviewNote("$accountName  ·  ${account.id}  /  ${plugin.descriptor.environment.label}", TradingColors.Accent)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             RiskIntro(accountName, account, LocalAccountAliases.current.login(plugin.descriptor),
@@ -144,32 +145,25 @@ private fun AccountRiskDialog(
         }
     }
     // Over the form, which it goes back to; with "平仓并锁定" chosen a freeze also switches on the automatic flatten.
-    if (confirm) AlertDialog(
-        onDismissRequest = { if (!saving) confirm = false },
-        title = { Text(if (freezeOnSave) "冻结交易锁定规则？" else "启用自动平仓？") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // The rule as it will be saved, under the account it applies to.
-            ConfirmationAccount(plugin, account, limits?.let { value -> listOfNotNull(
-                value.loss?.let { "亏损上限 ${money(it)} ${account.currency}" },
-                value.profit?.let { "盈利目标 ${money(it)} ${account.currency}" },
-                if (value.action == RiskAction.FLATTEN) "平仓并锁定" else "只锁定",
-            ).joinToString(" · ") })
-            if (freezeOnSave) Text("规则在券商进入${if (freeze == RiskFreeze.DAY) "下一个交易日" else "下周一的交易日"}之前无法修改或关闭，调整本机时间不会提前解除。",
-                style = type.bodySmall, color = muted)
-            if (action == RiskAction.FLATTEN) Text("一旦券商当日总盈亏达到任一额度，应用会锁定开仓、撤销挂单并提交平仓，可能立即触发。",
-                style = type.bodySmall, color = muted)
-        } },
-        confirmButton = {
-            TextButton({
-                confirm = false
-                save(limits, freeze.takeIf { freezeOnSave })
-            }, Modifier.testTag(if (freezeOnSave) "confirm-risk-freeze" else "confirm-risk-flatten"), enabled = !saving && limits != null,
-                colors = if (action == RiskAction.FLATTEN) ButtonDefaults.textButtonColors(contentColor = scheme.error) else ButtonDefaults.textButtonColors()) {
-                Text(if (freezeOnSave) "冻结" else "启用自动平仓")
-            }
-        },
-        dismissButton = { TextButton({ confirm = false }, enabled = !saving) { Text("返回") } },
-    )
+    if (confirm) ActionDialog(
+        if (freezeOnSave) "冻结交易锁定规则？" else "启用自动平仓？", AppIcons.Lock,
+        if (freezeOnSave) "冻结" else "启用自动平仓",
+        onDismiss = { confirm = false }, onAction = {
+            confirm = false
+            save(limits, freeze.takeIf { freezeOnSave })
+        }, tag = if (freezeOnSave) "confirm-risk-freeze" else "confirm-risk-flatten",
+        danger = true, busy = saving, enabled = limits != null, cancel = "返回", width = 460.dp) {
+        ConfirmationAccount(plugin, account, null)
+        limits?.let { value ->
+            value.loss?.let { EstimateRow("亏损上限", "${money(it)} ${account.currency}") }
+            value.profit?.let { EstimateRow("盈利目标", "${money(it)} ${account.currency}") }
+            EstimateRow(reviewText("触发动作", "On trigger"), if (value.action == RiskAction.FLATTEN) "平仓并锁定" else "只锁定")
+        }
+        if (freezeOnSave) ReviewSummary(if (freeze == RiskFreeze.DAY) "冻结到下一交易日" else "冻结到下周一",
+            "规则在券商进入${if (freeze == RiskFreeze.DAY) "下一个交易日" else "下周一的交易日"}之前无法修改或关闭，调整本机时间不会提前解除。")
+        if (action == RiskAction.FLATTEN) Text("一旦券商当日总盈亏达到任一额度，应用会锁定开仓、撤销挂单并提交平仓，可能立即触发。",
+            style = type.bodySmall, color = TradingColors.Loss)
+    }
 }
 
 /** Shown while the saved risk rules cannot be read: the way on is to start over with none, which the user has to confirm. */
@@ -184,23 +178,23 @@ internal fun AccountRiskRecovery(controller: AccountRiskController, busy: Boolea
     if (!unreadable) return
     SettingsRow("重置风控设置", if (failed) "重置失败，请检查本机存储后重试" else "本机风控记录无法读取，已暂停开仓和改单",
         AppIcons.RestartAlt, "reset-account-risk", { confirm = true }, enabled = !busy && !resetting, destructive = true)
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        title = { Text("重置风控设置？") },
-        text = { Text("本机风控记录无法读取。重置会清除这台设备上所有子账户的交易锁定、手数与品种限制、金额止损止盈规则，之后需要重新设置。应用会尽量把读不出的原记录另存一份备查。") },
-        confirmButton = {
-            TextButton({
-                confirm = false
-                resetting = true
-                scope.launch {
-                    failed = !controller.resetUnreadable()
-                    resetting = false
-                }
-            }, Modifier.testTag("confirm-reset-account-risk"),
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("清除并重置") }
-        },
-        dismissButton = { TextButton({ confirm = false }) { Text("取消") } },
-    )
+    if (confirm) ActionDialog("重置风控设置？", AppIcons.RestartAlt, "清除并重置",
+        onDismiss = { confirm = false }, onAction = {
+            confirm = false
+            resetting = true
+            scope.launch {
+                failed = !controller.resetUnreadable()
+                resetting = false
+            }
+        }, danger = true, tag = "confirm-reset-account-risk", width = 460.dp) {
+        ReviewSummary(reviewText("本机所有子账户", "All subaccounts on this device"),
+            reviewText("交易锁定  ·  手数与品种限制  ·  金额止损止盈",
+                "Trading locks, size and symbol limits, and cash-based protection"))
+        Text(reviewText("重置将清除以上规则，之后需要重新设置。", "All listed rules will be cleared and must be configured again."),
+            color = TradingColors.Loss)
+        Text(reviewText("本机风控记录无法读取。应用会尝试另存一份原记录备查。",
+            "The risk file is unreadable. The app will try to back it up before resetting."), color = TradingColors.Muted)
+    }
 }
 
 internal fun FlattenStatus.text() = when (this) {

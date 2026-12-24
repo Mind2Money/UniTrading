@@ -65,10 +65,14 @@ class ReleaseUpdaterTest {
         assertEquals(UpdateCheck.Failed("UPDATE_INVALID"), checked(updater(target, version = "dev").also { it.checkNow() }), "A version that cannot be compared")
     }
 
-    @Test fun oneRestartPressRunsThroughToTheHandOff() = withFolder { root ->
+    @Test fun verifiedDesktopDownloadWaitsForExplicitRestart() = withFolder { root ->
         val target = FakeTarget(root)
         val updates = updater(target)
         updates.start(release(body))
+        settled(updates) { it is UpdateProgress.Ready }
+        assertEquals(0, target.handOffs)
+        updates.finish()
+        updates.finish()
         settled(updates) { it is UpdateProgress.Restarting }
         val deadline = System.currentTimeMillis() + 10_000
         while (target.handOffs == 0 && System.currentTimeMillis() < deadline) Thread.sleep(10)
@@ -136,6 +140,9 @@ class ReleaseUpdaterTest {
         val stuck = FakeTarget(root).also { it.handOff = { throw UpdateFailure("UPDATE_HANDOFF", "no helper") } }
         val updates = updater(stuck)
         updates.start(release(body))
+        settled(updates) { it is UpdateProgress.Ready }
+        assertEquals(0, stuck.handOffs)
+        updates.finish()
         assertEquals(UpdateProgress.Failed("UPDATE_HANDOFF", "v1.4.0"), settled(updates) { it is UpdateProgress.Failed })
     }
 

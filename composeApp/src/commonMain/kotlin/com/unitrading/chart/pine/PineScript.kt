@@ -30,7 +30,7 @@ private fun visual(required: Int, parameters: String, unsupported: String = "") 
     PineSignature(required, parameters.split(' '), unsupported.split(' ').filter(String::isNotEmpty).toSet())
 
 internal enum class PineDisplayFlag(val bits: Int) {
-    NONE(0), PANE(1), DATA_WINDOW(2), STATUS_LINE(4), PRICE_SCALE(8), ALL(15)
+    NONE(0), PANE(1), DATA_WINDOW(2), STATUS_LINE(4), PRICE_SCALE(8), PINE_SCREENER(16), ALL(31)
 }
 internal data class PineDisplay(val bits: Int) {
     operator fun contains(flag: PineDisplayFlag) = bits and flag.bits != 0
@@ -49,6 +49,8 @@ private val pineCurrencyCodes = """
 internal val pineConstants: Map<String, Any> = buildMap {
     for (code in pineCurrencyCodes) put("currency.$code", code)
     for (scale in PinePriceScale.entries) if (scale != PinePriceScale.DEFAULT) put("scale.${scale.name.lowercase()}", scale)
+    put("runtime.calculation.mode.chart", "chart")
+    put("runtime.calculation.mode.alert", "alert")
     put("session.regular", "regular")
     put("session.extended", "extended")
     mapOf(
@@ -139,6 +141,7 @@ internal val pineSimpleBooleanMarkets = setOf(
 ) + pineChartTypeNames
 
 internal val pineSimpleStringMarkets = setOf(
+    "runtime.calculation.mode",
     "syminfo.ticker", "syminfo.tickerid", "syminfo.currency", "syminfo.timezone",
     "syminfo.main_tickerid", "syminfo.root", "syminfo.prefix", "syminfo.type", "syminfo.session",
     "timeframe.period", "timeframe.main_period", "syminfo.description", "syminfo.current_contract", "syminfo.volumetype",
@@ -268,7 +271,13 @@ internal fun compilePine(source: String, libraries: Map<String, String> = emptyM
 internal fun compilePine(
     source: String, libraries: Map<String, String>, observeCallType: ((PineCallType) -> Unit)?,
 ): PineScript {
-    val program = parsePine(source, libraries)
+    return compilePineProgram(parsePine(source, libraries), observeCallType)
+}
+
+/** Run the same semantic checks and rebuild all derived bindings for both entry points. */
+internal fun compilePineProgram(
+    program: PineProgram, observeCallType: ((PineCallType) -> Unit)? = null,
+): PineScript {
     return try { PineCompiler(program, observeCallType).compile() } catch (error: PineException) { throw program.locate(error) }
 }
 
@@ -928,7 +937,16 @@ internal fun bindPineOverloads(call: PineExpr.Call, signatures: List<PineSignatu
 
 internal class PineArgumentLayout(val names: List<String>) {
     private val slots = if (names.size > 8) names.withIndex().associate { it.value to it.index } else null
-    fun indexOf(name: String): Int = if (slots == null) names.indexOf(name) else slots[name] ?: -1
+    fun indexOf(name: String): Int {
+        if (slots != null) return slots[name] ?: -1
+        // Most calls have one or two arguments, including every array read inside a loop.
+        if (names.isEmpty()) return -1
+        if (names[0] == name) return 0
+        if (names.size == 1) return -1
+        if (names[1] == name) return 1
+        for (i in 2 until names.size) if (names[i] == name) return i
+        return -1
+    }
 }
 
 /** The runtime borrows one frame per nested call and releases it as soon as that call returns. */

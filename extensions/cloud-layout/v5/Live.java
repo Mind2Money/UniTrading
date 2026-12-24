@@ -56,6 +56,51 @@ public final class Live {
         SwingUtilities.invokeLater(() -> { if (host != null) Community.open(); });
     }
 
+    /** Invoked only by the focused chart. Do not redirect a queued press to a newly selected tab. */
+    public static void saveLayout(String tab) {
+        Host source = host;
+        var link = Layouts.bound.get(tab);
+        String local = source == null ? "" : source.localTitle(tab);
+        SwingUtilities.invokeLater(() -> {
+            if (source == null || source != host || !tab.equals(id()) || Layouts.busy ||
+                link != Layouts.bound.get(tab) || !Objects.equals(local,source.localTitle(tab))) return;
+            var owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+            if (link != null) {
+                if (Community.token != null) Layouts.saveLinked(tab, link, Community.token, null, owner);
+                return;
+            }
+            boolean replace = !local.isBlank();
+            String input = replace ? local : LayoutSheet.input(owner,"保存到本地","布局名称","");
+            if (input == null) return;
+            String title = input.strip();
+            if (!title.matches("[\\p{L}\\p{N} _+.()（）-]{1,48}")) {
+                LayoutSheet.notice(owner,"请输入有效的布局名称"); return;
+            }
+            if (!replace && source.localTitles().stream().anyMatch(title::equalsIgnoreCase)) {
+                LayoutSheet.notice(owner,"同名布局已存在，请另选名称"); return;
+            }
+            if (Layouts.busy || !tab.equals(id()) || source != host) return;
+            Layouts.busy = true;
+            new javax.swing.SwingWorker<Runnable,Void>() {
+                boolean valid() {
+                    return source == host && tab.equals(id()) && !Layouts.bound.containsKey(tab)
+                        && Objects.equals(local,source.localTitle(tab));
+                }
+                protected Runnable doInBackground() throws Exception {
+                    flush();
+                    if (!valid()) throw new IOException("布局已切换");
+                    return source.prepareLocal(tab,title,true,replace);
+                }
+                protected void done() {
+                    Layouts.busy = false;
+                    if (!valid()) return;
+                    try { get().run(); }
+                    catch (Exception ex) { LayoutSheet.notice(owner,"本地布局保存失败，请重试"); }
+                }
+            }.execute();
+        });
+    }
+
     public static void openLayouts(String tab) {
         openLayoutsAt(tab, 0, 0, 0, 0);
     }

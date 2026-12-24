@@ -261,6 +261,26 @@ class PineChartUiTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes().isEmpty() }
     }
 
+    @Test fun namedErrorOpensDetailsAndRoutesToTheRightIndicator() {
+        val failing = IndicatorConfig("bad", IndicatorKind.PINE, pineSource = """
+            indicator("Broken")
+            plot(close[-1])
+        """.trimIndent())
+        val good = IndicatorConfig("good", IndicatorKind.PINE, pineSource = "indicator(\"Good\")\nplot(close)")
+        configs.value = listOf(failing, good)
+        var selected: String? = null
+        display(editIndicator = { id, _ -> selected = id })
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("chart-pine-performance").assertExists()
+        compose.onNodeWithTag("chart-pine-error").assertTextContains("Broken", substring = true)
+            .assertTextContains("第 2 行", substring = true).performClick()
+        compose.onNodeWithTag("pine-stats-bad").assertExists()
+        compose.onNodeWithTag("pine-stats-good").assertExists()
+        compose.onNodeWithTag("pine-stats-edit-bad").performClick()
+        compose.runOnIdle { assertEquals("bad", selected) }
+        compose.onNodeWithTag("pine-performance-dialog").assertDoesNotExist()
+    }
+
     @Test fun lastBarChangesRefreshPineReadoutAndHidingKeepsItsLabel() {
         val indicator = IndicatorConfig("overlay", IndicatorKind.PINE,
             pineSource = "indicator(\"Live Pine\", overlay=true)\nplot(close + 5)")

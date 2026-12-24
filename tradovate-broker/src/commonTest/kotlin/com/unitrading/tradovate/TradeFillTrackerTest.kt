@@ -41,7 +41,12 @@ class TradeFillTrackerTest {
         val (order, version) = soundOrder(702, "Market", parent = false)
         tracker.apply(book, "order", JsonObject(order + ("ordStatus" to JsonPrimitive("Filled"))))
         tracker.apply(book, "orderVersion", version)
-        assertEquals(OrderRole.ENTRY, tracker.apply(book, "fill", soundFill()).single().role)
+        book.apply("contract", soundJson("""{"id":200,"name":"MCLG7"}"""))
+        val entry = tracker.apply(book, "fill", soundFill()).single()
+        assertEquals(OrderRole.ENTRY, entry.role)
+        assertEquals("MCLG7", entry.symbol)
+        assertTrue(entry.opensPosition)
+        assertEquals(Side.SELL, entry.side)
         assertTrue(tracker.apply(book, "fill", soundFill(id = 801)).isEmpty())
     }
 
@@ -98,7 +103,8 @@ class TradeFillTrackerTest {
             val tracker = TradeFillTracker().apply { baseline(book, setOf(100), SOUND_TIME) }
             assertTrue(tracker.apply(book, "order", soundJson("""{"id":$order,"ordStatus":"Filled"}""")).isEmpty())
             val event = tracker.apply(book, "fill", soundFill(order)).single()
-            assertEquals(TradeFill("100", "$order", "800", role), event)
+            assertEquals(TradeFill("100", "$order", "800", role, side = Side.SELL,
+                kind = if (role == OrderRole.STOP_LOSS) OrderKind.STOP else OrderKind.LIMIT, partial = false), event)
             assertTrue(tracker.apply(book, "fill", soundFill(order)).isEmpty())
             assertTrue(tracker.apply(book, "fill", soundFill(order, id = 801)).isEmpty())
         }

@@ -14,7 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
-private enum class DetachedSidePanel { MARKET, DOM, ORDER }
+private enum class DetachedSidePanel { MARKET, ORDER }
 
 /** A compact copy of the desktop workspace, with an independent rail for each detached window. */
 @Composable
@@ -25,9 +25,7 @@ internal fun DetachedWorkspace(
     order: @Composable (Modifier, close: () -> Unit) -> Unit,
     terminal: @Composable (Modifier) -> Unit,
     terminalSummary: String,
-    dom: (@Composable (Modifier, close: () -> Unit) -> Unit)?,
     orderRequest: Int,
-    onDomOpenChange: (Boolean) -> Unit,
     onActivate: () -> Unit,
     fullscreen: Boolean = false,
     floatingOrder: Boolean = false,
@@ -39,9 +37,6 @@ internal fun DetachedWorkspace(
         if (toggleFloatingOrder != null && side == DetachedSidePanel.ORDER) side = null
     }
     LaunchedEffect(orderRequest) { if (orderRequest > 0 && toggleFloatingOrder == null) side = DetachedSidePanel.ORDER }
-    val latestDomChange by rememberUpdatedState(onDomOpenChange)
-    LaunchedEffect(side) { latestDomChange(side == DetachedSidePanel.DOM) }
-    DisposableEffect(id) { onDispose { latestDomChange(false) } }
     fun toggle(panel: DetachedSidePanel) {
         onActivate()
         side = if (side == panel) null else panel
@@ -75,7 +70,6 @@ internal fun DetachedWorkspace(
                     when (side) {
                         DetachedSidePanel.MARKET -> market(Modifier.fillMaxSize()) { side = null }
                         DetachedSidePanel.ORDER -> order(Modifier.fillMaxSize()) { side = null }
-                        DetachedSidePanel.DOM -> dom?.invoke(Modifier.fillMaxSize()) { side = null }
                         null -> Unit
                     }
                 }
@@ -86,7 +80,6 @@ internal fun DetachedWorkspace(
                     windowInsets = WindowInsets(0, 0, 0, 0), header = { Spacer(Modifier.height(8.dp)) }) {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                         RailToggle(AppIcons.TrendingUp, "行情", "detached-rail-market-$id", side == DetachedSidePanel.MARKET) { toggle(DetachedSidePanel.MARKET) }
-                        if (dom != null) RailToggle(AppIcons.OrderBook, "DOM", "detached-rail-dom-$id", side == DetachedSidePanel.DOM) { toggle(DetachedSidePanel.DOM) }
                         RailToggle(AppIcons.OrderEntry, "下单", "detached-rail-order-$id", if (toggleFloatingOrder != null) floatingOrder else side == DetachedSidePanel.ORDER) {
                             if (toggleFloatingOrder != null) { onActivate(); toggleFloatingOrder() } else toggle(DetachedSidePanel.ORDER)
                         }

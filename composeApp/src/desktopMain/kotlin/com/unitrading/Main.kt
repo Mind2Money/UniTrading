@@ -1,5 +1,8 @@
 package com.unitrading
 
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.DialogCancelButton
+import com.unitrading.ui.TradingFormDialog
 import androidx.compose.runtime.*
 import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.AlertDialog
@@ -90,18 +93,34 @@ fun main(args: Array<String>) {
     // An update starts the copy it unpacked with this argument to check it, so it comes before anything else.
     if ("--version" in args) { println(System.getProperty("jpackage.app-version") ?: "source"); return }
     // The helper copy of a new version, opened by the version it replaces, puts the new version in place and exits.
-    if (args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
+    if (isMacOs && args.singleOrNull() == MacBundle.helperArgument) {
+        val job = SelfUpdate.pendingJob(MacBundle.current()?.program) ?: exitProcess(2)
+        exitProcess(SelfUpdate.install(job))
+    }
+    if (!isMacOs && args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
     if (System.getenv("UNITRADING_TDV_DIAGNOSTICS") == "1") com.unitrading.tradovate.ApiDiagnostics.enable()
     com.unitrading.tradovate.ApiRequestLog.enable()
     desktopApplication(args)
 }
 
+internal fun desktopCommunityEnabled(localDemo: Boolean, os: String) =
+    !localDemo && (os.startsWith("Windows", true) || os.startsWith("Mac", true))
+
 private fun desktopApplication(args: Array<String>) = application {
     val localDemo = "--local-demo" in args
-    val communityEnabled = !localDemo && System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+    val communityEnabled = desktopCommunityEnabled(localDemo, System.getProperty("os.name"))
     val diskStore = remember {
         // Restore any interrupted legacy import before a controller reads the workspace.
-        if (communityEnabled) com.unitrading.license.Snapshot.startup(defaultDataDirectory())
+        if (communityEnabled) {
+            val dir = defaultDataDirectory()
+            val vault = if (!isMacOs) null else object : com.unitrading.license.Snapshot.LoginVault {
+                private val seal = KeychainSeal(dir, "community-login.keychain")
+                override fun seal(bytes: ByteArray) = seal.seal(bytes)
+                override fun open(bytes: ByteArray) = seal.open(bytes)
+                override fun forget() = seal.forget()
+            }
+            com.unitrading.license.Snapshot.startup(dir, vault)
+        }
         DesktopSnapshotStore()
     }
     val demoValues = remember { mutableMapOf<String, String>() }
@@ -109,6 +128,15 @@ private fun desktopApplication(args: Array<String>) = application {
         override fun read(key: String) = demoValues[key]
         override fun write(key: String, value: String) { demoValues[key] = value }
     } }
+    val samplingSettings = remember(diskStore, demoStore) {
+        com.unitrading.chart.ChartSamplingSettings(if (localDemo) demoStore else diskStore) { DesktopChartSampler(it) }
+    }
+    DisposableEffect(samplingSettings) {
+        com.unitrading.chart.desktopSampling = samplingSettings
+        onDispose {
+            if (com.unitrading.chart.desktopSampling === samplingSettings) com.unitrading.chart.desktopSampling = null
+        }
+    }
     val workspaceStore = remember {
         if (localDemo) DesktopWorkspaceSessionStore(demoStore) { demoValues.remove(it) }
         else DesktopWorkspaceSessionStore(diskStore, diskStore::delete)
@@ -131,7 +159,9 @@ private fun desktopApplication(args: Array<String>) = application {
         }
         else {
             val cacheDirectory = defaultDataDirectory().resolve("replay-candles-v1")
-            TradingRuntime(workspaceStore, alertPlatform = alerts, credentialStore = DesktopCredentialStore(), chartCacheBars = 10_000,
+            val loginVault = DesktopCredentialStore()
+            TradingRuntime(workspaceStore, alertPlatform = alerts,
+                credentialStore = if (isWindows) WindowsLoginStore(loginVault) else loginVault, chartCacheBars = 10_000,
                 chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000,
                 verifiedFillFeeItemsHost = System.getenv("UNITRADING_TDV_FILL_FEE_ITEMS_HOST")?.trim()?.lowercase(),
                 replayStore = jvmReplayCache(cacheDirectory.toFile(), DesktopSnapshotStore(cacheDirectory))).apply {
@@ -152,8 +182,14 @@ private fun desktopApplication(args: Array<String>) = application {
         community?.start()
         onDispose { community?.stop() }
     }
-    val updateTarget = remember { if (localDemo) null else UpdateLayout.locate(System.getProperty("jpackage.app-path"))?.let { DesktopUpdateTarget(it) } }
-    // A run that cannot replace itself (from source, --local-demo, the macOS package) still checks for new versions.
+    val updateTarget = remember {
+        when {
+            localDemo -> null
+            isMacOs -> MacBundle.current()?.takeIf(MacBundle::writable)
+            else -> UpdateLayout.locate(System.getProperty("jpackage.app-path"))
+        }?.let { DesktopUpdateTarget(it) }
+    }
+    // Source, demos and read-only locations can still check for a release.
     val updates = remember {
         val packaged = System.getProperty("jpackage.app-version")
         ReleaseUpdater(packaged ?: RithmicCredentials.DEFAULT_APP_VERSION, updateTarget?.takeIf { packaged != null } ?: CheckOnlyUpdateTarget, blocked = { runtime.registry.updateBlock() })
@@ -198,7 +234,12 @@ private fun desktopApplication(args: Array<String>) = application {
     val customTitle = remember { System.getProperty("os.name").startsWith("Windows", ignoreCase = true) || System.getProperty("unitrading.customTitleBar") == "true" }
     val titleSlot = remember { DesktopTitleBarSlot() }
     val preferences by runtime.tradingPreferences.preferences.collectAsState()
-    val windowTitle = preferences.language.render(if (localDemo) "UniTrading · 本地模拟 · 不连接真实账户" else "UniTrading · 交易终端")
+    // Optional marker for side-by-side portable test builds. Release titles and update versions stay unchanged.
+    val previewId = remember {
+        System.getProperty("unitrading.previewId")?.takeIf { it.matches(Regex("PR[0-9]{1,6}-[0-9a-f]{7,12}")) }
+    }
+    val windowTitle = preferences.language.render(if (localDemo) "UniTrading · 本地模拟 · 不连接真实账户" else "UniTrading · 交易终端") +
+        (previewId?.let { "  ·  $it" } ?: "")
     if (trayAvailable) {
         fun restore() { inTray = false; windowState.isMinimized = false }
         val windows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
@@ -244,10 +285,10 @@ private fun desktopApplication(args: Array<String>) = application {
                     }
                 }
             } else content()
-            exitError?.let { error -> AlertDialog(onDismissRequest = { exitError = null },
+            exitError?.let { error -> TradingFormDialog(onDismissRequest = { exitError = null },
                 title = { Text("无法退出") }, text = { Text(error) },
-                confirmButton = { TextButton(onClick = ::requestClose, modifier = Modifier.testTag("retry-workspace-exit")) { Text("重试") } },
-                dismissButton = { TextButton(onClick = { exitError = null }) { Text("返回") } }) }
+                confirmButton = { DialogActionButton(onClick = ::requestClose, modifier = Modifier.testTag("retry-workspace-exit")) { Text("重试") } },
+                dismissButton = { DialogCancelButton(onClick = { exitError = null }) { Text("返回") } }) }
         }
     }
 }

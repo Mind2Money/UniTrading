@@ -1,5 +1,9 @@
 package com.unitrading.chart.drawing
 
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.DialogCancelButton
+import com.unitrading.ui.TradingFormDialog
+import com.unitrading.ui.PercentSlider
 import com.unitrading.app.canAlert
 import com.unitrading.broker.Instrument
 import com.unitrading.chart.ChartPopup
@@ -91,9 +95,9 @@ private fun ColorButton(label: String, hex: String?, tag: String, opacity: Float
         DropdownMenu(open, { open = false }) {
             SwatchPalette(hex?.take(7), tag, { onColor(it + hex.orEmpty().drop(7)); open = false }, { custom = true })
             if (onOpacity != null && opacity != null) {
-                Row(Modifier.padding(horizontal = 12.dp).width(220.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("不透明度 ${(opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(92.dp))
-                    Slider(opacity, onOpacity, Modifier.weight(1f).height(28.dp).testTag("$tag-opacity"), valueRange = 0f..1f, onValueChangeFinished = onOpacityDone)
+                Box(Modifier.width(244.dp).padding(horizontal = 10.dp)) {
+                    PercentSlider(language.render("不透明度"), opacity * 100f, "$tag-opacity",
+                        { onOpacity(it / 100f) }, onFinished = onOpacityDone, compact = true)
                 }
             }
             if (opacity == null && color != null) Box(Modifier.width(244.dp).padding(horizontal = 10.dp)) {
@@ -132,7 +136,13 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
             }, contentAlignment = Alignment.Center) { Icon(AppIcons.DragIndicator, contentDescription = "拖动工具条", Modifier.size(14.dp), tint = TradingColors.Muted) }
             ColorButton("线条颜色", d.style.color, "drawing-bar-color") { hex -> style { copy(color = hex) } }
             if (d.tool.hasFill) ColorButton("填充颜色", d.style.fill, "drawing-bar-fill", d.style.fillAlpha, { value -> if (opacityStart == null) opacityStart = d; drawings.preview(d.copy(style = d.style.copy(fillAlpha = value))) }, {
-                opacityStart?.let { start -> drawings.preview(start); drawings.update(start.copy(style = start.style.copy(fillAlpha = d.style.fillAlpha))) }
+                // A keyboard edit can finish before the preview has recomposed.
+                opacityStart?.let { start ->
+                    drawings.selected?.takeIf { it.id == start.id }?.let { final ->
+                        drawings.preview(start)
+                        drawings.update(final)
+                    }
+                }
                 opacityStart = null
             }, { style { copy(fill = null) } }) { hex -> style { copy(fill = hex) } }
             if (d.tool.hasText) ColorButton("文字颜色", d.style.textColor ?: d.style.color, "drawing-bar-text") { hex -> style { copy(textColor = hex) } }
@@ -246,15 +256,15 @@ internal fun DrawingTextDialog(drawings: ChartDrawings) {
     var link by remember(id) { mutableStateOf(source.link) }
     val needsLink = source.tool == DrawingTool.POST || source.tool == DrawingTool.IDEA
     val uriHandler = LocalUriHandler.current
-    AlertDialog(onDismissRequest = { drawings.closeText(true) }, title = { Text(source.tool.label) }, text = {
+    TradingFormDialog(onDismissRequest = { drawings.closeText(true) }, title = { Text(source.tool.label) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (needsLink) OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth().testTag("drawing-link"), label = { Text("链接") }, singleLine = true)
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 96.dp).testTag("drawing-text"), label = { Text(if (needsLink) "内容" else "文字") }, minLines = 3)
             if (needsLink && link.isNotBlank()) TextButton({ runCatching { uriHandler.openUri(link.trim()) } }, Modifier.testTag("drawing-open-link")) { Text("打开链接") }
         }
     }, confirmButton = {
-        TextButton({ drawings.update(source.copy(text = text, link = link.trim())); drawings.closeText(false) }, Modifier.testTag("drawing-text-save"), enabled = text.isNotBlank() || link.isNotBlank()) { Text("确定") }
-    }, dismissButton = { TextButton({ drawings.closeText(true) }, Modifier.testTag("drawing-text-cancel")) { Text("取消") } })
+        DialogActionButton({ drawings.update(source.copy(text = text, link = link.trim())); drawings.closeText(false) }, Modifier.testTag("drawing-text-save"), enabled = text.isNotBlank() || link.isNotBlank()) { Text("确定") }
+    }, dismissButton = { DialogCancelButton({ drawings.closeText(true) }, Modifier.testTag("drawing-text-cancel")) { Text("取消") } })
 }
 
 @Composable
@@ -293,7 +303,7 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, instrument: Inst
     }
     DrawingValuesTooltip(layer)
     // A phone's legend and toolbar leave no room at the top, so the bar sits above the navigation there.
-    DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp))
+    if (drawings.inlineText == null) DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp))
     if (showFavorites) WorkspaceFavoriteDrawingsBar(drawings)
     DrawingTextDialog(drawings)
     // The layer survives symbol changes. Its mutable drawing context is not observable Compose state.

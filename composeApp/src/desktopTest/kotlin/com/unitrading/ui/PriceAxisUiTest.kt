@@ -50,8 +50,9 @@ class PriceAxisUiTest {
     @Test fun autoFitSurvivesDraggingAndCanBeTurnedOffAndOn() {
         runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
         compose.onNodeWithTag("price-axis-menu-button").performClick()
         compose.onNodeWithText("自动适应屏幕", substring = true).performClick()
         compose.waitForIdle()
@@ -109,8 +110,9 @@ class PriceAxisUiTest {
     @Test fun menuChangesAxisWhileOrderMenuStillUsesAbsolutePrice() {
         runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = true).apply { paused.value = true }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
         compose.onNodeWithTag("price-axis-menu-button").performClick()
         compose.onNodeWithText("百分比", substring = true).performClick()
         compose.waitForIdle()

@@ -192,13 +192,14 @@ class IndicatorUiTest {
         compose.onNodeWithTag("indicator-reference-value-2-1").performScrollTo().assertTextContains("70").performTextReplacement("25.5")
         compose.onNodeWithTag("pick-indicator-reference-color-2-1").performScrollTo().performClick()
         compose.onNodeWithText("参考线 2 颜色").assertExists()
-        val sliders = compose.onAllNodes(SemanticsMatcher("RGB channel slider") {
-            it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.range == 0f..255f
+        val sliders = compose.onAllNodes(SemanticsMatcher("Normalized RGB channel slider") {
+            it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.range == 0f..1f &&
+                it.config.getOrNull(SemanticsProperties.TestTag) != "custom-color-transparency"
         })
         sliders.assertCountEquals(3)
         sliders[0].performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
-        sliders[1].performSemanticsAction(SemanticsActions.SetProgress) { it(255f) }
-        sliders[2].performSemanticsAction(SemanticsActions.SetProgress) { it(255f) }
+        sliders[1].performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
+        sliders[2].performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
         compose.onNodeWithText("使用颜色").performClick()
         compose.onNodeWithTag("indicator-reference-color-2-1").performScrollTo().assertTextContains("#00FFFF")
         compose.onNodeWithTag("add-indicator-reference-2").performScrollTo().performClick()

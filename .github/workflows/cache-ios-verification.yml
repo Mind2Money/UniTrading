@@ -7,9 +7,10 @@ permissions:
 jobs:
   ios:
     if: github.head_ref != 'feature/separate-replay-history-cache' && github.head_ref != 'feature/pine-conditional-support'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 60
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx5g -Dorg.gradle.workers.max=2
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -23,8 +24,22 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      # On PR #54 build-ios already compiles this exact device target for the IPA.
       - name: Compile iOS app and widget without signing
+        if: github.event.pull_request.number != 54 || github.repository != 'Mind2Money/UniTrading'
         run: >-
           xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Release
           -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-build"
           ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
+      - name: Check iOS startup and login window on the simulator
+        if: github.event.pull_request.number == 54 && github.repository == 'Mind2Money/UniTrading'
+        env:
+          IOS_ARTIFACT_DIR: ${{ runner.temp }}/ios-release-verification
+        run: bash scripts/test-ios.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && (github.event.pull_request.number == 54 && github.repository == 'Mind2Money/UniTrading')
+        with:
+          name: UniTrading-ios-simulator-login-logs
+          path: ${{ runner.temp }}/ios-release-verification/*.log
+          if-no-files-found: warn

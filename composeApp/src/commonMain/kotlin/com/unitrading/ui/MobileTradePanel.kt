@@ -268,9 +268,11 @@ internal class MobileChartDock(rail: Boolean, phone: Boolean, denseLandscape: Bo
 @Composable
 internal fun ColumnScope.MobileChartTab(
     session: MobileOrderSession, rail: Boolean, phone: Boolean, denseLandscape: Boolean,
+    splitWorkspace: String? = null,
     content: @Composable ColumnScope.(MobileChartDock) -> Unit,
 ) {
-    key(session) {
+    // A touch changes the active order session in a split. Keep the plot receiving that gesture mounted.
+    key(splitWorkspace ?: session) {
         val dock = remember(rail, phone, denseLandscape) { MobileChartDock(rail, phone, denseLandscape) }
         CompositionLocalProvider(LocalPhoneTicket provides phone) { content(dock) }
     }
@@ -299,6 +301,9 @@ internal fun MobileOrderDockLayout(
     keyboardOpen: Boolean,
     advanced: Boolean,
     bottomHeight: Dp,
+    immersive: Boolean = false,
+    minimized: Boolean = false,
+    dockLeft: Boolean = false,
     chart: @Composable () -> Unit,
     dock: @Composable () -> Unit,
 ) {
@@ -308,14 +313,19 @@ internal fun MobileOrderDockLayout(
     }, modifier = modifier) { children, constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
-        if (editing && landscape) {
-            val dockWidth = (width * .42f).toInt().coerceIn(minOf(280.dp.roundToPx(), width / 2), width / 2)
+        if (immersive || editing && landscape) {
+            val dockWidth = when {
+                !immersive -> (width * .42f).toInt().coerceIn(minOf(280.dp.roundToPx(), width / 2), width / 2)
+                minimized -> minOf(width, 52.dp.roundToPx())
+                !editing -> 0
+                else -> (width * .325f).toInt().coerceIn(minOf(264.dp.roundToPx(), width / 2), minOf(306.dp.roundToPx(), width / 2))
+            }
             val chartWidth = width - dockWidth
             val plot = children[0].measure(Constraints.fixed(chartWidth, height))
             val panel = children[1].measure(Constraints.fixed(dockWidth, height))
             layout(width, height) {
-                plot.placeRelative(0, 0)
-                panel.placeRelative(chartWidth, 0)
+                plot.placeRelative(if (dockLeft) dockWidth else 0, 0)
+                panel.placeRelative(if (dockLeft) 0 else chartWidth, 0)
             }
         } else {
             val panelHeight = if (editing) {
@@ -349,6 +359,8 @@ internal fun MobileOrderDock(
     panelState: MobileOrderPanelState, onStateChange: (MobileOrderPanelState) -> Unit,
     onClose: () -> Unit, onSubmit: () -> Unit, canSubmit: Boolean, busy: Boolean,
     skipConfirmation: Boolean, keyboardOpen: Boolean,
+    immersive: Boolean = false,
+    dockLeft: Boolean = false,
     brackets: AccountBrackets = AccountBrackets(),
     calculatedLots: Long? = null,
     reduction: Boolean = false,
@@ -367,33 +379,70 @@ internal fun MobileOrderDock(
         onBackCompleted = { if (!collapsed) setMinimized() else if (!busy) onClose() })
     Surface(Modifier.fillMaxSize().testTag("order-dock").semantics {
         stateDescription = language.render(if (collapsed) "已最小化" else "已展开")
-    }, color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = colors.Ink) {
+    }, color = if (immersive) colors.Surface else MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = colors.Ink) {
+        if (immersive) Box(Modifier.fillMaxSize()) { VerticalDivider(Modifier.align(if (dockLeft) Alignment.CenterEnd else Alignment.CenterStart), color = colors.Border) }
         Column(Modifier.fillMaxSize()) {
-            DividerLine()
-            Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 12.dp, end = 4.dp)
-                .then(if (collapsed) Modifier.testTag("minimized-order") else Modifier),
-                verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).fillMaxHeight()
-                    .then(if (collapsed) Modifier.clip(MaterialTheme.shapes.small)
-                        .clickable(role = Role.Button) { onStateChange(MobileOrderPanelState.EDITING) }
-                        .testTag("restore-order").semantics { contentDescription = language.render("展开下单面板") }
-                    else Modifier), verticalArrangement = Arrangement.Center) {
-                    // The docked form has no line for the two codes, so the title names the chart's code with the contract
-                    // that trades, or with why there is none yet.
-                    Text(if (instrument.isContinuous) "${instrument.symbol} · ${instrument.executionLabel}" else instrument.symbol,
-                        Modifier.testTag("order-dock-title"), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (collapsed) "${compactQuantity(instrument, draft, brackets, calculatedLots)} ${instrument.quantityUnit} · ${draft.side.label()}" else accountName,
-                        style = MaterialTheme.typography.labelSmall, color = colors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (immersive && collapsed) {
+                Column(Modifier.fillMaxSize().testTag("minimized-order").padding(top = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.fillMaxWidth().testTag("restore-order").clickable(role = Role.Button) {
+                        onStateChange(MobileOrderPanelState.EDITING)
+                    }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(34.dp).background(colors.Selection, MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
+                            Icon(if (dockLeft) AppIcons.ChevronRight else AppIcons.ChevronLeft, "展开下单面板", tint = colors.Accent)
+                        }
+                        Text("订单", style = MaterialTheme.typography.labelMedium, color = colors.Accent)
+                        Text("${compactQuantity(instrument, draft, brackets, calculatedLots)} ${instrument.quantityUnit}",
+                            style = MaterialTheme.typography.labelSmall, color = colors.Accent)
+                    }
+                    ActionIcon(AppIcons.Close, "关闭并放弃本次下单", "close-order", enabled = !busy, onClick = onClose)
                 }
-                if (collapsed) CompactOrderActions(instrument, quote, draft, onDraft, brackets, busy, skipConfirmation, canSubmit && !busy, onSubmit, reduction)
-                else ActionIcon(AppIcons.ExpandMore, "最小化下单面板", "minimize-order", onClick = ::setMinimized)
-                ActionIcon(AppIcons.Close, "关闭并放弃本次下单", "close-order", enabled = !busy, onClick = onClose)
+            } else if (immersive) {
+                Row(Modifier.fillMaxWidth().height(40.dp).padding(start = 11.dp, end = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("新建订单", style = MaterialTheme.typography.titleMedium)
+                        val code = if (instrument.isContinuous) instrument.executionLabel else instrument.symbol
+                        Text("$code · $accountName", Modifier.testTag("order-dock-title"), style = MaterialTheme.typography.labelSmall,
+                            color = colors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    ActionIcon(AppIcons.Remove, "最小化下单面板", "minimize-order", Modifier.size(40.dp), onClick = ::setMinimized)
+                    ActionIcon(AppIcons.Close, "关闭并放弃本次下单", "close-order", Modifier.size(40.dp), enabled = !busy, onClick = onClose)
+                }
+                if (!keyboardOpen) CompositionLocalProvider(LocalLandscapeTicket provides true) {
+                    OrderKindChoice(instrument, quote, capabilities, draft, onDraft, !busy,
+                        Modifier.fillMaxWidth().padding(horizontal = 10.dp).testTag("order-type-strip"), height = 32.dp)
+                }
+            } else {
+                DividerLine()
+                Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 12.dp, end = 4.dp)
+                    .then(if (collapsed) Modifier.testTag("minimized-order") else Modifier),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).fillMaxHeight()
+                        .then(if (collapsed) Modifier.clip(MaterialTheme.shapes.small)
+                            .clickable(role = Role.Button) { onStateChange(MobileOrderPanelState.EDITING) }
+                            .testTag("restore-order").semantics { contentDescription = language.render("展开下单面板") }
+                        else Modifier), verticalArrangement = Arrangement.Center) {
+                        // The docked form has no line for the two codes, so the title names the chart's code with the contract
+                        // that trades, or with why there is none yet.
+                        Text(if (instrument.isContinuous) "${instrument.symbol} · ${instrument.executionLabel}" else instrument.symbol,
+                            Modifier.testTag("order-dock-title"), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (collapsed) "${compactQuantity(instrument, draft, brackets, calculatedLots)} ${instrument.quantityUnit} · ${draft.side.label()}" else accountName,
+                            style = MaterialTheme.typography.labelSmall, color = colors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (collapsed) CompactOrderActions(instrument, quote, draft, onDraft, brackets, busy, skipConfirmation, canSubmit && !busy, onSubmit, reduction)
+                    else ActionIcon(AppIcons.ExpandMore, "最小化下单面板", "minimize-order", onClick = ::setMinimized)
+                    ActionIcon(AppIcons.Close, "关闭并放弃本次下单", "close-order", enabled = !busy, onClick = onClose)
+                }
+                MobileOrderTypes(instrument, quote, capabilities, draft, onDraft, !busy, showSide = collapsed)
             }
-            MobileOrderTypes(instrument, quote, capabilities, draft, onDraft, !busy, showSide = collapsed)
             // The form stays composed while minimized, as the sheet keeps its own, so it comes back scrolled and folded as
             // it was left. Meanwhile it is not placed and has no semantics: nothing in it can be seen, pressed or focused.
             Layout({
-                Column(if (collapsed) Modifier.clearAndSetSemantics { } else Modifier.testTag("order-panel"), content = content)
+                CompositionLocalProvider(LocalLandscapeTicket provides immersive) {
+                    Column(if (collapsed) Modifier.clearAndSetSemantics { } else Modifier.testTag("order-panel"), content = content)
+                }
             }, Modifier.weight(1f)) { form, constraints ->
                 if (collapsed) layout(0, 0) { }
                 else form.single().measure(constraints).let { placed -> layout(placed.width, placed.height) { placed.place(0, 0) } }

@@ -113,7 +113,13 @@ internal sealed interface PineExpr {
         /** Kept outside data-class equality for existing parser clients. */
         var numericKind: String? = null
     }
-    data class ColorLiteral(val hex: String, override val line: Int) : PineExpr
+    data class ColorLiteral(val hex: String, override val line: Int) : PineExpr {
+        // The lexer already validated both supported formats. All executions share this immutable value.
+        val color = hex.removePrefix("#").let { digits ->
+            val value = digits.toLong(16).toInt()
+            PineColor(if (digits.length == 8) (value ushr 8) or (value shl 24) else value or 0xFF000000.toInt())
+        }
+    }
     data class Name(val path: String, override val line: Int) : PineExpr {
         val parts = if ('.' in path) path.split('.') else null
         var isMarket = path in pineMarketNames
@@ -140,7 +146,9 @@ internal sealed interface PineExpr {
     data class Call(
         val name: String, val arguments: List<PineArg>, val id: Int, override val line: Int,
         val isMethod: Boolean = false, val library: String? = null,
-    ) : PineExpr
+    ) : PineExpr {
+        val request = !isMethod && name in pineRequestSignatures
+    }
 }
 
 private const val MAX_TOKENS = 65_536

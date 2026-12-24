@@ -119,7 +119,7 @@ xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -sdk iphonesimulator 
 
 1. 首次启动点击“登录 Tradovate”；已连接时打开“设置”→“连接 Tradovate”，选择 **Demo** 或 **Live**。
 2. 点击“打开官方登录页”，只在 `trader.tradovate.com` 的内嵌浏览器中输入账号、密码及 MFA。
-3. 官方网页完成签名和登录后自动返回应用。首次登录最多等待 60 秒，供浏览器保存密码；已记住的登录会更快返回，也可点击“立即返回”。无需点击“完成登录”或等待单独的行情令牌。
+3. Windows 在 Tradovate 官方窗口完成验证后会自动返回 UniTrading，无需等待保存密码。Demo 与 Live 分开保存，外部浏览器保存的密码不会自动带入。
 4. 账户与品种由服务器加载；在行情栏输入合约前缀（如 MES），点击“查询服务器合约”。只支持已加载规格的 USD 线性期货。
 5. 数量单位为整数“张”；按服务器净额持仓显示，禁止将 0.01 手直接映射成期货订单。
 

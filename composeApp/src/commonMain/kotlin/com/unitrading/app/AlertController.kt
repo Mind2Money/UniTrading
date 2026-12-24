@@ -27,7 +27,10 @@ internal data class AlertRecord(val id: String, val ruleId: String, val title: S
 @Serializable
 internal data class AlertBook(val rules: List<AlertRule> = emptyList(), val history: List<AlertRecord> = emptyList(),
     val templates: List<AlertPreset> = emptyList(),
-    val archivedRules: List<JsonObject> = emptyList(), val archivedTemplates: List<JsonObject> = emptyList())
+    val archivedRules: List<JsonObject> = emptyList(), val archivedTemplates: List<JsonObject> = emptyList(),
+    // Presentation only. Rule equality, trigger cursors, subscriptions and templates never change on a visibility toggle.
+    val hiddenChartIds: Set<String> = emptySet(),
+)
 
 internal const val MAX_ALERT_RULES = 30
 
@@ -171,6 +174,12 @@ internal class AlertController(
 
     suspend fun deleteTemplate(id: String) = update { data -> data.copy(templates = data.templates.filterNot { it.id == id }) }
 
+    suspend fun toggleChartVisibility(id: String) = update { book ->
+        if (book.rules.none { it.id == id }) return@update null
+        val hidden = book.hiddenChartIds
+        book.copy(hiddenChartIds = if (id in hidden) hidden - id else hidden + id)
+    }
+
     suspend fun pause(id: String) = update { data ->
         data.copy(rules = data.rules.map { if (it.id == id) it.copy(enabled = false) else it })
     }.also { if (it) reset(id) }
@@ -212,7 +221,7 @@ internal class AlertController(
         return saved && moved
     }
 
-    suspend fun delete(id: String) = update { data -> data.copy(rules = data.rules.filterNot { it.id == id }) }
+    suspend fun delete(id: String) = update { data -> data.copy(rules = data.rules.filterNot { it.id == id }, hiddenChartIds = data.hiddenChartIds - id) }
         .also { if (it) reset(id) }
 
     suspend fun clearHistory() = update { it.copy(history = emptyList()) }

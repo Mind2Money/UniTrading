@@ -263,6 +263,69 @@ plot(close, "Close")"""
         onNodeWithText("请输入 Pine 源码。", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun searchExpandsMatchesWithoutLosingCollapsedGroupsOrEditingTheDraft() = runDesktopComposeUiTest(width = 420, height = 680) {
+        val script = """
+            indicator("Averages")
+            fast = input.int(5, "Fast", group="Periods")
+            slow = input.int(21, "Slow", group="Periods")
+            plot(close)
+        """.trimIndent()
+        val tags = compilePine(script).inputs.associate { it.title to "pine-input-0-${it.key}" }
+        val fast = tags.getValue("Fast")
+        val slow = tags.getValue("Slow")
+        render(script)
+        waitUntilExactlyOneExists(hasTestTag(fast), timeoutMillis = 5_000)
+        onNodeWithTag(fast).performTextReplacement("9")
+        onNodeWithText("Periods").performClick()
+        onNodeWithTag(fast).assertDoesNotExist()
+        onNodeWithTag("pine-search").performTextReplacement("sLoW")
+        onNodeWithTag(slow).assertExists()
+        onNodeWithTag(fast).assertDoesNotExist()
+        onNodeWithTag("pine-search-clear").performClick()
+        onNodeWithTag(slow).assertDoesNotExist()
+        onNodeWithTag("pine-changed-only").performClick().assertIsOn()
+        onNodeWithTag(fast).assertTextContains("9")
+        onNodeWithTag(slow).assertDoesNotExist()
+        onNodeWithTag("pine-search").performTextReplacement("Periods")
+        onNodeWithTag(fast).performTextReplacement("5")
+        onNodeWithTag("pine-empty-filter").assertIsDisplayed()
+        onNodeWithTag("indicators-cancel").performClick()
+        val restored = IndicatorController(store)
+        assertEquals(1, restored.pineCollapsedGroups("pine").size)
+        assertTrue(restored.pineCollapsedGroups("other").isEmpty())
+        assertTrue(restored.settings.value.indicators.single().pineInputs.isEmpty())
+        openIndicators()
+        waitUntilExactlyOneExists(hasText("Periods"), timeoutMillis = 5_000)
+        onNodeWithTag(fast).assertDoesNotExist()
+        onNodeWithText("Periods").performClick()
+        onNodeWithTag(fast).assertTextContains("5")
+    }
+
+    @Test fun invalidSourceKeepsLastInputsAndQuickSaveRebindsAfterLineMove() = runDesktopComposeUiTest(width = 520, height = 710) {
+        val script = """
+            indicator("Original")
+            period = input.int(8, "Period")
+            plot(ta.sma(close, period))
+        """.trimIndent()
+        val field = "pine-input-0-" + compilePine(script).inputs.single().key
+        render(script)
+        waitUntilExactlyOneExists(hasTestTag(field), timeoutMillis = 5_000)
+        onNodeWithTag(field).performTextReplacement("13")
+        onNodeWithTag("pine-source-disclosure-0").performScrollTo().performClick()
+        source().performTextReplacement(script + "\nplot(close")
+        waitUntilExactlyOneExists(hasTestTag("indicator-pine-error"), timeoutMillis = 5_000)
+        onNodeWithTag("indicator-pine-error").assertTextContains("Original", substring = true).assertTextContains("第 4 行", substring = true)
+        onNodeWithTag(field).assertTextContains("13")
+        assertEquals(script, controller.settings.value.indicators.single().pineSource)
+        val moved = "//@version=6\n$script"
+        source().performTextReplacement(moved)
+        onNodeWithTag("indicators-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("indicator-settings").fetchSemanticsNodes().isEmpty() }
+        val saved = IndicatorController(store).settings.value.indicators.single()
+        assertEquals(moved, saved.pineSource)
+        assertEquals(mapOf(compilePine(moved).inputs.single().key to "13"), saved.pineInputs)
+    }
+
     @Test fun scalarInputsCanBeEditedValidatedSavedAndRestored() = runDesktopComposeUiTest(width = 480, height = 650) {
         val inputSource = """
             //@version=6

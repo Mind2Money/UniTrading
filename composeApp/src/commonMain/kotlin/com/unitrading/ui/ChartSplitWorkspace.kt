@@ -24,12 +24,15 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.unitrading.app.ChartSyncSettings
 import com.unitrading.chart.drawing.ChartDrawings
 import com.unitrading.chart.drawing.WorkspaceFavoriteDrawingsBar
@@ -38,31 +41,39 @@ import com.unitrading.chart.drawing.WorkspaceFavoriteDrawingsBar
 @Composable
 private fun ChartSplitPane(
     horizontal: Boolean, id: String, initialFraction: Float, ratios: MutableMap<String, Float>, modifier: Modifier,
-    first: @Composable () -> Unit, second: @Composable () -> Unit,
+    first: @Composable () -> Unit, second: @Composable () -> Unit, phone: Boolean, remaining: Int,
 ) {
     val language = LocalLanguage.current
     val density = LocalDensity.current
     BoxWithConstraints(modifier) {
         val length = if (horizontal) maxWidth else maxHeight
-        val dividerWidth = (length / 12).coerceIn(1.dp, 8.dp)
+        val dividerWidth = (length / 12).coerceIn(1.dp, if (phone) 12.dp else 8.dp)
         val usable = with(density) { (length - dividerWidth).toPx() }.coerceAtLeast(1f)
-        val ratio = ratios[id] ?: initialFraction
+        // Each phone split has one chart on the leading side and one or two on the trailing side.
+        val minFraction = if (phone) with(density) {
+            (if (horizontal) 150.dp else 108.dp).toPx() / usable
+        }.coerceIn(.2f, initialFraction) else .2f
+        val maxFraction = if (phone) maxOf(initialFraction, 1f - minFraction * remaining) else .8f
+        val ratio = (ratios[id] ?: initialFraction).coerceIn(minFraction, maxFraction)
         val divider = Modifier.testTag("chart-divider-$id")
             .background(MaterialTheme.colorScheme.surface)
             .draggable(rememberDraggableState { delta ->
-                ratios[id] = ((ratios[id] ?: initialFraction) + delta / usable).coerceIn(.2f, .8f)
+                val current = (ratios[id] ?: initialFraction).coerceIn(minFraction, maxFraction)
+                ratios[id] = (current + delta / usable).coerceIn(minFraction, maxFraction)
             }, if (horizontal) Orientation.Horizontal else Orientation.Vertical)
             .semantics { contentDescription = language.render("拖动调整图表大小") }
         if (horizontal) Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(ratio).fillMaxHeight()) { first() }
             Box(divider.width(dividerWidth).fillMaxHeight(), contentAlignment = Alignment.Center) {
                 Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                if (phone) Box(Modifier.size(3.dp, 26.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
             }
             Box(Modifier.weight(1f - ratio).fillMaxHeight()) { second() }
         } else Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(ratio).fillMaxWidth()) { first() }
             Box(divider.height(dividerWidth).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(Modifier.height(1.dp).fillMaxWidth().background(MaterialTheme.colorScheme.outlineVariant))
+                if (phone) Box(Modifier.size(26.dp, 3.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
             }
             Box(Modifier.weight(1f - ratio).fillMaxWidth()) { second() }
         }
@@ -127,11 +138,79 @@ internal fun ChartLayoutMenu(
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 Text("同步到当前布局", Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-                ChartSyncToggle("商品代码", "symbol", synchronization.symbol) { onSynchronization(synchronization.copy(symbol = it)) }
-                ChartSyncToggle("周期", "interval", synchronization.interval) { onSynchronization(synchronization.copy(interval = it)) }
-                ChartSyncToggle("十字线", "crosshair", synchronization.crosshair) { onSynchronization(synchronization.copy(crosshair = it)) }
-                ChartSyncToggle("时间", "time", synchronization.time) { onSynchronization(synchronization.copy(time = it)) }
-                ChartSyncToggle("日期范围", "date-range", synchronization.dateRange) { onSynchronization(synchronization.copy(dateRange = it)) }
+                ChartSyncOptions(synchronization, onSynchronization)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChartSyncOptions(synchronization: ChartSyncSettings, onSynchronization: (ChartSyncSettings) -> Unit) {
+    ChartSyncToggle("商品代码", "symbol", synchronization.symbol) { onSynchronization(synchronization.copy(symbol = it)) }
+    ChartSyncToggle("周期", "interval", synchronization.interval) { onSynchronization(synchronization.copy(interval = it)) }
+    ChartSyncToggle("十字线", "crosshair", synchronization.crosshair) { onSynchronization(synchronization.copy(crosshair = it)) }
+    ChartSyncToggle("时间", "time", synchronization.time) { onSynchronization(synchronization.copy(time = it)) }
+    ChartSyncToggle("日期范围", "date-range", synchronization.dateRange) { onSynchronization(synchronization.copy(dateRange = it)) }
+}
+
+@Composable
+internal fun PhoneLayoutMenu(
+    layout: ChartSplitLayout, landscape: Boolean, synchronization: ChartSyncSettings,
+    onSynchronization: (ChartSyncSettings) -> Unit, onLayout: (ChartSplitLayout) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val language = LocalLanguage.current
+    val options = if (landscape) listOf(
+        Triple(ChartSplitLayout.SINGLE, "单图", "1"),
+        Triple(ChartSplitLayout.TWO_COLUMNS, "左右双图", "2"),
+        Triple(ChartSplitLayout.TWO_ROWS, "上下双图", "stack"),
+        Triple(ChartSplitLayout.THREE_LEFT, "左大右二", "left"),
+        Triple(ChartSplitLayout.THREE_COLUMNS, "三列", "3"),
+        Triple(ChartSplitLayout.THREE_TOP, "上大下二", "top"),
+    ) else listOf("单图", "双图", "三图").mapIndexed { index, label ->
+        Triple(phoneChartLayout(index + 1, false), label, (index + 1).toString())
+    }
+    Box {
+        val tint = if (layout.count > 1 || expanded) colors.primary else colors.onSurfaceVariant
+        Column(Modifier.height(if (landscape) 54.dp else 40.dp).widthIn(min = if (landscape) 46.dp else 40.dp)
+            .clip(RoundedCornerShape(10.dp)).background(if (layout.count > 1 || expanded) colors.primary.copy(alpha = .10f) else Color.Transparent)
+            .clickable(role = Role.Button) { expanded = true }.testTag("phone-layout-menu")
+            .semantics {
+                contentDescription = language.render("图表布局")
+                stateDescription = language.render(options.firstOrNull { it.first == layout }?.second ?: layout.label)
+            }, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            LayoutIcon(layout, tint, Modifier.size(20.dp))
+            if (landscape) Text("布局", color = tint, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1)
+        }
+        ChartToolMenu(expanded, { expanded = false }, "图表布局", AppIcons.ViewQuilt, Modifier.width(if (landscape) 304.dp else 276.dp)) {
+            Column(Modifier.padding(horizontal = 10.dp)) {
+                options.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { (option, label, tag) ->
+                            val current = layout == option
+                            val color = if (current) colors.primary else colors.onSurfaceVariant
+                            val shape = RoundedCornerShape(10.dp)
+                            Column(Modifier.weight(1f).clip(shape)
+                                .background(if (current) colors.primary.copy(alpha = .09f) else colors.surfaceContainerLow)
+                                .border(1.dp, if (current) color else colors.outlineVariant, shape)
+                                .testTag("phone-layout-$tag").semantics { selected = current }
+                                .clickable(role = Role.RadioButton) {
+                                    expanded = false
+                                    if (!current) onLayout(option)
+                                }.padding(vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                LayoutIcon(option, color, Modifier.size(32.dp, 21.dp))
+                                Text(label, color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                if (layout.count > 1) {
+                    Text("同步到当前布局", Modifier.padding(start = 6.dp, top = 8.dp, bottom = 3.dp),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    ChartSyncOptions(synchronization, onSynchronization)
+                }
             }
         }
     }
@@ -172,15 +251,29 @@ internal fun ChartSplitWorkspace(
     ratiosOverride: MutableMap<String, Float>? = null,
     favoriteDrawings: ChartDrawings? = null,
     showFrames: Boolean = true,
+    phone: Boolean = false,
+    lockSelection: Boolean = false,
 ) {
     val defaultRatios = remember { mutableStateMapOf<String, Float>() }
     val ratios = ratiosOverride ?: defaultRatios
     Box(modifier.testTag("split-workspace")) {
-        ChartSplitContent(layout, layout.panes, "", ratios) { path ->
+        ChartSplitContent(layout, layout.panes, "", ratios, phone) { path ->
             val id = chartId(layout.cellId(path))
-            val frame = if (showFrames) Modifier.chartFrame(active = id == activeChart && layout.count > 1) else Modifier
+            val selectedCell = id == activeChart && layout.count > 1
+            val frame = when {
+                phone -> Modifier.semantics { selected = selectedCell }
+                    .then(if (selectedCell) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp)) else Modifier)
+                showFrames -> Modifier.chartFrame(active = selectedCell)
+                else -> Modifier
+            }
             Box(Modifier.fillMaxSize().then(frame).clipToBounds().testTag("split-cell-$id")) {
                 key(id) { chart(id, Modifier.fillMaxSize()) }
+                // While a draft belongs to another symbol, keep this feed visible but
+                // never let a touch retarget the order or start a second ticket.
+                if (lockSelection && !selectedCell) Box(Modifier.matchParentSize()
+                    .testTag("order-reference-$id").pointerInput(Unit) {
+                        awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+                    })
             }
         }
         favoriteDrawings?.let { WorkspaceFavoriteDrawingsBar(it) }
@@ -196,14 +289,16 @@ internal fun Modifier.chartFrame(active: Boolean = false): Modifier {
 @Composable
 private fun ChartSplitContent(
     layout: ChartSplitLayout, pane: ChartLayoutPane, path: String, ratios: MutableMap<String, Float>,
-    chart: @Composable (String) -> Unit,
+    phone: Boolean, chart: @Composable (String) -> Unit,
 ) {
     when (pane) {
         ChartLayoutPane.Cell -> chart(path)
         is ChartLayoutPane.Split -> ChartSplitPane(
-            pane.sideBySide, pane.savedId ?: "${layout.name}:$path", pane.fraction, ratios, Modifier.fillMaxSize(),
-            { ChartSplitContent(layout, pane.first, path + "0", ratios, chart) },
-            { ChartSplitContent(layout, pane.second, path + "1", ratios, chart) },
+            pane.sideBySide, pane.savedId ?: "${layout.name}:$path", if (phone && path.isEmpty() && layout in listOf(ChartSplitLayout.THREE_LEFT, ChartSplitLayout.THREE_TOP)) .57f else pane.fraction,
+            ratios, Modifier.fillMaxSize(),
+            { ChartSplitContent(layout, pane.first, path + "0", ratios, phone, chart) },
+            { ChartSplitContent(layout, pane.second, path + "1", ratios, phone, chart) },
+            phone = phone, remaining = if (pane.second is ChartLayoutPane.Split && pane.second.sideBySide == pane.sideBySide) 2 else 1,
         )
     }
 }

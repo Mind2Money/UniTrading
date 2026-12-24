@@ -48,6 +48,7 @@ fun AndroidLayoutHost(runtime: TradingRuntime, layouts: AndroidLayouts, content:
                     select) { layouts.client.aliases(epoch,it) }
             }
             observe = { id,notify -> layouts.storage.marks.observe(id,{ layouts.client.user },notify) }
+            authorName = { layouts.client.user }
             pine = layouts.client.pine
             drawingTemplates = layouts.client.drawingTemplates
             val device = DeviceLayouts(layouts.storage)
@@ -97,7 +98,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
     var shareInput by remember { mutableStateOf("") }
     var devices by remember { mutableStateOf(emptyList<CommunityDevice>()) }
     var versions by remember { mutableStateOf(emptyList<LayoutVersion>()) }
-    var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    class Review(val action: String, val message: String, val destructive: Boolean, val accept: () -> Unit)
+    var confirm by remember { mutableStateOf<Review?>(null) }
     var password by remember { mutableStateOf("") }
     var repeat by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf(emptyList<RemoteLayout>()) }
@@ -324,7 +326,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             }
                             actions?.localNames?.get(tab)?.let { local ->
                                 menuRow("覆盖本地 · $local","Overwrite local · $local","overwrite-local") {
-                                    confirm=t("覆盖本地布局「$local」？","Replace local layout $local?") to {
+                                    confirm = Review(t("覆盖本地布局", "Replace local layout"), t("覆盖本地布局「$local」？","Replace local layout $local?"), destructive = true) {
                                         work {
                                             check(current() && storeView?.invoke()==true && current())
                                             withContext(Dispatchers.IO) { device.save(tab,local,compact,true) }
@@ -351,7 +353,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             Button({
                                 val match=locals.firstOrNull{it.equals(key,true)}
                                 if(match==null) saveLocal(key,false)
-                                else confirm=t("覆盖本地布局「$match」？","Replace local layout $match?") to { saveLocal(match,true) }
+                                else confirm = Review(t("覆盖本地布局", "Replace local layout"), t("覆盖本地布局「$match」？","Replace local layout $match?"), destructive = true) { saveLocal(match,true) }
                             },Modifier.testTag("device-confirm"),enabled=!working && key.matches(CloudArchive.name)) { Text(t("保存","Save")) }
                         } else if (auth) {
                             Text(if (changing) t("为 $account 设置新密码，至少 12 个字符。","Set a new password for $account, at least 12 characters.")
@@ -429,7 +431,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             localRows.forEach { name ->
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     TextButton({
-                                        confirm=t("打开本地布局「$name」并替换当前图表？","Open local layout $name and replace this chart?") to {
+                                        confirm = Review(t("替换当前图表", "Replace chart"), t("打开本地布局「$name」并替换当前图表？","Open local layout $name and replace this chart?"), destructive = true) {
                                             work {
                                                 check(current() && storeView?.invoke()==true && current())
                                                 val (before,after)=withContext(Dispatchers.IO){device.open(tab,name,compact)}
@@ -447,7 +449,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         Text(name,Modifier.fillMaxWidth(),style=type.bodyMedium,color=palette.Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                                     }
                                     ActionIcon(AppIcons.Delete,t("删除本地布局","Delete local layout"),"local-delete-$name",enabled=!working,iconSize=18.dp) {
-                                        confirm=t("删除本地布局「$name」？","Delete local layout $name?") to {
+                                        confirm = Review(t("删除本地布局", "Delete local layout"), t("删除本地布局「$name」？","Delete local layout $name?"), destructive = true) {
                                             work { val labels=device.delete(name);actions?.localNames=labels;locals=device.names() }
                                         }
                                     }
@@ -498,6 +500,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     Column(Modifier.weight(1f)) {
                                         val platform = when (device.platform) {
                                             "windows" -> "Windows"
+                                            "macos" -> "macOS"
                                             "android" -> "Android"
                                             else -> t("旧版设备","Older client")
                                         }
@@ -506,7 +509,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     }
                                     if (device.current) Text(t("当前设备","This device"),style = type.labelMedium,color = palette.Accent)
                                     else TextButton({
-                                        confirm = t("退出该设备的社区登录？","Sign out this community session?") to {
+                                        confirm = Review(t("退出设备", "Sign out device"), "…${device.id.takeLast(6)}  ·  " + t("退出该设备的社区登录？","Sign out this community session?"), destructive = true) {
                                             work {
                                                 withContext(Dispatchers.IO) { client.revoke(device) }
                                                 devices = devices - device
@@ -534,8 +537,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             val shared = item.code.isNotEmpty()
                             Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("cloud-share")
                                 .toggleable(shared,!busy,Role.Switch) {
-                                    confirm = (if (shared) t("关闭分享？已获取的副本不会被删除。","Revoke code? Downloaded copies remain.")
-                                    else t("持码的社区用户可获取完整副本，可能包含自选、绘图及私人 Pine 源码。仅分享给可信用户。","Anyone signed in with the code can download a full copy, potentially including your watchlist and private Pine source.")) to {
+                                    confirm = Review(if (shared) t("关闭分享", "Revoke sharing") else t("开启分享", "Share layout"), item.title + "\n" + (if (shared) t("关闭分享？已获取的副本不会被删除。","Revoke code? Downloaded copies remain.")
+                                    else t("持码的社区用户可获取完整副本，可能包含自选、绘图及私人 Pine 源码。仅分享给可信用户。","Anyone signed in with the code can download a full copy, potentially including your watchlist and private Pine source.")), destructive = shared) {
                                         work { replace(withContext(Dispatchers.IO) { client.share(item) }) }
                                     }
                                 },verticalAlignment = Alignment.CenterVertically) {
@@ -560,7 +563,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             action("复制布局","Duplicate","cloud-copy") { title = ""; page = Page.COPY }
                             action("重命名","Rename","cloud-rename") { title = item.title; page = Page.RENAME }
                             action("删除布局","Delete layout","cloud-delete") {
-                                confirm = t("删除布局和所有历史版本？","Delete layout and its history?") to {
+                                confirm = Review(t("删除云端布局", "Delete cloud layout"), item.title + "\n" + t("删除布局和所有历史版本？","Delete layout and its history?"), destructive = true) {
                                     work {
                                         withContext(Dispatchers.IO) { client.delete(item) }
                                         revisions.entries.removeAll { it.value.first == item.title }; persistLinks()
@@ -590,7 +593,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             Text(t("仅恢复云端版本。请重新打开布局后再编辑。","Restore in the cloud. Reopen the layout before editing."),style = type.bodySmall,color = palette.Muted)
                             versions.forEachIndexed { i, version ->
                                 TextButton({
-                                    confirm = t("恢复这个版本？当前版本将保留，旧分享码失效。","Restore this version? Current copy is retained and sharing stops.") to {
+                                    confirm = Review(t("恢复此版本", "Restore version"), item.title + "  ·  " + date(version.date) + "\n" + t("恢复这个版本？当前版本将保留，旧分享码失效。","Restore this version? Current copy is retained and sharing stops."), destructive = true) {
                                         work {
                                             withContext(Dispatchers.IO) { client.restore(item,version) }
                                             page = Page.LIST; index()
@@ -674,9 +677,10 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
         }
     }
     confirm?.let { prompt ->
-        AlertDialog(onDismissRequest = { confirm = null }, title = { Text(t("请确认","Confirm")) },
-            text = { Text(prompt.first) },
-            dismissButton = { TextButton({ confirm = null }) { Text(t("取消","Cancel")) } },
-            confirmButton = { TextButton({ confirm = null; prompt.second() },Modifier.testTag("cloud-accept")) { Text(t("确认","Confirm")) } })
+        ActionDialog(prompt.action, if (prompt.destructive) AppIcons.ErrorOutline else AppIcons.Link,
+            prompt.action, { confirm = null }, { confirm = null; prompt.accept() }, danger = prompt.destructive,
+            tag = "cloud-accept", cancel = t("取消", "Cancel")) {
+            Text(prompt.message)
+        }
     }
 }

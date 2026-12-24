@@ -45,7 +45,7 @@ internal fun ContinuousContractBindingDialog(
         catch (_: Exception) { loadError = "无法读取未到期合约，请检查行情连接" }
     }
 
-    AlertDialog(
+    TradingFormDialog(
         modifier = Modifier.testTag("manual-contract-binding"),
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("绑定 $symbol 的到期合约") },
@@ -98,6 +98,6 @@ internal fun ContinuousContractBindingDialog(
                 }
             }) { Text(if (saving) "正在绑定…" else "确认绑定") }
         },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") } },
+        dismissButton = { DialogCancelButton(onClick = onDismiss, enabled = !saving) { Text("取消") } },
     )
 }

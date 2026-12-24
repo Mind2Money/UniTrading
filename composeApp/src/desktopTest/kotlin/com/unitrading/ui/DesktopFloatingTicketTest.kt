@@ -73,6 +73,7 @@ class DesktopFloatingTicketTest {
 
     @Test fun railAndLegendOpenWithoutResizingChartAndLinesStayEditable() =
         runDesktopComposeUiTest(width = 1500,height = 980) {
+            kotlinx.coroutines.runBlocking { runtime.tradingPreferences.setDesktopOrderMode(DesktopOrderMode.FLOATING) }
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f),LocalChartPlatform provides ChartPlatform.DESKTOP) {
                     TradingScreen(runtime)

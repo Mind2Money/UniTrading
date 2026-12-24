@@ -92,6 +92,8 @@ class ReplaySetupUiTest {
                 }
             }
         }
+        compose.onNodeWithTag("replay-toggle-rules").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-overnight-allow").performScrollTo()
         val fixed = compose.onNodeWithTag("replay-drawdown-STATIC")
         val eod = compose.onNodeWithTag("replay-drawdown-EOD")
         val tdd = compose.onNodeWithTag("replay-drawdown-TDD")
@@ -116,6 +118,8 @@ class ReplaySetupUiTest {
             ReplaySetupDialog(broker, ReplayHistoryCache(archive = broker.replayArchive) { broker.time }, broker.instruments, broker.spec,
                 ChartTimeZone.SHANGHAI, broker.time, Timeframe.M5, onDismiss = {}, onReady = { ready.set(it) })
         } }
+        compose.onNodeWithTag("replay-toggle-rules").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-overnight-allow").performScrollTo()
         compose.onNodeWithTag("replay-daily-soft").performScrollTo().assertIsSelected()
         compose.onNodeWithTag("replay-drawdown-EOD").assertIsSelected()
         compose.onNodeWithTag("replay-daily-loss").performScrollTo().assertIsEnabled().assertTextContains("1000")
@@ -127,7 +131,7 @@ class ReplaySetupUiTest {
         compose.onNodeWithTag("replay-daily-soft").performScrollTo().performClick()
         compose.onNodeWithTag("replay-daily-loss").performScrollTo().assertIsEnabled().assertTextContains("1000")
         compose.onNodeWithTag("replay-daily-none").performScrollTo().performClick()
-        compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         compose.waitUntil(10_000) { ready.get() != null }
         val prepared = assertNotNull(ready.get())
         val window = prepared.windows.getValue(broker.spec.symbol)
@@ -189,7 +193,7 @@ class ReplaySetupUiTest {
         compose.onNodeWithTag("replay-start-minute").performTextReplacement("30")
         compose.onNodeWithTag("replay-start-time-apply").performClick()
         compose.onNodeWithTag("replay-start-time-value").assertTextContains("09:30")
-        compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         compose.waitUntil(timeoutMillis = 5_000) { ready.get() != null }
         val result = assertNotNull(ready.get())
         assertEquals(ChartTimeZone.CHICAGO, result.zone)
@@ -212,6 +216,7 @@ class ReplaySetupUiTest {
         compose.onNodeWithText("触及日亏损后，本次考核失败。", substring = true).assertDoesNotExist()
         compose.onNodeWithText("触及日亏损后暂停开仓并撤销挂单，下一交易日恢复。", substring = true).assertDoesNotExist()
         compose.onNodeWithText("交易日按芝加哥时间 17:00 切换", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("replay-toggle-rules").performScrollTo().performClick()
         compose.onNodeWithTag("replay-overnight-allow").performScrollTo().assertExists()
         compose.onNodeWithTag("replay-use-cache").performScrollTo().assertExists()
         compose.onNodeWithText("0%").assertExists()
@@ -233,7 +238,7 @@ class ReplaySetupUiTest {
             ReplaySetupDialog(broker, ReplayHistoryCache(archive = base.replayArchive) { base.time }, broker.instruments, base.spec,
                 ChartTimeZone.SHANGHAI, base.time, Timeframe.M5, onDismiss = {}, onReady = { ready.set(true) })
         } }
-        compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("replay-load-error").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("replay-load-error").assertTextContains("没有已收线的", substring = true)
         compose.onNodeWithTag("replay-begin").assertIsEnabled()
@@ -258,9 +263,9 @@ class ReplaySetupUiTest {
                 ChartTimeZone.SHANGHAI, base.time, Timeframe.M5,
                 onDismiss = { dismissed.set(true); open = false }, onReady = { ready.set(true) })
         } }
-        compose.onNodeWithTag("replay-begin").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         compose.waitUntil(10_000) { started.get() > 0 }
-        compose.onNodeWithText("取消加载").performScrollTo().performClick()
+        compose.onNodeWithText("取消加载").assertIsDisplayed().performClick()
         compose.waitUntil(10_000) { dismissed.get() && cancelled.get() > 0 }
         compose.onNodeWithTag("replay-setup").assertDoesNotExist()
         assertFalse(ready.get())

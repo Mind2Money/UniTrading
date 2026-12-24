@@ -34,7 +34,7 @@ internal fun phoneFavoritePeriods(favorites: List<Timeframe>) = favorites.distin
 
 @Composable
 internal fun PhoneIntervalPicker(
-    current: Timeframe, rangeTicks: Int?, options: IntervalOptions, choose: (Timeframe) -> Unit,
+    current: Timeframe, rangeTicks: Int?, options: IntervalOptions, choose: (Timeframe) -> Unit, inline: Boolean = false,
 ) = key(current, rangeTicks) {
     val entries = remember(options.favorites) { phoneFavoritePeriods(options.favorites) }
     val allPeriods = remember(options.custom, options.favorites, current) {
@@ -71,7 +71,8 @@ internal fun PhoneIntervalPicker(
     }
     PhoneChartWheel(entries, initial, "phone-interval-wheel", { it.label },
         LocalLanguage.current.render("选择图表周期"),
-        Modifier.fillMaxHeight().widthIn(min = 56.dp).background(scheme.secondaryContainer),
+        if (inline) Modifier.fillMaxHeight().widthIn(min = 48.dp)
+        else Modifier.fillMaxHeight().widthIn(min = 56.dp).background(scheme.secondaryContainer),
         choose = { if (rangeTicks != null || it != current) choose(it) },
         panel = { wheel, dismiss ->
             var browse by remember { mutableStateOf(entries.isEmpty() || current !in entries) }
@@ -133,9 +134,11 @@ internal fun PhoneIntervalPicker(
         val nearest = cursor.roundToInt()
         val style = MaterialTheme.typography.labelMedium
         // Keep the touch target fixed while passing longer labels.
-        Text(rangeTicks?.let { "${it}r" } ?: current.shortLabel, Modifier.padding(horizontal = 10.dp), style = style, maxLines = 1,
+        Text(rangeTicks?.let { "${it}r" } ?: current.shortLabel, Modifier.padding(start = if (inline) 5.dp else 10.dp, end = if (inline) 18.dp else 10.dp), style = style, maxLines = 1,
             color = if (position == null) scheme.onSecondaryContainer else Color.Transparent)
-        if (position == null && entries.isNotEmpty()) {
+        if (position == null && inline) {
+            Icon(AppIcons.ExpandMore, null, Modifier.align(Alignment.CenterEnd).size(17.dp), tint = colors.Ink)
+        } else if (position == null && entries.isNotEmpty()) {
             Icon(AppIcons.ExpandLess, null, Modifier.align(Alignment.TopCenter).offset(y = (-2).dp).size(12.dp)
                 .testTag("period-roll-up"), tint = scheme.onSecondaryContainer.copy(alpha = .72f))
             Icon(AppIcons.ExpandMore, null, Modifier.align(Alignment.BottomCenter).offset(y = 2.dp).size(12.dp)

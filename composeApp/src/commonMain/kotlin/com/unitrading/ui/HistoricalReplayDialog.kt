@@ -55,6 +55,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
+import com.unitrading.app.AccountBrackets
+import com.unitrading.app.AccountRiskRule
+import com.unitrading.app.RiskPresets
+import com.unitrading.app.TicketUnit
 import com.unitrading.app.ChartPreferences
 import com.unitrading.app.ChartSyncSettings
 import com.unitrading.app.ChartTimeZone
@@ -311,6 +315,12 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     var speed by remember { mutableDoubleStateOf(1.0) }
     var stepFrame by remember { mutableStateOf(sourceFrame) }
     var autoStep by remember { mutableStateOf(true) }
+    // Never inherit the live account's editor, limits or preset repository.
+    val replayPresets = remember(input) { RiskPresets(MemorySnapshotStore()) }
+    val editors = remember(input) { mutableMapOf<String, TicketEditor>() }
+    fun editorFor(spec: Instrument) = editors.getOrPut(spec.symbol) {
+        TicketEditor(replayPresets, null, AccountInfo("replay", "回放模拟账户", spec.currency), AccountBrackets())
+    }
     val drafts = remember { mutableStateMapOf<String, OrderDraft>() }
     fun draftFor(spec: Instrument) = drafts[spec.symbol]
         ?: OrderDraft(quantity = spec.formatQuantity(spec.minLotsHundredths.coerceAtLeast(spec.lotStepHundredths)))
@@ -930,17 +940,29 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         }.onFailure { message = it.message ?: "无法模拟下单" }
     }
 
+    fun ticketInstrument(instrument: Instrument) =
+        if (instrument.isContinuous && instrument.executionSymbol == null) instrument.copy(isContinuous = false) else instrument
+
+    fun quoteFor(instrument: Instrument, regularOnly: Boolean): Quote? =
+        orderBar(instrument, regularOnly)?.let { Quote(it.close, it.close, it.timeMs) }
+
+    val chartOrders = remember(state.pending, replayTime) { state.pending.map { order ->
+        PendingOrder("replay-order-${order.id}", OrderRequest(order.symbol, order.side, order.kind,
+            order.quantity, order.price, order.stop, order.target), createdAtMs = replayTime, editable = true, protectionEditable = true)
+    } }
+    val snapshot = AccountSnapshot("replay", 0, positions = state.positions, orders = chartOrders)
+    fun priced(instrument: Instrument, regularOnly: Boolean) = replayTicket(
+        ticketInstrument(instrument), quoteFor(instrument, regularOnly), draftFor(instrument),
+        editorFor(instrument).terms, snapshot,
+    )
+
     fun requestOrder(instrument: Instrument, regularOnly: Boolean) {
         runCatching {
             checkOrderAllowed(instrument, regularOnly)
-            val draft = draftFor(instrument)
-            val qty = instrument.parseQuantity(draft.quantity) ?: error("请输入有效数量")
-            val price = if (draft.kind == OrderKind.MARKET) null else instrument.parsePrice(draft.entry) ?: error("请输入挂单价格")
-            val stop = draft.stopLoss.takeIf { draft.stopLossEnabled && it.isNotBlank() }
-            val target = draft.takeProfit.takeIf { draft.takeProfitEnabled && it.isNotBlank() }
-            ReplayOrderIntent(instrument, regularOnly, draft.side, draft.kind, price, qty,
-                stop?.let { instrument.parsePrice(it) ?: error("请输入有效止损价") },
-                target?.let { instrument.parsePrice(it) ?: error("请输入有效止盈价") })
+            val ticket = priced(instrument, regularOnly)
+            val order = requireNotNull(ticket.order) { ticket.error ?: "请输入有效数量和价格" }
+            ReplayOrderIntent(instrument, regularOnly, order.side, order.kind, order.entryPrice,
+                order.lotsHundredths, order.stopLoss, order.takeProfit)
         }.onSuccess { order ->
             message = null; playing = false
             if (input.skipConfirmation) executeOrder(order) else orderToConfirm = order
@@ -952,12 +974,6 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         state.modifyPending(instrument, pendingId(id), price, sl, tp, tradingBar(instrument, regularOnly).close)
         OrderPreview(price)
     }.getOrElse { OrderPreview(null, errors = listOf(it.message ?: "模拟挂单修改无效")) }
-
-    fun ticketInstrument(instrument: Instrument) =
-        if (instrument.isContinuous && instrument.executionSymbol == null) instrument.copy(isContinuous = false) else instrument
-
-    fun quoteFor(instrument: Instrument, regularOnly: Boolean): Quote? =
-        orderBar(instrument, regularOnly)?.let { Quote(it.close, it.close, it.timeMs) }
 
     fun previewOrder(instrument: Instrument, regularOnly: Boolean, order: OrderRequest): OrderPreview = runCatching {
         val bar = checkOrderAllowed(instrument, regularOnly)
@@ -984,6 +1000,14 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         draftSymbol = instrument.symbol
     }
 
+    fun updateLeg(instrument: Instrument, stop: Boolean, price: String?) {
+        val editor = editorFor(instrument)
+        editor.terms = if (stop) editor.terms.copy(sl = TicketUnit.PRICE, stop = "")
+            else editor.terms.copy(tp = TicketUnit.PRICE, target = "")
+        val next = draftFor(instrument).withProtectionPrice(stop, price.orEmpty())
+        editDraft(instrument, if (price != null) next else next.withProtectionEnabled(instrument, null, stop, false))
+    }
+
     fun openDraft(instrument: Instrument, draft: OrderDraft) {
         playing = false
         sideTab = 0
@@ -1006,8 +1030,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     if (action.stop) null else action.position.stopLoss, if (action.stop) action.position.takeProfit else null)
                 is LineAction.RemovePendingProtection -> state = state.modifyPending(instrument, pendingId(action.order.id), action.order.request.entryPrice ?: error("挂单价格无效"),
                     if (action.stop) null else action.order.request.stopLoss, if (action.stop) action.order.request.takeProfit else null, tradingBar(instrument, regularOnly).close)
-                is LineAction.RemoveDraftProtection -> editDraft(instrument, draftFor(instrument).withProtectionEnabled(
-                    ticketInstrument(instrument), quoteFor(instrument, regularOnly), action.stop, false))
+                is LineAction.RemoveDraftProtection -> updateLeg(instrument, action.stop, null)
                 LineAction.SubmitDraft -> requestOrder(instrument, regularOnly)
                 LineAction.CloseDraft -> draftSymbol = null
                 LineAction.EditDraftQuantity -> Unit
@@ -1031,11 +1054,25 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             runCatching { state.protect(instrument, position, tradingBar(instrument, regularOnly).close, sl, tp) }
                 .onSuccess { state = it; message = null }.onFailure { message = it.message }
         }
+        val ticket = priced(instrument, regularOnly)
+        val terms = editorFor(instrument).terms
         return ChartOrderActions(
-            estimateDraft = { it to previewOrder(instrument, regularOnly, it) },
+            estimateDraft = { proposed ->
+                try {
+                    val moved = terms.copy(
+                        sl = if (proposed.stopLoss != ticket.chart?.stopLoss) TicketUnit.PRICE else terms.sl,
+                        tp = if (proposed.takeProfit != ticket.chart?.takeProfit) TicketUnit.PRICE else terms.tp,
+                    )
+                    val estimate = if (!moved.active) proposed else moved.price(proposed, ticketInstrument(instrument),
+                        instrument.currency, quoteFor(instrument, regularOnly), AccountRiskRule(), snapshot, false, null)
+                    estimate to previewOrder(instrument, regularOnly, estimate)
+                } catch (e: IllegalArgumentException) {
+                    proposed.copy(lotsHundredths = 0) to OrderPreview(null, errors = listOf(e.message ?: "无法计算订单预览"))
+                }
+            },
             onDraftEntry = { price -> editDraft(instrument, draftFor(instrument).copy(entry = instrument.formatPrice(price))) },
             onDraftProtection = { isStop, price ->
-                editDraft(instrument, draftFor(instrument).withProtectionPrice(isStop, instrument.formatPrice(price)))
+                updateLeg(instrument, isStop, instrument.formatPrice(price))
             }, editPending = true,
             estimatePending = { orderId, price ->
                 state.pending.firstOrNull { "replay-order-${it.id}" == orderId }
@@ -1057,8 +1094,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             onLineAction = { requestLine(instrument, regularOnly, it) }, addPositionProtection = true, removeProtection = true,
             addProtection = true, draftQuantity = draftFor(instrument).quantity,
             onDraftQuantity = { editDraft(instrument, draftFor(instrument).copy(quantity = it)) },
-            inlineDraftQuantity = true, directDraftSubmit = true,
-            entryKinds = OrderKind.entries.toSet(), entryLots = instrument.parseQuantity(draftFor(instrument).quantity),
+            inlineDraftQuantity = terms.risk == null, directDraftSubmit = true,
+            entryKinds = OrderKind.entries.toSet(), entryLots = if (terms.risk == null) instrument.parseQuantity(draftFor(instrument).quantity) else ticket.order?.lotsHundredths,
             onEntryOrder = { side, kind, price ->
                 activeChart = id
                 openDraft(instrument, OrderDraft(side, kind, draftFor(instrument).quantity,
@@ -1084,13 +1121,34 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             },
         )
     }
-    val chartOrders = remember(state.pending, replayTime) { state.pending.map { order ->
-        PendingOrder("replay-order-${order.id}", OrderRequest(order.symbol, order.side, order.kind,
-            order.quantity, order.price, order.stop, order.target), createdAtMs = replayTime, editable = true, protectionEditable = true)
-    } }
     val ticketSpec = ticketInstrument(spec)
     val replayQuote = quoteFor(spec, regular)
-    val draftPreview = draft.request(ticketSpec)?.let { previewOrder(spec, regular, it) }
+    val editor = editorFor(spec)
+    val ticket = priced(spec, regular)
+    val draftPreview = ticket.order?.let { previewOrder(spec, regular, it) }
+        ?: ticket.error?.let { OrderPreview(null, errors = listOf(it)) }
+    val desktopTicket = !phone && (tablet || LocalChartPlatform.current == ChartPlatform.DESKTOP)
+    val window = LocalWindowInfo.current.containerSize
+    val portraitTicket = tablet && window.height > window.width && sideTab == 0 && panelOpen
+
+    val wideReplay = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() >= 1360.dp }
+    @Composable fun replayOrderPanel(modifier: Modifier, close: () -> Unit) {
+        val closeTag = if (fullscreen) "fullscreen-ticket-close" else "replay-order-collapse"
+        CompositionLocalProvider(LocalTicketEditor provides editor, LocalDesktopTicketCloseTag provides closeTag, LocalTouchTicket provides tablet) {
+            Box(modifier.testTag("replay-order-ticket")) {
+                OrderTicket(ticketSpec, replayQuote, BrokerCapabilities(hedging = false), draft,
+                    onDraft = { editDraft(spec, it) }, preview = draftPreview, busy = replayQuote == null,
+                    onSubmit = { requestOrder(spec, regular) }, modifier = Modifier.fillMaxWidth(),
+                    capacity = ticket.capacity, brackets = editor.terms.brackets(editor.saved, ticketSpec),
+                    bracketOrder = ticket.order, skipConfirmation = input.skipConfirmation,
+                    accountName = editor.account.name, platformName = editor.account.name,
+                    showPriceExplanation = false, showEstimates = false,
+                    floating = desktopTicket || fullscreen, compactFloating = phone,
+                    onClose = close, closeLabel = "收起下单面板",
+                    closeTag = closeTag)
+            }
+        }
+    }
     fun closedTrades(ledger: ReplayState) = ledger.trades.mapIndexed { index, trade ->
         val p = trade.position
         ClosedTrade("replay-trade-$index", p.id, p.symbol, p.side, p.lotsHundredths, p.entryPrice, trade.exit,
@@ -1127,7 +1185,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         risk = ReplayRiskState.initial(riskConfig)
         equityPoints.clear(); description = ""; showFailure = false; showSuccess = false; message = null; currentRecordDeleted = false; completionFinalized = false
         restartPrompt = null; restartError = null
-        drafts.clear(); draftSymbol = null; fullscreenTicket = false; orderToConfirm = null; lineToConfirm = null
+        drafts.clear(); editors.clear(); draftSymbol = null; fullscreenTicket = false; orderToConfirm = null; lineToConfirm = null
         recordId = "${Clock.System.now().toEpochMilliseconds()}-${Random.nextLong()}"
     }
     fun restartWithRecord(save: Boolean) {
@@ -1308,6 +1366,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     Column(Modifier.fillMaxSize().focusRequester(workspaceFocus).onFocusChanged { if (workspaceFocused && !it.isFocused) heldKey = null
             workspaceFocused = it.isFocused }
         .onPreviewKeyEvent { event ->
+            if (drawings.inlineText != null) return@onPreviewKeyEvent false
             if (fullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
                 setFullscreen(false); true
             } else workspaceFocused && replayKey(event)
@@ -1353,7 +1412,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                         leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                             }, singleRow = true, phoneWheel = phone)
-                        if (fullscreen || !panelOpen) replayClockActions()
+                        if (fullscreen || !panelOpen || portraitTicket) replayClockActions()
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (!fullscreen && (!tablet || drawings.toolbarOpen)) DrawingToolbar(drawings, indicatorSettings.indicators.size,
@@ -1536,7 +1595,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         val mark = product.mark
                         val price = if (cellRegular && sourceFrame.seconds < Timeframe.DAY && (mark == null || !isRegularChartTime(instrument.symbol, mark.timeMs, session)))
                             visible.lastOrNull()?.close else mark?.close ?: revealed.lastOrNull()?.close
-                        val cellDraft = draftFor(instrument).request(ticketInstrument(instrument)).takeIf { draftSymbol == instrument.symbol }
+                        val cellDraft = if (draftSymbol == instrument.symbol) priced(instrument, cellRegular).chart else null
                         val orderSymbol = instrument.replayOrderSymbol
                         Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = language.render("回放 ${instrument.symbol} ${frame.label}") }.pointerInput(id) {
                             awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeChart = id } }
@@ -1624,7 +1683,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
 
                 }
 
-                if (!fullscreen && panelOpen) Surface(Modifier.widthIn(min = if (tablet) 240.dp else 260.dp, max = if (tablet) 272.dp else 310.dp).fillMaxHeight().testTag("replay-side-panel"),
+                if (!fullscreen && panelOpen && !portraitTicket) Surface(Modifier.widthIn(min = if (tablet) 240.dp else 260.dp, max = if (tablet && sideTab == 0) 368.dp else if (tablet) 272.dp else if (wideReplay && desktopTicket && sideTab == 0) 380.dp else 310.dp).fillMaxHeight().testTag("replay-side-panel"),
                     shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                     Column(Modifier.fillMaxSize().padding(if (tablet) 8.dp else 12.dp),
@@ -1637,12 +1696,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         if (sideTab == 0) {
-                            OrderTicket(ticketSpec, replayQuote, BrokerCapabilities(hedging = false), draft,
-                                onDraft = { editDraft(spec, it) }, preview = draftPreview, busy = replayQuote == null,
-                                onSubmit = { requestOrder(spec, regular) },
-                                modifier = Modifier.weight(1f).fillMaxWidth().testTag("replay-order-ticket"), skipConfirmation = input.skipConfirmation,
-                                accountName = "回放模拟账户", showPriceExplanation = false, showEstimates = false, compactFloating = tablet,
-                                onClose = { panelOpen = false }, closeLabel = "收起下单面板", closeTag = "replay-order-collapse")
+                            replayOrderPanel(Modifier.weight(1f).fillMaxWidth()) { panelOpen = false }
                             if (state.pending.isNotEmpty()) Column(Modifier.fillMaxWidth().heightIn(max = 150.dp)
                                 .verticalScroll(rememberScrollState()).testTag("replay-pending-list")) {
                                 ReplaySection("模拟挂单") {
@@ -1715,15 +1769,21 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     },
                 )
             }
-            if (fullscreen && fullscreenTicket) FullscreenOrderOverlay(spec.symbol, { fullscreenTicket = false }, compact = tablet || phone) { modifier ->
-                Column(modifier.padding(if (tablet || phone) 8.dp else 12.dp)) {
-                    message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    OrderTicket(ticketSpec, replayQuote, BrokerCapabilities(hedging = false), draft,
-                        onDraft = { editDraft(spec, it) }, preview = draftPreview, busy = replayQuote == null,
-                        onSubmit = { requestOrder(spec, regular) },
-                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("replay-order-ticket"), skipConfirmation = input.skipConfirmation,
-                        accountName = "回放模拟账户", showPriceExplanation = false, showEstimates = false, compactFloating = tablet || phone,
-                        onClose = { fullscreenTicket = false }, closeLabel = "关闭下单面板", closeTag = "replay-order-collapse")
+            if (!fullscreen && portraitTicket) {
+                Surface(Modifier.align(Alignment.BottomCenter).imePadding().widthIn(max = 430.dp).fillMaxWidth()
+                    .fillMaxHeight(.72f).testTag("replay-side-panel"), shape = RoundedCornerShape(16.dp),
+                    color = TradingColors.Surface, shadowElevation = 10.dp) {
+                    Column {
+                        message?.let { Text(it, Modifier.padding(8.dp), color = TradingColors.Loss) }
+                        replayOrderPanel(Modifier.weight(1f).fillMaxWidth()) { panelOpen = false }
+                    }
+                }
+            }
+            if (fullscreen && fullscreenTicket) FullscreenOrderOverlay(spec.symbol, { fullscreenTicket = false },
+                compact = tablet || phone, integrated = desktopTicket) { modifier ->
+                Column(modifier) {
+                    message?.let { Text(it, Modifier.padding(8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    replayOrderPanel(Modifier.weight(1f, fill = !desktopTicket).fillMaxWidth()) { fullscreenTicket = false }
                 }
             }
             if (fullscreen && !fullscreenTicket) message?.let { notice ->
@@ -1875,16 +1935,12 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         dismissButton = { TextButton(onClick = { lineToConfirm = null }) { Text("取消") } }) }
     orderToConfirm?.let { order ->
         val spec = order.instrument
-        ReplayPrompt(onDismissRequest = { orderToConfirm = null },
-        title = { Text("确认模拟订单") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("${spec.symbol} · ${if (order.side == Side.BUY) "买入" else "卖出"} · ${when (order.kind) { OrderKind.MARKET -> "市价"; OrderKind.LIMIT -> "限价"; OrderKind.STOP -> "止损" }}")
-            Text("数量 ${spec.formatQuantity(order.quantity)} ${spec.quantityUnit}")
-            order.price?.let { Text("价格 ${spec.formatPrice(it)}") }
-            val levels = protectionDisplay(spec, order.side, order.price ?: quoteFor(spec, order.regular)?.bid)
-            Text("止损 ${levels.price(order.stop)} · 止盈 ${levels.price(order.target)}")
-        } }, confirmButton = { ReplayAction(onClick = { orderToConfirm = null; executeOrder(order) }, modifier = Modifier.testTag("replay-confirm-order")) { Text("确认模拟下单") } },
-        dismissButton = { TextButton(onClick = { orderToConfirm = null }, modifier = Modifier.testTag("replay-cancel-order")) { Text("取消") } }) }
+        val at = quoteFor(spec, order.regular)
+        OrderReviewCard(phone, spec, order.side, order.kind, order.quantity, order.price,
+            order.price ?: if (order.side == Side.BUY) at?.ask else at?.bid, order.stop, order.target,
+            editor.account.name, "", "历史回放", null, keyboard = false, busy = false,
+            onCancel = { orderToConfirm = null }, onConfirm = { orderToConfirm = null; executeOrder(order) }, replay = true)
+    }
     switchTo?.let { symbol -> ReplayPrompt(onDismissRequest = { switchTo = null }, title = { Text("切换回放品种？") },
         text = { Text("切换品种会结束当前回放，模拟仓位和挂单将清除；已保存的平仓记录可用于分析。") },
         confirmButton = { ReplayAction(onClick = { finishReplay { switchTo = null; changeSymbol(symbol) } }) { Text("切换品种") } },

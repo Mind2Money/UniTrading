@@ -12,7 +12,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalDensity
@@ -22,23 +21,22 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.unitrading.app.alertTime
-import com.unitrading.broker.Candle
+import com.unitrading.app.AlertRule
+import com.unitrading.ui.DeleteAlertDialog
+import com.unitrading.ui.MoveAlertDialog
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.LocalizedIcon as Icon
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.TradingColors
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-data class ChartAlertHit(val id: String, val name: String, val time: Long, val price: Long, val message: String)
-
-class ChartAlertActions(
+class ChartAlertActions internal constructor(
+    internal val rule: (String) -> AlertRule?,
     val move: suspend (String, Long, Long) -> Boolean,
     val pause: (String) -> Unit,
     val duplicate: (String) -> Unit,
-    val remove: (String) -> Unit,
+    val remove: suspend (String) -> Boolean,
 )
 
 internal data class AlertMove(val level: ChartAlertLevel, val scale: PriceScale, val price: Long = level.price)
@@ -48,7 +46,6 @@ internal class AlertGestures {
     var confirm by mutableStateOf<AlertMove?>(null)
     var menu by mutableStateOf<List<ChartAlertLevel>>(emptyList())
     var remove by mutableStateOf<ChartAlertLevel?>(null)
-    var details by mutableStateOf<List<ChartAlertHit>>(emptyList())
     fun finish() {
         confirm = drag?.takeIf { it.price != it.level.price }
         drag = null
@@ -58,88 +55,28 @@ internal class AlertGestures {
 internal fun List<AlertMark>.atLine(y: Float, tolerance: Float) =
     minByOrNull { abs(it.y - y) }?.takeIf { abs(it.y - y) <= tolerance }
 
-/** Ignore empty time buckets, including session breaks. Do not snap an old alert to the current bar. */
-internal fun alertHitIndex(bars: List<Candle>, periodMs: Long, time: Long): Int? {
-    val found = bars.binarySearchBy(time) { it.timeMs }
-    val index = if (found >= 0) found else -found - 2
-    return index.takeIf { it >= 0 && time - bars[it].timeMs < periodMs }
-}
-
 @Composable
-internal fun AlertHistoryMarks(hits: List<ChartAlertHit>, bars: List<Candle>, periodMs: Long,
-    start: Double, step: Float, plot: Rect, scale: PriceScale, reserved: List<Rect>, gestures: AlertGestures) {
-    val density = LocalDensity.current
-    val ink = alertTint(TradingColors.Chart)
-    val radius = with(density) { 9.dp.toPx() }
-    val grouped = remember(hits, bars, periodMs) {
-        hits.mapNotNull { hit -> alertHitIndex(bars, periodMs, hit.time)?.let { it to hit } }
-            .groupBy({ it.first }, { it.second })
+internal fun AlertDialogs(gestures: AlertGestures, actions: ChartAlertActions?) {
+    val move = gestures.confirm
+    val remove = gestures.remove
+    val level = move?.level ?: remove ?: return
+    val rule = actions?.rule?.invoke(level.id)
+    if (rule == null || actions == null) {
+        LaunchedEffect(level) {
+            gestures.confirm = null
+            gestures.remove = null
+        }
+        return
     }
-    if (plot.width < 2 * radius || plot.height < 2 * radius) return
-    val occupied = reserved.toMutableList()
-    for ((index, events) in grouped) {
-        val center = plot.left + (index - start + .5).toFloat() * step
-        val priceY = scale.y(events.first().price)
-        if (center !in plot.left..plot.right || priceY !in plot.top..plot.bottom) continue
-        // The latest candle often has less than half an icon of free space before the price axis.
-        val x = center.coerceIn(plot.left + radius, plot.right - radius)
-        val y = priceY.coerceIn(plot.top + radius, plot.bottom - radius)
-        val box = listOf(0, -1, 1, -2, 2).firstNotNullOfOrNull { row ->
-            val cy = y + row * radius * 2.2f
-            val rect = Rect(x - radius, cy - radius, x + radius, cy + radius)
-            rect.takeIf { rect.top >= plot.top && rect.bottom <= plot.bottom && occupied.none { it.overlaps(rect) } }
-        } ?: continue
-        occupied += box
-        Box(Modifier.offset { IntOffset(box.left.roundToInt(), box.top.roundToInt()) }.size(18.dp)
-            .clip(RoundedCornerShape(50)).background(ink).testTag("alert-hit-${events.first().id}")
-            .clickable(role = Role.Button) { gestures.details = events }, contentAlignment = Alignment.Center) {
-            Icon(AppIcons.Notifications, "警报历史", Modifier.size(13.dp), TradingColors.Chart)
+    if (move != null) {
+        MoveAlertDialog(rule, level.price, move.price, dismiss = { gestures.confirm = null }) {
+            actions.move(level.id, level.price, move.price)
+        }
+    } else {
+        DeleteAlertDialog(rule, "alert-chart-remove-confirm", dismiss = { gestures.remove = null }) {
+            actions.remove(level.id)
         }
     }
-}
-
-@Composable
-internal fun AlertDialogs(gestures: AlertGestures, actions: ChartAlertActions?, format: (Long) -> String) {
-    val scope = rememberCoroutineScope()
-    gestures.confirm?.let { move ->
-        var busy by remember(move) { mutableStateOf(false) }
-        var failed by remember(move) { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { if (!busy) gestures.confirm = null },
-            title = { Text("修改警报价格？") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text(move.level.name)
-                Text("${format(move.level.price)}   →   ${format(move.price)}", color = TradingColors.Accent,
-                    style = MaterialTheme.typography.titleLarge)
-                if (failed) Text("无法移动，请检查警报状态或区间上下限。", color = TradingColors.Loss)
-            } },
-            confirmButton = { TextButton({
-                busy = true
-                scope.launch {
-                    if (actions?.move?.invoke(move.level.id, move.level.price, move.price) == true) gestures.confirm = null
-                    else failed = true
-                    busy = false
-                }
-            }, Modifier.testTag("alert-move-confirm"), enabled = !busy) { Text("确认") } },
-            dismissButton = { TextButton({ gestures.confirm = null }, enabled = !busy) { Text("取消") } })
-    }
-    gestures.remove?.let { level ->
-        AlertDialog(onDismissRequest = { gestures.remove = null }, title = { Text("删除这条警报？") },
-            text = { Text(level.name) },
-            confirmButton = { TextButton({ actions?.remove?.invoke(level.id); gestures.remove = null },
-                Modifier.testTag("alert-chart-remove-confirm")) { Text("删除") } },
-            dismissButton = { TextButton({ gestures.remove = null }) { Text("取消") } })
-    }
-    if (gestures.details.isNotEmpty()) AlertDialog(onDismissRequest = { gestures.details = emptyList() },
-        title = { Text("警报历史") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            gestures.details.forEach { hit ->
-                Text(hit.name, style = MaterialTheme.typography.titleMedium)
-                Text("${alertTime(hit.time)}  ·  ${format(hit.price)}", color = TradingColors.Accent)
-                Text(hit.message)
-                HorizontalDivider()
-            }
-        } },
-        confirmButton = { TextButton({ gestures.details = emptyList() }) { Text("关闭") } })
 }
 
 @OptIn(ExperimentalFoundationApi::class)

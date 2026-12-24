@@ -52,6 +52,7 @@ class RithmicBroker(
     private val chartCacheCapacity: Int = chartCacheBars,
     private val automaticHistoryLimit: Int = Int.MAX_VALUE,
     private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
+    private val ratioStore: RithmicRatioStore? = null,
 ) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed {
     override val descriptor = BrokerDescriptor(credentials.brokerId,
         if (credentials.systemName.trim().startsWith("Rithmic", ignoreCase = true)) credentials.systemName.trim() else "Rithmic · ${credentials.systemName.trim()}",
@@ -119,9 +120,10 @@ class RithmicBroker(
     private val positions = mutableMapOf<Pair<String, String>, RithmicPosition>()
     private val financials = mutableMapOf<String, RithmicFinancials>()
     private var risks = emptyMap<String, RithmicRisk>()
-    private val maxOrderQuantities = mutableMapOf<String, Long?>()
-    private data class ProductRms(val orderLimit: Long?, val commissionMicros: Long?)
-    private val productRms = mutableMapOf<Pair<String, String>, ProductRms>()
+    private val rmsBooks = MutableStateFlow<Map<String, RmsBook>>(emptyMap())
+    private val rmsRefreshLock = Mutex()
+    private val ratioWriteLock = Mutex()
+    private var rmsRevision = 0L
     private val brackets = mutableMapOf<String, BracketLevels>()
     private data class QuoteSides(val bid: Long?, val ask: Long?, val time: Long, val bidSize: Long? = null, val askSize: Long? = null)
     private val quoteSides = mutableMapOf<String, QuoteSides>()
@@ -181,6 +183,9 @@ class RithmicBroker(
         val expectedPrice: Long? = null, val baselineSequence: String? = null, val symbol: String? = null, val resizeTotal: Long? = null)
     private val awaiting = mutableMapOf<String, Awaiting>()
     private val notifiedFills = mutableSetOf<String>()
+    // Capture net quantity before sending. The position stream may already include the fill by notification time.
+    private data class SoundIntent(val account: String, val symbol: String, val side: Side, val closing: Long)
+    private val soundIntents = linkedMapOf<String, SoundIntent>()
     private var connected = false
     private var marketReady = false
     private val cacheResetState = MutableStateFlow(false)
@@ -352,6 +357,7 @@ class RithmicBroker(
         val lines = rows.mapNotNull { row -> row.str(Rf.ACCOUNT_ID)?.trim()?.takeIf { id -> mapped.any { it.id == id } }?.let { it to parseRiskUpdate(row, null) } }.toMap()
         lock.withLock {
             risks = lines
+            rmsBooks.value = emptyMap()
             accountInfos = mapped
             accountFlows = mapped.associate { it.id to (accountFlows[it.id] ?: MutableStateFlow(AccountSnapshot(it.id, 0, balanceKnown = false, equityKnown = false, marginKnown = false))) }
         }
@@ -377,6 +383,66 @@ class RithmicBroker(
         return routes
     }
 
+    /** Only connect, explicit refresh and account resync read 304/306. Never poll on every price or lot edit. */
+    private suspend fun reloadRms(order: RithmicPlant, accountId: String, initial: Boolean = false) = rmsRefreshLock.withLock {
+        if (orderPlant !== order) return@withLock
+        fun ProtoWriter.account() { string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, accountId) }
+        suspend fun read(template: Int): List<ProtoMessage>? = try {
+            order.request(template, if (initial) 30_000 else 10_000) {
+                account()
+                if (template == Rt.REQUEST_ACCOUNT_RMS_INFO) int32(Rf.USER_TYPE, userType)
+            }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { null }
+        val rows = read(Rt.REQUEST_ACCOUNT_RMS_INFO)
+        val productRows = read(Rt.REQUEST_PRODUCT_RMS_INFO)
+        val account = rows?.let { accountLimits(it, accountId) }
+        val products = productRows?.let { productLimits(it, accountId) }
+        val saved = if (!initial) null else try {
+            ratioStore?.read(descriptor.id, accountId)?.takeIf { it in 1..100 }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { null }
+        lock.withLock applyResults@{
+            if (orderPlant !== order || accountInfos.none { it.id == accountId }) return@applyResults
+            val previous = rmsBooks.value[accountId] ?: RmsBook(manual = saved)
+            // Commit both tables together. A partial refresh may tighten the last known
+            // limits, but must never discard a previously enforced ceiling.
+            val partial = account == null || products == null ||
+                previous.account.missingFrom(account) ||
+                previous.products.any { (code, row) -> row.limits.missingFrom(products[code]?.limits) }
+            val nextProducts = if (partial) previous.products.toMutableMap().apply {
+                for ((root, row) in products.orEmpty()) {
+                    val old = get(root)
+                    put(root, row.copy(limits = old?.limits?.tighten(row.limits) ?: row.limits))
+                }
+            } else products.orEmpty()
+            val nextAccount = if (partial) previous.account.tighten(account ?: RmsLimits()) else requireNotNull(account)
+            val next = previous.copy(account = nextAccount, products = nextProducts, incomplete = partial, revision = ++rmsRevision)
+            rmsBooks.value = rmsBooks.value + (accountId to next)
+            if (rows != null) parseRiskSettings(rows, accountId, risks[accountId])?.let { risks = risks + (accountId to it) }
+            if (!initial) rebuild()
+        }
+    }
+
+    fun ratioInfo(accountId: String, symbol: String, product: String?, side: Side): Flow<RithmicRatioInfo> {
+        val root = rmsRoot(product, symbol)
+        return rmsBooks.map { (it[accountId] ?: RmsBook()).info(root, side) }.distinctUntilChanged()
+    }
+
+    /** Only the selected subaccount is changed. The server's per-order ceilings are immutable. */
+    suspend fun setMicroRatio(accountId: String, ratio: Int?) = ratioWriteLock.withLock {
+        require(ratio == null || ratio in 1..100)
+        require(rmsBooks.value.containsKey(accountId))
+        withContext(NonCancellable) {
+            ratioStore?.write(descriptor.id, accountId, ratio)
+            lock.withLock save@{
+                val before = rmsBooks.value[accountId] ?: return@save
+                rmsBooks.value = rmsBooks.value + (accountId to before.copy(manual = ratio, revision = ++rmsRevision))
+                rebuild()
+            }
+        }
+    }
+
     private suspend fun subscribeAccount(order: RithmicPlant, accountId: String) {
         fun ProtoWriter.account() { string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, accountId) }
         order.request(Rt.REQUEST_SUBSCRIBE_ORDER_UPDATES) { account() }
@@ -384,35 +450,13 @@ class RithmicBroker(
         // The open-order snapshot arrives as notifications with is_snapshot; the reply itself only closes the request.
         order.request(Rt.REQUEST_SHOW_ORDERS, 30_000) { account() }
         refreshBrackets(order, accountId)
-        try {
-            val rms = order.request(Rt.REQUEST_ACCOUNT_RMS_INFO) { account(); int32(Rf.USER_TYPE, userType) }
-            val limits = rms.filter { it.str(Rf.ACCOUNT_ID)?.trim() == accountId || !it.has(Rf.ACCOUNT_ID) }
-                .flatMap { listOfNotNull(it.long(Rf.MAX_ORDER_QUANTITY), it.long(Rf.BUY_LIMIT), it.long(Rf.SELL_LIMIT)) }.filter { it > 0 }
-            lock.withLock {
-                maxOrderQuantities[accountId] = limits.minOrNull()
-                parseRiskSettings(rms, accountId, risks[accountId])?.let { risks = risks + (accountId to it) }
-            }
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { lock.withLock { maxOrderQuantities[accountId] = null } }
+        reloadRms(order, accountId, initial = true)
         // Display data: a system without this stream costs the login nothing, so nothing waits for the reply.
         scope.launch {
             try { order.request(Rt.REQUEST_ACCOUNT_RMS_UPDATES) { account(); string(Rf.REQUEST, "subscribe"); int32(Rf.UPDATE_BITS, RithmicEnums.RMS_UPDATE_AUTO_LIQ_CURRENT_VALUE) } }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* The line stays at what the login read. */ }
         }
-        try {
-            val rows = order.request(Rt.REQUEST_PRODUCT_RMS_INFO, 30_000) { account() }
-            lock.withLock {
-                productRms.keys.removeAll { it.first == accountId }
-                for (row in rows) {
-                    val product = row.str(Rf.PRODUCT_CODE)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                    productRms[accountId to product] = ProductRms(
-                        listOfNotNull(row.long(Rf.MAX_ORDER_QUANTITY), row.long(Rf.BUY_LIMIT), row.long(Rf.SELL_LIMIT)).filter { it > 0 }.minOrNull(),
-                        row.double(Rf.COMMISSION_FILL_RATE)?.takeIf { it >= 0 && it.isFinite() }?.let { (it * MICROS_PER_USD).roundToLong() })
-                }
-            }
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { /* The account-wide limit still applies, and the server checks every order. */ }
         try {
             val end = now() / 1_000
             val rows = order.request(Rt.REQUEST_SHOW_FILL_HISTORY, 30_000) {
@@ -503,6 +547,7 @@ class RithmicBroker(
         for (account in accountInfos) {
             order.request(Rt.REQUEST_SHOW_ORDERS, 30_000) { string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, account.id) }
             refreshBrackets(order, account.id)
+            reloadRms(order, account.id)
             pnl.request(Rt.REQUEST_PNL_SNAPSHOT, 30_000) { string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, account.id) }
         }
         val wanted = lock.withLock { (orders.values.filter { it.active }.map { it.symbol to it.exchange } + positions.values.filter { it.net != 0L }.map { it.symbol to it.exchange }).distinct() }
@@ -557,7 +602,22 @@ class RithmicBroker(
                                     next.isProtectionLeg && RithmicEnums.PRICE_LIMIT in setOf(next.priceType, next.origPriceType) -> OrderRole.TAKE_PROFIT
                                     else -> OrderRole.ENTRY
                                 }
-                                tradeEvents.tryEmit(TradeFill(fill.accountId, fill.basketId, fill.id, role))
+                                val intent = next.userTag?.let(soundIntents::get)?.takeIf {
+                                    it.account == fill.accountId && it.symbol == fill.symbol && it.side == fill.side
+                                }
+                                val filled = maxOf(next.filled, fill.quantity)
+                                val opening = role == OrderRole.ENTRY && intent != null && filled > intent.closing
+                                val kind = when {
+                                    next.isStop -> OrderKind.STOP
+                                    next.priceType == RithmicEnums.PRICE_LIMIT -> OrderKind.LIMIT
+                                    next.priceType == RithmicEnums.PRICE_MARKET -> OrderKind.MARKET
+                                    else -> null
+                                }
+                                val partial = next.unfilled?.let { it > 0 } ?: next.quantity.takeIf { it > 0 }?.let { filled < it }
+                                if (role != OrderRole.ENTRY || intent == null || opening) {
+                                    tradeEvents.tryEmit(TradeFill(fill.accountId, fill.basketId, fill.id, role, fill.symbol,
+                                        fill.side, kind, opensPosition = opening, partial = partial))
+                                }
                             }
                         }
                     }
@@ -812,7 +872,7 @@ class RithmicBroker(
      */
     private suspend fun syncProductList() {
         val plant = ticker ?: return
-        val accountProducts = lock.withLock { productRms.keys.map { it.second }.distinct() }
+        val accountProducts = rmsBooks.value.values.flatMap { it.products.keys }.distinct()
         val products = accountProducts.map { it to null }.ifEmpty { timeOfInterestProducts(plant) }
         coroutineScope {
             products.take(PRODUCT_LIST_LIMIT).map { (product, exchange) ->
@@ -2355,7 +2415,7 @@ class RithmicBroker(
             val equity = value?.second
             val closedTrades = fills.values.filter { it.accountId == aid }.groupBy { it.symbol }.flatMap { (symbol, group) ->
                 val spec = specs[symbol] ?: return@flatMap emptyList()
-                val commission = spec.productCode?.let { productRms[aid to it]?.commissionMicros }
+                val commission = rmsBooks.value[aid]?.products?.get(rmsRoot(spec.productCode, symbol))?.commissionMicros
                 runCatching { pairFills(group, orders, spec, commission, "$aid:$symbol", positions[aid to symbol]?.net ?: 0) }.getOrDefault(emptyList())
             }.sortedBy { it.closedAtMs }
             val margin = money?.usedBuyingPowerMicros
@@ -2367,6 +2427,7 @@ class RithmicBroker(
                 events = localEvents[aid] ?: emptyList(), executions = executions,
                 balanceKnown = balance != null, equityKnown = equity != null, marginKnown = margin != null, equityEstimated = false, dailyPnl = dailyPnl,
                 drawdown = accountDrawdown(rithmicDrawdownRule(risks[aid], money), rithmicAccountValue(money, rawPositions)),
+                orderCapacityRevision = rmsBooks.value[aid]?.revision?.toString(),
                 holdingsComplete = mappedPositions.size == rawPositions.size && pending.size == accountOrders.size)
             nextFlows.getOrPut(aid) { MutableStateFlow(snapshot) }.value = snapshot
         }
@@ -2401,10 +2462,15 @@ class RithmicBroker(
             override val account = info
             override val state: StateFlow<AccountSnapshot> = flow.asStateFlow()
             override fun preview(request: OrderRequest) = estimate(accountId, request)
-            override suspend fun orderCapacity(request: OrderRequest, lastKnown: Long?): OrderCapacity {
-                if (!market.value.tradingReady) return OrderCapacity(message = "账户或行情尚未就绪，无法确认可下单数量")
-                val limit = lock.withLock { orderLimit(accountId, request.symbol) }
-                return if (limit != null) OrderCapacity(checkedMultiply(limit, 100), "服务器风控的单笔最大数量") else OrderCapacity(message = "服务器未提供数量上限，以下单校验为准")
+            override suspend fun orderCapacity(request: OrderRequest, lastKnown: Long?): OrderCapacity = lock.withLock {
+                if (!market.value.tradingReady) return@withLock OrderCapacity(message = "账户或行情尚未就绪，无法确认可下单数量")
+                ticketCapacity(accountId, request)
+            }
+            override suspend fun refreshOrderCapacity(request: OrderRequest, lastKnown: Long?): OrderCapacity {
+                val plant = lock.withLock { orderPlant?.takeIf { market.value.tradingReady } }
+                    ?: return OrderCapacity(message = "账户或行情尚未就绪，无法确认可下单数量")
+                reloadRms(plant, accountId)
+                return orderCapacity(request, null)
             }
             override fun previewOrderModification(orderId: String, entryPrice: Long): OrderPreview {
                 val order = state.value.orders.firstOrNull { it.id == orderId } ?: return OrderPreview(null, errors = listOf("挂单已结束或不属于当前账户"))
@@ -2446,6 +2512,12 @@ class RithmicBroker(
                 val bracket = stopTicks != null || targetTicks != null
                 val quantity = request.lotsHundredths / 100
                 val template = if (bracket) Rt.REQUEST_BRACKET_ORDER else Rt.REQUEST_NEW_ORDER
+                lock.withLock {
+                    val net = positions[accountId to request.symbol]?.net ?: 0L
+                    val closing = if (net > 0 && request.side == Side.SELL || net < 0 && request.side == Side.BUY) abs(net) else 0L
+                    soundIntents[tag(requestId)] = SoundIntent(accountId, request.symbol, request.side, closing)
+                    if (soundIntents.size > 1024) soundIntents.remove(soundIntents.keys.first())
+                }
                 sendWrite(accountId, requestId, "place", null, template, request.symbol, null) {
                     string(Rf.USER_TAG, tag(requestId))
                     string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, accountId)
@@ -2634,9 +2706,11 @@ class RithmicBroker(
         }
     }
 
-    /** The tightest server limit for one order of [symbol]: account-wide and, where listed, for its product. */
-    private fun orderLimit(accountId: String, symbol: String): Long? =
-        listOfNotNull(maxOrderQuantities[accountId], specs[symbol]?.productCode?.let { productRms[accountId to it]?.orderLimit }).minOrNull()
+    private fun ticketCapacity(accountId: String, request: OrderRequest, modifying: Boolean = false): OrderCapacity {
+        val snapshot = accountFlows[accountId]?.value ?: return OrderCapacity(message = "账户资料尚未就绪")
+        val book = rmsBooks.value[accountId] ?: return OrderCapacity(message = "等待风控资料")
+        return book.capacity(snapshot, request, { symbol -> rmsRoot(specs[symbol]?.productCode, symbol) }, modifying)
+    }
 
     private fun ProtoWriter.modifyBody(accountId: String, basketId: String, spec: RithmicSpec, quantity: Long, kind: OrderKind, price: Long) {
         string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, accountId); string(Rf.BASKET_ID, basketId)
@@ -2669,8 +2743,9 @@ class RithmicBroker(
         require(accounts.any { it.id == accountId }) { "账户不在当前登录中" }
         val spec = specs[request.symbol] ?: errorArgument("合约规格尚未加载")
         require(request.lotsHundredths in spec.instrument.minLotsHundredths..spec.instrument.maxLotsHundredths && request.lotsHundredths % 100 == 0L) { "期货数量必须为正整数张" }
-        val limit = orderLimit(accountId, request.symbol)
-        require(limit == null || request.lotsHundredths / 100 <= limit) { "数量超过服务器风控的单笔上限 $limit 张" }
+        val capacity = ticketCapacity(accountId, request, modifying)
+        val limit = capacity.maximumLotsHundredths
+        require(limit == null || request.lotsHundredths <= limit) { "数量超过当前可下单上限 ${limit?.div(100)} 张 · ${capacity.message}" }
         val quote = quotes[request.symbol]
         require(request.symbol in subscribedQuotes && fresh(quote)) { "无可用实时 Bid/Ask 或报价超过 15 秒" }
         quote!!
@@ -2691,7 +2766,7 @@ class RithmicBroker(
         if (marketableLimit) warnings.add(MARKETABLE_LIMIT_WARNING)
         if (request.kind == OrderKind.MARKET && (request.stopLoss != null || request.takeProfit != null)) warnings.add("市价单的括号保护按实际成交价加减相同 tick 数生成，实际 SL/TP 价位可能与输入不同")
         // The rate is per fill, so one lot in and out pays it twice.
-        val commission = spec.productCode?.let { productRms[accountId to it]?.commissionMicros }
+        val commission = rmsBooks.value[accountId]?.products?.get(rmsRoot(spec.productCode, request.symbol))?.commissionMicros
         OrderPreview(entry, feesMicros = commission?.let { checkedMultiply(checkedMultiply(it, 2), request.lotsHundredths / 100) } ?: 0,
             stopLossPnlMicros = request.stopLoss?.let { grossPnl(spec.instrument, request.side, request.lotsHundredths, entry, it) },
             takeProfitPnlMicros = request.takeProfit?.let { grossPnl(spec.instrument, request.side, request.lotsHundredths, entry, it) },

@@ -24,7 +24,7 @@ class TicketWorkflowTest {
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker))
         runBlocking { assertTrue(runtime.tradingPreferences.setOrderPanelLayout(OrderPanelLayout.DOCKED)) }
         setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
                 Box(Modifier.requiredSize(390.dp, 844.dp)) { TradingScreen(runtime) }
             }
         }
@@ -78,6 +78,7 @@ class TicketWorkflowTest {
         val broker = RiskFixture(children = listOf(AccountInfo("100", "模拟主账户"), AccountInfo("200", "模拟子账户")))
         broker.hold("200", listOf(riskPosition(Side.BUY, 200)), listOf(PendingOrder("o", broker.request.copy(kind = OrderKind.LIMIT, entryPrice = 549000), 0)))
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+        runBlocking { runtime.tradingPreferences.setDesktopOrderMode(DesktopOrderMode.FLOATING) }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
                 Box(Modifier.requiredSize(1440.dp, 960.dp)) { TradingScreen(runtime) }
@@ -192,6 +193,7 @@ class TicketWorkflowTest {
                 }
             }
             val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+            runBlocking { runtime.tradingPreferences.setDesktopOrderMode(DesktopOrderMode.FLOATING) }
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
                     TradingScreen(runtime)
@@ -269,6 +271,7 @@ class TicketWorkflowTest {
         runDesktopComposeUiTest(width = 1440, height = 960) {
             val broker = OfflineOrderBroker()
             val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+            runBlocking { runtime.tradingPreferences.setDesktopOrderMode(DesktopOrderMode.FLOATING) }
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
                     TradingScreen(runtime)

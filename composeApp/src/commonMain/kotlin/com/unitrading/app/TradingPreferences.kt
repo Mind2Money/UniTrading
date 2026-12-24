@@ -21,10 +21,21 @@ enum class UiLanguage { CHINESE, ENGLISH }
 enum class UiFontSize(val percent: Int) { SMALL(95), STANDARD(100), LARGE(105), EXTRA_LARGE(110) }
 
 @Serializable
+enum class SpreadDisplay { BOTH, TICKS, PRICE, OFF }
+
+@Serializable
 enum class FloatingUnit { MONEY, TICKS }
 
 @Serializable
 enum class InterfaceGuide { WORKSPACE, SETTINGS, REPLAY_SETUP, REPLAY_CONTROLS }
+
+/** Remember intent separately from whether the selected P&L snapshot can be ranked right now. */
+@Serializable
+data class CommunityShareOptions(val public: Boolean = true, val rank: Boolean = true)
+
+internal fun communityShareKey(owner: String): String? = owner.trim().lowercase().takeIf { it.isNotEmpty() }?.let {
+    Sha256.digest("community-share-v1/$it".encodeToByteArray()).toHexString()
+}
 
 /**
  * The order page of phones and compact windows; [summary] is the line the settings show under [label]. [SHEET] slides
@@ -63,6 +74,10 @@ data class TradingPreferences(
     val viewedGuides: Set<InterfaceGuide> = emptySet(),
     val shortcuts: TradingShortcuts? = null,
     val fontPercent: Int = 100,
+    val spreadDisplay: SpreadDisplay = SpreadDisplay.BOTH,
+    val fillAudio: FillAudio = FillAudio(),
+    val landscapeLeft: Boolean = false,
+    val communityShares: Map<String, CommunityShareOptions> = emptyMap(),
 ) {
     init { require(shortcuts?.valid != false) }
     val fontSize get() = UiFontSize.entries.firstOrNull { it.percent == fontPercent } ?: UiFontSize.STANDARD
@@ -111,6 +126,7 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     suspend fun setSkipConfirmation(enabled: Boolean): Boolean = update { it.copy(skipConfirmation = enabled) }
     suspend fun setKeyboardTrading(enabled: Boolean): Boolean = update { it.copy(keyboardTrading = enabled) }
     suspend fun setOrderPanelLayout(layout: OrderPanelLayout): Boolean = update { it.copy(orderPanelLayout = layout) }
+    suspend fun setLandscapeLeft(left: Boolean) = update { it.copy(landscapeLeft = left) }
     suspend fun setOrderMoreSettings(open: Boolean): Boolean = update { it.copy(orderMoreSettings = open) }
     suspend fun setTradingKeys(keys: TradingKeys): Boolean = update { it.copy(tradingKeys = keys, shortcuts = null) }
     suspend fun setShortcuts(value: TradingShortcuts): Boolean {
@@ -118,9 +134,16 @@ class TradingPreferencesController(private val store: SnapshotStore) {
         if (!saved.valid) return false
         return update { it.copy(shortcuts = saved.takeUnless { profile -> profile == TradingShortcuts.from(it.tradingKeys) }) }
     }
+    internal val audioFiles = FillAudioFiles(store)
+    suspend fun setSpreadDisplay(mode: SpreadDisplay) = update { it.copy(spreadDisplay = mode) }
+    suspend fun setFillAudio(value: FillAudio, enabled: Boolean? = null) = update {
+        it.copy(fillAudio = value, tradeSounds = enabled ?: it.tradeSounds)
+    }
     suspend fun setTradeSounds(enabled: Boolean): Boolean = update { it.copy(tradeSounds = enabled) }
     suspend fun setSaveWorkspaceOnExit(enabled: Boolean): Boolean = update { it.copy(saveWorkspaceOnExit = enabled) }
     suspend fun setAutoCheckUpdates(enabled: Boolean): Boolean = update { it.copy(autoCheckUpdates = enabled) }
+    internal suspend fun setCommunityShare(key: String, value: CommunityShareOptions): Boolean =
+        update { it.copy(communityShares = it.communityShares + (key to value)) }
     suspend fun finishGuide(guide: InterfaceGuide): Boolean =
         guide in current.value.viewedGuides || update { it.copy(viewedGuides = it.viewedGuides + guide) }
 

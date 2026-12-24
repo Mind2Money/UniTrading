@@ -13,12 +13,33 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.*
 
 class DesktopLoginHandoffTest {
+
+    @Test fun cleanupTargetsOnlyTheChosenProfilesAndRequiresAcknowledgement() = runBlocking<Unit> {
+        val vault = object : com.unitrading.app.CredentialStore {
+            override suspend fun read(): String? = null
+            override suspend fun write(value: String) = error("must not save a session")
+            override suspend fun clear() = error("must not erase application sessions")
+        }
+        val args = mutableListOf<List<String>>()
+        var response = "console.log('CLEARED')"
+        val store = WindowsLoginStore(vault, { Path.of("test-host") }) { command ->
+            args += command.drop(1)
+            ProcessBuilder("node", "-e", response).start()
+        }
+        store.clearProfiles(TradovateEnvironment.DEMO)
+        store.clearProfiles(TradovateEnvironment.LIVE)
+        store.clearProfiles(null)
+        assertEquals(listOf("demo", "live", "all").map { listOf("--clear-login-data", it) }, args)
+        response = "console.log('DONE')"
+        assertFailsWith<IllegalStateException> { store.clearProfiles(null) }
+        response = "console.log('CLEARED');process.exitCode=3"
+        assertFailsWith<IllegalStateException> { store.clearProfiles(null) }
+    }
     private val fixture = """
         const token = 'eyJhbGciOiJub25lIn0.' + Buffer.from(JSON.stringify({sub:42,exp:4102444800})).toString('base64url') + '.test-only-signature';
         console.log('STATUS WAITING_BROWSER');
         console.log('TOKEN ' + JSON.stringify({kind:'auth',environment:'demo',accessToken:token,userId:42}));
         console.log('STATUS SESSION_CAPTURED');
-        console.log('STATUS PASSWORD_SAVE 1');
     """.trimIndent()
 
     private fun files(body: String): Pair<Path, Path> {
@@ -41,7 +62,8 @@ class DesktopLoginHandoffTest {
             assertEquals(TradovateEnvironment.DEMO, session.environment)
             assertNull(session.mdAccessToken)
             assertTrue(phases.any { it.contains("网页登录成功") })
-            assertTrue(phases.any { it.contains("1 秒后自动返回") })
+            assertTrue(phases.any { it.contains("正在将账户信息传回应用") })
+            assertFalse(phases.any { it.contains("保存密码") || it.contains("立即返回") })
             assertFalse(phases.any { it.contains(session.accessToken) })
         } finally { remove(directory) }
     }

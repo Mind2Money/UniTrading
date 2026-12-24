@@ -40,6 +40,24 @@ class PineVisualBitmapTest {
         return IntArray(120 * 120).also { bitmap.readPixels(it) }
     }
 
+    @Test fun openStrokeClippingKeepsEdgeSegmentsAndFindsValidLogNeighbors() {
+        val candles = List(12) { Candle(it * 60_000L, 100, 100, 100, 100) }
+        val source = """
+            //@version=6
+            indicator("Clipped")
+            if barstate.islast
+                points = array.from(chart.point.from_index(0, 60), chart.point.from_index(2, -1), chart.point.from_index(9, -1), chart.point.from_index(11, 60))
+                polyline.new(points, line_color=#000000, line_width=2)
+        """.trimIndent()
+        val x = { index: Double -> index.toFloat() * 20f - 50f }
+        val pixels = paint(source, candles, x, { if (it < 0) Float.NaN else it.toFloat() })
+        val normal = paint(source.replace(", -1)", ", 60)"), candles, x, { it.toFloat() })
+        for (col in listOf(0, 55, 119)) {
+            assertEquals(0xff000000.toInt(), pixels[60 * 120 + col])
+            assertEquals(pixels[60 * 120 + col], normal[60 * 120 + col])
+        }
+    }
+
     @Test fun dashedAndDottedPlotsKeepGapsAcrossAdjacentSegments() {
         val candles = List(26) { Candle(it * 60_000L, 100, 100, 100, 100) }
         val pixels = paint("""

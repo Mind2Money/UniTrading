@@ -47,14 +47,16 @@ DONE
 - 只接受来源与当前顶层文档均为 **HTTPS `trader.tradovate.com`、443 端口** 的消息；认证响应来源限定 live/demo/tv/tv-demo 的 `tradovateapi.com` 主机，不接受任意域名。
 - 认证响应的 `apiHosts` 只转交 `demo`、`live`、`mdDemo`、`mdLive` 四项，非字符串或过长的值标记为 `<invalid>`。是否接受由应用的 `TradovateHosts.kt` 判断，host 不做连接。
 - 输入最多 128 KiB，token 长度为 20 至 32768 且不允许空白/控制字符；未知字段不转发。环境不符、失败/挑战响应和非法消息被忽略。
-- 收到账户 token 后自动进入交接，不等待独立行情 token。首次保留最多 60 秒供浏览器保存密码；发现密码库文件的大小/修改时间变化（不读取内容）后等待 1.5 秒，已有完成标记或续期会话也只等待 1.5 秒。
-- “立即返回”可跳过等待；登录后直接关闭窗口也完成交接。明确点击“取消登录”仍丢弃会话。
-- 管道 `STATUS WAITING_BROWSER/SESSION_CAPTURED/PASSWORD_SAVE <秒数>/RETURNING` 只含阶段，不含凭据；主程序按这些阶段显示登录进度。
+- 收到有效账户会话后立即隐藏登录窗口。手动登录和续期都在后台保留约 1.5 秒接收补充信息，重复消息不重置计时。无需单独的行情 token。
+- 登录前取消会放弃本次连接。窗口隐藏后不等待浏览器密码提示。
+- 管道 `STATUS WAITING_BROWSER/SESSION_CAPTURED/RETURNING` 只含阶段，不含凭据；主程序按这些阶段显示登录进度。
 - `DONE` 且退出码 0 表示交接成功。取消退出码 2；配置/初始化/管道失败退出码 3。错误行只有固定错误码，不包含异常文本、认证响应或敏感 URL。
 
 ## 浏览器与密码
 
-`IsPasswordAutosaveEnabled` 与 `IsGeneralAutofillEnabled` 均开启。密码保存、更新提示与自动填充属于 WebView2 自己的持久 profile；用户决定是否保存。host 不读取或自行存储密码，也不关闭窗口抢占保存提示。
+`IsPasswordAutosaveEnabled` 和 `IsGeneralAutofillEnabled` 均开启。在 trader.tradovate.com 顶层登录页，host 仅为可明确识别且缺少提示的登录字段补充 `username` 和 `current-password` 自动填充属性。表单明确关闭自动填充时保留原设置。保存、更新与填充由 WebView2 按环境管理，host 不读取或保存密码，不访问密码库文件，也不使用历史交接标记。
+
+Windows 的 `--clear-login-data demo|live|all` 只面向本机 UniTrading 内嵌登录窗口。它与正常登录使用同一组文件锁，先锁定所选环境，再通过 WebView2 的 `ClearBrowsingDataAsync(AllProfile)` 清除已保存的密码、自动填充和站点数据。清理进程不加载登录脚本或网页，不接受外部目录。仅当所有目标均处理成功才返回 `CLEARED` 和退出码 0。清除中途失败可重试。
 
 顶层导航允许 `trader.tradovate.com`、`auth.tradovate.com` 和 `login.tradovate.com`；外部 URI、下载、任意新窗口与特权资源访问被阻止。官方同域的新窗口请求在原窗口打开。DevTools、host objects 和默认浏览器快捷键关闭；证书失败不忽略。
 

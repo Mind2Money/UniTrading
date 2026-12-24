@@ -174,7 +174,7 @@ class SelfUpdateTest {
 
     private fun settled(updates: ReleaseUpdater, done: (UpdateProgress) -> Boolean) = runBlocking { withTimeout(20_000) { updates.progress.first(done) } }
 
-    @Test fun oneClickRunsThroughToTheShutdownWhenNothingIsOpen() = withFolder { root ->
+    @Test fun shutdownWaitsForExplicitConfirmationWhenNothingIsOpen() = withFolder { root ->
         val layout = installed(root)
         val exited = CompletableDeferred<Unit>()
         var checked = ""
@@ -183,6 +183,10 @@ class SelfUpdateTest {
         target.exit = { exited.complete(Unit) }
         val updates = updater(target, program)
         updates.start(release(program))
+        settled(updates) { it is UpdateProgress.Ready }
+        assertFalse(exited.isCompleted)
+        assertFalse(layout.job.exists())
+        updates.finish()
         runBlocking { withTimeout(20_000) { exited.await() } }
         assertEquals(UpdateProgress.Restarting("v1.4.0"), updates.progress.value)
         assertEquals("UniTrading.exe v1.4.0", checked)
@@ -200,6 +204,8 @@ class SelfUpdateTest {
         target.exit = { exits++ }
         val updates = updater(target, program)
         updates.start(release(program))
+        settled(updates) { it is UpdateProgress.Ready }
+        updates.finish()
         assertEquals(UpdateProgress.Failed("UPDATE_HANDOFF", "v1.4.0"), settled(updates) { it is UpdateProgress.Failed })
         assertEquals(0, exits)
         assertTrue(Json.parseToJsonElement(layout.job.readText()).jsonObject["cancelled"]!!.jsonPrimitive.boolean, "A late helper must find the cancelled job")
@@ -214,6 +220,9 @@ class SelfUpdateTest {
         val updates = updater(target, program, blocked = { if (++checks > 1) UpdateBlock.OPEN_TRADES else null })
         updates.start(release(program))
         settled(updates) { it is UpdateProgress.Ready }
+        updates.finish()
+        assertTrue(checks >= 2)
+        assertIs<UpdateProgress.Ready>(updates.progress.value)
         assertEquals(0, exits)
         assertFalse(layout.job.exists(), "No helper was started")
     }

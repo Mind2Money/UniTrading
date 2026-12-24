@@ -34,7 +34,10 @@ internal class SettingsNavigation(private val onExit: (() -> Unit)? = null) {
 @Composable
 internal fun SettingsPane(
     title: String, navigation: SettingsNavigation, enabled: Boolean = true, backTag: String? = null,
-    actions: @Composable RowScope.() -> Unit = {}, scroll: Boolean = true, content: @Composable ColumnScope.() -> Unit,
+    actions: @Composable RowScope.() -> Unit = {}, scroll: Boolean = true,
+    saveAction: (@Composable RowScope.() -> Unit)? = null, cancelTag: String? = null,
+    applyToAll: (() -> Unit)? = null, applyEnabled: Boolean = enabled,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     SideEffect { navigation.canGoBack = enabled }
     NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None), onBackCompleted = navigation::back)
@@ -51,6 +54,22 @@ internal fun SettingsPane(
         if (scroll) Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
         else content()
+        if (saveAction != null) {
+            DividerLine()
+            FlowRow(Modifier.fillMaxWidth().testTag("settings-editor-footer").padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (applyToAll != null) OutlinedButton(applyToAll, enabled = applyEnabled, shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.testTag("settings-editor-apply-all"), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(reviewText("应用到全部", "Apply to all"))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(navigation::back, enabled = enabled, shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.testTag(cancelTag ?: "settings-editor-cancel"),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) { Text("取消") }
+                    saveAction()
+                }
+            }
+        }
     }
 }
 
@@ -72,8 +91,8 @@ internal fun SettingsForm(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(Modifier.fillMaxSize().testTag(dialogTag)) {
-        SettingsPane(title, navigation, dismissEnabled, cancelTag, scroll = false,
-            actions = { SettingsSave(confirmTag, confirmEnabled, onConfirm) }, content = content)
+        SettingsPane(title, navigation, dismissEnabled, scroll = false, cancelTag = cancelTag,
+            saveAction = { SettingsSave(confirmTag, confirmEnabled, onConfirm) }, content = content)
     }
 }
 

@@ -144,7 +144,46 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                     configuring = rule.channels.firstOrNull { it.remote } ?: AlertChannel.EMAIL
                 }.padding(vertical = 6.dp, horizontal = 4.dp), color = c.Accent, style = MaterialTheme.typography.labelLarge)
             }
+            val desktop = desktopReview
+            val remoteChannels = rule.channels.filterTo(mutableSetOf()) { it.remote }
+            val missing by produceState<Set<AlertChannel>?>(null, remoteChannels, configuring, desktop) {
+                value = null
+                if (desktop && remoteChannels.isNotEmpty() && configuring == null) {
+                    try {
+                        val settings = controller.loadDestinations()
+                        value = remoteChannels.filterTo(mutableSetOf()) { !settings.valid(it, controller.platform?.startTls == true) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Keep editing available. Save still revalidates each selected channel.
+                        value = remoteChannels
+                    }
+                }
+            }
             @Composable fun options(channels: List<AlertChannel>, stacked: Boolean) {
+                if (desktop) {
+                    Column(Modifier.fillMaxWidth().clip(AlertShape).background(alertFill)) {
+                        channels.forEach { channel ->
+                            val selected = channel in rule.channels
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.weight(1f).testTag("alert-channel-$channel").toggleable(selected, role = Role.Switch) { on ->
+                                    rule = rule.copy(channels = if (on) rule.channels + channel else rule.channels - channel)
+                                }.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(channel.glyph, null, Modifier.size(17.dp), if (selected) c.Accent else c.Muted)
+                                    Text(channel.label, Modifier.weight(1f), fontSize = 13.sp)
+                                    Switch(selected, onCheckedChange = null)
+                                }
+                                if (channel.remote) TextButton(onClick = { configuring = channel }) {
+                                    val required = selected && missing?.contains(channel) == true
+                                    Text(if (required) reviewText("待配置", "Set up") else reviewText("配置", "Configure"),
+                                        color = if (required) c.Caution else c.Accent)
+                                }
+                            }
+                        }
+                    }
+                    return
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     channels.forEach { channel ->
                         val selected = channel in rule.channels

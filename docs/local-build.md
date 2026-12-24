@@ -177,6 +177,8 @@ GeckoView 的版本写在 `androidApp/build.gradle.kts`，内置内核不会随�
 标签 CI 构建并签名 Android 基础版，打包 Windows、macOS 和 iOS。全部成功后创建 GitHub Release，附带基础版签名 APK、Windows zip、macOS zip 和未签名的 iOS IPA。当前 Android 包未启用 R8 压缩，因此没有 mapping 文件。iOS IPA 含主应用与小组件，需要使用有效的 Apple 证书和描述文件分别签名后才能安装；未经过真机验证。
 标签必须等于 `v<versionName>`，否则 Android 构建失败，不会创建 Release。重跑失败的 job 时，已有 Release 的正文和附件会被覆盖更新。
 
+每次常规标签发布还会从最终的 Windows 和 macOS ZIP 生成两个 `.zip.index.json` 附件，供桌面客户端增量更新。重新打包后必须同步生成并上传对应清单。不要编辑正式 ZIP 或用另一次打包生成的清单替换它。详见[应用内更新](app-update.md)。
+
 `createDistributable` 只打包 `build/appResources/{common,windows,windows-x64}`。Tradovate 登录 host 放在 `appResources/windows/`，
 打包后的应用从 `app/resources/` 读取。JDK 模块由 `nativeDistributions.modules` 声明，新增依赖后用 `:composeApp:suggestRuntimeModules` 检查。
 

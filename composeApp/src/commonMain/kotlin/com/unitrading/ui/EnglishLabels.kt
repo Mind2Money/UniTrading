@@ -82,6 +82,16 @@ private val english by lazy {
 
 private fun populate(addLabels: (String) -> Unit) {
     addLabels("""
+单笔风险|Risk per trade
+预估盈亏|Est. P&L
+添加止损|Add stop
+添加止盈|Add target
+未计费用及滑点|Excl. fees & slippage
+收起合约信息|Hide details
+检查买入|Review buy
+检查卖出|Review sell
+请填写符合步长的单笔上限|Enter a valid size limit per order
+请填写有效风险金额|Enter a valid risk amount
 布局设置|Layout settings
 云端布局|Cloud layouts
 启用快捷键|Enable hotkeys
@@ -245,6 +255,28 @@ Pine 库保存失败|Could not save Pine library
 Pine 库已编译并保存|Pine library compiled and saved
 Pine 库源码|Pine library source
 Pine 指标|Pine indicators
+Pine 性能|Pine performance
+当前图表的计算耗时，不含行情等待和绘制。|Calculation time for this chart excludes data waits and drawing.
+首次计算|First run
+最近计算|Latest run
+历史根数|History bars
+跨周期请求|Timeframe requests
+运行出错|Error
+后台运行|Hidden · running
+未启动|Not started
+运行中|Running
+正在计算历史数据|Calculating history
+搜索参数或分组|Search fields or groups
+计算历史根数|Bars to calculate
+仅看已修改|Modified only
+本页没有已修改项|No changes on this tab
+本页没有匹配项|No matches on this tab
+常规参数|General inputs
+绘图样式|Plot styles
+正在校验源码|Checking source
+社区指标运行失败|Community indicator failed
+社区指标授权已失效|Community indicator access expired
+请登录社区并确认指标授权|Sign in and check indicator access
 Pine 日志|Pine logs
 Pine 源码|Pine source
 Pine 源码保存失败|Could not save source
@@ -293,6 +325,14 @@ s/步|s/step
 三列|Three columns
 三列两行|3 × 2
 三图|Three charts
+净屏|Clean
+工具|Tools
+左右双图|Side by side
+上下双图|Stacked
+移到左侧|Move left
+移到右侧|Move right
+菜单|Menu
+主副图|1 + 2
 三行|Three rows
 三角形|Triangle
 三角形态|Triangle pattern

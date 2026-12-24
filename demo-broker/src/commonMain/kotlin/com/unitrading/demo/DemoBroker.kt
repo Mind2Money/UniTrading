@@ -388,7 +388,8 @@ class DemoBroker(
         ledger.balance = balance
         ledger.positions.add(position)
         event(ledger, "成交 ${position.id} ${request.symbol} ${request.side}")
-        pendingTradeFills.add(TradeFill(ledger.accountId, "entry:$soundEpoch:${position.id}", position.id, OrderRole.ENTRY))
+        pendingTradeFills.add(TradeFill(ledger.accountId, "entry:$soundEpoch:${position.id}", position.id, OrderRole.ENTRY,
+            request.symbol, request.side, request.kind, opensPosition = true, partial = false))
         return position
     }
 
@@ -409,7 +410,9 @@ class DemoBroker(
         ledger.trades.add(trade)
         event(ledger, "$reason ${position.id}")
         val role = when (reason) { "止损" -> OrderRole.STOP_LOSS; "止盈" -> OrderRole.TAKE_PROFIT; else -> null }
-        if (role != null) pendingTradeFills.add(TradeFill(ledger.accountId, "$soundEpoch:${position.id}", trade.id, role))
+        if (role != null) pendingTradeFills.add(TradeFill(ledger.accountId, "$soundEpoch:${position.id}", trade.id, role,
+            position.symbol, if (position.side == Side.BUY) Side.SELL else Side.BUY,
+            if (role == OrderRole.STOP_LOSS) OrderKind.STOP else OrderKind.LIMIT, partial = false))
         return trade
     }
 

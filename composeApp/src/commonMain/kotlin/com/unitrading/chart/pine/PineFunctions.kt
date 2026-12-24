@@ -91,6 +91,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("syminfo.ticker", pineSignature(1, "symbol"))
     put("ticker.new", pineSignature(2, "prefix", "ticker", "session", "adjustment", "backadjustment", "settlement_as_close"))
     put("ticker.modify", pineSignature(1, "tickerid", "session", "adjustment", "backadjustment", "settlement_as_close"))
+    put("ticker.heikinashi", pineSignature(1, "symbol"))
     put("ticker.standard", pineSignature(0, "symbol"))
     put("ticker.inherit", pineSignature(2, "from_tickerid", "symbol"))
     put("ta.tr", pineSignature(1, "handle_na"))
@@ -201,118 +202,56 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
         volume: Double = Double.NaN, close: Double = Double.NaN, sessionChanged: Boolean = false,
         open: Double = Double.NaN, ta: PineTaCallOptions? = null, charge: (Int) -> Unit): Any? = when (name) {
         "string" -> args["x"] as? String
-        "math.sum" -> {
-            val length = args.period()
-            val value = args.number("source")
-            if (ta?.fixedWindow == true) {
-                site(id, args) { RollingSite(ta.capacity(length)) }.run {
-                    advance(bar, charge)
-                    evaluate(name, value, length, true, charge)
-                }
-            } else {
-                site(id, args, ::MathSumSite).run {
-                    advance(bar, charge)
-                    evaluate(value, length, charge)
-                }
+        "math.pow" -> args.number("base").pow(args.number("exponent"))
+        "math.round" -> {
+            val precision = args.number("precision", 0.0)
+            if (precision.isNaN()) Double.NaN else {
+                validateMathRoundPrecision(precision, args.line)
+                roundPineNumber(args.number("number"), precision.toInt())
             }
         }
-        "ta.sma", "ta.stdev", "ta.variance" -> {
-            val length = args.period()
-            site(id, args) { RollingSite(ta.capacity(length)) }.run {
-                advance(bar, charge)
-                evaluate(name, args.number("source"), length, args.bool("biased", true), charge)
+        "math.round_to_mintick" -> roundToTick(args.number("number"), minimumTick, tickDecimals)
+        "na" -> isMissing(args["x"])
+        "nz" -> replaceNa(args)
+        "fixnan" -> site(id, args, ::FixNanSite).run { advance(bar, charge); evaluate(args["source"], args.line) }
+        "float" -> args.number("x")
+        "int" -> args.number("x").let { if (it < 0) ceil(it) else floor(it) }
+        "bool" -> args.bool("x")
+        "color" -> args.color("x")?.let(::PineColor)
+        "color.new" -> {
+            val rgb = args.color("color")
+            val alpha = alpha(args, 0.0)
+            if (rgb == null || alpha == null) null else PineColor((rgb and 0xFFFFFF) or (alpha shl 24))
+        }
+        "color.rgb" -> {
+            val red = component(args, "red")
+            val green = component(args, "green")
+            val blue = component(args, "blue")
+            val alpha = alpha(args, 0.0)
+            if (red == null || green == null || blue == null || alpha == null) null
+            else PineColor((alpha shl 24) or (red shl 16) or (green shl 8) or blue)
+        }
+        "color.from_gradient" -> gradient(args)
+        "color.r", "color.g", "color.b", "color.t" -> args.color("color")?.let { argb ->
+            when (name) {
+                "color.r" -> ((argb ushr 16) and 255).toDouble()
+                "color.g" -> ((argb ushr 8) and 255).toDouble()
+                "color.b" -> (argb and 255).toDouble()
+                else -> (255 - (argb ushr 24)) * (100.0 / 255.0)
             }
+        } ?: if (name == "color.t") 100.0 else 0.0
+        else -> when {
+            name in pineMathAggregates -> aggregate(name, args, charge)
+            name.startsWith("ta.") || name == "math.sum" ->
+                technical(name, id, args, bar, trueRange, high, low, volume, close, sessionChanged, open, ta, charge)
+            else -> textOrUnary(name, args, charge)
         }
-        "ta.wma" -> {
-            val length = args.period()
-            site(id, args) { WmaSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, charge)
-        }
-        "ta.cci", "ta.dev", "ta.cog" -> {
-            val length = args.period()
-            site(id, args) { DeviationSite(ta.capacity(length)) }.evaluate(name, bar, args.number("source"), length, charge)
-        }
-        "ta.alma" -> {
-            val length = args.period()
-            site(id, args) { AlmaSite(ta.capacity(length)) }.evaluate(bar, args.number("series"), length, args.number("offset"),
-                args.number("sigma"), args.bool("floor"), charge)
-        }
-        "ta.correlation" -> {
-            val length = args.period()
-            site(id, args) { CorrelationSite(ta.capacity(length)) }.run {
-                advance(bar, charge)
-                evaluate(args.number("source1"), args.number("source2"), length, charge)
-            }
-        }
-        in pinePercentileFunctions -> {
-            val length = args.period()
-            site(id, args) { PercentileSite(ta.capacity(length)) }
-                .evaluate(bar, args.number("source"), length, args.percentile(), name == "ta.percentile_nearest_rank", charge)
-        }
-        "ta.mode", "ta.median", "ta.range" -> {
-            val length = args.period()
-            site(id, args) { SampleWindowSite(ta.capacity(length)) }.run {
-                advance(bar, charge)
-                evaluate(name, args.number("source"), length, charge)
-            }
-        }
-        "ta.rising", "ta.falling" -> site(id, args, ::DirectionSite).run {
-            advance(bar, charge)
-            evaluate(args.number("source"), args.period(), rising = name == "ta.rising")
-        }
-        "ta.cmo" -> {
-            val length = args.period()
-            site(id, args) { ChandeSite(ta.capacity(length)) }.run {
-                advance(bar, charge)
-                evaluate(args.number("series"), length, charge)
-            }
-        }
-        "ta.max", "ta.min" -> site(id, args) { AllTimeExtremeSite(name == "ta.max") }.run {
-            advance(bar, charge)
-            evaluate(args.number("source"))
-        }
-        "ta.percentrank" -> {
-            val length = args.period()
-            site(id, args) { BarSampleSite(ta.capacity(length) + 1) }.percentRank(bar, args.number("source"), length, charge)
-        }
-        "ta.rci" -> {
-            val length = args.period()
-            site(id, args) { RankCorrelationSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, charge)
-        }
-        "ta.swma" -> site(id, args) { BarSampleSite(4) }.swma(bar, args.number("source"))
-        "ta.tsi" -> site(id, args, ::TsiSite).run {
-            advance(bar, charge)
-            evaluate(args.number("source"), args.period("short_length"), args.period("long_length"), charge)
-        }
-        "ta.linreg" -> {
-            val length = args.period()
-            site(id, args) { RegressionSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, args.number("offset"), charge)
-        }
-        "ta.ema" -> {
-            val length = args.period()
-            site(id, args) { EmaSite(ta.capacity(length)) }.run {
-                advance(bar, charge)
-                evaluate(args.number("source"), length, charge)
-            }
-        }
-        "ta.rma", "ta.atr", "ta.rsi" -> {
-            val length = args.period()
-            site(id, args) { WilderSite(name == "ta.rsi", ta.capacity(length)) }.run {
-                advance(bar, charge)
-                val source = if (name == "ta.atr") fallbackRange(trueRange, high, low) else args.number("source")
-                evaluate(source, length, charge)
-            }
-        }
-        in pineExtremeFunctions -> {
-            val explicit = args.has("source") && args.has("length")
-            val highest = name == "ta.highest" || name == "ta.highestbars"
-            val offset = name == "ta.highestbars" || name == "ta.lowestbars"
-            val source = if (explicit) args.number("source") else if (highest) high else low
-            val length = args.period(if (args.has("length")) "length" else "source")
-            site(id, args) { ExtremeSite(highest, offset, ta.capacity(length)) }.run {
-                advance(bar, charge)
-                evaluate(source, length, charge)
-            }
-        }
+    }
+
+    // Separate bounded groups so the JVM can compile the stateful branches. Pure math
+    // and missing-value checks in inner loops never walk the TA function registry.
+    private fun technical(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
+        volume: Double, close: Double, sessionChanged: Boolean, open: Double, ta: PineTaCallOptions?, charge: (Int) -> Unit): Any? = when (name) {
         "ta.change", "ta.roc", "ta.mom" -> {
             val source = args["source"]
             val roc = name == "ta.roc"
@@ -348,12 +287,6 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             val result = site(id, args) { BandsSite(ta.capacity(length)) }
                 .evaluate(bar, args.number("series"), length, args.number("mult"), charge)
             if (name == "ta.bb") PineTuple(result) else bandsWidth(result) * 100.0
-        }
-        in pineKeltnerFunctions -> {
-            val span = if (args.bool("useTrueRange", true)) trueRange else high - low
-            val length = args.period()
-            val result = site(id, args) { KeltnerSite(ta.capacity(length)) }.evaluate(bar, args.number("series"), span, length, args.number("mult"), charge)
-            if (name == "ta.kc") PineTuple(result) else bandsWidth(result)
         }
         "ta.macd" -> site(id, args, ::MacdSite).run {
             advance(bar, charge)
@@ -421,45 +354,138 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
             val occurrence = args.integer("occurrence", 0, 0, MAX_PERIOD)
             evaluate(args.bool("condition"), args["source"], occurrence, charge)
         }
-        "math.pow" -> args.number("base").pow(args.number("exponent"))
-        "math.round" -> {
-            val precision = args.number("precision", 0.0)
-            if (precision.isNaN()) Double.NaN else {
-                validateMathRoundPrecision(precision, args.line)
-                roundPineNumber(args.number("number"), precision.toInt())
+        else -> window(name, id, args, bar, trueRange, high, low, ta, charge)
+    }
+
+    private fun window(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
+        ta: PineTaCallOptions?, charge: (Int) -> Unit): Any? = when (name) {
+        "math.sum" -> {
+            val length = args.period()
+            val value = args.number("source")
+            if (ta?.fixedWindow == true) {
+                site(id, args) { RollingSite(ta.capacity(length)) }.run {
+                    advance(bar, charge)
+                    evaluate(name, value, length, true, charge)
+                }
+            } else {
+                site(id, args, ::MathSumSite).run {
+                    advance(bar, charge)
+                    evaluate(value, length, charge)
+                }
             }
         }
-        "math.round_to_mintick" -> roundToTick(args.number("number"), minimumTick, tickDecimals)
-        in pineMathAggregates -> aggregate(name, args, charge)
-        "na" -> isMissing(args["x"])
-        "nz" -> replaceNa(args)
-        "fixnan" -> site(id, args, ::FixNanSite).run { advance(bar, charge); evaluate(args["source"], args.line) }
-        "float" -> args.number("x")
-        "int" -> args.number("x").let { if (it < 0) ceil(it) else floor(it) }
-        "bool" -> args.bool("x")
-        "color" -> args.color("x")?.let(::PineColor)
-        "color.new" -> {
-            val rgb = args.color("color")
-            val alpha = alpha(args, 0.0)
-            if (rgb == null || alpha == null) null else PineColor((rgb and 0xFFFFFF) or (alpha shl 24))
-        }
-        "color.rgb" -> {
-            val red = component(args, "red")
-            val green = component(args, "green")
-            val blue = component(args, "blue")
-            val alpha = alpha(args, 0.0)
-            if (red == null || green == null || blue == null || alpha == null) null
-            else PineColor((alpha shl 24) or (red shl 16) or (green shl 8) or blue)
-        }
-        "color.from_gradient" -> gradient(args)
-        "color.r", "color.g", "color.b", "color.t" -> args.color("color")?.let { argb ->
-            when (name) {
-                "color.r" -> ((argb ushr 16) and 255).toDouble()
-                "color.g" -> ((argb ushr 8) and 255).toDouble()
-                "color.b" -> (argb and 255).toDouble()
-                else -> (255 - (argb ushr 24)) * (100.0 / 255.0)
+        "ta.sma", "ta.stdev", "ta.variance" -> {
+            val length = args.period()
+            site(id, args) { RollingSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(name, args.number("source"), length, args.bool("biased", true), charge)
             }
-        } ?: if (name == "color.t") 100.0 else 0.0
+        }
+        "ta.wma" -> {
+            val length = args.period()
+            site(id, args) { WmaSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, charge)
+        }
+        "ta.cci", "ta.dev", "ta.cog" -> {
+            val length = args.period()
+            site(id, args) { DeviationSite(ta.capacity(length)) }.evaluate(name, bar, args.number("source"), length, charge)
+        }
+        "ta.alma" -> {
+            val length = args.period()
+            site(id, args) { AlmaSite(ta.capacity(length)) }.evaluate(bar, args.number("series"), length, args.number("offset"),
+                args.number("sigma"), args.bool("floor"), charge)
+        }
+        "ta.correlation" -> {
+            val length = args.period()
+            site(id, args) { CorrelationSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(args.number("source1"), args.number("source2"), length, charge)
+            }
+        }
+        "ta.mode", "ta.median", "ta.range" -> {
+            val length = args.period()
+            site(id, args) { SampleWindowSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(name, args.number("source"), length, charge)
+            }
+        }
+        "ta.rising", "ta.falling" -> site(id, args, ::DirectionSite).run {
+            advance(bar, charge)
+            evaluate(args.number("source"), args.period(), rising = name == "ta.rising")
+        }
+        "ta.cmo" -> {
+            val length = args.period()
+            site(id, args) { ChandeSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(args.number("series"), length, charge)
+            }
+        }
+        "ta.max", "ta.min" -> site(id, args) { AllTimeExtremeSite(name == "ta.max") }.run {
+            advance(bar, charge)
+            evaluate(args.number("source"))
+        }
+        "ta.percentrank" -> {
+            val length = args.period()
+            site(id, args) { BarSampleSite(ta.capacity(length) + 1) }.percentRank(bar, args.number("source"), length, charge)
+        }
+        "ta.rci" -> {
+            val length = args.period()
+            site(id, args) { RankCorrelationSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, charge)
+        }
+        "ta.swma" -> site(id, args) { BarSampleSite(4) }.swma(bar, args.number("source"))
+        "ta.tsi" -> site(id, args, ::TsiSite).run {
+            advance(bar, charge)
+            evaluate(args.number("source"), args.period("short_length"), args.period("long_length"), charge)
+        }
+        "ta.linreg" -> {
+            val length = args.period()
+            site(id, args) { RegressionSite(ta.capacity(length)) }.evaluate(bar, args.number("source"), length, args.number("offset"), charge)
+        }
+        "ta.ema" -> {
+            val length = args.period()
+            site(id, args) { EmaSite(ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(args.number("source"), length, charge)
+            }
+        }
+        "ta.rma", "ta.atr", "ta.rsi" -> {
+            val length = args.period()
+            site(id, args) { WilderSite(name == "ta.rsi", ta.capacity(length)) }.run {
+                advance(bar, charge)
+                val source = if (name == "ta.atr") fallbackRange(trueRange, high, low) else args.number("source")
+                evaluate(source, length, charge)
+            }
+        }
+        else -> groupedWindow(name, id, args, bar, trueRange, high, low, ta, charge)
+    }
+
+    private fun groupedWindow(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
+        ta: PineTaCallOptions?, charge: (Int) -> Unit): Any? = when (name) {
+        in pineExtremeFunctions -> {
+            val explicit = args.has("source") && args.has("length")
+            val highest = name == "ta.highest" || name == "ta.highestbars"
+            val offset = name == "ta.highestbars" || name == "ta.lowestbars"
+            val source = if (explicit) args.number("source") else if (highest) high else low
+            val length = args.period(if (args.has("length")) "length" else "source")
+            site(id, args) { ExtremeSite(highest, offset, ta.capacity(length)) }.run {
+                advance(bar, charge)
+                evaluate(source, length, charge)
+            }
+        }
+        in pinePercentileFunctions -> {
+            val length = args.period()
+            site(id, args) { PercentileSite(ta.capacity(length)) }
+                .evaluate(bar, args.number("source"), length, args.percentile(), name == "ta.percentile_nearest_rank", charge)
+        }
+        in pineKeltnerFunctions -> {
+            val span = if (args.bool("useTrueRange", true)) trueRange else high - low
+            val length = args.period()
+            val result = site(id, args) { KeltnerSite(ta.capacity(length)) }.evaluate(bar, args.number("series"), span, length, args.number("mult"), charge)
+            if (name == "ta.kc") PineTuple(result) else bandsWidth(result)
+        }
+        else -> args.error("不支持函数 $name")
+    }
+
+    private fun textOrUnary(name: String, args: PineArgs, charge: (Int) -> Unit): Any? = when (name) {
         "str.repeat" -> {
             val source = args.text("source")
             val separator = args.text("separator")

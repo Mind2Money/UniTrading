@@ -52,7 +52,7 @@ internal fun StandaloneOrderDialog(
     val lots = if (capabilities.modifyOrderQuantity) spec.parseQuantity(edit.quantity) else request.lotsHundredths
     val preview = if (price != null && lots != null) estimate(price, lots) else null
     val validVersion = current != null && current.version == order.version && current.standaloneEditable
-    AlertDialog(
+    TradingFormDialog(
         modifier = Modifier.testTag("standalone-order-dialog"),
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("单独修改订单") },
@@ -76,6 +76,6 @@ internal fun StandaloneOrderDialog(
             Button({ if (price != null && lots != null) onConfirm(price, lots) }, Modifier.testTag("confirm-standalone-order"),
                 enabled = !busy && validVersion && preview?.valid == true, colors = brandButtonColors()) { Text(if (skipConfirmation) "应用修改" else "确认修改") }
         },
-        dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("取消") } },
+        dismissButton = { DialogCancelButton(onDismiss, enabled = !busy) { Text("取消") } },
     )
 }

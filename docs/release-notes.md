@@ -1,3 +1,143 @@
+# v2.0.0
+
+## 简体中文
+
+**一、下单界面**
+
+- 新建订单支持显示实时点差及最小跳动数。
+- 优化 Rithmic 可下单手数计算，修复部分 Micro 合约可下单数量偏小的问题，支持按子账户自动识别或手动设置 Mini / Micro 换算比例。
+- 下单模板支持保存止损、止盈的输入方式，切换账户及重启后保持设置。
+- 优化右键快捷下单，根据当前价格自动显示适用的限价方向。
+- 优化订单确认、修改挂单及批量平仓界面。
+- 移除独立 DOM 面板。
+
+**二、账户管理**
+
+- 合并交易平台与子账户选择器，简化账户切换操作。
+- 支持跨自营公司搜索账户及置顶常用公司。
+- 支持直接编辑账户别名及一键云端同步。
+- 优化 Tradovate 登录与验证体验。
+
+**三、图表与个性化设置**
+
+- 新增图表顶部、底部百分比留白及右侧 K 线预留数量设置。
+- 外观与图表设置支持按单项应用到所有已打开的布局及分屏。
+- 重新整理全局设置与独立布局设置。
+- 新增最高 2× 图表超采样，提升图表显示清晰度。
+- 文字绘图工具支持直接在图表内输入和编辑。
+- 支持快捷键保存当前布局。
+- 设置界面新增搜索功能。
+
+**四、Pine 指标性能与兼容性**
+
+- 提升复杂指标首次加载速度。
+- 优化跨品种、跨周期增量计算及复杂循环性能。
+- 提升多指标运行及图表缩放、平移时的流畅度。
+- 新增指标性能监测面板。
+- 支持指标参数搜索、分组折叠及仅显示已修改参数。
+- 增强 Pine Script v6 兼容性，支持平均 K 线（Heikin Ashi）数据请求。
+
+**五、警报与成交音效**
+
+- 支持单独隐藏每条警报的图表标记，保持后台监控及通知正常运行。
+- 优化警报删除、价格修改及日志查看界面。
+- 警报触发历史统一整合至警报日志。
+- 成交音效支持原版音效、品种语音及自定义音效。
+- 新增中英文女声播报，支持交易品种名称及成交方向。
+- 支持分别设置开多、开空、止盈和止损音效。
+
+**六、全新社区功能（删档测试）**
+
+- 支持搜索、关注其他社区用户。
+- 新增个人主页、社区动态及脚本展示，支持点赞、评论及收藏。
+- 支持 Tradovate 和 Rithmic 子账户分享当日已实现盈亏。
+- 新增盈利日榜，区分模拟考核与实盘账户，支持查看全部用户及已关注用户的排名，未经独立核验的盈利记录允许参与排名，并标注「暂未核验」。
+- 自动记住上次的分享偏好，支持替换及撤回分享。
+
+**七、移动端体验升级**
+
+- 全新沉浸式横屏界面，扩大图表可视区域。
+- 新增六种图表布局，最多支持三图同屏。
+- 支持拖动调整分屏比例及双击放大单张图表。
+- 新增左手、右手操作模式。
+- 优化横屏账户、行情、设置及下单界面。
+- 支持直接点击图表选择委托价格。
+
+**八、桌面端更新机制**
+
+- Windows x64 和 Apple 芯片 Mac 支持增量更新，减少重复下载。
+- 更新部分二级菜单界面ui，直观展示更新内容、下载进度及节省的流量。
+- 增量更新不可用时自动回退至完整安装包。
+
+## English
+
+**1. Order entry**
+
+- The order ticket can display the live bid–ask spread in price units and ticks.
+- Fixed understated order limits for some Rithmic Micro contracts. Each subaccount can detect the Mini/Micro ratio automatically or use a manually selected ratio.
+- Order templates remember stop-loss and take-profit input modes across account switches and restarts.
+- The chart context menu shows the applicable limit order side based on the current price.
+- Improved order confirmations, working order edits and bulk position closing.
+- Removed the standalone DOM panel.
+
+**2. Account management**
+
+- Switch platforms and subaccounts from a single selector.
+- Search across prop firms and pin frequently used firms.
+- Edit account aliases directly and sync them to the cloud in one click.
+- Improved Tradovate login and verification.
+
+**3. Charts and customization**
+
+- Set top and bottom margins as percentages of chart height and specify the number of bars to leave on the right.
+- Apply individual appearance and chart settings to all open layouts and split charts.
+- Grouped global and per-layout settings separately.
+- Supersampling up to 2× improves chart clarity.
+- Add and edit text directly on the chart.
+- Save the current layout with a keyboard shortcut.
+- Search for settings.
+
+**4. Pine indicator performance and compatibility**
+
+- Reduced initial load times for complex indicators.
+- Improved incremental calculations across symbols and timeframes and sped up complex loops.
+- Improved responsiveness when running multiple indicators and zooming or panning charts.
+- Added an indicator performance panel.
+- Search inputs, collapse groups and show only modified inputs.
+- Expanded Pine Script v6 compatibility to support requests for Heikin Ashi data.
+
+**5. Alerts and fill sounds**
+
+- Hide individual alert markers while monitoring and notifications continue.
+- Improved alert deletion, price editing and log viewing.
+- View trigger history in the alert log.
+- Choose the original fill sound, instrument announcements or custom audio.
+- Chinese and English female voices can announce the instrument and trade direction.
+- Assign different sounds to long entries, short entries, take-profit fills and stop-loss fills.
+
+**6. Community beta (test data will be reset)**
+
+- Search for and follow community members.
+- Browse profiles, posts and scripts. Like, comment and bookmark.
+- Share today's realized profit or loss from Tradovate and Rithmic subaccounts.
+- Daily profit rankings separate simulated evaluation accounts from live accounts. View everyone or just the people you follow. Eligible results that have not been independently verified are labeled “Unverified”.
+- Sharing remembers your last choices. Replace or withdraw a shared result.
+
+**7. Mobile experience**
+
+- A new immersive landscape view gives charts more space.
+- Choose from six layouts with up to three charts on screen.
+- Drag dividers to resize charts and double-tap a chart to enlarge it.
+- Choose left-handed or right-handed controls.
+- Improved landscape layouts for accounts, quotes, settings and order entry.
+- Tap the chart to select an order price.
+
+**8. Desktop updates**
+
+- Windows x64 and Apple silicon Macs support incremental updates to reduce downloads.
+- Updated several submenus and made release highlights, download progress and data savings easier to see.
+- The updater downloads the full package when an incremental update is unavailable.
+
 # v1.9.7
 
 ## 简体中文

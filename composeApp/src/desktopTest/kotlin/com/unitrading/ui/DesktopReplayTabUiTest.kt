@@ -68,7 +68,7 @@ class DesktopReplayTabUiTest {
             node("open-historical-replay").performScrollTo().performClick()
             node("replay-setup").assert(!hasAnyAncestor(hasTestTag("main-frame")))
             node("workspace-tab-replay").assertDoesNotExist()
-            node("replay-begin").performScrollTo().performClick()
+            node("replay-begin").assertIsDisplayed().performClick()
             compose.waitUntil(15_000) { compose.onAllNodesWithTag("replay-next").fetchSemanticsNodes().isNotEmpty() }
             node("replay-setup").assertDoesNotExist()
             node("historical-replay").assert(hasAnyAncestor(hasTestTag("main-frame"))).assertIsDisplayed()
@@ -140,7 +140,7 @@ class DesktopReplayTabUiTest {
             }
         }
         node("open-historical-replay").performScrollTo().performClick()
-        node("replay-begin").performScrollTo().performClick()
+        node("replay-begin").assertIsDisplayed().performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("replay-next").fetchSemanticsNodes().isNotEmpty() }
         tap("chart-new-workspace")
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }

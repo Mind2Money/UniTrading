@@ -46,11 +46,12 @@ class UnifiedToolbarUiTest {
             assertTrue(chartBar.top >= header.top && chartBar.bottom <= header.bottom + 1f)
             val tablet = platform != ChartPlatform.DESKTOP
             val accountRow = if (tablet) onNodeWithTag("tablet-workspace-header").fetchSemanticsNode().boundsInRoot else header
-            val loginControl = onNodeWithTag(if (tablet) "tablet-account-toggle" else "quick-login-picker")
+            val loginControl = onNodeWithTag(if (tablet) "tablet-account-toggle" else "quick-account-picker")
             val login = loginControl.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             assertTrue(login.top >= accountRow.top && login.bottom <= accountRow.bottom + 1f)
             if (tablet) loginControl.performClick()
-            onNodeWithTag("quick-login-picker").assertIsDisplayed()
+            if (tablet) onNodeWithTag("quick-login-picker").assertIsDisplayed()
+            else onNodeWithTag("quick-login-picker").assertDoesNotExist()
             onNodeWithTag("quick-account-picker").assertIsDisplayed()
             onNodeWithTag("quick-account-picker").performClick()
             onNodeWithTag("quick-account-${runtime.registry.plugins.first().accounts.first().id}").performClick()

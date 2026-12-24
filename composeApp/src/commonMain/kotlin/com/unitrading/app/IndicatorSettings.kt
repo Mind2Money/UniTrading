@@ -40,6 +40,23 @@ class IndicatorController internal constructor(private val store: SnapshotStore,
         IndicatorSettings()
     })
 
+    // Local presentation preferences stay outside the trading layout, templates and undo history.
+    private val pineFolds by lazy {
+        runCatching {
+            store.read("pine-group-folds-v1")?.let { Json.decodeFromString<Map<String, Set<String>>>(it) }
+        }.getOrNull().orEmpty().toMutableMap()
+    }
+
+    internal fun pineCollapsedGroups(id: String) = pineFolds[id].orEmpty()
+
+    internal fun savePineGroups(id: String, groups: Set<String>) {
+        pineFolds.remove(id)
+        if (groups.isNotEmpty()) pineFolds[id] = groups.toList().takeLast(384).toSet()
+        while (pineFolds.size > 100) pineFolds.remove(pineFolds.keys.first())
+        // A temporary preferences-store failure must not invalidate an indicator draft.
+        runCatching { store.write("pine-group-folds-v1", Json.encodeToString(pineFolds)) }
+    }
+
     private var checkedRestore = false
 
     /** Revalidate saved sources with the registry available, leaving old data editable if it needs a library. */

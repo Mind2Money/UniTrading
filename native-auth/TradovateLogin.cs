@@ -227,17 +227,21 @@ namespace UniTrading.NativeAuth
     internal sealed class LoginCompletion
     {
         private long? capturedAt;
-        private long? settledAt;
         internal bool Captured { get { return capturedAt.HasValue; } }
-        internal void Capture(long now, bool remembered)
+
+        // Return focus immediately on the first account session. Only the background
+        // handoff stays alive briefly for related messages, never for password prompts.
+        internal bool Capture(long now)
         {
-            if (!capturedAt.HasValue) capturedAt = now;
-            if (remembered && (!settledAt.HasValue || now + 1500 < settledAt.Value)) settledAt = now + 1500;
+            if (Captured) return false;
+            capturedAt = now;
+            return true;
         }
-        internal void PasswordStoreChanged(long now) { if (Captured && !settledAt.HasValue) settledAt = now + 1500; }
-        internal long Deadline { get { return Math.Min((capturedAt ?? Int64.MaxValue - 60000) + 60000, settledAt ?? Int64.MaxValue); } }
-        internal bool ShouldComplete(long now) { return Captured && now >= Deadline; }
-        internal int SecondsRemaining(long now) { return Captured ? (int)Math.Max(0, (Deadline - now + 999) / 1000) : 0; }
+
+        internal bool ShouldComplete(long now)
+        {
+            return Captured && now - capturedAt.Value >= 1500L;
+        }
     }
 
     internal sealed class LoginWindow : Form
@@ -253,19 +257,13 @@ namespace UniTrading.NativeAuth
         private readonly WebView2 browser;
         private readonly ToolStripLabel originLabel;
         private readonly ToolStripLabel statusLabel;
-        private readonly ToolStripButton finishButton;
         private readonly ToolStripButton reloadButton;
-        private bool hasAccessToken;
         private bool completed;
         private bool closing;
         private bool cancelled;
         private readonly LoginCompletion completion = new LoginCompletion();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly System.Windows.Forms.Timer completionTimer = new System.Windows.Forms.Timer { Interval = 250 };
-        private string[] passwordFiles;
-        private string[] passwordBaseline;
-        private int reportedRemaining = -1;
-        private string CompletionMarker { get { return Path.Combine(profile, ".unitrading-login-completed"); } }
         private long navigationGeneration;
         internal int ExitResult { get; private set; }
 
@@ -286,8 +284,6 @@ namespace UniTrading.NativeAuth
             toolbar.Items.Add(originLabel);
             toolbar.Items.Add(new ToolStripSeparator());
             toolbar.Items.Add(new ToolStripLabel(environment == "live" ? Caption("Live 实盘", "Live") : Caption("Demo 模拟", "Demo")));
-            finishButton = new ToolStripButton(Caption("立即返回", "Return now")) { Enabled = false };
-            finishButton.Click += delegate { FinishLogin(); };
             var cancelButton = new ToolStripButton(Caption("取消登录", "Cancel sign-in"));
             cancelButton.Click += delegate { cancelled = true; Close(); };
             completionTimer.Tick += delegate { AdvanceCompletion(); };
@@ -295,7 +291,6 @@ namespace UniTrading.NativeAuth
             reloadButton.Click += delegate { if (browser.CoreWebView2 != null) browser.CoreWebView2.Reload(); };
             toolbar.Items.Add(reloadButton);
             toolbar.Items.Add(cancelButton);
-            toolbar.Items.Add(finishButton);
 
             var status = new StatusStrip { Dock = DockStyle.Bottom };
             statusLabel = new ToolStripStatusLabel(Caption("正在初始化浏览器。账号密码只在官方网页内输入。", "Starting browser. Enter your credentials only on the official website.")) { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -307,7 +302,7 @@ namespace UniTrading.NativeAuth
             Shown += async delegate { await InitializeBrowser(); };
             FormClosing += delegate
             {
-                if (!completed && hasAccessToken && !cancelled && ExitResult == 2) CompleteHandoff();
+                if (!completed && completion.Captured && !cancelled && ExitResult == 2) CompleteHandoff();
                 closing = true;
                 completionTimer.Stop();
                 completionTimer.Dispose();
@@ -315,6 +310,41 @@ namespace UniTrading.NativeAuth
                 browser.Dispose();
             };
         }
+
+        // Provide missing autofill semantics on unambiguous sign-in forms only.
+        // WebView2 owns the values, consent, storage and filling.
+        private const string SignInHints = @"
+(() => {
+  if (window !== window.top || location.origin !== 'https://trader.tradovate.com') return;
+  const onLoginPage = () => /^\/(welcome|login)\/?$/i.test(location.pathname) &&
+    !/register|signup|reset|forgot|change-password/i.test(location.search + location.hash);
+  if (!onLoginPage()) return;
+  function annotate() {
+    if (!onLoginPage()) { observer.disconnect(); document.removeEventListener('focusin', annotate, true); return; }
+    const passwords = document.querySelectorAll('input[type=password]');
+    if (passwords.length !== 1) return;
+    const password = passwords[0], form = password.form;
+    if (password.disabled || password.readOnly || (form && form.autocomplete === 'off')) return;
+    if (form && new URL(form.action, location.href).origin !== location.origin) return;
+    const fields = Array.from(form ? form.elements : document.querySelectorAll('input'));
+    const names = fields.filter(e => e instanceof HTMLInputElement && e.form === form &&
+      (e.type === 'text' || e.type === 'email') && !e.disabled && !e.readOnly);
+    if (names.length !== 1) return;
+    const name = names[0];
+    if (!/^(user[-_]?name|user|login|email)$/i.test(name.name || name.id) &&
+        name.autocomplete !== 'username' && name.type !== 'email') return;
+    if (fields.some(e => /new-password|one-time-code/i.test(e.autocomplete))) return;
+    const hint = e => (e.getAttribute('autocomplete') || '').trim().toLowerCase();
+    if (!['', 'on', 'username', 'email'].includes(hint(name)) ||
+        !['', 'on', 'current-password'].includes(hint(password))) return;
+    if (!hint(name) || hint(name) === 'on') name.autocomplete = 'username';
+    if (!hint(password) || hint(password) === 'on') password.autocomplete = 'current-password';
+  }
+  const observer = new MutationObserver(annotate);
+  observer.observe(document, { childList: true, subtree: true });
+  document.addEventListener('focusin', annotate, true);
+  setTimeout(() => observer.disconnect(), 60000);
+})();";
 
         private async Task InitializeBrowser()
         {
@@ -373,10 +403,12 @@ namespace UniTrading.NativeAuth
                 // This event is for the top-level document; frame events are deliberately not attached.
                 core.WebMessageReceived += OnMessage;
                 core.WebResourceResponseReceived += OnResponse;
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(SignInHints);
+                if (closing) return;
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
                 if (closing) return;
                 reloadButton.Enabled = true;
-                statusLabel.Text = Caption("请在官方网页登录，成功后自动返回。首次登录最多等待 60 秒，供浏览器保存密码。", "Sign in on the official page to return automatically. Allow up to 60 seconds on first sign-in to save your password.");
+                statusLabel.Text = Caption("请在 Tradovate 官方页面登录，成功后自动返回 UniTrading。", "Sign in with Tradovate. You will return to UniTrading automatically.");
                 PipeOutput.Write("STATUS WAITING_BROWSER");
                 core.Navigate("https://trader.tradovate.com/welcome");
             }
@@ -386,7 +418,6 @@ namespace UniTrading.NativeAuth
                 ExitResult = 3;
                 PipeOutput.Write("ERROR browser_initialization_failed");
                 statusLabel.Text = Caption("无法启动登录浏览器。请确认 Microsoft Edge WebView2 Runtime 可用。", "Cannot open the sign-in browser. Check that Microsoft Edge WebView2 Runtime is available.");
-                finishButton.Enabled = false;
             }
         }
 
@@ -441,64 +472,30 @@ namespace UniTrading.NativeAuth
                 Close();
                 return;
             }
-            hasAccessToken = hasAccessToken || result.ContainsKey("accessToken");
-            finishButton.Enabled = hasAccessToken;
-            if (hasAccessToken)
+            if (!result.ContainsKey("accessToken"))
             {
-                if (!completion.Captured)
-                {
-                    var passwordFolder = Path.Combine(profile, "Default");
-                    try { passwordFolder = browser.CoreWebView2.Profile.ProfilePath; } catch (Exception) { }
-                    passwordFiles = new[] { "Login Data", "Login Data-journal", "Login Data-wal", "Login Data For Account", "Login Data For Account-journal" }
-                        .Select(name => Path.Combine(passwordFolder, name)).ToArray();
-                    passwordBaseline = passwordFiles.Select(FileStamp).ToArray();
-                    PipeOutput.Write("STATUS SESSION_CAPTURED");
-                }
-                object source;
-                var renewing = result.TryGetValue("authSource", out source) && Object.Equals(source, "renewal");
-                completion.Capture(clock.ElapsedMilliseconds, File.Exists(CompletionMarker) || renewing);
-                completionTimer.Start();
-                AdvanceCompletion();
+                if (!completion.Captured) statusLabel.Text = Caption("正在等待官方认证响应。", "Waiting for Tradovate to authenticate.");
+                return;
             }
-            else statusLabel.Text = Caption("正在等待官方认证响应。", "Waiting for Tradovate to authenticate.");
-        }
-
-        private static string FileStamp(string path)
-        {
-            try { var file = new FileInfo(path); return file.Exists ? file.Length + ":" + file.LastWriteTimeUtc.Ticks : "missing"; }
-            catch (IOException) { return "unavailable"; }
-            catch (UnauthorizedAccessException) { return "unavailable"; }
+            if (!completion.Capture(clock.ElapsedMilliseconds)) return;
+            completionTimer.Start();
+            Hide();
+            PipeOutput.Write("STATUS SESSION_CAPTURED");
         }
 
         private void AdvanceCompletion()
         {
-            if (closing || cancelled || !hasAccessToken) return;
-            if (passwordFiles != null && passwordFiles.Where((path, index) => FileStamp(path) != passwordBaseline[index]).Any())
-                completion.PasswordStoreChanged(clock.ElapsedMilliseconds);
-            if (completion.ShouldComplete(clock.ElapsedMilliseconds)) { FinishLogin(); return; }
-            var remaining = completion.SecondsRemaining(clock.ElapsedMilliseconds);
-            statusLabel.Text = Caption("网页登录成功，正在等待浏览器保存密码。", "Signed in. Waiting for the browser to save your password. Returning in ") + remaining + Caption(" 秒后自动返回，可点击“立即返回”。", " s. Select Return now to continue immediately.");
-            if (remaining != reportedRemaining)
-            {
-                reportedRemaining = remaining;
-                if (!PipeOutput.Write("STATUS PASSWORD_SAVE " + remaining)) { ExitResult = 3; Close(); }
-            }
+            if (closing || cancelled || !completion.ShouldComplete(clock.ElapsedMilliseconds)) return;
+            CompleteHandoff();
+            Close();
         }
 
         private void CompleteHandoff()
         {
-            if (completed || !hasAccessToken || cancelled) return;
+            if (completed || !completion.Captured || cancelled) return;
             PipeOutput.Write("STATUS RETURNING");
             completed = PipeOutput.Write("DONE");
             ExitResult = completed ? 0 : 3;
-            if (completed) { try { File.WriteAllText(CompletionMarker, DateTime.UtcNow.ToString("O")); } catch (IOException) {} catch (UnauthorizedAccessException) {} }
-        }
-
-        private void FinishLogin()
-        {
-            if (!hasAccessToken || closing || cancelled) return;
-            CompleteHandoff();
-            Close();
         }
     }
 
@@ -512,6 +509,7 @@ namespace UniTrading.NativeAuth
             if (args.Length == 1 && args[0] == "--self-test") return SelfTest();
             try
             {
+                if (args.Length == 2 && args[0] == "--clear-login-data") return ClearLoginData(args[1]);
                 var options = ParseArguments(args);
                 var environment = options["--environment"];
                 if (!LoginPolicy.IsEnvironment(environment)) throw new ArgumentException();
@@ -520,13 +518,17 @@ namespace UniTrading.NativeAuth
                 var file = new FileInfo(scriptPath);
                 if (!file.Exists || file.Length == 0 || file.Length > 512 * 1024) throw new ArgumentException();
                 var script = File.ReadAllText(scriptPath, new UTF8Encoding(false, true));
-                Directory.CreateDirectory(profile);
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                using (var window = new LoginWindow(environment, profile, script))
+                Directory.CreateDirectory(Path.GetDirectoryName(profile));
+                using (var lease = ProfileLease(Path.GetDirectoryName(profile), environment, false))
                 {
-                    Application.Run(window);
-                    return window.ExitResult;
+                    Directory.CreateDirectory(profile);
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    using (var window = new LoginWindow(environment, profile, script))
+                    {
+                        Application.Run(window);
+                        return window.ExitResult;
+                    }
                 }
             }
             catch (Exception)
@@ -534,6 +536,85 @@ namespace UniTrading.NativeAuth
                 PipeOutput.Write("ERROR invalid_configuration_or_browser_failure");
                 return 3;
             }
+        }
+
+        private static string[] Targets(string scope)
+        {
+            if (scope == "all") return new[] { "demo", "live" };
+            if (LoginPolicy.IsEnvironment(scope)) return new[] { scope };
+            throw new ArgumentException();
+        }
+
+        // Sign-in windows can share a profile, but clearing it needs exclusive access.
+        private static FileStream ProfileLease(string root, string environment, bool exclusive)
+        {
+            return new FileStream(Path.Combine(root, environment + ".login.lock"),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, exclusive ? FileShare.None : FileShare.ReadWrite);
+        }
+
+        private static bool IsProfileDirectory(string path)
+        {
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(path); }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (FileNotFoundException) { return false; }
+            if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != FileAttributes.Directory)
+                throw new IOException();
+            return true;
+        }
+
+        private static int ClearLoginData(string scope)
+        {
+            var targets = Targets(scope);
+            // Do not accept a caller-supplied cleanup path or a WebView2 profile override.
+            var local = System.Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (String.IsNullOrEmpty(local) || !Path.IsPathRooted(local)) throw new IOException();
+            var app = Path.Combine(local, "UniTrading");
+            var root = Path.Combine(app, "browser");
+            if (IsProfileDirectory(app) && IsProfileDirectory(root))
+            {
+                var leases = new List<FileStream>();
+                try
+                {
+                    foreach (var target in targets) leases.Add(ProfileLease(root, target, true));
+                    var profiles = targets.Select(name => Path.Combine(root, name)).Where(IsProfileDirectory).ToArray();
+                    if (profiles.Length > 0 && !RunProfileCleanup(profiles)) return 3;
+                }
+                finally { foreach (var lease in leases) lease.Dispose(); }
+            }
+            return PipeOutput.Write("CLEARED") ? 0 : 3;
+        }
+
+        // WebView2 needs an STA message pump. Never navigate to a website or load the login bridge.
+        private static bool RunProfileCleanup(string[] profiles)
+        {
+            var success = false;
+            using (var form = new Form { ShowInTaskbar = false, Opacity = 0, Width = 1, Height = 1 })
+            {
+                form.Shown += async delegate
+                {
+                    try
+                    {
+                        foreach (var path in profiles)
+                        {
+                            var env = await CoreWebView2Environment.CreateAsync(null, path, null);
+                            if (!String.Equals(Path.GetFullPath(env.UserDataFolder).TrimEnd(Path.DirectorySeparatorChar),
+                                Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) throw new IOException();
+                            using (var view = new WebView2())
+                            {
+                                form.Controls.Add(view);
+                                await view.EnsureCoreWebView2Async(env);
+                                await view.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
+                            }
+                        }
+                        success = true;
+                    }
+                    catch (Exception) { success = false; }
+                    finally { form.Close(); }
+                };
+                Application.Run(form);
+            }
+            return success;
         }
 
         private static Dictionary<string, string> ParseArguments(string[] args)
@@ -560,6 +641,22 @@ namespace UniTrading.NativeAuth
                 const string endpoint = "https://demo.tradovateapi.com/v1/auth/accesstokenrequest";
                 const string token = "fake.session.token_for_offline_test_123456";
                 var message = "{\"kind\":\"auth\",\"environment\":\"demo\",\"accessToken\":\"" + token + "\",\"userId\":123}";
+                check(Targets("demo").SequenceEqual(new[] { "demo" }));
+                check(Targets("live").SequenceEqual(new[] { "live" }));
+                check(Targets("all").SequenceEqual(new[] { "demo", "live" }));
+                try { Targets("../other"); check(false); } catch (ArgumentException) { check(true); }
+                var temp = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+                try
+                {
+                    using (ProfileLease(temp.FullName, "demo", false))
+                    using (ProfileLease(temp.FullName, "live", true))
+                    {
+                        try { using (ProfileLease(temp.FullName, "demo", true)) check(false); }
+                        catch (IOException) { check(true); }
+                    }
+                    using (ProfileLease(temp.FullName, "demo", true)) check(true);
+                }
+                finally { temp.Delete(true); }
                 check(LoginPolicy.IsAllowedNavigation(trader));
                 check(LoginPolicy.IsAllowedNavigation("https://auth.tradovate.com/login"));
                 check(!LoginPolicy.IsAllowedNavigation("https://tradovate.com.attacker.test/"));
@@ -628,21 +725,14 @@ namespace UniTrading.NativeAuth
                     check(unrouted != null && !unrouted.ContainsKey("apiHosts"));
                 }
                 var first = new LoginCompletion();
-                check(!first.ShouldComplete(999999));
-                first.Capture(100, false);
-                check(first.SecondsRemaining(100) == 60);
-                first.Capture(30000, false);
-                check(!first.ShouldComplete(60099));
-                check(first.ShouldComplete(60100));
-                var remembered = new LoginCompletion();
-                remembered.Capture(0, true);
-                check(!remembered.ShouldComplete(1499));
-                check(remembered.ShouldComplete(1500));
-                var saved = new LoginCompletion();
-                saved.Capture(0, false); saved.PasswordStoreChanged(2000);
-                check(!saved.ShouldComplete(3499));
-                check(saved.ShouldComplete(3500));
-                check(saved.SecondsRemaining(4000) == 0);
+                check(!first.Captured && !first.ShouldComplete(999999));
+                check(first.Capture(100) && first.Captured);
+                check(!first.Capture(900)); // Follow-up messages must not restart the handoff.
+                check(!first.ShouldComplete(1599));
+                check(first.ShouldComplete(1600));
+                check(!first.Capture(2000) && first.ShouldComplete(2000));
+                var nextLogin = new LoginCompletion();
+                check(nextLogin.Capture(0) && nextLogin.ShouldComplete(1500));
                 PipeOutput.Write("SELF_TEST PASS " + tests.ToString(CultureInfo.InvariantCulture));
                 return 0;
             }

@@ -108,6 +108,65 @@ class AlertCenterUiTest {
         node("alert-save").assertIsEnabled()
     }
 
+    @Test fun desktopEyeOnlyHidesItsOwnRuleAndKeepsBothArmed() {
+        val first = AlertRule("low", broker.descriptor.id, broker.spec.symbol, 2, 25, Timeframe.M1,
+            "First level", AlertCondition.UP, 550100, channels = setOf(AlertChannel.POPUP))
+        val second = first.copy(id = "high", name = "Second level", price = 551500)
+        runBlocking {
+            assertTrue(runtime.alerts.save(first))
+            assertTrue(runtime.alerts.save(second))
+        }
+        show()
+        node("chart-alert-550100").assertExists()
+        node("chart-alert-551500").assertExists()
+        tap("open-alerts")
+        node("alert-chart-visibility").assertDoesNotExist()
+        tap("alert-chart-visibility-low")
+        compose.waitUntil(5_000) { runtime.alerts.book.value.hiddenChartIds == setOf("low") }
+        node("chart-alert-550100").assertDoesNotExist()
+        node("chart-alert-551500").assertExists()
+        assertEquals(2, list().count { it.enabled })
+        tap("alert-chart-visibility-low")
+        compose.waitUntil(5_000) { runtime.alerts.book.value.hiddenChartIds.isEmpty() }
+        node("chart-alert-550100").assertExists()
+        node("chart-alert-551500").assertExists()
+    }
+
+    @Test fun desktopAlertsToggleInPlaceAndRestorePreviousPanel() {
+        show()
+        tap("rail-analytics")
+        node("desktop-analytics").assertIsDisplayed()
+        tap("open-alerts")
+        node("desktop-alerts").assertIsDisplayed()
+        node("desktop-analytics").assertDoesNotExist()
+        node("desktop-chart").assertIsDisplayed()
+        node("alert-list").assertIsSelected()
+        tap("alert-history")
+        node("alert-history").assertIsSelected()
+        node("alert-clear").assertDoesNotExist()
+        tap("open-alerts")
+        node("desktop-alerts").assertDoesNotExist()
+        node("desktop-analytics").assertIsDisplayed()
+        tap("open-alerts")
+        tap("rail-market")
+        node("desktop-market").assertIsDisplayed()
+        node("desktop-alerts").assertDoesNotExist()
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun fullscreenBellOpensTheLogOnTheRight() {
+        show()
+        node("chart-fullscreen").performScrollTo().performClick()
+        node("fullscreen-chart-workspace").assertIsDisplayed()
+        node("open-alerts").performScrollTo().performClick()
+        node("desktop-alerts").assertIsDisplayed()
+        tap("alert-history")
+        node("alert-history").assertIsSelected()
+        tap("alert-close")
+        node("desktop-alerts").assertDoesNotExist()
+        node("fullscreen-chart-workspace").assertIsDisplayed()
+    }
+
     @Test fun createFirePauseEditAndDelete() {
         show()
         tap("open-alerts")
@@ -134,10 +193,32 @@ class AlertCenterUiTest {
         node("alert-notice").assertExists()
         assertFalse(list().single().enabled)
         node("chart-alert-550100").assertDoesNotExist()
-        tap("dismiss-alert-notice")
         tap("open-alerts")
+        node("alert-notice").assertIsDisplayed()
         tap("alert-history")
-        compose.onNodeWithText("Breakout").assertExists()
+        compose.onNode(hasText("Breakout") and hasAnyAncestor(hasTestTag("alert-events"))).assertIsDisplayed()
+        tap("dismiss-alert-notice")
+        val event = runtime.alerts.book.value.history.single()
+        compose.onNodeWithText(alertTime(event.time).substringBefore(' ')).assertIsDisplayed()
+        tap("alert-event-${event.id}")
+        tap("alert-search-toggle")
+        node("alert-search").performTextReplacement("no-such-title")
+        node("alert-event-${event.id}").assertDoesNotExist()
+        node("alert-clear").assertDoesNotExist()
+        node("alert-search").performTextReplacement("breakout")
+        node("alert-event-${event.id}").assertIsDisplayed()
+        tap("alert-list")
+        node("alert-search").assertDoesNotExist()
+        tap("alert-search-toggle")
+        node("alert-search").performTextReplacement("TEST")
+        node("alert-rule-$id").assertIsDisplayed()
+        tap("alert-history")
+        node("alert-search").assertTextContains("breakout")
+        tap("alert-search-toggle")
+        tap("alert-clear")
+        assertEquals(1, runtime.alerts.book.value.history.size)
+        tap("alert-confirm-remove")
+        compose.waitUntil(5_000) { runtime.alerts.book.value.history.isEmpty() }
         tap("alert-list")
         tap("alert-toggle-$id")
         compose.waitUntil(5_000) { list().single().enabled }
@@ -240,7 +321,7 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
-    @Test fun historyBellShowsOriginalPriceAfterOneShotDisappears() {
+    @Test fun oneShotLeavesOnlyTheLogAndNoHistoryBell() {
         val rule = AlertRule("history", broker.descriptor.id, broker.spec.symbol, 2, 25, Timeframe.M1,
             "Trigger detail", AlertCondition.UP, 550100, channels = setOf(AlertChannel.POPUP))
         runBlocking { assertTrue(runtime.alerts.save(rule)) }
@@ -250,8 +331,17 @@ class AlertCenterUiTest {
         compose.waitUntil(5000) { runtime.alerts.book.value.history.isNotEmpty() }
         node("chart-alert-550100").assertDoesNotExist()
         val event = runtime.alerts.book.value.history.single()
-        node("alert-hit-${event.id}").assertIsDisplayed().performClick()
-        compose.onNodeWithText(alertTime(event.time) + "  ·  5501.25").assertIsDisplayed()
+        node("alert-hit-${event.id}").assertDoesNotExist()
+        tap("dismiss-alert-notice")
+        tap("open-alerts")
+        tap("alert-history")
+        node("alert-event-${event.id}").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("alert-log-price-${event.id}", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains("5501.25", substring = true)
+        val logged = runtime.alerts.book.value.history.single()
+        assertEquals(event.id, logged.id)
+        assertEquals(event.price, logged.price)
+        assertEquals(event.message, logged.message)
         assertTrue(broker.placed.isEmpty())
     }
 
@@ -376,6 +466,9 @@ class AlertCenterUiTest {
         show()
         node("chart-alert-550000").performTouchInput { swipe(center, center + Offset(0f, -52f), 350) }
         assertEquals(550000L, list().single().price)
+        node("alert-old-price").assertTextEquals("5500.00")
+        node("alert-new-price").assertIsDisplayed()
+        node("alert-review-name").assertTextContains("Reminder", substring = true)
         tap("alert-move-confirm")
         compose.waitUntil(5000) { list().single().price != rule.price }
         val changed = list().single().price

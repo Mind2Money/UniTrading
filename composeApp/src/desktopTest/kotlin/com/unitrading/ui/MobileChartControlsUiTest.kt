@@ -28,13 +28,14 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class MobileChartControlsUiTest {
-    @Test fun foldedAccountsCanBeRestoredInACompactSplitWorkspace() = runDesktopComposeUiTest(width = 800, height = 550) {
+    @Test fun landscapeAccountsCanBeReachedFromTheSideRail() = runDesktopComposeUiTest(width = 800, height = 550) {
         val broker = OfflineOrderBroker()
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
             Box(Modifier.requiredSize(800.dp, 550.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("collapse-chart-accounts").performClick()
+        onNodeWithTag("phone-landscape-rail").assertIsDisplayed()
+        onNodeWithTag("quick-account-picker").assertDoesNotExist()
         onNodeWithTag("expand-chart-accounts").assertIsDisplayed().performClick()
         onNodeWithTag("quick-account-picker").assertIsDisplayed()
     }
@@ -105,7 +106,9 @@ class MobileChartControlsUiTest {
         onNodeWithTag("plot-menu-BUY-MARKET").assertExists()
         onNodeWithTag("plot-menu-SELL-MARKET").assertExists()
         onNodeWithTag("plot-menu-BUY-LIMIT").assertExists()
-        onNodeWithTag("plot-menu-SELL-LIMIT").assertExists()
+        // At this point below the quote only the mouse menu filters out the crossing limit.
+        if (mouse) onNodeWithTag("plot-menu-SELL-LIMIT").assertDoesNotExist()
+        else onNodeWithTag("plot-menu-SELL-LIMIT").assertExists()
         onNodeWithTag("plot-objects").assertDoesNotExist()
         onNodeWithTag("plot-templates").assertDoesNotExist()
         onNodeWithTag("plot-remove-drawings").assertExists()

@@ -25,6 +25,13 @@ interface CredentialStore {
     suspend fun clear()
 }
 
+internal const val BROWSER_CLEAR_FAILED = "未能清除 Tradovate 网页登录记录。请关闭登录窗口后重试。应用中的登录仍保留。"
+
+/** Optional capability of the broker login store. Null selects both browser profiles. */
+internal interface TradovateBrowserData {
+    suspend fun clearProfiles(environment: TradovateEnvironment?)
+}
+
 @Serializable
 private data class SavedConnections(
     val version: Int = 1,
@@ -63,7 +70,8 @@ class SavedTradovateAccounts(
     budgetSnapshots: SnapshotStore? = null,
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
         val broker = RithmicBroker(credentials, chartCacheBars = chartCacheBars,
-            automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = rithmicHistoryScheduler)
+            automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = rithmicHistoryScheduler,
+            ratioStore = budgetSnapshots?.let(::LocalRithmicRatios))
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },
@@ -271,7 +279,26 @@ class SavedTradovateAccounts(
         } }
     }
 
+    internal val hasBrowserDataControl get() = store is TradovateBrowserData
+
+    private suspend fun clearProfiles(environment: TradovateEnvironment?): Boolean {
+        val browser = store as? TradovateBrowserData ?: return false
+        return try {
+            browser.clearProfiles(environment)
+            true
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { false }
+    }
+
+    internal suspend fun clearLoginPage(environment: TradovateEnvironment): Boolean =
+        operations.withLock { clearProfiles(environment) }
+
     suspend fun forgetAll(): Boolean = operations.withLock {
+        // Run even when savedCount == 0. A failed login can leave browser data behind.
+        if (hasBrowserDataControl && !clearProfiles(null)) {
+            message.value = BROWSER_CLEAR_FAILED
+            return@withLock false
+        }
         storage.withLock clear@{
             try { store?.clear() }
             catch (cancel: CancellationException) { throw cancel }

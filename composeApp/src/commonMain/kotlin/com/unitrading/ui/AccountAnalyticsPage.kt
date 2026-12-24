@@ -64,6 +64,8 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
     val daily = remember(filtered, zone) { filtered.groupBy { it.closeDate(zone) } }
     val monthRecords = remember(filtered, zone, month) { filtered.filter { val d = it.closeDate(zone); d.year == month.year && d.month == month.month } }
     val records = if (monthOnly) monthRecords else filtered
+    val desktop = desktopReview
+    val pending = remember(records, desktop) { if (desktop) records.filter { it.netPnlMicros == null } else emptyList() }
     val stats = remember(records) { tradeStatistics(records) }
     val chartDays = remember(records, zone) { records.groupBy { it.closeDate(zone) }.toList().sortedBy { it.first } }
     val colors = TradingColors
@@ -92,14 +94,20 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
                 FilterChip(monthOnly, { monthOnly = true }, label = { Text("日历月份") }, modifier = Modifier.testTag("analytics-range-month"))
                 FilterChip(!monthOnly, { monthOnly = false }, label = { Text("全部已加载") }, modifier = Modifier.testTag("analytics-range-all"))
             }
-            if (stats.unknown > 0) Text("${stats.unknown} 笔净盈亏待确认；以下盈亏、胜率和曲线仅包含 ${stats.known} 笔已知记录。", color = colors.Caution, style = MaterialTheme.typography.bodySmall)
+            if (desktop) {
+                val range = if (monthOnly) month.toString().take(7) else reviewText("全部已加载", "All loaded")
+                Text("$range  ·  $zoneId  ·  $currency", style = MaterialTheme.typography.labelMedium, color = colors.Muted)
+                ReviewNote(reviewText("共 ${stats.total} 笔，净盈亏、胜率和曲线仅统计 ${stats.known} 笔已知记录。另有 ${stats.unknown} 笔待确认。",
+                    "${stats.total} trades · P&L, win rate and plot use ${stats.known} known results. ${stats.unknown} pending."),
+                    if (stats.unknown > 0) colors.Caution else colors.Muted)
+            } else if (stats.unknown > 0) Text("${stats.unknown} 笔净盈亏待确认；以下盈亏、胜率和曲线仅包含 ${stats.known} 笔已知记录。", color = colors.Caution, style = MaterialTheme.typography.bodySmall)
             if (stats.known > 0 && stats.netMicros == null) Text("金额超出计算范围，未显示汇总。", color = colors.Caution)
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AnalyticsMetric("${if (stats.unknown > 0) "已知部分净盈亏" else "净盈亏"} · $currency", stats.netMicros?.let { money(it, true) } ?: "—", Modifier.weight(1f), stats.netMicros)
-                    AnalyticsMetric("胜率", if (stats.unknown > 0) "待确认" else ratio(stats.winRate, true), Modifier.weight(1f))
+                    AnalyticsMetric(if (desktop) reviewText("已知胜率", "Known win rate") else "胜率", if (!desktop && stats.unknown > 0) "待确认" else ratio(stats.winRate, true), Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AnalyticsMetric("盈利因子", ratio(stats.profitFactor), Modifier.weight(1f))
@@ -122,10 +130,42 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
                         FilterChip(!cumulative, { cumulative = false }, label = { Text("每日") })
                     }
                     val values = chartDays.map { (_, trades) -> tradeStatistics(trades).netMicros?.div(1_000_000.0) }
-                    PnlPlot(values, cumulative)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(chartDays.firstOrNull()?.first?.toString() ?: "暂无数据", style = MaterialTheme.typography.labelSmall, color = colors.Muted)
-                        Text(chartDays.lastOrNull()?.first?.toString().orEmpty(), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
+                    @Composable fun plot(modifier: Modifier) {
+                        Column(modifier) {
+                            PnlPlot(values, cumulative)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(chartDays.firstOrNull()?.first?.toString() ?: "暂无数据", style = MaterialTheme.typography.labelSmall, color = colors.Muted)
+                                Text(chartDays.lastOrNull()?.first?.toString().orEmpty(), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
+                            }
+                        }
+                    }
+                    @Composable fun pendingResults(modifier: Modifier) {
+                        Column(modifier.background(colors.Shell, MaterialTheme.shapes.small).padding(12.dp)) {
+                            Text(reviewText("待确认记录 · ${pending.size}", "Pending · ${pending.size}"),
+                                color = colors.Caution, style = MaterialTheme.typography.titleSmall)
+                            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 200.dp).testTag("analytics-pending")) {
+                                items(pending) { trade ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(trade.symbol, fontWeight = FontWeight.SemiBold)
+                                            Text(kotlin.time.Instant.fromEpochMilliseconds(trade.closedAtMs).toLocalDateTime(zone)
+                                                .toString().replace('T', ' ').take(16), color = colors.Muted, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        Text(reviewText("净盈亏 —", "Net P&L —"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (pending.isEmpty()) plot(Modifier.fillMaxWidth())
+                    else BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        if (maxWidth >= 700.dp) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            plot(Modifier.weight(1.4f))
+                            pendingResults(Modifier.weight(1f))
+                        } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            plot(Modifier.fillMaxWidth())
+                            pendingResults(Modifier.fillMaxWidth())
+                        }
                     }
                 }
             }

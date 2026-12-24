@@ -1,5 +1,8 @@
 package com.unitrading.chart
 
+import com.unitrading.ui.DialogCancelButton
+import com.unitrading.ui.TradingFormDialog
+import com.unitrading.ui.ActionDialog
 import com.unitrading.ui.CompactSwitch
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
@@ -205,7 +208,7 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
         }
     }
     if (transfer != null) review?.let { file ->
-        AlertDialog(onDismissRequest = { if (!busy) review = null },
+        TradingFormDialog(onDismissRequest = { if (!busy) review = null },
             title = { Text("应用导入的模板？") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 androidx.compose.material3.Text(file.template.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -221,24 +224,34 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                     finally { busy = false; review = null }
                 }
             }, Modifier.testTag("chart-template-import-confirm"), enabled = !busy) { Text("应用") } },
-            dismissButton = { TextButton({ review = null }, enabled = !busy) { Text("取消") } })
+            dismissButton = { DialogCancelButton({ review = null }, enabled = !busy) { Text("取消") } })
     }
 }
 
 @Composable
 internal fun ChartSettingsDialog(axis: PriceAxisSettings, showHistory: Boolean, onAxis: (PriceAxisSettings) -> Unit,
     onHistory: (Boolean) -> Unit, onAuto: () -> Unit, onIndicators: (() -> Unit)?, onDismiss: () -> Unit) {
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("图表设置") }, text = {
-        Column(Modifier.widthIn(min = 280.dp).heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
-            @Composable fun setting(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(label); CompactSwitch(checked, change) }
+    ActionDialog("图表设置", AppIcons.Settings, "关闭", onDismiss, onDismiss, cancel = null,
+        modifier = Modifier.testTag("chart-settings-dialog")) {
+        @Composable fun setting(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f))
+                CompactSwitch(checked, change)
             }
-            setting("反转价格轴", axis.inverted) { onAxis(axis.copy(inverted = it)) }
-            setting("价格轴在左侧", axis.left) { onAxis(axis.copy(left = it)) }
-            setting("仅缩放价格图表", axis.chartOnly) { onAxis(axis.copy(chartOnly = it)) }
-            setting("显示历史交易", showHistory, onHistory)
-            TextButton(onClick = onAuto) { Text("自动适应屏幕") }
-            if (onIndicators != null) TextButton(onClick = { onDismiss(); onIndicators() }) { Text("指标设置") }
         }
-    }, confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }, modifier = Modifier.testTag("chart-settings-dialog"))
+        setting("反转价格轴", axis.inverted) { onAxis(axis.copy(inverted = it)) }
+        setting("价格轴在左侧", axis.left) { onAxis(axis.copy(left = it)) }
+        setting("仅缩放价格图表", axis.chartOnly) { onAxis(axis.copy(chartOnly = it)) }
+        DividerLine()
+        setting("显示历史交易", showHistory, onHistory)
+        DividerLine()
+        TextButton(onClick = onAuto, modifier = Modifier.fillMaxWidth()) {
+            Text("自动适应屏幕", Modifier.weight(1f))
+            Icon(AppIcons.Fullscreen, null, Modifier.size(18.dp))
+        }
+        if (onIndicators != null) TextButton(onClick = { onDismiss(); onIndicators() }, modifier = Modifier.fillMaxWidth()) {
+            Text("指标设置", Modifier.weight(1f))
+            Icon(AppIcons.ChevronRight, null, Modifier.size(18.dp))
+        }
+    }
 }

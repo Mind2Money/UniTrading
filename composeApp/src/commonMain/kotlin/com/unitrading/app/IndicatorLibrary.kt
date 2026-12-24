@@ -103,7 +103,7 @@ internal class IndicatorLibrary(
     }
 
     suspend fun addPine(chart: IndicatorController, source: String, inputs: Map<String, String> = emptyMap()): String? =
-        addPine(chart, source, inputs, saveToLibrary = true)
+        addPine(chart, source, inputs, saveToLibrary = !source.startsWith(com.unitrading.chart.pine.LICENSED_PINE))
 
     private suspend fun addPine(chart: IndicatorController, source: String, inputs: Map<String, String>, saveToLibrary: Boolean): String? {
         if (source.isBlank()) return "请输入 Pine 源码。"

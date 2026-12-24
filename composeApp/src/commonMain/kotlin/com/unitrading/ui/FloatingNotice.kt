@@ -24,7 +24,8 @@ import com.unitrading.broker.MarketSnapshot
 import com.unitrading.broker.Position
 
 internal enum class NoticeTone { INFO, ATTENTION }
-internal data class TradingNotice(val id: Long, val message: String, val tone: NoticeTone = NoticeTone.INFO, val persistent: Boolean = false, val quota: CapacityCountdown? = null)
+internal data class TradingNotice(val id: Long, val message: String, val tone: NoticeTone = NoticeTone.INFO, val persistent: Boolean = false, val quota: CapacityCountdown? = null,
+    val closePhase: CloseNoticePhase? = null)
 
 /** An in-app overlay: only the card consumes pointer input, so the rest of the workbench stays interactive. */
 @Composable
@@ -37,7 +38,21 @@ internal fun FloatingNoticeCard(
     action: (@Composable () -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val phase = if (desktopReview) notice.closePhase else null
+    val heading = when (phase) {
+        CloseNoticePhase.CLEAR -> reviewText("已核对，空仓且无挂单", "Verified flat with no working orders")
+        CloseNoticePhase.ORDERS -> reviewText("已空仓，仍有挂单", "Flat with working orders")
+        CloseNoticePhase.PAUSED -> reviewText("已空仓，交易状态待核对", "Flat, trading status pending")
+        CloseNoticePhase.UNKNOWN -> reviewText("交易结果待核对", "Verify the trade result")
+        null -> title
+    }
     val attention = notice.tone == NoticeTone.ATTENTION
+    val tint = when {
+        phase == CloseNoticePhase.CLEAR -> TradingColors.Profit
+        phase == CloseNoticePhase.ORDERS -> TradingColors.Caution
+        attention -> scheme.error
+        else -> TradingColors.Accent
+    }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val dismiss by rememberUpdatedState(onDismiss)
@@ -50,13 +65,13 @@ internal fun FloatingNoticeCard(
         .pointerInput(Unit) { detectTapGestures() }
         .semantics { liveRegion = LiveRegionMode.Polite },
         shape = MaterialTheme.shapes.large, color = TradingColors.Surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (attention) scheme.error.copy(alpha = .48f) else TradingColors.Border),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (attention || phase != null) tint.copy(alpha = .48f) else TradingColors.Border),
         contentColor = scheme.onSurface, shadowElevation = 6.dp) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
-            Icon(if (attention) AppIcons.ErrorOutline else AppIcons.Info, contentDescription = null, Modifier.padding(top = 12.dp).size(20.dp),
-                tint = if (attention) scheme.error else scheme.primary)
+            Icon(if (phase == CloseNoticePhase.CLEAR) AppIcons.Check else if (attention) AppIcons.ErrorOutline else AppIcons.Info, contentDescription = null, Modifier.padding(top = 12.dp).size(20.dp),
+                tint = tint)
             Column(Modifier.weight(1f).padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = if (attention) scheme.error else TradingColors.Ink)
+                Text(heading, style = MaterialTheme.typography.titleSmall, color = if (attention || phase != null) tint else TradingColors.Ink)
                 val body = notice.quota?.let {
                     if (it.seconds == 0L) it.text() else notice.message + "\n" + it.text()
                 } ?: notice.message
@@ -76,11 +91,15 @@ internal class PendingCloseNotice(
     val id: Long, val accountId: String, private val position: Position, origin: String, val original: String,
 ) {
     val prefix = "$origin · ${position.symbol} · "
+    fun remainingOrders(state: AccountSnapshot) = state.orders.count {
+        it.request.symbol == position.symbol || it.positionId == position.id ||
+            it.id == position.stopLossOrderId || it.id == position.takeProfitOrderId
+    }
+
     fun status(state: AccountSnapshot, market: MarketSnapshot, unresolved: Boolean, authorized: Boolean): CloseNoticePhase {
         if (!authorized || !market.connected || !state.holdingsComplete || state.accountId != accountId ||
             state.positions.any { it.id == position.id || it.symbol == position.symbol }) return CloseNoticePhase.UNKNOWN
-        if (state.orders.any { it.request.symbol == position.symbol || it.positionId == position.id ||
-                it.id == position.stopLossOrderId || it.id == position.takeProfitOrderId }) return CloseNoticePhase.ORDERS
+        if (remainingOrders(state) > 0) return CloseNoticePhase.ORDERS
         return if (unresolved || !market.tradingReady) CloseNoticePhase.PAUSED else CloseNoticePhase.CLEAR
     }
 }

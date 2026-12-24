@@ -72,9 +72,10 @@ internal fun rememberQuantityCapacity(cache: OrderCapacityCache, brokerId: Strin
     val entry = if (draft.kind == OrderKind.MARKET) null else instrument.parsePrice(draft.entry)
     val symbol = instrument.executionSymbol
     val cacheKey = symbol?.let { OrderCapacityCache.key(brokerId, session.account.id, it, draft.side) }
-    val dynamicCapacity = brokerId == HYPERPROP_BROKER_ID
-    // Hyperprop's limit depends on the current portfolio; a prior session's cached number must not bound a new order.
-    val holdings = listOf(account.orderCapacityRevision) + account.positions.map { listOf(it.symbol, it.side, it.lotsHundredths) } +
+    val rithmic = brokerId.startsWith("rithmic-")
+    val dynamicCapacity = brokerId == HYPERPROP_BROKER_ID || rithmic
+    // Portfolio limits are per live subaccount. Never revive a persisted capacity on a new session.
+    val holdings = listOf(account.orderCapacityRevision, account.holdingsComplete) + account.positions.map { listOf(it.symbol, it.side, it.lotsHundredths) } +
         account.orders.map { listOf(it.id, it.request.symbol, it.request.side, it.request.lotsHundredths, it.filledLotsHundredths, it.role, it.reduceOnly) }
     val tradovate = brokerId.startsWith("tradovate-")
     val notifyLimit by rememberUpdatedState(onLocalLimit)
@@ -88,7 +89,7 @@ internal fun rememberQuantityCapacity(cache: OrderCapacityCache, brokerId: Strin
     var cached by remember(context) { mutableStateOf(if (dynamicCapacity) null else cache.entries.value[cacheKey.orEmpty()]) }
     var proof by remember(context) { mutableStateOf<CapacityVerification?>(null) }
     var confirmedVersion by remember(context) { mutableStateOf<Any?>(null) }
-    var refresh by remember { mutableIntStateOf(0) }
+    var refresh by remember(context) { mutableIntStateOf(0) }
     var refreshing by remember(context) { mutableStateOf(true) }
     var liveCapacity by remember(context) { mutableStateOf<OrderCapacity?>(null) }
     // Why there is no limit to show yet; a limit already known outranks it.
@@ -107,16 +108,24 @@ internal fun rememberQuantityCapacity(cache: OrderCapacityCache, brokerId: Strin
         }
         // Conflated, not restarted: an account push during a check must not throw the check away.
         var covered: Any? = null
+        var reload = rithmic && refreshKey > 0
         snapshotFlow { latestHoldings }.conflate().collect { snapshot ->
             if (observe) triggers.holdings(snapshot.rows)
             // conflate retains a pending emission even when the previous 400 ms wait
             // already included it. Never consume a transition that arrived during the check.
             if (snapshot.version != null && snapshot.version === covered) return@collect
-            refreshing = true
-            delay(400) // Coalesce typing and account pushes.
+            // A Rithmic table refresh changes the account revision as it completes. Replay
+            // that revision locally without a second loading cycle or another network call.
+            if (!rithmic || reload) refreshing = true
+            if (!rithmic) delay(400) // Coalesce typing and account pushes for network checks.
             val request = OrderRequest(symbol, draft.side, draft.kind, instrument.minLotsHundredths, entry, sourceSymbol = instrument.symbol.takeIf { instrument.isContinuous })
             val dispatched = latestHoldings.version
-            val result = try { session.orderCapacity(request, if (dynamicCapacity) null else cache.hint(brokerId, session.account.id, symbol, draft.side)) }
+            val result = try {
+                if (reload) {
+                    reload = false
+                    session.refreshOrderCapacity(request)
+                } else session.orderCapacity(request, if (dynamicCapacity) null else cache.hint(brokerId, session.account.id, symbol, draft.side))
+            }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { OrderCapacity(message = "可下单数量暂时无法确认，请刷新") }
             val maximum = result.maximumLotsHundredths
@@ -154,6 +163,7 @@ internal fun rememberQuantityCapacity(cache: OrderCapacityCache, brokerId: Strin
     val previous = if (!tradovate && !dynamicCapacity && !refreshing)
         cache.entries.collectAsState().value[cacheKey.orEmpty()] else cached
     val state = when {
+        rithmic && refreshing -> QuantityCapacityState(message = "正在核对 Rithmic 上限", loading = true)
         dynamicCapacity && refreshing -> QuantityCapacityState(message = "正在核对 Hyperprop 基础上限", loading = true)
         dynamicCapacity && liveCapacity != null -> QuantityCapacityState(liveCapacity?.maximumLotsHundredths, liveCapacity?.message)
         previous != null && refreshing -> QuantityCapacityState(previous.maximum,

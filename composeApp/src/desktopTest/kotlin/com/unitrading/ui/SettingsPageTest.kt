@@ -39,6 +39,121 @@ class SettingsPageTest {
         return runtime
     }
 
+    @Test fun desktopSearchReturnsUsableRowsAcrossCategories() {
+        render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
+        compose.onNodeWithTag("open-settings").performClick()
+        val search = compose.onNodeWithTag("settings-search")
+        fun query(text: String) {
+            search.assertIsDisplayed().performTextReplacement(text)
+            compose.waitForIdle()
+        }
+        for (term in listOf("品控", "手数", "品种限制", "手数与品控限制")) {
+            query(term)
+            compose.onNodeWithTag("edit-account-order-limits").assertIsDisplayed()
+            compose.onNodeWithTag("settings-trade-sounds").assertDoesNotExist()
+        }
+        capture("desktop-settings-limits-result")
+        compose.onNodeWithTag("edit-account-order-limits").performClick()
+        assertFooter("cancel-account-order-limits", "save-account-order-limits")
+        capture("desktop-settings-limits-editor")
+        compose.onNodeWithTag("cancel-account-order-limits").performClick()
+        compose.onNodeWithTag("edit-account-order-limits").assertIsDisplayed()
+        for (term in listOf("快捷键", "HOTKEYS")) {
+            query(term)
+            compose.onNodeWithTag("settings-keyboard-trading").assertIsDisplayed()
+            compose.onNodeWithTag("settings-shortcuts").assertIsDisplayed()
+            compose.onNodeWithTag("settings-skip-confirmation").assertDoesNotExist()
+            compose.onNodeWithTag("edit-account-order-limits").assertDoesNotExist()
+        }
+        query("快捷键")
+        capture("desktop-settings-shortcuts-result")
+        compose.onNodeWithTag("settings-shortcuts").performClick()
+        assertFooter("settings-editor-cancel", "shortcuts-save")
+        compose.onNodeWithTag("settings-editor-cancel").performClick()
+        query("不存在的功能")
+        compose.onNodeWithText("没有匹配的设置").assertIsDisplayed()
+        compose.onNodeWithTag("settings-search-clear").performClick()
+        compose.onNodeWithTag("settings-account").assertExists()
+    }
+
+    private fun assertFooter(cancel: String, save: String) {
+        val pane = compose.onNodeWithTag("settings-page").fetchSemanticsNode().boundsInRoot
+        val left = compose.onNodeWithTag(cancel).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val right = compose.onNodeWithTag(save).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(left.right <= right.left && left.center.y in right.top..right.bottom)
+        assertTrue(pane.right - right.right in 0f..36f && pane.bottom - right.bottom in 0f..36f)
+    }
+
+    @Test fun fillSoundsOnlyAppearInsideTradingAndStillOpenWithTheSwitchOff() {
+        val runtime = render(width = 1200, height = 800, light = true, platform = ChartPlatform.DESKTOP)
+        fun tap(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
+        tap("open-settings")
+        compose.onNodeWithTag("settings-nav-fill-audio").assertDoesNotExist()
+        tap("settings-nav-SETTINGS_TRADING")
+        tap("fill-audio-settings")
+        compose.onNodeWithTag("fill-enabled").assertIsOff()
+        FillMode.entries.forEach { compose.onNodeWithTag("fill-mode-$it").assertIsDisplayed() }
+        compose.onNodeWithTag("fill-mode-CLASSIC").assertDoesNotExist()
+        compose.onNodeWithTag("fill-mode-TONE").assertDoesNotExist()
+        tap("fill-mode-PRODUCT")
+        compose.onNodeWithTag("fill-kind").assertDoesNotExist()
+        compose.onNodeWithTag("fill-volume-value").performTextReplacement("64")
+        tap("fill-enabled")
+        tap("fill-save")
+        compose.waitUntil(timeoutMillis = 5_000) { runtime.tradingPreferences.preferences.value.tradeSounds }
+        assertEquals(FillMode.PRODUCT, runtime.tradingPreferences.preferences.value.fillAudio.mode)
+        tap("settings-trade-sounds")
+        compose.waitUntil(timeoutMillis = 5_000) { !runtime.tradingPreferences.preferences.value.tradeSounds }
+        compose.onNodeWithTag("fill-audio-dialog").assertDoesNotExist()
+        tap("fill-audio-settings")
+        compose.onNodeWithTag("fill-enabled").assertIsOff()
+        compose.onNodeWithTag("fill-mode-PRODUCT").assertIsSelected()
+        compose.onNodeWithTag("fill-volume-value").assertTextContains("64")
+    }
+
+    @Test fun spreadAndInstrumentVoiceCanBeConfiguredIndependently() {
+        val runtime = render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
+        fun click(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().performClick()
+        click("open-settings")
+        compose.onNodeWithTag("settings-search").performTextReplacement("点差")
+        compose.onNodeWithTag("settings-spread-BOTH").assertIsSelected()
+        click("settings-spread-TICKS")
+        compose.waitUntil(timeoutMillis = 5_000) { runtime.tradingPreferences.preferences.value.spreadDisplay == SpreadDisplay.TICKS }
+        compose.onNodeWithTag("settings-search").performTextReplacement("品种语音")
+        click("fill-audio-settings")
+        click("fill-mode-PRODUCT")
+        compose.onNodeWithText("播报语言").assertExists()
+        compose.onNodeWithTag("fill-language").assertTextContains("跟随界面 · 女声")
+        compose.onNodeWithTag("fill-phrase").assertTextEquals("微型轻质原油期货空单已成交。")
+        click("fill-language")
+        click("fill-language-ENGLISH")
+        compose.onNodeWithTag("fill-phrase").assertTextEquals("Micro WTI Crude Oil Futures. Short position opened.")
+        click("fill-save")
+        compose.waitUntil(timeoutMillis = 5_000) { runtime.tradingPreferences.preferences.value.fillAudio.mode == FillMode.PRODUCT }
+        val saved = runtime.tradingPreferences.preferences.value
+        assertEquals(SpeechLanguage.ENGLISH, saved.fillAudio.language)
+        assertEquals(SpreadDisplay.TICKS, saved.spreadDisplay)
+        assertTrue(!saved.tradeSounds)
+    }
+
+    @Test fun desktopAppearanceAndCacheEditorsKeepFooterVisible() {
+        render(width = 1200, height = 780, platform = ChartPlatform.DESKTOP)
+        compose.onNodeWithTag("open-settings").performClick()
+        for ((query, open, confirm) in listOf(
+            Triple("主题", "open-theme", "theme-save"),
+            Triple("K线颜色", "settings-candle-colors", "theme-save"),
+            Triple("线条样式", "settings-axis-colors", "axis-colors-save"),
+            Triple("交易日", "settings-trading-day-divider", "trading-day-divider-save"),
+            Triple("K线缓存", "settings-candle-cache", "candle-cache-count-save"),
+        )) {
+            compose.onNodeWithTag("settings-search").performTextReplacement(query)
+            compose.onNodeWithTag(open).assertIsDisplayed().performClick()
+            val cancel = if (confirm == "theme-save") "theme-cancel" else "settings-editor-cancel"
+            assertFooter(cancel, confirm)
+            compose.onNodeWithTag(cancel).performClick()
+        }
+    }
+
     @Test fun bothPhonePlatformsKeepTheirSettingsAndStackedRiskEditor() {
         val platform = androidx.compose.runtime.mutableStateOf(ChartPlatform.ANDROID)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(OfflineOrderBroker())).apply { paused.value = true }
@@ -105,13 +220,13 @@ class SettingsPageTest {
         compose.onNodeWithTag("settings-candle-cache").performScrollTo().performClick()
         compose.onNodeWithTag("candle-cache-count-input").performTextClearance()
         compose.onNodeWithTag("candle-cache-count-input").performTextInput("9999")
-        compose.onNodeWithTag("candle-cache-count-save").performClick()
-        compose.onNodeWithText("请输入 10000 至 50000 之间的数量。").assertExists()
+        compose.onNodeWithTag("candle-cache-count-save").assertIsNotEnabled()
+        compose.onNodeWithText("范围 10000–50000 根", substring = true).assertExists()
         compose.onNodeWithTag("candle-cache-count-input").performTextClearance()
         compose.onNodeWithTag("candle-cache-count-input").performTextInput("12000")
         compose.onNodeWithTag("candle-cache-count-save").performClick()
         compose.waitUntil(5_000) { runtime.candleCacheSettings.size.value == 12_000 }
-        compose.onNodeWithText("当前没有可清理的图表缓存。").assertExists()
+        compose.onNodeWithText("没有匹配的品种").assertExists()
     }
 
     @Test fun tabletCanSaveReplayRetentionSeparatelyFromChartRetention() {
@@ -205,6 +320,8 @@ class SettingsPageTest {
         compose.onNodeWithTag("nav-3").performClick()
         compose.onNodeWithTag("broker-picker").assertDoesNotExist()
         capture("settings-phone-dark")
+        compose.onNodeWithTag("settings-connect").assertDoesNotExist()
+        compose.onNodeWithTag("settings-add-connection").performScrollTo().performClick()
         compose.onNodeWithTag("settings-connect").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("settings-connect-rithmic").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("settings-account").performClick()
@@ -309,7 +426,8 @@ class SettingsPageTest {
         compose.onNodeWithTag("nav-1").performClick()
         compose.onNodeWithTag("open-order").performClick()
         compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithText("确认模拟下单").assertExists()
+        compose.onNodeWithTag("desktop-order-confirmation").assertExists()
+        compose.onNodeWithTag("confirm-action").assertIsEnabled()
     }
 
     @Test fun enableHotkeysSwitchHasOneCustomEditorAndNoPresetSelector() {
@@ -341,7 +459,7 @@ class SettingsPageTest {
         noPresets()
     }
 
-    @Test fun tradeSoundsSwitchStartsOffSaysItIsAJokeAndSilencesFillsWhileOff() {
+    @Test fun tradeSoundsSwitchStartsOffPreservesOriginalModeAndSilencesFillsWhileOff() {
         val played = mutableListOf<String>()
         val runtime = render(soundPlayer = object : TradeSoundPlayer { override suspend fun play(resourcePath: String) { played.add(resourcePath) } })
         val plugin = runtime.registry.plugins.first()
@@ -349,7 +467,8 @@ class SettingsPageTest {
         val spec = plugin.instruments.first()
         fun buy(id: String) = runBlocking { assertTrue(session.placeOrder(id, OrderRequest(spec.symbol, Side.BUY, OrderKind.MARKET, spec.minLotsHundredths, null)).accepted) }
         compose.onNodeWithTag("nav-3").performClick()
-        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOff().assertTextContains("搞笑功能", substring = true)
+        compose.onNodeWithTag("settings-trade-sounds").performScrollTo().assertIsOff()
+        compose.onNodeWithTag("fill-audio-settings").assertTextContains("原版音效", substring = true)
         buy("sounds-default-off")
         compose.waitForIdle()
         assertTrue(played.isEmpty())
@@ -388,6 +507,8 @@ class SettingsPageTest {
             Column { SavedLoginControls(runtime, grouped = true) { forgotten = true } }
         } }
         compose.onNodeWithTag("settings-restore-logins").assertIsEnabled()
+        compose.onNodeWithTag("forget-saved-logins").assertDoesNotExist()
+        compose.onNodeWithTag("settings-manage-logins").performClick()
         compose.onNodeWithTag("forget-saved-logins").assertIsEnabled().performClick()
         compose.onNodeWithText("取消").performClick()
         assertEquals(0, clears)

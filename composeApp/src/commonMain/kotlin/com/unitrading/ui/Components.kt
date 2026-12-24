@@ -175,7 +175,7 @@ internal fun <T> SegmentedChoice(
     options: List<T>, selected: T?, label: (T) -> String, tag: (T) -> String, onSelect: (T) -> Unit, modifier: Modifier = Modifier,
     enabled: Boolean = true, height: Dp = 40.dp, activeColor: (T) -> Color? = { null },
 ) {
-    if (desktopPanel) {
+    if (desktopPanel || LocalLandscapeTicket.current) {
         val palette = TradingColors
         Row(modifier.selectableGroup().background(palette.Shell, MaterialTheme.shapes.small).padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)) {

@@ -1,5 +1,8 @@
 package com.unitrading.chart
 
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.DialogCancelButton
+import com.unitrading.ui.TradingFormDialog
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -122,7 +125,7 @@ internal fun RangeDiagnosticDialog(
     val report = remember(environment, targets, streams) { rangeDiagnosticText(environment, targets, streams) }
     val clipboard = LocalClipboardManager.current
     val retry = targets.mapNotNull { it.series }.toSet().filter { streams[it]?.issue != null }
-    AlertDialog(
+    TradingFormDialog(
         onDismissRequest = onClose,
         title = { Text("Range 行情诊断") },
         text = {
@@ -130,11 +133,11 @@ internal fun RangeDiagnosticDialog(
                 Text(report, Modifier.testTag("range-diagnostic-report"), style = MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { TextButton({ clipboard.setText(AnnotatedString(report)) }) { Text("复制结果") } },
+        confirmButton = { DialogActionButton({ clipboard.setText(AnnotatedString(report)) }) { Text("复制结果") } },
         dismissButton = {
             Row {
                 if (retry.isNotEmpty()) TextButton({ retry.forEach(feed::retryRangeChart) }) { Text("重试") }
-                TextButton(onClose) { Text("关闭") }
+                DialogCancelButton(onClose) { Text("关闭") }
             }
         },
     )

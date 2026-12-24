@@ -161,6 +161,7 @@ internal fun DrawScope.drawIndicatorPanes(
     pineClick: PineClickRequest? = null,
     chinese: Boolean,
     x: (Double) -> Float,
+    sampler: ChartSampler? = null,
 ) {
     val labelPadding = 3.dp.toPx()
     val labelHeight = textMeasurer.measure("0", labelStyle).size.height.toFloat()
@@ -174,38 +175,40 @@ internal fun DrawScope.drawIndicatorPanes(
         val bounds = item.bounds(range, slots, candles, periodMs)
         val halfSpan = bounds.endInclusive / 2 - bounds.start / 2
         fun y(v: Double) = valueBottom - ((v / 2 - bounds.start / 2) / halfSpan * (valueBottom - valueTop)).toFloat()
-        drawLine(palette.Border, Offset(left, paneTop), Offset(right, paneTop), 1f)
+        drawPixelRule(palette.Border, Offset(left, paneTop), Offset(right, paneTop), 1f)
         val guides = item.config.guides.filter { it in bounds }
         guides.forEach { guide ->
             val color = if (kind == IndicatorKind.RSI) parseHexColor(item.config.guideColor(guide)) ?: palette.Muted else palette.Grid
-            drawLine(color, Offset(left, y(guide)), Offset(right, y(guide)), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
+            drawPixelRule(color, Offset(left, y(guide)), Offset(right, y(guide)), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
         }
         clipRect(left, paneTop + 1f, right, paneBottom) {
-            item.pine?.let { pine ->
-                val localX: (Double) -> Float = { x(it + pine.offset) }
-                val localRange = pine.local(range)
-                val hit = pineClick?.probe(Rect(left, valueTop, right, valueBottom))
-                drawPineBackground(pine.result, localRange, left, right, valueTop, valueBottom, step, localX)
-                clipRect(left, valueTop, right, paneBottom) {
-                    drawPineVisuals(pine.result, localRange, pine.local(slots), candles, periodMs,
-                        left, right, valueTop, valueBottom, step, textMeasurer,
-                        barOrigin = pine.offset, textBudget = pineTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
-                        tooltip = pineTooltip, hit = hit, chinese = chinese, x = localX, y = ::y)
-                }
-                drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip, hit, chinese)
-                pineClick?.record(item.config.id, pine.title, hit)
-            }
-            item.series.forEach { s ->
-                if (s.line.histogram) {
-                    val zero = y(0.0)
-                    val width = (step * .5f).coerceIn(1f, 8f * density)
-                    for (index in range) {
-                        val v = s.values.getOrNull(index) ?: break
-                        if (v.isNaN()) continue
-                        val barY = y(v)
-                        drawRect(if (kind == IndicatorKind.VOLUME) { val bar = candles.getOrNull(index); if (bar != null && bar.close < bar.open) palette.Down else palette.Up } else if (v >= 0) palette.Up else palette.Down, Offset(x(index.toDouble()) - width / 2, minOf(barY, zero)), Size(width, maxOf(abs(barY - zero), 1f)))
+            drawChartContent(sampler, Rect(left, paneTop, right, paneBottom)) {
+                item.pine?.let { pine ->
+                    val localX: (Double) -> Float = { x(it + pine.offset) }
+                    val localRange = pine.local(range)
+                    val hit = pineClick?.probe(Rect(left, valueTop, right, valueBottom))
+                    drawPineBackground(pine.result, localRange, left, right, valueTop, valueBottom, step, localX)
+                    clipRect(left, valueTop, right, paneBottom) {
+                        drawPineVisuals(pine.result, localRange, pine.local(slots), candles, periodMs,
+                            left, right, valueTop, valueBottom, step, textMeasurer,
+                            barOrigin = pine.offset, textBudget = pineTextBudget, geometryBudget = PineGeometryBudget(pineGeometryLimit),
+                            tooltip = pineTooltip, hit = hit, chinese = chinese, x = localX, y = ::y)
                     }
-                } else drawSeriesLine(s.values, range, parseHexColor(s.color) ?: palette.Ink, item.config.lineStyle(s.line.name), { x(it.toDouble()) }, ::y)
+                    drawPineTables(pine.result.paneTables, left, right, valueTop, valueBottom, textMeasurer, pineTableTooltip, hit, chinese)
+                    pineClick?.record(item.config.id, pine.title, hit)
+                }
+                item.series.forEach { s ->
+                    if (s.line.histogram) {
+                        val zero = y(0.0)
+                        val width = (step * .5f).coerceIn(1f, 8f * density)
+                        for (index in range) {
+                            val v = s.values.getOrNull(index) ?: break
+                            if (v.isNaN()) continue
+                            val barY = y(v)
+                            drawRect(if (kind == IndicatorKind.VOLUME) { val bar = candles.getOrNull(index); if (bar != null && bar.close < bar.open) palette.Down else palette.Up } else if (v >= 0) palette.Up else palette.Down, Offset(x(index.toDouble()) - width / 2, minOf(barY, zero)), Size(width, maxOf(abs(barY - zero), 1f)))
+                        }
+                    } else drawSeriesLine(s.values, range, parseHexColor(s.color) ?: palette.Ink, item.config.lineStyle(s.line.name), { x(it.toDouble()) }, ::y)
+                }
             }
         }
         val paneAxisLeft = when (item.pine?.result?.priceScale) {
@@ -217,7 +220,7 @@ internal fun DrawScope.drawIndicatorPanes(
             val layout = textMeasurer.measure(text, labelStyle)
             val labelX = if (paneAxisLeft) maxOf(0f, left - layout.size.width - 8f)
                 else minOf(right + 8f, size.width - layout.size.width)
-            drawText(layout, topLeft = Offset(labelX, (center - layout.size.height / 2).coerceIn(paneTop, maxOf(paneTop, paneBottom - layout.size.height))))
+            drawText(layout, topLeft = pixelOrigin(labelX, (center - layout.size.height / 2).coerceIn(paneTop, maxOf(paneTop, paneBottom - layout.size.height))))
         }
         axisText(item.formatPaneValue(bounds.endInclusive, instrument), valueTop)
         axisText(item.formatPaneValue(bounds.start, instrument), valueBottom)
@@ -237,12 +240,12 @@ internal fun DrawScope.drawIndicatorPanes(
         val readout = item.readout(readoutIndex, instrument)
         val title = textMeasurer.measure(if (chinese) readout.title else englishLabel(readout.title), labelStyle.copy(color = palette.Muted))
         clipRect(left, paneTop, right, paneBottom) {
-            drawText(title, topLeft = Offset(cursor, titleTop))
+            drawText(title, topLeft = pixelOrigin(cursor, titleTop))
             cursor += title.size.width + labelPadding * 3
             readout.values.forEach { (value, hex) ->
                 val color = parseHexColor(hex) ?: palette.Ink
                 val valueLayout = textMeasurer.measure(value, labelStyle.copy(color = color, fontWeight = FontWeight.Medium))
-                drawText(valueLayout, topLeft = Offset(cursor, titleTop))
+                drawText(valueLayout, topLeft = pixelOrigin(cursor, titleTop))
                 cursor += valueLayout.size.width + labelPadding * 3
             }
         }

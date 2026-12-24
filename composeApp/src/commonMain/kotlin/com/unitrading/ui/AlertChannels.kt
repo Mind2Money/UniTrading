@@ -28,16 +28,25 @@ internal fun AlertChannelSettings(controller: AlertController, initialChannel: A
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val secure = controller.platform?.vault != null
-    LaunchedEffect(controller) {
+    var attempt by remember(controller) { mutableIntStateOf(0) }
+    LaunchedEffect(controller, attempt) {
+        message = null
         try { initial = controller.loadDestinations() }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { message = "无法读取通知渠道" }
     }
     val seed = initial
     if (seed == null) {
-        AlertDialog(onDismissRequest = dismiss, title = { Text("通知渠道") },
-            text = { if (message == null) CircularProgressIndicator() else Text(message.orEmpty()) },
-            confirmButton = { TextButton(dismiss) { Text("关闭") } })
+        AlertShell("通知渠道", AppIcons.Tune, "channels-loading", "channels-cancel", dismiss,
+            754.dp, 676.dp, "所有警报共用此设备的渠道配置") {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                if (message == null) CircularProgressIndicator()
+                else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(message.orEmpty(), color = TradingColors.Loss)
+                    DialogActionButton({ attempt++ }, Modifier.testTag("channels-retry")) { Text("重试") }
+                }
+            }
+        }
         return
     }
     // These fields intentionally don't use rememberSaveable, preferences or workspace snapshots.
@@ -66,13 +75,14 @@ internal fun AlertChannelSettings(controller: AlertController, initialChannel: A
             busy = false
         }
     }
+    fun AlertDestinations.configured() = listOfNotNull(
+        AlertChannel.EMAIL.takeIf { listOf(smtpHost, sender, recipient, username, password).any(String::isNotBlank) },
+        AlertChannel.TELEGRAM.takeIf { bot.isNotBlank() || chat.isNotBlank() },
+        AlertChannel.NTFY.takeIf { ntfy.isNotBlank() || ntfyToken.isNotBlank() },
+        AlertChannel.WEBHOOK.takeIf { webhook.isNotBlank() || webhookToken.isNotBlank() })
     fun save() {
         val v = values()
-        val configured = listOfNotNull(
-            AlertChannel.EMAIL.takeIf { listOf(host, sender, recipient, username, password).any(String::isNotBlank) },
-            AlertChannel.TELEGRAM.takeIf { bot.isNotBlank() || chat.isNotBlank() },
-            AlertChannel.NTFY.takeIf { ntfy.isNotBlank() || ntfyToken.isNotBlank() },
-            AlertChannel.WEBHOOK.takeIf { webhook.isNotBlank() || webhookToken.isNotBlank() })
+        val configured = v.configured()
         val bad = configured.firstOrNull { !v.valid(it, tls) }
         if (bad != null) { selected = bad; message = "请检查渠道配置"; return }
         persist(v)
@@ -199,8 +209,13 @@ internal fun AlertChannelSettings(controller: AlertController, initialChannel: A
             if (wide && secure) AlertNote("本机加密存储", modifier = Modifier.padding(start = 14.dp), icon = AppIcons.Lock)
         }
     }
-    if (clearing) AlertDialog(onDismissRequest = { clearing = false }, title = { Text("清除所有渠道配置？") },
-        text = { Text("已创建的外部通知将无法发送，直至重新配置。") },
-        confirmButton = { TextButton({ clearing = false; persist(null) }) { Text("确认") } },
-        dismissButton = { TextButton({ clearing = false }) { Text("取消") } })
+    if (clearing) {
+        val channels = (seed.configured() + values().configured()).distinct().joinToString("  ·  ") { it.label }
+        ActionDialog(reviewText("清除通知渠道", "Clear notification channels"), AppIcons.DeleteSweep,
+            reviewText("清除配置", "Clear settings"), onDismiss = { clearing = false },
+            onAction = { clearing = false; persist(null) }, danger = true, tag = "channel-clear-confirm") {
+            ReviewSummary(channels.ifBlank { reviewText("本机外部通知配置", "External channels on this device") })
+            Text("已创建的外部通知将无法发送，直至重新配置。")
+        }
+    }
 }

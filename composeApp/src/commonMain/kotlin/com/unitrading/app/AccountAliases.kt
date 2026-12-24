@@ -43,6 +43,23 @@ class AccountAliasesController(private val store: SnapshotStore) {
         AccountAliases()
     })
     val aliases = current.asStateFlow()
+    internal val desktopPicker by lazy { DesktopPickerPreferences(store) }
+
+    /** Roll back a single load without overwriting edits made since the load or unrelated aliases. */
+    internal suspend fun undoLoad(changes: Map<Pair<String, String>, Pair<String, String>>, valid: () -> Boolean): Boolean {
+        return try {
+            update { old ->
+                check(valid() && changes.all { (key, value) -> old.accounts[key.first]?.get(key.second) == value.second })
+                val restored = old.accounts.toMutableMap()
+                for ((key, value) in changes) {
+                    val named = restored[key.first].orEmpty().with(key.second, value.first)
+                    if (named.isEmpty()) restored.remove(key.first) else restored[key.first] = named
+                }
+                old.copy(accounts = restored)
+            }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: IllegalStateException) { false }
+    }
 
     suspend fun setLogin(brokerId: String, alias: String): Boolean = update { it.copy(logins = it.logins.with(brokerId, alias)) }
 

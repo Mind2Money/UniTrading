@@ -92,7 +92,7 @@ class DesktopAccountPanelsUiTest {
         kotlin.test.assertTrue(chart.right <= controls.left + 1f && controls.right + 28f <= accounts.left)
         kotlin.test.assertTrue(accounts.right <= toolbar.right && controls.top >= toolbar.top && accounts.bottom <= toolbar.bottom + 1f)
         onNodeWithTag("flatten-all-accounts").assertIsDisplayed()
-        onNodeWithTag("quick-login-picker").assertIsDisplayed()
+        onNodeWithTag("quick-login-picker").assertDoesNotExist()
         onNodeWithTag("quick-account-picker").assertIsDisplayed().performClick()
         onNodeWithTag("quick-account-${runtime.registry.plugins.first().accounts.first().id}").performClick()
         onNodeWithTag("desktop-terminal-toggle").performClick()

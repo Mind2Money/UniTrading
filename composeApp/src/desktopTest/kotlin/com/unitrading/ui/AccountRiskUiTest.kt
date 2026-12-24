@@ -56,7 +56,7 @@ class AccountRiskUiTest {
             val cancel = onNodeWithTag("cancel-bulk-flatten")
             // As in every confirmation of the app: the action on the right, named for what it does.
             assertTrue(confirm.fetchSemanticsNode().boundsInRoot.left > cancel.fetchSemanticsNode().boundsInRoot.left)
-            confirm.assertTextEquals("确认平仓全部子账户")
+            confirm.assertTextEquals("确认平仓全部 1 个子账户")
             cancel.assertTextEquals("取消")
             // The app keeps the exits until a close is confirmed, which Tradovate's own close request does not.
             onNodeWithText("止损、止盈等减仓单由应用保留到平仓确认后再撤。Tradovate 的平仓请求本身也会撤掉该合约的挂单", substring = true).assertExists()
@@ -243,10 +243,11 @@ class AccountRiskUiTest {
             show(runtime, 1400, 900)
             broker.pnl("100", -250_000_000)
             awaitFailedFlattenNotice(runtime, broker)
-            onNodeWithTag("rail-order").performClick()
+            if (onAllNodesWithTag("review-order").fetchSemanticsNodes().isEmpty()) onNodeWithTag("rail-order").performClick()
             // A refusal takes the notice's place. Once it is closed, the failure is back.
             onNodeWithTag("review-order").performClick()
-            onNodeWithTag("trade-notice").assertTextEquals("2026-11-11 交易日已锁定 · 达到亏损额度；仍可平仓、撤单、收紧止损或挂减仓单。")
+            val day = requireNotNull(runtime.accountRisk.rule(broker, "100").trigger).day
+            onNodeWithTag("trade-notice").assertTextEquals("$day 交易日已锁定 · 达到亏损额度；仍可平仓、撤单、收紧止损或挂减仓单。")
             onNodeWithTag("dismiss-trade-notice").performClick()
             onNodeWithTag("trade-notice").assertTextEquals(FAILED_100)
             // So it is once an order's receipt has closed by itself.
@@ -627,12 +628,13 @@ class AccountRiskUiTest {
             runBlocking { assertNull(runtime.accountRisk.configure(broker, "100", RiskLimits(200_000_000))) }
             broker.pnl("100", -250_000_000)
             show(runtime, 1400, 900)
-            onNodeWithTag("rail-order").performClick()
+            if (onAllNodesWithTag("review-order").fetchSemanticsNodes().isEmpty()) onNodeWithTag("rail-order").performClick()
             // The monitor latches the limit without any order being tried.
             waitUntil(timeoutMillis = 5_000) { runtime.accountRisk.rule(broker, "100").trigger != null }
             onNodeWithTag("review-order").performClick()
             onNodeWithTag("confirm-action").assertDoesNotExist()
-            onNodeWithTag("trade-notice").assertTextEquals("2026-11-11 交易日已锁定 · 达到亏损额度；仍可平仓、撤单、收紧止损或挂减仓单。")
+            val day = requireNotNull(runtime.accountRisk.rule(broker, "100").trigger).day
+            onNodeWithTag("trade-notice").assertTextEquals("$day 交易日已锁定 · 达到亏损额度；仍可平仓、撤单、收紧止损或挂减仓单。")
             // One contract sold against the long of one only reduces it.
             onNodeWithTag("order-side-SELL").performClick()
             onNodeWithTag("review-order").performClick()

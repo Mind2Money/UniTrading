@@ -99,7 +99,7 @@ class DesktopWorkspaceTest {
         assertTrue(order.overlaps(chart), "The floating order must overlay the chart")
         assertEquals(chart,bounds("desktop-chart"))
         assertEquals(terminal.bottom, sidebar.bottom)
-        compose.onNodeWithTag("quick-login-picker").assertExists()
+        compose.onNodeWithTag("quick-account-picker").assertExists()
         assertTrue(bounds("desktop-market-minimize").right > sidebar.center.x, "Its fold button is in the panel's top right corner")
         val target = File("../artifacts/desktop-panels-open.png")
         target.parentFile.mkdirs()

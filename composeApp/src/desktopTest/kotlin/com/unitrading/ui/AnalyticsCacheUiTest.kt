@@ -1,8 +1,13 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import com.unitrading.DesktopSnapshotStore
@@ -53,7 +58,11 @@ class AnalyticsCacheUiTest {
         }
     }
     private fun render(runtime: TradingRuntime) =
-        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f), LocalChartPlatform provides ChartPlatform.IOS) { TradingScreen(runtime) } }
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(.8f), LocalChartPlatform provides ChartPlatform.IOS) {
+                Box(Modifier.requiredSize(400.dp, 800.dp)) { TradingScreen(runtime) }
+            }
+        }
 
     /** Trades cached by an earlier run for the saved login. */
     private fun seed(runtime: TradingRuntime) {
@@ -110,7 +119,9 @@ class AnalyticsCacheUiTest {
         val runtime = TradingRuntime(store, credentialStore = SavedLogins(), includeDemoBrokers = true).apply { paused.value = true }
         seed(runtime)
         render(runtime)
-        compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("nav-3").performClick()
+        compose.onNodeWithTag("forget-saved-logins").assertDoesNotExist()
+        compose.onNodeWithTag("settings-manage-logins").performScrollTo().performClick()
         forgetAndExpectNothingCached(runtime)
     }
 
@@ -189,8 +200,10 @@ class AnalyticsCacheUiTest {
             runtime.savedLogins.savedCount.value == 1 && runtime.analyticsCache.rows.value["tradovate-demo-42"]?.get("100") == listOf(older) && "older" in stored()
         }
         assertTrue(runtime.savedLogins.saved("tradovate-demo-42"))
-        compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("nav-3").performClick()
+        compose.onNodeWithTag("settings-account-more").performScrollTo().performClick()
         compose.onNodeWithTag("settings-disconnect").performScrollTo().assertTextContains("断开当前连接，保留本机登录").performClick()
+        compose.onNodeWithTag("confirm-disconnect").performClick()
         compose.onNodeWithTag("welcome-login").assertExists()
         // Whatever the disconnect started on the cache has finished once a later write has passed the cache's lock.
         val later = thread(isDaemon = true) { runBlocking { runtime.analyticsCache.update("another-login", "9", listOf(trade("elsewhere", 2, 1_000_000))) } }
@@ -200,8 +213,11 @@ class AnalyticsCacheUiTest {
         // Connected again, the broker returns only a newer trade; the analytics page still counts the older one.
         snapshot.value = snapshot.value.copy(trades = listOf(trade("newer", 1, 1_000_000)))
         compose.runOnIdle { runtime.registry.register(remote("tradovate-demo-42")) }
-        compose.onNodeWithTag("toggle-account-overview").performClick()
-        compose.onNodeWithTag("account-tab-2").performClick()
+        compose.waitUntil(5_000) { "newer" in stored() }
+        compose.onNodeWithTag("nav-4").performClick()
+        // The reconnect notification can still overlay the top row of the phone.
+        compose.onNodeWithTag("account-tab-2").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithTag("account-tab-2").assertIsSelected()
         compose.onNodeWithTag("analytics-range-all").performClick()
         compose.onNodeWithTag("account-analytics").performScrollToNode(hasText("盈利 2 · 亏损 0 · 持平 0 · 待确认 0"))
     }
@@ -215,8 +231,10 @@ class AnalyticsCacheUiTest {
         render(runtime)
         compose.waitUntil(5_000) { runtime.savedLogins.savedCount.value == 1 && "older" in stored() }
         assertFalse(runtime.savedLogins.saved("offline-orders"))
-        compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("nav-3").performClick()
+        compose.onNodeWithTag("settings-account-more").performScrollTo().performClick()
         compose.onNodeWithTag("settings-disconnect").performScrollTo().performClick()
+        compose.onNodeWithTag("confirm-disconnect").performClick()
         compose.onNodeWithTag("welcome-login").assertExists()
         compose.waitUntil(5_000) { "offline-orders" !in runtime.analyticsCache.rows.value && "older" !in stored() }
         assertEquals(listOf("cached"), runtime.analyticsCache.rows.value["tradovate-demo-42"]?.get("1001")?.map { it.id }, "the saved login's trades stay")
@@ -230,7 +248,7 @@ class AnalyticsCacheUiTest {
         // From a run whose fee lookup failed: the broker's window has moved past the trade since.
         runBlocking { runtime.analyticsCache.update("offline-orders", "100", listOf(trade("unsettled", 9, 0).copy(netPnlMicros = null))) }
         render(runtime)
-        compose.onNodeWithTag("toggle-account-overview").performClick()
+        compose.onNodeWithTag("nav-4").performClick()
         val overview = compose.onNode(hasScrollToNodeAction() and hasAnyAncestor(hasTestTag("account-overview")))
         overview.performScrollToNode(hasTestTag("overview-unknown-closed"))
         compose.onNodeWithTag("overview-realized").assertTextEquals("+5.00")
@@ -248,7 +266,7 @@ class AnalyticsCacheUiTest {
         // From an earlier run: a trade older than what the broker returns now.
         runBlocking { runtime.analyticsCache.update("offline-orders", "100", listOf(trade("older", 20, 300_000_000))) }
         render(runtime)
-        compose.onNodeWithTag("toggle-account-overview").performClick()
+        compose.onNodeWithTag("nav-4").performClick()
         val overview = compose.onNode(hasScrollToNodeAction() and hasAnyAncestor(hasTestTag("account-overview")))
         overview.performScrollToNode(hasTestTag("overview-realized"))
         compose.onNodeWithTag("overview-realized").assertTextEquals("+200.00")
@@ -286,7 +304,7 @@ class AnalyticsCacheUiTest {
         // From an earlier run: a trade older than what the broker returns now, and one the broker has since paired under another id.
         runBlocking { runtime.analyticsCache.update("offline-orders", "100", listOf(cachedOnly, trade("fill-B-C", 2, -5_000_000))) }
         render(runtime)
-        compose.onNodeWithTag("toggle-account-overview").performClick()
+        compose.onNodeWithTag("nav-4").performClick()
         compose.onNodeWithTag("account-tab-2").performClick()
         compose.onNodeWithTag("analytics-range-all").performClick()
         val day = cachedOnly.closeDate(TimeZone.of("America/Chicago"))

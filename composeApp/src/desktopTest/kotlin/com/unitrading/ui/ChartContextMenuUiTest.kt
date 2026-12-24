@@ -27,7 +27,7 @@ import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.*
 
-/** A right click or long press on the empty plot offers entry orders, including both limits at the clicked price. */
+/** A right click or long press on the empty plot offers entry orders, with price-filtered limits on desktop. */
 @OptIn(ExperimentalTestApi::class)
 class ChartContextMenuUiTest {
     @get:Rule val compose = createComposeRule()
@@ -39,8 +39,9 @@ class ChartContextMenuUiTest {
         if (panel != null) runBlocking { assertTrue(runtime.tradingPreferences.setDesktopOrderMode(panel)) }
         if (skipConfirmation) runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
         compose.waitForIdle()
     }
     private fun chart() = compose.onNodeWithTag("trading-chart")
@@ -172,6 +173,21 @@ class ChartContextMenuUiTest {
         compose.onNode(hasTestTag("order-kind-LIMIT") and hasAnyAncestor(hasTestTag("desktop-order"))).assertIsSelected()
         compose.onNode(hasTestTag("order-entry") and hasAnyAncestor(hasTestTag("desktop-order"))).assertTextContains("5490.00")
         assertTrue(broker.placed.isEmpty(), "Choosing a context-menu order must never submit it")
+    }
+
+    @Test fun priceAxisMarginEditorSetsTheRightGapWhenTheViewResets() {
+        render()
+        compose.onNodeWithTag("price-axis-menu-button").performClick()
+        compose.onNodeWithTag("axis-menu-margins").performClick()
+        compose.onNodeWithTag("margin-right").performTextReplacement("17")
+        compose.onNodeWithTag("margin-confirm").performClick()
+        compose.waitUntil(5000) { runtime.chartPreferences.preferences.value.marginsFor("main")?.rightBars == 17 }
+        compose.waitForIdle()
+        chart().performMouseInput { moveTo(center); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        compose.onNodeWithTag("plot-reset").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(-17.0, chartState().getValue("offset").toDouble())
+        assertTrue(broker.placed.isEmpty())
     }
 
     @Test fun desktopMenuOmitsCopyPriceAndResetsTheView() {
@@ -382,11 +398,18 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("confirm-action").assertDoesNotExist()
         assertTrue(broker.placed.isEmpty())
         rightClick(549_000)
-        item("SELL-LIMIT").assertExists()
+        item("SELL-LIMIT").assertDoesNotExist()
         item("SELL-STOP").assertExists()
         compose.onNodeWithText("Alt + Shift + S", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("plot-stop-limit-unavailable").assertDoesNotExist()
         compose.onNodeWithText("止损限价单", substring = true, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    private fun assertOrderReview(side: String, kind: String) {
+        val review = hasAnyAncestor(hasTestTag("desktop-order-confirmation"))
+        for (label in listOf("确认订单", "Tradovate Demo", "TESTZ6", side, kind, "1 张")) {
+            compose.onNode(review and hasText(label)).assertExists()
+        }
     }
 
     @Test fun theMenuOffersAMarketBuyAndSellWhereverItOpensAndTheyTakeNoPrice() {
@@ -400,7 +423,7 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("order-kind-MARKET").assertIsSelected()
         assertTrue(broker.placed.isEmpty(), "Selecting a menu item only opens the order form")
         compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithText("TESTZ6 · 卖出市价 · 1 张").assertExists()
+        assertOrderReview("卖出", "市价")
         assertTrue(broker.placed.isEmpty(), "Nothing reaches the broker before the confirmation")
         compose.onNodeWithTag("confirm-action").performClick()
         compose.waitUntil(5000) { broker.placed.size == 1 }
@@ -475,7 +498,7 @@ class ChartContextMenuUiTest {
     @Test fun desktopContextMenuHasDistinctIconsWithoutRestoringRemovedItems() {
         render()
         rightClick(549_000)
-        listOf("reset", "BUY-MARKET", "SELL-MARKET", "BUY-LIMIT", "SELL-LIMIT", "SELL-STOP", "open-order", "objects", "templates", "remove-indicators", "remove-drawings", "settings")
+        listOf("reset", "BUY-MARKET", "SELL-MARKET", "BUY-LIMIT", "SELL-STOP", "open-order", "objects", "templates", "remove-indicators", "remove-drawings", "settings")
             .forEach { compose.onNodeWithTag("plot-icon-$it", useUnmergedTree = true).assertExists() }
         compose.onNodeWithTag("plot-copy-price").assertDoesNotExist()
         compose.onNodeWithTag("plot-paste-drawing").assertDoesNotExist()
@@ -490,7 +513,7 @@ class ChartContextMenuUiTest {
         item("BUY-LIMIT").performClick()
         compose.onNodeWithTag("review-order").performClick()
         compose.onNodeWithTag("desktop-order-confirmation").assertIsDisplayed()
-        compose.onNodeWithText("TESTZ6 · 买入限价 · 1 张").assertExists()
+        assertOrderReview("买入", "限价")
         compose.onNodeWithTag("confirm-action").assertIsEnabled()
         assertTrue(broker.placed.isEmpty())
         val folder = File("../artifacts/desktop-order").also { it.mkdirs() }
@@ -570,7 +593,21 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("confirm-action").assertDoesNotExist()
     }
 
-    @Test fun belowTheBidBothLimitsAreOfferedAndAMarketableSellLimitKeepsItsPriceThroughConfirmation() {
+    @Test fun atTheLastPriceOnlyMarketsRemainWithinTheSpread() {
+        render()
+        val quote = Quote(549_975, 550_025, broker.time, lastTrade = 550_000)
+        compose.runOnIdle { broker.market.value = broker.market.value.copy(quotes = mapOf(broker.spec.symbol to quote)) }
+        compose.waitForIdle()
+        rightClick(550_000)
+        for (side in listOf("BUY", "SELL")) {
+            item("$side-MARKET").assertExists()
+            item("$side-LIMIT").assertDoesNotExist()
+            item("$side-STOP").assertDoesNotExist()
+        }
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun belowTheBidOnlyBuyLimitIsListedAndTheFullTicketStillAllowsManualChanges() {
         render()
         rightClick(549_000)
         val folder = File("../artifacts").also { it.mkdirs() }
@@ -578,16 +615,16 @@ class ChartContextMenuUiTest {
         ImageIO.write(compose.onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(folder, "chart-context-menu.png"))
         item("BUY-STOP").assertDoesNotExist()
         item("SELL-STOP").assertTextContains("卖出突破 1 张 @ 5490.00")
-        item("BUY-LIMIT").assertTextContains("买入限价 1 张 @ 5490.00")
-        item("SELL-LIMIT").assertTextContains("卖出限价 1 张 @ 5490.00").performClick()
         item("SELL-LIMIT").assertDoesNotExist()
+        item("BUY-LIMIT").assertTextContains("买入限价 1 张 @ 5490.00").performClick()
+        compose.onNodeWithTag("order-side-BUY").assertIsSelected()
+        compose.onNodeWithTag("order-side-SELL").performClick()
         compose.onNodeWithTag("order-side-SELL").assertIsSelected()
         compose.onNodeWithTag("order-kind-LIMIT").assertIsSelected()
         compose.onNodeWithTag("order-entry").assertTextContains("5490.00")
         assertTrue(broker.placed.isEmpty(), "A menu selection cannot send an order")
         compose.onNodeWithTag("review-order").performClick()
-        compose.onNodeWithText("确认 Tradovate Demo 下单").assertExists()
-        compose.onNodeWithText("TESTZ6 · 卖出限价 · 1 张").assertExists()
+        assertOrderReview("卖出", "限价")
         compose.onNodeWithTag("confirm-warning").assertTextEquals(MARKETABLE_LIMIT_WARNING)
         assertTrue(broker.placed.isEmpty(), "Nothing reaches the broker before the confirmation")
         compose.onNodeWithTag("confirm-action").assertIsEnabled().performClick()
@@ -596,14 +633,14 @@ class ChartContextMenuUiTest {
         assertTrue(runtime.drawings.drawings.isEmpty())
     }
 
-    @Test fun aboveTheAskBothLimitsAreOfferedAndABuyStopStillUsesThePanelQuantity() {
+    @Test fun aboveTheAskOnlySellLimitIsOfferedAndABuyStopStillUsesThePanelQuantity() {
         render(skipConfirmation = true)
         compose.onNodeWithTag("desktop-order").assertIsDisplayed()
         compose.onNodeWithTag("order-quantity").performTextReplacement("3")
         compose.waitForIdle()
         rightClick(551_000)
         item("SELL-STOP").assertDoesNotExist()
-        item("BUY-LIMIT").assertTextContains("买入限价 3 张 @ 5510.00")
+        item("BUY-LIMIT").assertDoesNotExist()
         item("SELL-LIMIT").assertTextContains("卖出限价 3 张 @ 5510.00")
         item("BUY-STOP").assertTextContains("买入突破 3 张 @ 5510.00").performClick()
         compose.onNodeWithTag("order-entry").assertTextContains("5510.00")

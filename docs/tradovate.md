@@ -19,7 +19,9 @@
 
 使用 WebView2 自有密码管理功能，开启 `IsPasswordAutosaveEnabled` 和 `IsGeneralAutofillEnabled`。是否保存由浏览器提示和用户选择决定；应用不复制密码到自己的数据库。
 
-独立 profile 位于 `%LOCALAPPDATA%/UniTrading/browser/demo` 与 `.../live`。该目录不是用户已有的 Edge/Chrome profile。首次登录保留最多 60 秒供浏览器保存密码，并显示倒计时；只观察密码库文件的大小/修改时间，不读取内容。保存完成、已记住的登录或续期会话在短暂等待后自动返回，也可点击“立即返回”。明确点击“取消登录”仍会放弃本次交接。
+Windows 登录窗口按环境使用独立的 WebView2 配置目录，分别位于 `%LOCALAPPDATA%/UniTrading/browser/demo` 和 `.../live`。外部 Edge、Chrome 及另一环境保存的密码不会自动带入。验证成功即收起登录窗口。不会为保存密码而停留在网页交易台。下次进入同一环境时，若有多个账号，可点击账号框选择浏览器提供的候选项。是否提供保存和填充由 WebView2 决定。
+
+手动登录和续期均在后台用约 1.5 秒完成交接。系统不再根据历史登录或密码库文件变动推断密码已保存。点击“取消登录”仍会放弃本次交接。
 
 需要系统 Microsoft Edge WebView2 Runtime 和 Windows .NET Framework 4.x。`:composeApp:run` 会自动构建/准备 native host；无需 .NET SDK。
 
@@ -152,10 +154,10 @@
 - 1.1.3 起会话通过重定向进程管道或限定 origin 的 Android WebMessage 交接后，在本机加密保存，不写入 Demo JSON、命令行、日志或剪贴板。
 - Windows 使用当前用户 DPAPI，文件位于 `%LOCALAPPDATA%/UniTrading/credentials-v1/tradovate.dpapi`；设置 `UNITRADING_DATA_DIR` 时改为该目录下的 `credentials-v1`。macOS 的文件在 `~/Library/Application Support/UniTrading/credentials-v1`（文件名相同），内容为 AES-256-GCM，随机密钥存在登录钥匙串（按数据目录和文件各一把，不同步到 iCloud），通过系统 `security` 工具读写，避免 ad-hoc 签名的应用每次更新后弹出钥匙串授权。Android 使用 Keystore AES-256-GCM，密文位于应用 `noBackupFilesDir`。
 - 重启按用户 ID 和 Demo/Live 环境恢复有效会话，从服务器重新同步账户，恢复上次选择的交易商/账户。运行中续期同步保存；临近过期的会话先续期再读取账户。过期、撤销的登录需要重新认证；网络故障保留凭据并提供重试入口。
-- 「设置 → 已保存的登录」（登录页和空合约页也有）提供“清除已保存登录”，确认后删除应用保存的会话（含已记住的 Rithmic 密码）和本机缓存的交易分析平仓记录，并断开连接；不撤单、不平仓、不清空浏览器密码，也不删除子账户风控规则。正常退出和设置里的“断开 <登录>”保留会话，重启仍可恢复；断开已保存的登录也保留它在本机缓存的交易分析平仓记录，没有记住密码的 Rithmic 登录断开时删除，见[账户分析](account-analytics.md#本机平仓缓存)。
+- 「设置 → 已保存的登录」（登录页和空合约页也有）提供“清除已保存登录”，确认后删除应用保存的会话（含已记住的 Rithmic 密码）和本机缓存的交易分析平仓记录，并断开连接；Windows 同时清除应用内 Tradovate Demo 和 Live 两个登录窗口保存的账号、密码及网站数据。不会撤单、平仓或删除子账户风控规则。正常退出和设置里的“断开 <登录>”保留会话，重启仍可恢复；断开已保存的登录也保留它在本机缓存的交易分析平仓记录，没有记住密码的 Rithmic 登录断开时删除，见[账户分析](account-analytics.md#本机平仓缓存)。
 - 旧版本只保存浏览器资料，升级后须成功登录一次才能建立应用会话存档。iOS 尚无登录组件，也未接入凭据存储。
 - 只接受官方主文档和匹配环境的消息；拦截非白名单导航、下载与证书失败，不绕过服务端挑战。
-- 不删除用户的浏览器资料或清空凭据；如需清理，可使用本应用的独立浏览器 profile 和系统密码服务设置进行管理。
+- 只想换账号时，在 Windows 的“连接 Tradovate”中选 Demo 或 Live，点击“清除 Demo 网页登录记录”或“清除 Live 网页登录记录”。此操作会删除该环境下所有账号的网页记录，保留应用加密会话、交易连接和另一环境的记录。若提示失败，请先关闭相应的登录窗口再重试。两种清除方式都不影响外部浏览器或系统密码管理器。
 
 ## 构建与测试
 

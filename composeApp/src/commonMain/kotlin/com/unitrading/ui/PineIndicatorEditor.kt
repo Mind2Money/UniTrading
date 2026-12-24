@@ -35,9 +35,6 @@ import com.unitrading.chart.pine.parsePineSession
 import com.unitrading.chart.pine.pineInputAnchors
 import com.unitrading.chart.pine.pineSourceOptions
 import com.unitrading.chart.pine.settingsInputs
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 internal data class PineInputPick(val chartId: String, val anchor: PineInputAnchor, val apply: (Map<String, String>?) -> Unit) {
     fun select(timeMs: Long, price: Double) = apply(anchor.values(timeMs, price))
@@ -49,9 +46,8 @@ internal data class PineInputPick(val chartId: String, val anchor: PineInputAnch
 internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String, String>, error: String?, saving: Boolean, styleOnly: Boolean,
     styles: Map<Int, PineOutputStyle>, onStyles: (Map<Int, PineOutputStyle>) -> Unit,
     onSource: (String) -> Unit, onInputs: (Map<String, String>) -> Unit,
-    libraries: Map<String, String>, compile: suspend (String, Map<String, String>) -> PineScript,
+    script: PineScript?, checking: Boolean, filter: PineSettingsFilter, folded: Set<String>, onToggle: (String) -> Unit,
     onPickAnchor: ((PineInputAnchor) -> Unit)? = null) {
-    var script by remember(source, libraries) { mutableStateOf<PineScript?>(null) }
     val specs = remember(script) { script?.settingsInputs }
     val outputs = remember(script, inputs, styleOnly) {
         if (styleOnly) script?.outputSpecs(inputs).orEmpty() else emptyList()
@@ -59,14 +55,12 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
     var overLimit by remember { mutableStateOf(false) }
     var showSource by remember { mutableStateOf<Boolean?>(null) }
     var help by remember { mutableStateOf<PineInputSpec?>(null) }
-    val openingSource = remember { source }
-    LaunchedEffect(source, libraries) {
-        if (source != openingSource) delay(100)
-        script = withContext(Dispatchers.Default) {
-            try { compile(source, libraries) } catch (_: PineException) { null }
-        }
+    val rowsByGroup = remember(specs, styleOnly) { pineInputRows(specs.orEmpty(), styleOnly) }
+    val groups = remember(rowsByGroup, filter, inputs, styleOnly) { filter.apply(rowsByGroup, inputs, styleOnly) }
+    val outputIds = remember(outputs, styles, filter) {
+        outputs.filter { filter.includes(it, styles) }.mapTo(mutableSetOf()) { it.id }
     }
-    val groups = remember(specs, styleOnly) { pineInputRows(specs.orEmpty(), styleOnly) }
+    val locked = source.startsWith(com.unitrading.chart.pine.LICENSED_PINE)
     val anchors = remember(specs) { pineInputAnchors(specs.orEmpty()) }
     val currentInputs by rememberUpdatedState(inputs)
     fun changeInput(spec: PineInputSpec, next: String) {
@@ -74,61 +68,73 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
         onInputs(currentInputs + (spec.key to next.take(limit)))
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (outputs.isNotEmpty()) PineOutputStyleEditor(outputs, styles, !saving, onStyles)
-        for ((group, rows) in groups) SettingsBlock(group) {
-            for ((row, levels) in rows) {
-                if (levels.isNotEmpty()) {
-                    PineLevelGrid(index, levels, inputs, !saving, styleOnly, ::changeInput) { help = it }
-                    continue
-                }
-                val tip = row.firstOrNull { it.tooltip.isNotBlank() }
-                val boolSession = row.size == 2 && row[0].kind == PineInputKind.BOOL &&
-                    row[1].kind == PineInputKind.SESSION && row[1].stringOptions.isEmpty() && !row[1].showTitle
-                if (boolSession) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val toggle = row[0]
-                        val session = row[1]
-                        PineInputCheckbox(index, toggle, inputs[toggle.key] ?: toggle.defaultValue, !saving && toggle.enabled(inputs), Modifier.weight(1f)) {
-                            changeInput(toggle, it)
-                        }
-                        PineSessionEditor(session, inputs[session.key] ?: session.defaultValue, "pine-input-$index-${session.key}", !saving && session.enabled(inputs),
-                            Modifier.widthIn(max = 222.dp).weight(1.8f)) { changeInput(session, it) }
-                        InputHelp(tip) { help = it }
+        if (outputIds.isNotEmpty()) {
+            PineSettingsGroup("绘图样式", outputIds.size, "pine-group-outputs", "outputs" in folded, filter.active,
+                { onToggle("outputs") }) {
+                PineOutputStyleEditor(outputs, styles, !saving, onStyles, outputIds)
+            }
+        }
+        for ((group, rows) in groups) key(group) {
+            // Store no group titles or source fragments in local preferences.
+            val token = "${if (styleOnly) "s" else "i"}-${group.length}-${group.hashCode()}"
+            val count = rows.sumOf { it.fields.size + it.levels.size }
+            PineSettingsGroup(group.ifBlank { "常规参数" }, count, "pine-group-$token", token in folded, filter.active,
+                { onToggle(token) }) {
+                for ((row, levels) in rows) {
+                    if (levels.isNotEmpty()) {
+                        PineLevelGrid(index, levels, inputs, !saving, styleOnly, ::changeInput) { help = it }
+                        continue
                     }
-                } else if (row.size == 2 && row[0].kind == PineInputKind.BOOL && !row[1].showTitle &&
-                    row[1].kind in setOf(PineInputKind.STRING, PineInputKind.ENUM, PineInputKind.SOURCE, PineInputKind.TIMEFRAME)) {
-                    val (toggle, option) = row
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PineInputCheckbox(index, toggle, inputs[toggle.key] ?: toggle.defaultValue, !saving && toggle.enabled(inputs),
-                            Modifier.weight(1f)) { changeInput(toggle, it) }
-                        Box(Modifier.weight(1f)) {
-                            PineInputRow(index, option, inputs[option.key] ?: option.defaultValue, !saving && option.enabled(inputs),
-                                { changeInput(option, it) }, { help = it })
+                    val tip = row.firstOrNull { it.tooltip.isNotBlank() }
+                    val boolSession = row.size == 2 && row[0].kind == PineInputKind.BOOL &&
+                        row[1].kind == PineInputKind.SESSION && row[1].stringOptions.isEmpty() && !row[1].showTitle
+                    if (boolSession) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val toggle = row[0]
+                            val session = row[1]
+                            PineInputCheckbox(index, toggle, inputs[toggle.key] ?: toggle.defaultValue, !saving && toggle.enabled(inputs), Modifier.weight(1f)) {
+                                changeInput(toggle, it)
+                            }
+                            PineSessionEditor(session, inputs[session.key] ?: session.defaultValue, "pine-input-$index-${session.key}", !saving && session.enabled(inputs),
+                                Modifier.widthIn(max = 222.dp).weight(1.8f)) { changeInput(session, it) }
+                            InputHelp(tip) { help = it }
                         }
-                        InputHelp(toggle) { help = it }
-                    }
-                } else if (row.all { it.kind == PineInputKind.BOOL }) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                        for (spec in row) {
-                            PineInputCheckbox(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving && spec.enabled(inputs)) { changeInput(spec, it) }
+                    } else if (row.size == 2 && row[0].kind == PineInputKind.BOOL && !row[1].showTitle &&
+                        row[1].kind in setOf(PineInputKind.STRING, PineInputKind.ENUM, PineInputKind.SOURCE, PineInputKind.TIMEFRAME)) {
+                        val (toggle, option) = row
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PineInputCheckbox(index, toggle, inputs[toggle.key] ?: toggle.defaultValue, !saving && toggle.enabled(inputs),
+                                Modifier.weight(1f)) { changeInput(toggle, it) }
+                            Box(Modifier.weight(1f)) {
+                                PineInputRow(index, option, inputs[option.key] ?: option.defaultValue, !saving && option.enabled(inputs),
+                                    { changeInput(option, it) }, { help = it })
+                            }
+                            InputHelp(toggle) { help = it }
                         }
-                        InputHelp(tip) { help = it }
-                    }
-                } else {
-                    // Keep controls readable on small displays when a script groups several long fields.
-                    for (spec in row) PineInputRow(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving && spec.enabled(inputs),
-                        onChange = { changeInput(spec, it) }, onHelp = { help = it })
-                    if (onPickAnchor != null) for (anchor in anchors.filter { anchor -> row.any { it.key == anchor.key } }) {
-                        TextButton({ onPickAnchor(anchor) }, Modifier.testTag("pine-anchor-pick-$index-${anchor.key}"),
-                            enabled = anchor.enabled(inputs) && !saving) { Text("在图表选取 ${anchor.title}") }
+                    } else if (row.all { it.kind == PineInputKind.BOOL }) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                            for (spec in row) {
+                                PineInputCheckbox(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving && spec.enabled(inputs)) { changeInput(spec, it) }
+                            }
+                            InputHelp(tip) { help = it }
+                        }
+                    } else {
+                        // Keep controls readable on small displays when a script groups several long fields.
+                        for (spec in row) PineInputRow(index, spec, inputs[spec.key] ?: spec.defaultValue, !saving && spec.enabled(inputs),
+                            onChange = { changeInput(spec, it) }, onHelp = { help = it })
+                        if (onPickAnchor != null) for (anchor in anchors.filter { anchor -> row.any { it.key == anchor.key } }) {
+                            TextButton({ onPickAnchor(anchor) }, Modifier.testTag("pine-anchor-pick-$index-${anchor.key}"),
+                                enabled = anchor.enabled(inputs) && !saving) { Text("在图表选取 ${anchor.title}") }
+                        }
                     }
                 }
             }
         }
-        if (specs != null && styleOnly && groups.isEmpty() && outputs.isEmpty()) Text("此脚本的绘图样式由源码定义。", style = MaterialTheme.typography.bodyMedium)
-        if (!styleOnly) {
+        if (filter.active && groups.isEmpty() && outputIds.isEmpty() && !checking) PineEmptyFilter(filter)
+        else if (specs != null && styleOnly && groups.isEmpty() && outputs.isEmpty()) Text("此脚本的绘图样式由源码定义。", style = MaterialTheme.typography.bodyMedium)
+        if (!styleOnly && !locked && !filter.active) {
             if (groups.isNotEmpty()) HorizontalDivider(Modifier.padding(top = 8.dp))
-            val sourceOpen = showSource ?: specs.orEmpty().none { it.key != PINE_CALCULATED_BARS_INPUT }
+            val sourceOpen = showSource ?: (specs.orEmpty().none { it.key != PINE_CALCULATED_BARS_INPUT } || error != null)
             if (specs.orEmpty().isNotEmpty()) TextButton({ showSource = !sourceOpen }, Modifier.testTag("pine-source-disclosure-$index")) {
                 Icon(if (sourceOpen) AppIcons.ExpandLess else AppIcons.ExpandMore, null, Modifier.size(18.dp))
                 Text("Pine 源码")
@@ -137,23 +143,31 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                 val message = when {
                     overLimit -> "最多 $MAX_PINE_SOURCE_LENGTH 字符，超长输入未应用。"
                     source.isBlank() -> "请输入 Pine 源码。"
-                    else -> error
+                    else -> null
                 }
+                if (message != null) Text(message, Modifier.fillMaxWidth().testTag("indicator-pine-support-$index"),
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(source, { value ->
                     overLimit = value.length > MAX_PINE_SOURCE_LENGTH
-                    if (!overLimit) onSource(value)
+                    if (!overLimit) {
+                        showSource = true
+                        onSource(value)
+                    }
                 }, Modifier.fillMaxWidth().testTag("indicator-pine-source-$index"), enabled = !saving,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    label = { Text("Pine 源码") }, minLines = 4, maxLines = 10, isError = message != null,
+                    label = { Text("Pine 源码") }, minLines = 4, maxLines = 10, isError = message != null || error != null,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                    supportingText = { Text(message ?: "${source.length} / $MAX_PINE_SOURCE_LENGTH 字符", Modifier.testTag("indicator-pine-support-$index")) })
+                    supportingText = if (message != null) null else {
+                        { Text(if (checking) "正在校验源码" else "${source.length} / $MAX_PINE_SOURCE_LENGTH 字符",
+                            Modifier.testTag("indicator-pine-support-$index")) }
+                    })
             }
         }
     }
     help?.let { spec ->
-        AlertDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
+        TradingFormDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
             text = { Text(spec.tooltip, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton({ help = null }) { Text("关闭") } })
+            confirmButton = { DialogActionButton({ help = null }) { Text("关闭") } })
     }
 }
 
@@ -163,7 +177,7 @@ internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSp
     var values by remember { mutableStateOf(emptyMap<String, String>()) }
     var help by remember { mutableStateOf<PineInputSpec?>(null) }
     val valid = inputs.all { it.parse(values[it.key] ?: it.defaultValue) != null }
-    AlertDialog(onDismissRequest = onCancel, modifier = Modifier.testTag("pine-input-confirmation"),
+    TradingFormDialog(onDismissRequest = onCancel, modifier = Modifier.testTag("pine-input-confirmation"),
         title = { Text(title) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
@@ -176,12 +190,12 @@ internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSp
                 }
             }
         },
-        confirmButton = { TextButton({ onApply(values) }, Modifier.testTag("pine-input-confirm"), enabled = valid) { Text("添加到图表") } },
-        dismissButton = { TextButton(onCancel) { Text("取消") } })
+        confirmButton = { DialogActionButton({ onApply(values) }, Modifier.testTag("pine-input-confirm"), enabled = valid) { Text("添加到图表") } },
+        dismissButton = { DialogCancelButton(onCancel) { Text("取消") } })
     help?.let { spec ->
-        AlertDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
+        TradingFormDialog(onDismissRequest = { help = null }, title = { androidx.compose.material3.Text(spec.title) },
             text = { Text(spec.tooltip, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton({ help = null }) { Text("关闭") } })
+            confirmButton = { DialogActionButton({ help = null }) { Text("关闭") } })
     }
 }
 
@@ -223,7 +237,10 @@ private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled
         return
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (spec.showTitle) androidx.compose.material3.Text(spec.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        if (spec.showTitle) {
+            val name = if (spec.key == PINE_CALCULATED_BARS_INPUT) LocalLanguage.current.render("计算历史根数") else spec.title
+            androidx.compose.material3.Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        }
         val percentage = spec.kind == PineInputKind.INT && spec.min == 0.0 && spec.max == 100.0 &&
             spec.numericOptions.isEmpty() && (spec.step == null || spec.step == 1.0)
         if (percentage) {
@@ -314,13 +331,13 @@ private fun PineSessionEditor(spec: PineInputSpec, value: String, tag: String, e
     if (advanced) {
         var raw by remember { mutableStateOf(value) }
         val parsed = parsePineSession(raw.trim())
-        AlertDialog(onDismissRequest = { advanced = false }, title = { androidx.compose.material3.Text(spec.title) },
+        TradingFormDialog(onDismissRequest = { advanced = false }, title = { androidx.compose.material3.Text(spec.title) },
             text = {
                 OutlinedTextField(raw, { raw = it.take(64) }, Modifier.fillMaxWidth().testTag("$tag-raw"),
                     label = { Text("Sessions and days") }, isError = parsed == null,
                     supportingText = { Text("e.g. 0930-1130,1300-1600:23456") })
             },
-            confirmButton = { TextButton({ onChange(raw.trim()); advanced = false }, enabled = parsed != null) { Text("应用") } },
-            dismissButton = { TextButton({ advanced = false }) { Text("取消") } })
+            confirmButton = { DialogActionButton({ onChange(raw.trim()); advanced = false }, enabled = parsed != null) { Text("应用") } },
+            dismissButton = { DialogCancelButton({ advanced = false }) { Text("取消") } })
     }
 }

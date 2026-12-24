@@ -73,8 +73,8 @@ internal fun OrderFlowPanel(
                 style = MaterialTheme.typography.labelSmall, color = colors.Muted)
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("orderflow-tabs")) {
-            listOf("足迹", "分布", "Delta", "逐笔", "DOM").forEachIndexed { index, label ->
-                TextButton({ tab = index }, Modifier.heightIn(min = 48.dp).testTag("flow-tab-${listOf("FOOTPRINT", "PROFILE", "DELTA", "TAPE", "DOM")[index]}")
+            listOf("足迹", "分布", "Delta", "逐笔").forEachIndexed { index, label ->
+                TextButton({ tab = index }, Modifier.heightIn(min = 48.dp).testTag("flow-tab-${listOf("FOOTPRINT", "PROFILE", "DELTA", "TAPE")[index]}")
                     .semantics { selected = tab == index },
                     colors = ButtonDefaults.textButtonColors(contentColor = if (index == tab) colors.Accent else colors.Muted)) {
                     Text(label, fontWeight = if (index == tab) FontWeight.Bold else FontWeight.Normal)
@@ -103,9 +103,7 @@ internal fun OrderFlowPanel(
                     if (tab == 0) Text(timeframe.label, style = MaterialTheme.typography.labelSmall, color = colors.Muted)
                 }
             }
-            if (tab == 4) {
-                FlowDom(snapshot, instrument, Modifier.weight(1f).fillMaxWidth())
-            } else if (snapshot.trades.isEmpty()) {
+            if (snapshot.trades.isEmpty()) {
                 FlowEmpty("等待实时逐笔成交", "从打开订单流后开始采集；不使用 K 线还原逐笔。", Modifier.weight(1f))
             } else when (tab) {
                 0 -> FlowFootprint(analysis, instrument, Modifier.weight(1f).fillMaxWidth(), compact = shortPanel)
@@ -359,69 +357,6 @@ private fun FlowTape(snapshot: OrderFlowSnapshot, instrument: Instrument, modifi
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun FlowDom(snapshot: OrderFlowSnapshot, instrument: Instrument, modifier: Modifier = Modifier) {
-    val colors = TradingColors
-    val full = snapshot.depthStatus == DepthStatus.AVAILABLE
-    val bids = (if (full) snapshot.bids else listOfNotNull(snapshot.bestBid)).associate { it.price to it.size }
-    val asks = (if (full) snapshot.asks else listOfNotNull(snapshot.bestAsk)).associate { it.price to it.size }
-    val prices = (bids.keys + asks.keys).sortedDescending()
-    val maxSize = (bids.values + asks.values).maxOrNull()?.coerceAtLeast(1) ?: 1
-    val listState = rememberLazyListState()
-    val density = LocalDensity.current
-    var centered by remember(instrument.executionSymbol, full) { mutableStateOf(false) }
-    val bestPrice = snapshot.bestBid?.price?.takeIf { it in bids }
-        ?: bids.keys.maxOrNull() ?: snapshot.bestAsk?.price?.takeIf { it in asks } ?: asks.keys.minOrNull()
-    LaunchedEffect(instrument.executionSymbol, full, prices.isEmpty(), bestPrice != null) {
-        if (!centered && bestPrice != null) {
-            val index = prices.indexOf(bestPrice)
-            if (index >= 0) {
-                val viewport = snapshotFlow {
-                    listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset
-                }.first { it > 0 }
-                val halfRows = (viewport / with(density) { 34.dp.toPx() } / 2).toInt()
-                listState.scrollToItem((index - halfRows).coerceAtLeast(0))
-                centered = true
-            }
-        }
-    }
-    Column(modifier.testTag("orderflow-dom")) {
-        Text(if (full) "DOM · 按价格汇总的挂单量 · 只读" else "仅买一 / 卖一 · 尚无多档深度",
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp).testTag("orderflow-dom-mode"),
-            style = MaterialTheme.typography.labelMedium, color = if (full) colors.Ink else colors.Muted)
-        if (!full) Text(snapshot.statusMessage.ifBlank { "等待服务器深度；多档数据需要相应 Level 2 权限。" },
-            Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = colors.Muted)
-        Row(Modifier.fillMaxWidth().background(colors.Raised).padding(horizontal = 12.dp, vertical = 8.dp)) {
-            FlowCell("买方挂单", Modifier.weight(1f), colors.Profit)
-            FlowCell("价格", Modifier.weight(1.3f), colors.Muted)
-            FlowCell("卖方挂单", Modifier.weight(1f), colors.Loss)
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
-            if (prices.isEmpty()) item { EmptyState("等待盘口数据", "深度为空时不补造价格或挂单量。") }
-            items(prices, key = { it }) { price ->
-                val bid = bids[price]
-                val ask = asks[price]
-                val best = price == snapshot.bestBid?.price || price == snapshot.bestAsk?.price
-                Row(Modifier.fillMaxWidth().heightIn(min = 34.dp).background(if (best) colors.Accent.copy(alpha = .1f) else Color.Transparent)
-                    .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FlowDepthSize(bid, maxSize, colors.Profit, Modifier.weight(1f), true)
-                    FlowCell(instrument.formatPrice(price), Modifier.weight(1.3f), if (best) colors.Accent else colors.Ink)
-                    FlowDepthSize(ask, maxSize, colors.Loss, Modifier.weight(1f), false)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FlowDepthSize(value: Long?, max: Long, color: Color, modifier: Modifier, alignEnd: Boolean) {
-    Box(modifier.height(30.dp), contentAlignment = Alignment.Center) {
-        if (value != null) Box(Modifier.fillMaxWidth((value.toDouble() / max).toFloat().coerceIn(0f, 1f)).height(22.dp)
-            .align(if (alignEnd) Alignment.CenterEnd else Alignment.CenterStart).background(color.copy(alpha = .2f)))
-        Text(value?.toString() ?: "·", style = MaterialTheme.typography.labelSmall, color = color, fontFamily = FontFamily.Monospace, maxLines = 1)
     }
 }
 
