@@ -342,6 +342,11 @@ jobs:
             python scripts/release-replay-data.py verify "dist/UniTrading-$version-windows-x64.zip" UniTrading/replay-data build/replay-assets/replay-data
             if ($LASTEXITCODE -ne 0) { throw 'Replay data is not packaged' }
           }
+          $env:UT_NATIVE_UPDATE_ZIP = (Resolve-Path "dist/UniTrading-$version-windows-x64.zip").Path
+          python scripts/desktop-update-index.py "$env:UT_NATIVE_UPDATE_ZIP"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot index Windows package' }
+          .\gradlew.bat :composeApp:desktopTest --tests 'com.unitrading.DesktopDeltaTest.verifyNativePackage*'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows update preflight failed' }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -419,6 +424,9 @@ jobs:
           if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
             python3 scripts/release-replay-data.py verify "dist/UniTrading-$version-macos-arm64.zip" UniTrading.app/Contents/app/resources/replay-data build/replay-assets/replay-data
           fi
+          export UT_NATIVE_UPDATE_ZIP="$PWD/dist/UniTrading-$version-macos-arm64.zip"
+          python3 scripts/desktop-update-index.py "$UT_NATIVE_UPDATE_ZIP"
+          ./gradlew :composeApp:desktopTest --tests 'com.unitrading.DesktopDeltaTest.verifyNativePackage*'
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -633,6 +641,16 @@ jobs:
             fi
             gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
           fi
+          # Point into the exact ZIP bytes being uploaded, after signing and bundling replay data.
+          # Legacy replacement jobs above retain their original four-asset contract.
+          indexes=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            for platform in windows-x64 macos-arm64; do
+              zip="dist/UniTrading-${VERSION_NAME}-$platform.zip"
+              python3 scripts/desktop-update-index.py "$zip"
+              indexes+=("$zip.index.json")
+            done
+          fi
           if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md
           else
@@ -640,7 +658,7 @@ jobs:
           fi
           gh release upload "$TAG" --clobber \
             "dist/${APK_NAME}.apk" "dist/UniTrading-${VERSION_NAME}-windows-x64.zip" \
-            "dist/UniTrading-${VERSION_NAME}-macos-arm64.zip" "dist/UniTrading-${VERSION_NAME}-ios-unsigned.ipa"
+            "dist/UniTrading-${VERSION_NAME}-macos-arm64.zip" "dist/UniTrading-${VERSION_NAME}-ios-unsigned.ipa" "${indexes[@]}"
           if [ "$GITHUB_REF" = 'refs/heads/main' ]; then
             # Delete older assets only after all four replacement uploads succeed.
             release_id="$(gh release view "$TAG" --json databaseId --jq '.databaseId')"

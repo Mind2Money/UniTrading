@@ -58,6 +58,8 @@ import com.unitrading.app.AppUpdates
 import com.unitrading.app.InterfaceGuide
 import com.unitrading.app.CandleCacheProvider
 import com.unitrading.app.ChartPreferencesController
+import com.unitrading.app.chartWorkspaceId
+import com.unitrading.app.ChartSession
 import com.unitrading.app.OrderPanelLayout
 import com.unitrading.app.ReplayHistoryCache
 import com.unitrading.app.TradingPreferences
@@ -137,12 +139,21 @@ internal fun SettingsPage(
     onReplayGuide: (() -> Unit)? = null,
     onTemplates: (() -> Unit)? = null,
     workspace: String = "main",
+    activeChartId: String = workspace,
+    openChartIds: Set<String> = setOf(activeChartId),
 ) = DesktopPanelTheme {
     val language = LocalLanguage.current
     val colors = TradingColors
     val scheme = MaterialTheme.colorScheme
     val theme by runtime.theme.settings.collectAsState()
     val chartPreferences by runtime.chartPreferences.preferences.collectAsState()
+    val openWorkspaces = remember(openChartIds) { openChartIds.mapTo(linkedSetOf(), ::chartWorkspaceId) }
+    var marginTarget by remember { mutableStateOf<String?>(null) }
+    marginTarget?.let { chart ->
+        ChartMarginsDialog(chartPreferences.marginsFor(chart), { marginTarget = null }) { value, all ->
+            runtime.chartPreferences.setChartMargins(if (all) openChartIds else setOf(chart), value)
+        }
+    }
     val historyVisible by runtime.chartPreferences.historyVisible.collectAsState()
     val appearance = chartPreferences.displayFor(workspace)
     val marketTime = if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null
@@ -176,7 +187,9 @@ internal fun SettingsPage(
     var accountsExpanded by rememberSaveable { mutableStateOf(false) }
     val orderLayout = tradingPreferences.orderPanelLayout.forScreen(phone)
     var showRangeRthNotice by remember { mutableStateOf(false) }
-    val mainRange = plugin.chartFeed is RangeChartFeed && "main" in chartPreferences.chartRangeTicks
+    val enforceRange = plugin.chartFeed is RangeChartFeed
+    val activeSession = if (enforceRange && activeChartId in chartPreferences.chartRangeTicks)
+        ChartSession.ELECTRONIC else chartPreferences.sessionForChart(activeChartId)
     val candleSettings = runtime.candleCacheSettings
     val candleCount by candleSettings.size.collectAsState()
     val cacheUsage by candleSettings.usage.collectAsState()
@@ -211,6 +224,9 @@ internal fun SettingsPage(
     val communityAvailable = LocalCommunity.current != null
     val exportAvailable = LocalApiExportRow.current != null
     val samplingAvailable = com.unitrading.chart.desktopSampling != null
+    val globalTitle = reviewText("全局设置", "Global settings")
+    val layoutTitle = reviewText("按布局设置", "Layout settings")
+    val toolsTitle = if (onTemplates != null) reviewText("模板与缓存", "Templates & cache") else reviewText("数据与缓存", "Data & cache")
     val findFeatures: (String) -> FeatureMatches = { input ->
         FeatureMatches(input, language).apply {
             group("账户与连接") {
@@ -246,24 +262,25 @@ internal fun SettingsPage(
                     feature("edit-account-order-limits", "手数与品种限制 手数与品控限制 手数上限 单笔上限 最大持仓 品种限制 禁止交易品种 数量限制 风控 lots size quantity symbol limits")
                 }
             }
-            group("界面与布局") {
+            group(globalTitle, "界面与布局 global settings") {
                 feature("open-theme", "外观与主题 配色 深色 浅色 theme appearance")
                 feature("settings-language", "语言 Language 中文 英文 English")
-                feature("settings-font", "字体大小 缩放 font size")
+                if (!phone) feature("settings-font", "字体大小 缩放 font size")
+                if (samplingAvailable) feature("settings-chart-sampling", "图表超采样 画质 清晰度 DPI supersampling")
+                feature("settings-chart-history", "历史成交标记 买卖位置 连线 trade history fills")
                 if (showDesktopExitSetting) feature("settings-save-workspace-on-exit", "退出时保存布局 自动保存 save layout")
             }
-            group("图表显示") {
+            group(layoutTitle, "图表显示 应用到全部 apply to all") {
                 if (showChartSessionControls) feature("settings-chart-session", "图表交易时段 ETH RTH session")
-                if (samplingAvailable) feature("settings-chart-sampling", "图表超采样 画质 清晰度 DPI supersampling")
                 feature("settings-chart-timezone", "图表时区 时间 timezone time zone")
                 feature("settings-candle-colors", "K线颜色 K线配色 影线 实体 边框 蜡烛图 candle colors")
-                if (onTemplates != null) feature("settings-templates", "图表模板 模版 导入 导出 template")
                 feature("settings-axis-colors", "标签与线条样式 颜色 坐标轴 axis labels lines")
-                feature("settings-chart-watermark", "商品代码与周期水印 watermark")
-                feature("settings-chart-history", "历史成交标记 买卖位置 连线 trade history fills")
+                feature("settings-chart-margins", "图表留白 价格轴 顶部 底部 右侧 K线间距 重置 chart margins padding bars")
+                feature("settings-chart-watermark", "图表水印 商品代码与周期水印 watermark")
                 feature("settings-trading-day-divider", "交易日分割线 分隔线 trading day divider")
             }
-            group("数据与缓存") {
+            group(toolsTitle) {
+                if (onTemplates != null) feature("settings-templates", "图表模板 模版 导入 导出 template")
                 feature("settings-candle-cache", "Tradovate 图表 K线缓存 TDV 数据 根数 清理 candle cache")
                 if (showReplayCache) feature("settings-replay-cache", "回放 K线缓存 根数 清理 replay cache")
             }
@@ -284,8 +301,15 @@ internal fun SettingsPage(
         }
     }
     val chartSession: @Composable () -> Unit = {
-        if (showChartSessionControls) SettingsRow("图表交易时段", (if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")).label, SettingsGlyph.session, "settings-chart-session",
-            { navigation.detail = SettingsDetail.SESSION }, navigates = true)
+        if (showChartSessionControls) SettingsRow("图表交易时段", activeSession.label, SettingsGlyph.session, "settings-chart-session",
+            { navigation.detail = SettingsDetail.SESSION }, navigates = true) {
+            ApplyCurrentSetting("settings-session-all", activeSession) {
+                val saved = runtime.chartPreferences.copyChartSession(activeChartId, openChartIds, enforceRange)
+                if (saved && enforceRange && activeSession == ChartSession.REGULAR && openChartIds.any { it in chartPreferences.chartRangeTicks })
+                    showRangeRthNotice = true
+                saved
+            }
+        }
     }
     val saveLayout: @Composable () -> Unit = {
         if (showDesktopExitSetting && showFeature("settings-save-workspace-on-exit")) PreferenceRow(
@@ -301,6 +325,8 @@ internal fun SettingsPage(
         )
     }
     val caches: @Composable () -> Unit = {
+        if (onTemplates != null) SettingsRow("图表模板", "导入或导出图表设置", SettingsGlyph.template,
+            "settings-templates", onTemplates, navigates = true)
         SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", SettingsGlyph.cache,
             "settings-candle-cache", {
                 countInput = candleCount.toString()
@@ -314,27 +340,44 @@ internal fun SettingsPage(
         }
     }
     val chartDisplay: @Composable () -> Unit = {
+        SettingsRow("图表时区", appearance.chartTimeZone.labelAt(marketTime), SettingsGlyph.timezone, "settings-chart-timezone",
+            { navigation.detail = SettingsDetail.TIME_ZONE }, navigates = true) {
+            ApplyCurrentSetting("settings-timezone-all", appearance.chartTimeZone) {
+                runtime.chartPreferences.updateDisplays(openWorkspaces) { it.copy(chartTimeZone = appearance.chartTimeZone) }
+            }
+        }
+        SettingsRow("K 线颜色", "实体、边框与影线", SettingsGlyph.candles, "settings-candle-colors",
+            { navigation.detail = SettingsDetail.CANDLE_COLORS }, navigates = true)
+        SettingsRow("标签与线条样式", if (appearance.axisColors == AxisColors()) "默认设置" else "自定义",
+            SettingsGlyph.label, "settings-axis-colors", { navigation.detail = SettingsDetail.AXIS_COLORS }, navigates = true)
+        SettingsRow(reviewText("图表留白", "Chart margins"), marginSummary(chartPreferences.marginsFor(activeChartId)),
+            AppIcons.Tune, "settings-chart-margins", { marginTarget = activeChartId }, navigates = true)
+        if (showFeature("settings-chart-watermark")) PreferenceRow(headlineContent = { Text(reviewText("图表水印", "Watermark")) },
+            supportingContent = { Text(reviewText("显示品种和周期", "Symbol and interval")) },
+            leadingContent = { Icon(SettingsGlyph.watermark, contentDescription = null) },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ApplyCurrentSetting("settings-watermark-all", appearance.showChartWatermark) {
+                        runtime.chartPreferences.updateDisplays(openWorkspaces) {
+                            it.copy(showChartWatermark = runtime.chartPreferences.preferences.value.displayFor(workspace).showChartWatermark)
+                        }
+                    }
+                    CompactSwitch(appearance.showChartWatermark, onCheckedChange = null)
+                }
+            },
+            modifier = Modifier.toggleable(appearance.showChartWatermark, role = Role.Switch,
+                onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.updateDisplay(workspace) { it.copy(showChartWatermark = value) } } }).testTag("settings-chart-watermark"),)
+        val divider = appearance.tradingDayDivider
+        SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
+            SettingsGlyph.divider, "settings-trading-day-divider", { navigation.detail = SettingsDetail.DIVIDER }, navigates = true)
+    }
+    val sharedChartOptions: @Composable () -> Unit = {
         com.unitrading.chart.desktopSampling?.let { sampling ->
             ChartSamplingRow(sampling) { mode -> preferenceScope.launch { sampling.select(mode) } }
         }
-        SettingsRow("图表时区", appearance.chartTimeZone.labelAt(marketTime), SettingsGlyph.timezone, "settings-chart-timezone",
-            { navigation.detail = SettingsDetail.TIME_ZONE }, navigates = true)
-        SettingsRow("K 线颜色", "实体、边框与影线", SettingsGlyph.candles, "settings-candle-colors",
-            { navigation.detail = SettingsDetail.CANDLE_COLORS }, navigates = true)
-        if (onTemplates != null) SettingsRow("图表模板", "导入或导出图表设置", SettingsGlyph.template,
-            "settings-templates", onTemplates, navigates = true)
-        SettingsRow("标签与线条样式", if (appearance.axisColors == AxisColors()) "默认设置" else "自定义",
-            SettingsGlyph.label, "settings-axis-colors", { navigation.detail = SettingsDetail.AXIS_COLORS }, navigates = true)
-        if (phone) caches()
-        if (showFeature("settings-chart-watermark")) PreferenceRow(headlineContent = { Text("商品代码与周期水印") },
-            supportingContent = { Text("在图表背景显示当前品种和周期") },
-            leadingContent = { Icon(SettingsGlyph.watermark, contentDescription = null) },
-            trailingContent = { CompactSwitch(appearance.showChartWatermark, onCheckedChange = null) },
-            modifier = Modifier.toggleable(appearance.showChartWatermark, role = Role.Switch,
-                onValueChange = { value -> preferenceScope.launch { runtime.chartPreferences.updateDisplay(workspace) { it.copy(showChartWatermark = value) } } }).testTag("settings-chart-watermark"),)
         if (showFeature("settings-chart-history")) PreferenceRow(
             headlineContent = { Text("历史成交标记") },
-            supportingContent = { Text("在图表上显示历史成交的买卖位置和连线") },
+            supportingContent = { Text(reviewText("显示买卖位置和连线", "Show fills and connecting lines")) },
             leadingContent = { Icon(SettingsGlyph.history, contentDescription = null) },
             trailingContent = { CompactSwitch(historyVisible, onCheckedChange = null) },
             modifier = Modifier.toggleable(historyVisible, role = Role.Switch, onValueChange = { visible ->
@@ -343,9 +386,6 @@ internal fun SettingsPage(
                 preferenceScope.launch { controller.saveHistoryVisibility() }
             }).testTag("settings-chart-history"),
         )
-        val divider = appearance.tradingDayDivider
-        SettingsRow("交易日分割线", if (divider.visible) "${divider.line.pattern.label} · ${divider.color}" else "已关闭",
-            SettingsGlyph.divider, "settings-trading-day-divider", { navigation.detail = SettingsDetail.DIVIDER }, navigates = true)
     }
     val home = rememberSaveableStateHolder()
     val categories: @Composable () -> Unit = {
@@ -501,7 +541,6 @@ internal fun SettingsPage(
                             com.unitrading.app.SpreadDisplay.OFF -> if (language == UiLanguage.ENGLISH) "Off" else "关闭"
                         } },
                         onSelect = { value -> preferenceScope.launch { runtime.tradingPreferences.setSpreadDisplay(value) } })
-                    if (phone) chartSession()
                     // What a key does depends on the selected sub-account: its cash amounts add protection, and its sizing takes the keys' orders away.
                     val riskRules by runtime.accountRisk.rules.collectAsState()
                     val brackets = riskRules[plugin.descriptor.id]?.get(accountId)?.brackets ?: AccountBrackets()
@@ -549,7 +588,7 @@ internal fun SettingsPage(
                 }
 
                 val appearanceGroup: @Composable () -> Unit = {
-                    SettingsSection(if (phone) "外观与图表" else "界面与布局", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
+                    SettingsSection(globalTitle, GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
                         if(phone) WidePreference(reviewText("横屏惯用手","Landscape controls")) {
                             CompactOptions(listOf(reviewText("左手模式","Left"),reviewText("右手模式","Right")),
                                 if(tradingPreferences.landscapeLeft) 0 else 1,"landscape-mode") { i ->
@@ -568,24 +607,23 @@ internal fun SettingsPage(
                             UiLanguage.entries, tradingPreferences.language, "settings-language", !savingTradingPreferences,
                             label = { it.optionLabel(tradingPreferences.language) },
                             onSelect = { language -> preferenceScope.launch { runtime.tradingPreferences.setLanguage(language) } })
-                        if (phone) {
-                            saveLayout()
-                        } else {
+                        if (!phone) {
                             DisplaySetting("字体大小", SettingsGlyph.font, UiFontSize.entries, tradingPreferences.fontSize,
                                 "settings-font", !savingTradingPreferences, label = { "${it.percent}%" },
                                 onSelect = { size -> preferenceScope.launch { runtime.tradingPreferences.setFontSize(size) } })
-                            saveLayout()
                         }
+                        sharedChartOptions()
+                        saveLayout()
                     }
                 }
                 val chartGroup: @Composable () -> Unit = {
-                    SettingsSection("图表显示", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-chart-section"), anchor = false) {
-                        if (!phone) chartSession()
+                    SettingsSection(layoutTitle, GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-chart-section"), anchor = false) {
+                        chartSession()
                         chartDisplay()
                     }
                 }
                 val cacheGroup: @Composable () -> Unit = {
-                    if (!phone) SettingsSection("数据与缓存", GuideTarget.SETTINGS_APPEARANCE, anchor = false) { caches() }
+                    SettingsSection(toolsTitle, GuideTarget.SETTINGS_APPEARANCE, anchor = false) { caches() }
                 }
                 if (LocalSettingsPage.current == GuideTarget.SETTINGS_APPEARANCE) {
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -594,9 +632,8 @@ internal fun SettingsPage(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
                                 Column(Modifier.weight(1f), verticalArrangement = gap) {
                                     appearanceGroup()
-                                    cacheGroup()
                                 }
-                                Column(Modifier.weight(1.04f)) { chartGroup() }
+                                Column(Modifier.weight(1.04f), verticalArrangement = gap) { chartGroup(); cacheGroup() }
                             }
                         } else Column(verticalArrangement = gap) {
                             appearanceGroup()
@@ -676,10 +713,12 @@ internal fun SettingsPage(
                     }
                 }
                 SettingsDetail.THEME -> ThemeEditor(runtime.theme, navigation)
-                SettingsDetail.CANDLE_COLORS -> key(workspace) { ThemeEditor(runtime.theme, navigation, runtime.chartPreferences, workspace) }
+                SettingsDetail.CANDLE_COLORS -> key(workspace) { ThemeEditor(runtime.theme, navigation, runtime.chartPreferences, workspace, openWorkspaces) }
                 SettingsDetail.AXIS_COLORS -> AxisColorEditor(appearance.axisColors, navigation,
-                    { value -> runtime.chartPreferences.updateDisplay(workspace) { it.copy(axisColors = value) } }, navigation::finish)
-                SettingsDetail.DIVIDER -> TradingDayDividerEditor(runtime.chartPreferences, navigation, workspace)
+                    save = { value -> runtime.chartPreferences.updateDisplay(workspace) { it.copy(axisColors = value) } },
+                    saveAll = { value -> runtime.chartPreferences.updateDisplays(openWorkspaces) { it.copy(axisColors = value) } },
+                    close = navigation::finish)
+                SettingsDetail.DIVIDER -> TradingDayDividerEditor(runtime.chartPreferences, navigation, workspace, openWorkspaces)
                 SettingsDetail.TIME_ZONE -> ChartTimeZoneDialog("图表时区", appearance.chartTimeZone, marketTime,
                     "settings-timezone", onDismiss = navigation::finish, navigation = navigation,
                     onSelect = { zone -> runtime.chartPreferences.updateDisplay(workspace) { it.copy(chartTimeZone = zone) } })
@@ -695,13 +734,13 @@ internal fun SettingsPage(
                 SettingsDetail.SESSION -> SettingsPane("图表交易时段", navigation) {
                     Text("常规时段对所有品种统一采用芝加哥时间每天 08:30–15:15，并自动适配夏令时。秒线由 1 秒数据合成，分钟至日线由 1 分钟数据合成；历史深度取决于券商提供的数据。此设置不限制下单。", style = MaterialTheme.typography.bodySmall)
                     com.unitrading.app.ChartSession.entries.forEach { value ->
-                        val selected = value == if (mainRange) com.unitrading.app.ChartSession.ELECTRONIC else chartPreferences.sessionForChart("main")
+                        val selected = value == activeSession
                         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).optionSurface(selected).testTag("settings-chart-session-${value.name}").selectable(selected, role = Role.RadioButton, onClick = {
                             preferenceScope.launch {
-                                val saved = runtime.chartPreferences.setChartSessionFor("main", value, enforceRange = plugin.chartFeed is RangeChartFeed)
+                                val saved = runtime.chartPreferences.setChartSessionFor(activeChartId, value, enforceRange)
                                 if (saved) navigation.finish()
                                 else if (value == com.unitrading.app.ChartSession.REGULAR && plugin.chartFeed is RangeChartFeed &&
-                                    "main" in runtime.chartPreferences.preferences.value.chartRangeTicks) {
+                                    activeChartId in runtime.chartPreferences.preferences.value.chartRangeTicks) {
                                     navigation.finish()
                                     showRangeRthNotice = true
                                 }
@@ -862,7 +901,36 @@ internal fun SettingsPage(
 }
 
 @Composable
-private fun TradingDayDividerEditor(controller: ChartPreferencesController, navigation: SettingsNavigation, workspace: String) {
+private fun ApplyCurrentSetting(tag: String, current: Any, apply: suspend () -> Boolean) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var success by remember(current) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(success) {
+        if (success == true) {
+            kotlinx.coroutines.delay(1600)
+            success = null
+        }
+    }
+    TextButton({
+        if (!busy) {
+            busy = true
+            scope.launch {
+                try { success = apply() } finally { busy = false }
+            }
+        }
+    }, modifier = Modifier.testTag(tag), enabled = !busy, contentPadding = PaddingValues(horizontal = 5.dp)) {
+        val text = when (success) {
+            true -> reviewText("已应用", "Applied")
+            false -> reviewText("重试", "Retry")
+            null -> reviewText("应用到全部", "Apply to all")
+        }
+        Text(text, style = MaterialTheme.typography.labelMedium, color = if (success == false) TradingColors.Loss else TradingColors.Brand)
+    }
+}
+
+@Composable
+private fun TradingDayDividerEditor(controller: ChartPreferencesController, navigation: SettingsNavigation, workspace: String,
+    openWorkspaces: Set<String>) {
     val saved by controller.preferences.collectAsState()
     var draft by remember(workspace) { mutableStateOf(saved.displayFor(workspace).tradingDayDivider) }
     var saving by remember { mutableStateOf(false) }
@@ -871,15 +939,16 @@ private fun TradingDayDividerEditor(controller: ChartPreferencesController, navi
     val colors = TradingColors
     val color = parseHexColor(draft.color) ?: colors.Muted
     val valid = runCatching { draft.validate() }.isSuccess
-    SettingsPane("交易日分割线", navigation, !saving, saveAction = {
-        SettingsSave("trading-day-divider-save", valid && !saving) {
-            saving = true
-            scope.launch {
-                try { if (controller.updateDisplay(workspace) { it.copy(tradingDayDivider = draft) }) navigation.finish() }
-                finally { saving = false }
-            }
+    fun commit(ids: Set<String>) {
+        if (!valid || saving) return
+        saving = true
+        scope.launch {
+            try { if (controller.updateDisplays(ids) { it.copy(tradingDayDivider = draft) }) navigation.finish() }
+            finally { saving = false }
         }
-    }) {
+    }
+    SettingsPane("交易日分割线", navigation, !saving, applyToAll = { commit(openWorkspaces) }, applyEnabled = valid && !saving,
+        saveAction = { SettingsSave("trading-day-divider-save", valid && !saving) { commit(setOf(workspace)) } }) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().align(Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -1041,14 +1110,16 @@ private class FeatureMatches(input: String, private val language: UiLanguage) {
     val groups = mutableSetOf<String>()
     val tags = mutableSetOf<String>()
     private var current = ""
+    private var groupAliases = ""
 
-    fun group(title: String, features: FeatureMatches.() -> Unit) {
+    fun group(title: String, aliases: String = "", features: FeatureMatches.() -> Unit) {
         current = title
+        groupAliases = aliases
         features()
     }
 
     fun feature(tag: String, keywords: String) {
-        val key = searchKey("$current ${language.render(current)} $keywords")
+        val key = searchKey("$current ${language.render(current)} $groupAliases $keywords")
         if (terms.isNotEmpty() && terms.all { it in key }) {
             groups.add(current)
             tags.add(tag)

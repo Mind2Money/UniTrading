@@ -36,6 +36,7 @@ internal fun SettingsPane(
     title: String, navigation: SettingsNavigation, enabled: Boolean = true, backTag: String? = null,
     actions: @Composable RowScope.() -> Unit = {}, scroll: Boolean = true,
     saveAction: (@Composable RowScope.() -> Unit)? = null, cancelTag: String? = null,
+    applyToAll: (() -> Unit)? = null, applyEnabled: Boolean = enabled,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     SideEffect { navigation.canGoBack = enabled }
@@ -55,12 +56,18 @@ internal fun SettingsPane(
         else content()
         if (saveAction != null) {
             DividerLine()
-            Row(Modifier.fillMaxWidth().testTag("settings-editor-footer").padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(navigation::back, enabled = enabled, shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.testTag(cancelTag ?: "settings-editor-cancel"),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) { Text("取消") }
-                saveAction()
+            FlowRow(Modifier.fillMaxWidth().testTag("settings-editor-footer").padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (applyToAll != null) OutlinedButton(applyToAll, enabled = applyEnabled, shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.testTag("settings-editor-apply-all"), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(reviewText("应用到全部", "Apply to all"))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(navigation::back, enabled = enabled, shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.testTag(cancelTag ?: "settings-editor-cancel"),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) { Text("取消") }
+                    saveAction()
+                }
             }
         }
     }

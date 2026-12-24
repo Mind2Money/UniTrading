@@ -2,6 +2,12 @@
 
 ## 简体中文
 
+- 首次分享盈亏时默认开启“公开动态”和“参与盈利日榜”。本机按社区账户记住两项选择，重新打开管理分享、切换子账户或重启后仍保留。只有确认分享或替换时才会发布。
+- Windows 和 macOS（Apple 芯片）更新时优先复用未变化的程序文件。增量更新不可用时会自动下载完整包。
+- 新版更新窗口展示更新要点、下载进度和节省的流量。桌面端校验完成后，由你确认重启。
+- “外观与图表”按作用范围分组。主题、语言、字体、超采样和历史成交标记仍为全局设置。时区、K 线颜色、标签与线条样式、水印、交易日分割线和图表留白可单独修改，点击该项的“应用到全部”只同步这一项到已打开的布局、独立窗口和分屏。交易时段可用时也支持同步，Range K 保持电子交易时段。
+- 从“按布局设置”或价格轴菜单打开“图表留白”，可按主图高度设置自动缩放时的上下边距，按 K 线根数设置重置视图后的右侧留白。弹窗只保留这三项输入。
+
 - UniTrading 内可搜索和关注社区账户、浏览作者的 Pine 脚本，选择子账户分享当日已实现盈亏。Tradovate 和 Rithmic 支持自愿参与盈利日榜，未独立核验的记录标注“暂未核验”。新功能需要更新社区服务。
 - 手机横屏的账户、行情和设置采用全屏分栏。左手和右手模式同步切换侧栏、图表工具与下单面板位置，并在本机记住选择。
 
@@ -43,6 +49,12 @@
 - 优化 K 线实体、影线、十字光标、网格和订单线的像素对齐，调整坐标轴文字位置和 Pine 实线转折处的绘制。密集 K 线保留原有子像素绘制。
 
 ## English
+
+- New P&L shares default to public visibility and daily leaderboard participation. Your device remembers both switches for each community login across subaccount changes and restarts. Only confirming a new or replacement post publishes it.
+- Windows and macOS (Apple silicon) reuse unchanged application files when updating. A full download is available automatically if incremental transfer fails.
+- The update dialog shows release highlights, download progress and data savings. Desktop updates wait for you to confirm the restart after verification.
+- Appearance and chart settings now group global options separately from layout settings. Apply one setting at a time to open tabs, detached windows and split charts. This covers time zone, candle colors, labels and lines, watermark, trading day dividers, margins and, where available, trading sessions. Range bars keep electronic hours.
+- Open Chart margins from Layout settings or the price axis menu. The dialog has three inputs for top and bottom margins as percentages of the main pane height during auto scale and empty bars on the right after a view reset.
 
 - Search and follow community members, browse their Pine scripts and share a child account's realized daily P&L inside UniTrading. Tradovate and Rithmic users can opt into the daily leaderboard. Entries without independent verification are marked unverified. Requires an updated community service.
 - Phone landscape mode uses full-screen split views for accounts, quotes and settings. Left- and right-handed modes move navigation, chart tools and the order panel together. The device remembers the choice.

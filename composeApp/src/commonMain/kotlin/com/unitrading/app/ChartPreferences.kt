@@ -5,6 +5,7 @@ import com.unitrading.chart.DEFAULT_INDICATOR_GUIDE_COLOR
 import com.unitrading.chart.IndicatorLinePattern
 import com.unitrading.chart.IndicatorLineStyle
 import com.unitrading.chart.PriceAxisSettings
+import com.unitrading.chart.ChartMargins
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.NonCancellable
@@ -173,7 +174,11 @@ data class ChartPreferences(
     val workspaceAxes: Map<String, PriceAxisSettings> = emptyMap(),
     val candleColors: Map<String, String> = emptyMap(),
     val workspaceDisplays: Map<String, LayoutDisplay> = emptyMap(),
+    val defaultMargins: ChartMargins? = null,
+    val chartMargins: Map<String, ChartMargins?> = emptyMap(),
 ) {
+    fun marginsFor(chartId: String): ChartMargins? = if (chartId in chartMargins) chartMargins[chartId] else defaultMargins
+
     // Root fields are the main layout and remain readable by earlier clients.
     fun displayFor(id: String): LayoutDisplay = workspaceDisplays[id]
         ?: LayoutDisplay(showChartWatermark, chartTimeZone, tradingDayDivider, axisColors, candleColors)
@@ -212,6 +217,7 @@ data class ChartPreferences(
             id.isNotBlank() && id.length <= 16 && value in 0 until Long.MAX_VALUE
         }) { "绘图布局标识无效" }
         val maxWorkspaceCharts = (MAX_EXTRA_CHARTS + 1) * MAX_WORKSPACE_PANES
+        require(chartMargins.size <= maxWorkspaceCharts && chartMargins.keys.all { it.isNotBlank() && it.length <= 64 })
         require(chartSessions.size <= maxWorkspaceCharts && chartSessions.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表时段设置无效" }
         require(chartStyles.size <= maxWorkspaceCharts && chartStyles.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表类型设置无效" }
         require(chartRangeTicks.size <= maxWorkspaceCharts && chartRangeTicks.all { (key, ticks) ->
@@ -317,6 +323,14 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     fun selectHistoryVisible(visible: Boolean) { historyVisible.value = visible }
 
     val priceAxis = MutableStateFlow(preferences.value.priceAxis)
+    /** Only update the cells in the current split layouts. Preserve parked cells and legacy defaults. */
+    internal suspend fun setChartMargins(chartIds: Set<String>, value: ChartMargins): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        val next = if (value == current.defaultMargins) current.chartMargins - chartIds
+            else current.chartMargins + chartIds.associateWith { value }
+        next == current.chartMargins || persist(current.copy(chartMargins = next))
+    }
+
     fun selectPriceAxis(value: PriceAxisSettings) { priceAxis.value = value }
     suspend fun setWorkspaceAxis(id: String, value: PriceAxisSettings?): Boolean = saveMutex.withLock {
         val current = preferences.value
@@ -365,6 +379,15 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         current.chartSessions[chartId] == session || persist(current.copy(chartSessions = current.chartSessions + (chartId to session)))
     }
 
+    internal suspend fun copyChartSession(source: String, chartIds: Set<String>, enforceRange: Boolean): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        val session = if (enforceRange && source in current.chartRangeTicks) ChartSession.ELECTRONIC else current.sessionForChart(source)
+        val next = current.chartSessions + chartIds.associateWith { id ->
+            if (enforceRange && id in current.chartRangeTicks) ChartSession.ELECTRONIC else session
+        }
+        current.chartSessions == next || persist(current.copy(chartSessions = next))
+    }
+
     /** Correct saved Range charts when an older layout or a different broker left an RTH selection. */
     suspend fun enforceRangeSessions(): Boolean = saveMutex.withLock {
         val current = preferences.value
@@ -378,8 +401,10 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         val remaining = current.chartSessions - chartIds
         val remainingStyles = current.chartStyles - chartIds
         val remainingRanges = current.chartRangeTicks - chartIds
-        (remaining == current.chartSessions && remainingStyles == current.chartStyles && remainingRanges == current.chartRangeTicks) ||
-            persist(current.copy(chartSessions = remaining, chartStyles = remainingStyles, chartRangeTicks = remainingRanges))
+        val remainingMargins = current.chartMargins - chartIds
+        (remaining == current.chartSessions && remainingStyles == current.chartStyles && remainingRanges == current.chartRangeTicks &&
+            remainingMargins == current.chartMargins) || persist(current.copy(chartSessions = remaining, chartStyles = remainingStyles,
+            chartRangeTicks = remainingRanges, chartMargins = remainingMargins))
     }
 
     suspend fun setChartStyleFor(chartId: String, style: ChartStyle): Boolean = saveMutex.withLock {
@@ -410,9 +435,12 @@ class ChartPreferencesController(private val store: SnapshotStore) {
             persist(current.copy(chartRangeTicks = next, chartSessions = sessions, customRangeTicks = choices))
     }
 
-    suspend fun updateDisplay(id: String, change: (LayoutDisplay) -> LayoutDisplay): Boolean = saveMutex.withLock {
+    suspend fun updateDisplay(id: String, change: (LayoutDisplay) -> LayoutDisplay): Boolean = updateDisplays(setOf(id), change)
+
+    /** Transform each layout's own display from the same snapshot and commit the batch in one write. */
+    internal suspend fun updateDisplays(ids: Set<String>, change: (LayoutDisplay) -> LayoutDisplay): Boolean = saveMutex.withLock {
         val current = preferences.value
-        val changed = current.withDisplay(id, change(current.displayFor(id)))
+        val changed = ids.fold(current) { next, id -> next.withDisplay(id, change(current.displayFor(id))) }
         current == changed || persist(changed)
     }
 

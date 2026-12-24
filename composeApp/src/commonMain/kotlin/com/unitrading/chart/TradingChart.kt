@@ -238,10 +238,14 @@ fun TradingChart(
     var showObjectTree by remember { mutableStateOf(false) }
     var showTemplates by remember { mutableStateOf(false) }
     var showChartSettings by remember { mutableStateOf(false) }
+    var showMargins by remember(chrome.chartViewId) { mutableStateOf(false) }
     var quantityMenu by remember(accountKey, instrument.symbol) { mutableStateOf(false) }
     val closeIcon = rememberVectorPainter(AppIcons.Close)
     val density = LocalDensity.current
     val axis = chrome.priceAxis
+    val margins = chrome.margins
+    // Horizontal panning must keep fitting the newly visible highs and lows.
+    val fitVisibleBars = axis.fitAllBars || margins != null
     val axisPopup = rememberAxisPopup()
     val narrowPane = chrome.sharedToolbar && size.width < with(density) { 184.dp.toPx() }
     val shortPane = chrome.sharedToolbar && size.height < with(density) { 132.dp.toPx() }
@@ -290,8 +294,11 @@ fun TradingChart(
     // Reconcile the time view before drawing, rather than showing one frame with the new series and old offset.
     val seriesChanged = if (rangeBars == null) previousCandles.size != candles.size || previousCandles.lastOrNull()?.timeMs != candles.lastOrNull()?.timeMs
         else previousRangeBars.size != rangeBars.size || previousRangeBars.lastOrNull()?.key != rangeBars.lastOrNull()?.key
-    fun follow(view: ChartViewport) = if (rangeBars == null) view.following(previousCandles, candles)
-        else view.followingRange(previousRangeBars, rangeBars)
+    fun follow(view: ChartViewport) = when {
+        view.followsMargin(margins) -> view.bounded(candles.size)
+        rangeBars == null -> view.following(previousCandles, candles)
+        else -> view.followingRange(previousRangeBars, rangeBars)
+    }
     val sharedViewport = sharedWindow?.takeIf { candles.isNotEmpty() }?.let { viewport.alignedWith(it, candles, periodMs, syncedDateRange) }
     val reconciledViewport = when {
         refocus -> viewport.copy(offset = 0.0)
@@ -312,7 +319,7 @@ fun TradingChart(
     val alignFromHere = synchronization?.requestedSource == true
     val followFromHere = synchronization?.followingSource == true
     LaunchedEffect(alignFromHere, followFromHere, chartMeasured, viewKey, candles.lastOrNull()?.timeMs) {
-        if (chartMeasured && (alignFromHere || followFromHere && reconciledViewport.offset == 0.0)) {
+        if (chartMeasured && (alignFromHere || followFromHere && reconciledViewport.followsMargin(margins))) {
             publishViewport(reconciledViewport)
         }
     }
@@ -325,8 +332,8 @@ fun TradingChart(
         animateFloatAsState(candles.size.toFloat(),
             animationSpec = if (chrome.replayAxisSession != null && appended) tween(120) else snap(), label = "replay-horizontal-follow")
     }
-    val plotViewport = if (chrome.replayAxisSession != null && reconciledViewport.offset == 0.0 && appended)
-        reconciledViewport.copy(offset = (candles.size - animatedTotal).toDouble().coerceAtLeast(0.0)) else reconciledViewport
+    val plotViewport = if (chrome.replayAxisSession != null && reconciledViewport.followsMargin(margins) && appended)
+        reconciledViewport.copy(offset = reconciledViewport.offset + (candles.size - animatedTotal).toDouble().coerceAtLeast(0.0)) else reconciledViewport
     val range = plotViewport.range(candles.size)
     val slots = plotViewport.slots(candles.size)
     val visible = if (range.isEmpty()) emptyList() else candles.slice(range)
@@ -519,11 +526,13 @@ fun TradingChart(
             manualScale = manual.copy(low = maxOf(0.0, low - padding), high = high + padding)
         }
     }
-    val fitted = PriceScale.from(displayVisible, extras, top, plotBottom)
+    val logarithmic = axis.mode == PriceScaleMode.LOGARITHMIC && visible.all { it.low > 0 }
+    val fitted = if (margins == null) PriceScale.from(displayVisible, extras, top, plotBottom)
+        else PriceScale.fitMargins(displayVisible, margins, top, plotBottom, logarithmic, axis.inverted, extras)
     // While the newest bar is on screen the automatic axis keeps the current price in the middle of the plot.
     val livePrice = chartPrice?.bid?.takeIf { it > 0 } ?: candles.lastOrNull()?.close
-    val atReplayEdge = chrome.replayAxisSession != null && reconciledViewport.offset == 0.0
-    val autoMiddle = livePrice?.takeIf { !axis.chartOnly && !axis.fitAllBars && candles.isNotEmpty() && (range.last == candles.lastIndex || atReplayEdge) }
+    val atReplayEdge = chrome.replayAxisSession != null && reconciledViewport.followsMargin(margins)
+    val autoMiddle = livePrice?.takeIf { margins == null && !axis.chartOnly && !axis.fitAllBars && candles.isNotEmpty() && (range.last == candles.lastIndex || atReplayEdge) }
         ?.let { PriceScale.followedCenter(autoCenter[0].takeUnless { c -> c.isNaN() }, it, fitted.high - fitted.low) }
     SideEffect { autoCenter[0] = autoMiddle ?: Double.NaN }
     // Older bars far from the price may leave a centred axis; the newest fifth of the screen always stays in view.
@@ -537,7 +546,7 @@ fun TradingChart(
     val replayFit = if (chrome.replayAxisSession != null && visible.isNotEmpty() && (range.last == candles.lastIndex || atReplayEdge)) {
         key(marketDataSource, viewKey, chrome.replayAxisSession, viewport.count, viewport.offset.coerceAtLeast(0.0), axis.mode) {
             val reference = remember { firstOpen }
-            val automaticScale = if (manualScale == null && drag == null) {
+            val automaticScale = if (margins == null && manualScale == null && drag == null) {
                 val previous = remember(axis.fitAllBars, axis.chartOnly, axis.lockRatio) { arrayOfNulls<ReplayAxisWindow>(1) }
                 val next = replayAxisWindow(previous[0], requestedScale, visible.last().timeMs, instrument.tickSize)
                 SideEffect { previous[0] = next }
@@ -561,15 +570,15 @@ fun TradingChart(
         PriceScaleMode.INDEXED -> formatFixed((price.toDouble() / axisReference * 10_000).roundToLong(), 2)
         else -> instrument.formatPrice(price)
     }
-    val logarithmic = axis.mode == PriceScaleMode.LOGARITHMIC && visible.all { it.low > 0 }
     val baseScale = drag?.scale ?: manualScale?.takeIf { manualChecked || it.suits(fitted) }?.copy(top = top, bottom = plotBottom) ?: automatic
     val safeBase = if (logarithmic && baseScale.high <= 1.0) automatic else baseScale
     val configuredScale = if (drag != null) baseScale else safeBase.copy(
-        low = if (logarithmic) safeBase.low.coerceAtLeast(1.0) else safeBase.low,
+        low = if (logarithmic && (margins == null || safeBase.low <= 0.0)) safeBase.low.coerceAtLeast(1.0) else safeBase.low,
         logarithmic = logarithmic, inverted = axis.inverted)
-    val ratio = remember(axis.lockRatio, axis.mode, viewKey) { doubleArrayOf(Double.NaN) }
+    val ratio = remember(axis.lockRatio, axis.mode, viewKey, margins) { doubleArrayOf(Double.NaN) }
     fun resetView() {
-        navigateTo((if (nativeDesktop) ChartViewport(count = 120.0) else ChartViewport()).fitPixelWidth(plotWidth, candles.size))
+        restoring = null
+        navigateTo(resetChartViewport(nativeDesktop, plotWidth, candles.size, margins))
         manualScale = null; ratio[0] = Double.NaN
         selectedTrade = null; selectedExecution = null
     }
@@ -601,6 +610,14 @@ fun TradingChart(
         SideEffect { if (drag == null && normalPriceColumn != width) normalPriceColumn = width }
     }
     var previousAxis by remember { mutableStateOf(Triple(axis.mode, axis.inverted, axis.left)) }
+    var previousMargins by remember(viewKey) { mutableStateOf(margins) }
+    LaunchedEffect(margins) {
+        if (previousMargins != margins) {
+            drag = null
+            manualScale = null
+            previousMargins = margins
+        }
+    }
     LaunchedEffect(axis.mode, axis.inverted, axis.left) {
         val next = Triple(axis.mode, axis.inverted, axis.left)
         if (next != previousAxis) { drag = null; manualScale = null; previousAxis = next }
@@ -979,7 +996,7 @@ fun TradingChart(
                 Canvas(
                     Modifier.fillMaxSize().background(colors.Chart).then(replayPlacement)
                         .onSizeChanged { size = it; chartMeasured = true }.testTag("trading-chart")
-                        .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
+                        .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio, fitVisibleBars) {
                             // Initial pass wins over drawing/order-line gestures. Once two fingers take
                             // ownership, consume through the LAST finger up: never commit a leftover drag.
                             awaitPointerEventScope {
@@ -1008,7 +1025,7 @@ fun TradingChart(
                                                 currentTotal, maxVisibleCandleCount(plotWidth)))
                                             // In auto-fit, two fingers change the time view only: the price axis
                                             // keeps fitting the newly visible bars rather than becoming manual.
-                                            if (currentShowPricePane && !(axis.fitAllBars && manualScale == null)) {
+                                            if (currentShowPricePane && !(fitVisibleBars && manualScale == null)) {
                                                 val s = currentScale
                                                 manualScale = s.pinch(factor, (before.y - top) / (currentPlotBottom - top),
                                                     (after.y - top) / (currentPlotBottom - top), instrument.tickSize * 4.0)
@@ -1267,7 +1284,7 @@ fun TradingChart(
                                 pointAt(visibleIndex(point.x), point.y)
                             })
                         }
-                        .pointerInput(accountKey, viewKey, size, priceColumn, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
+                        .pointerInput(accountKey, viewKey, size, priceColumn, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, fitVisibleBars) {
                             var mode = ChartDragMode.NONE
                             var labelDragOffset = 0f
                             var requestedAtLeftEdge = false
@@ -1322,7 +1339,7 @@ fun TradingChart(
                                             mode = ChartDragMode.NONE
                                         }
                                     }
-                                    if (mode == ChartDragMode.PRICE || mode == ChartDragMode.PLOT && drag == null && !(axis.fitAllBars && manualScale == null)) manualScale = s
+                                    if (mode == ChartDragMode.PRICE || mode == ChartDragMode.PLOT && drag == null && !(fitVisibleBars && manualScale == null)) manualScale = s
                                 },
                                 onDrag = { change, amount ->
                                     change.consume()
@@ -1339,7 +1356,7 @@ fun TradingChart(
                                             panHistory(amount.x)
                                             // Vertical finger/mouse drift while moving through time must not
                                             // cancel auto-fit. A manually set axis still pans in both directions.
-                                            if (!(axis.fitAllBars && manualScale == null)) manualScale = (manualScale ?: currentScale).pan(amount.y)
+                                            if (!(fitVisibleBars && manualScale == null)) manualScale = (manualScale ?: currentScale).pan(amount.y)
                                         }
                                         ChartDragMode.PANE -> panHistory(amount.x)
                                         ChartDragMode.NONE -> Unit
@@ -1820,9 +1837,10 @@ fun TradingChart(
                             tint = colors.Accent, iconSize = 22.dp) { maximizePane(null) }
                     }
                     if (showPricePane) {
-                        val fitting = axis.fitAllBars && manualScale == null
+                        val fitting = fitVisibleBars && manualScale == null
                         com.unitrading.ui.PhonePanelScale(chrome.phoneContextMenu, .84f) {
                             PriceAxisMenu(axisPopup.expanded, axisPopup.page, axis, fitting, logarithmic || visible.all { it.low > 0 },
+                                onMargins = if (chrome.onMargins != null) ({ showMargins = true }) else null,
                                 onPage = { axisPopup.page = it }, onDismiss = { axisPopup.expanded = false }, onColors = { axisPopup.editingColors = true },
                                 onAlert = chrome.onPriceAlert?.let { open -> axisPopup.price?.let { price -> { open(price) } } },
                                 onChange = chrome.onPriceAxis, onAuto = {
@@ -1975,6 +1993,8 @@ fun TradingChart(
                         chrome.onApplyTemplate.invoke(template)
                         if (template.axis.fitAllBars) { manualScale = null; ratio[0] = Double.NaN }
                     }, { showTemplates = false }, phone = chrome.phoneContextMenu, transfer = chrome.templateTransfer)
+                if (showMargins && chrome.onMargins != null)
+                    com.unitrading.ui.ChartMarginsDialog(margins, { showMargins = false }, chrome.onMargins)
                 if (showChartSettings) ChartSettingsDialog(axis, showHistory, chrome.onPriceAxis,
                     { visible -> setHistory(visible) },
                     { chrome.onPriceAxis(axis.copy(fitAllBars = true)); manualScale = null; ratio[0] = Double.NaN }, onIndicators,
@@ -2029,6 +2049,8 @@ class ChartChrome(
     val onShowHistory: (Boolean) -> Unit = {},
     val priceAxis: PriceAxisSettings = PriceAxisSettings(),
     val onPriceAxis: (PriceAxisSettings) -> Unit = {},
+    val margins: ChartMargins? = null,
+    val onMargins: (suspend (ChartMargins, Boolean) -> Boolean)? = null,
     val lockedCrosshairTime: Long? = null,
     val onLockedCrosshairTime: ((Long?) -> Unit)? = null,
     val templates: com.unitrading.app.ChartTemplateController? = null,

@@ -2,6 +2,7 @@ package com.unitrading.ui
 
 import androidx.compose.runtime.*
 import com.unitrading.app.Sha256
+import com.unitrading.app.CommunityShareOptions
 import com.unitrading.broker.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
@@ -49,12 +50,21 @@ internal data class SocialSnapshot(
     val origin:String,val board:String,val accountKey:String,val ccy:String,
     val day:String,val amount:Long,val asOf:Long
 ) {
-    fun eligible(visible:Boolean)=visible && ccy=="USD" && amount>0 && origin!="Demo"
+    fun eligible(visible:Boolean)=visible && rankable(origin, ccy, amount)
     fun publish(alias:String,note:String,visible:Boolean,join:Boolean) = buildJsonObject {
         put("op","publish");put("origin",origin);put("board",board);put("key",accountKey)
         put("amount",amount);put("asOf",asOf);put("ccy",ccy);put("day",day)
         put("alias",alias);put("note",note);put("public",visible);put("rank",eligible(visible)&&join)
     }
+}
+
+private fun rankable(origin:String, ccy:String, amount:Long)=ccy=="USD" && amount>0 && origin!="Demo"
+
+/** Older installs have no local preference. Preserve a published post without treating forced exclusions as opt-outs. */
+internal fun initialShareOptions(saved:CommunityShareOptions?, mine:SocialPost?):CommunityShareOptions {
+    if(saved!=null) return saved
+    if(mine==null) return CommunityShareOptions()
+    return CommunityShareOptions(mine.public, mine.rank || !mine.public || !rankable(mine.origin,mine.ccy,mine.amount))
 }
 
 /** Never infer realized P&L from equity, deposits, current open profit or a missing field. */

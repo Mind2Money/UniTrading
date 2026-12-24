@@ -16,6 +16,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
@@ -31,21 +32,31 @@ data class UpdateLayout(
     /** The launcher the system opens to start the program. */
     val program: File,
 ) {
-    /** Exactly the entries that go into [target]. */
-    val payload get() = File(staging, "payload")
+    /** The signed macOS application is replaced as a unit. */
+    val mac get() = target.name.endsWith(".app") && program.name == SelfUpdate.ProgramName
+    val payload get() = File(staging, if (mac) "payload/UniTrading.app" else "payload")
     val helper get() = File(staging, SelfUpdate.HelperFolder)
-    val previous get() = File(staging, "previous")
+    val previous get() = File(staging, if (mac) "previous/UniTrading.app" else "previous")
     val job get() = File(helper, SelfUpdate.JobFile)
     val ready get() = File(staging, "update-ready")
     val result get() = File(staging, "update-result.json")
-    val helperLauncher get() = File(helper, "${SelfUpdate.ProgramName}/${SelfUpdate.ProgramName}.exe")
+    val helperLauncher get() = File(helper, if (mac) "UniTrading.app/Contents/MacOS/UniTrading" else "UniTrading/UniTrading.exe")
 
     companion object {
-        /** Only the packaged Windows launcher can be replaced; a source run has no `jpackage.app-path`. */
+        /** Leave the Windows staging location unchanged for clients already in the field. */
         fun locate(appPath: String?): UpdateLayout? {
             val launcher = File(appPath ?: return null).absoluteFile
             if (launcher.name != "${SelfUpdate.ProgramName}.exe") return null
             return launcher.parentFile?.let { UpdateLayout(it, File(it, "update-staging"), launcher) }
+        }
+
+        /** The staged tree is outside the signed bundle and on the same volume as the application. */
+        fun macBundle(appPath: String?): UpdateLayout? {
+            val path = File(appPath ?: return null).absoluteFile.normalize()
+            val launcher = if (path.name.endsWith(".app")) path.resolve("Contents/MacOS/UniTrading") else path
+            val bundle = launcher.parentFile?.parentFile?.parentFile ?: return null
+            if (!bundle.name.endsWith(".app") || bundle.resolve("Contents/MacOS/UniTrading") != launcher) return null
+            return UpdateLayout(bundle, File(bundle.parentFile, ".${bundle.name}.update-staging"), launcher)
         }
     }
 }
@@ -67,7 +78,7 @@ object SelfUpdate {
     private const val ExitWaitSeconds = 180L
     private const val MoveWaitMillis = 60_000L
 
-    /** The job of this launcher when it is a helper copy; `main` only asks for a launcher started without arguments. */
+    /** The job of this launcher when it is the staged helper copy. */
     fun pendingJob(launcher: File?): File? {
         val holder = generateSequence(launcher?.absoluteFile?.parentFile) { it.parentFile }.take(4).firstOrNull { it.name == HelperFolder } ?: return null
         return File(holder, JobFile).takeIf { it.isFile }
@@ -103,7 +114,19 @@ object SelfUpdate {
 
     /** Unpacks the package into the two copies of the new program. */
     fun unpack(archive: File, layout: UpdateLayout) {
+        if (layout.mac) {
+            MacBundle.unpack(archive, layout)
+            return
+        }
         unpackZip(archive, layout.payload)
+        copyHelper(layout)
+    }
+
+    fun copyHelper(layout: UpdateLayout) {
+        if (layout.mac) {
+            MacBundle.copyHelper(layout)
+            return
+        }
         val complete = File(layout.payload, "$ProgramName.exe").isFile && File(layout.payload, "app").isDirectory && File(layout.payload, "runtime").isDirectory
         if (!complete) throw UpdateFailure("UPDATE_PACKAGE", "The package lacks the program files")
         layout.payload.copyRecursively(File(layout.helper, ProgramName))
@@ -134,6 +157,10 @@ object SelfUpdate {
      * far: it dies with this process's job otherwise. The quotes keep a comma in a path from reading as an Explorer switch.
      */
     fun openDetached(file: File) {
+        if (isMacOs) {
+            MacBundle.open(file)
+            return
+        }
         val process = ProcessBuilder(File(System.getenv("WINDIR") ?: "C:\\Windows", "explorer.exe").path, "\"${file.path}\"").start()
         process.waitFor(20, TimeUnit.SECONDS)
     }
@@ -150,6 +177,17 @@ object SelfUpdate {
 
     /** All of it or none of it: a failure puts back what already moved. */
     fun replace(layout: UpdateLayout, moveWaitMillis: Long = MoveWaitMillis, attempt: (File, File) -> Unit = ::rename) {
+        if (layout.mac) {
+            // Move the signed bundle as a unit, never graft new files into a live .app.
+            layout.previous.parentFile.mkdirs()
+            attempt(layout.target, layout.previous)
+            try { attempt(layout.payload, layout.target) }
+            catch (failure: IOException) {
+                attempt(layout.previous, layout.target)
+                throw failure
+            }
+            return
+        }
         // Folders first: they are what stays held, and until one moves the program is still whole.
         val names = layout.payload.listFiles()?.sortedBy { it.isFile }?.map { it.name }.orEmpty()
         if (names.isEmpty()) throw IOException("The unpacked program is missing")
@@ -180,6 +218,7 @@ object SelfUpdate {
         val job = runCatching { Json.parseToJsonElement(jobFile.readText()).jsonObject }.getOrNull() ?: return 2
         if (job.flag("cancelled")) return 0
         val layout = UpdateLayout(File(job.text("target")), File(job.text("staging")), File(job.text("program")))
+        if (layout.mac && (UpdateLayout.macBundle(layout.program.path) != layout || layout.job != jobFile.absoluteFile)) return 2
         val version = job.text("version")
         val pid = (job["pid"] as? JsonPrimitive)?.longOrNull ?: return 2
         runCatching { layout.ready.createNewFile() }.onFailure { return 2 }
@@ -189,7 +228,17 @@ object SelfUpdate {
         if (!exited) { writeResult(layout, version, "UPDATE_STILL_RUNNING"); return 3 }
         val failure = runCatching { replace(layout, moveWaitMillis) }.exceptionOrNull()
         writeResult(layout, version, failure?.let { "UPDATE_FILES_BUSY" })
-        runCatching { open(layout.program) }
+        try {
+            open(layout.program)
+        } catch (_: Exception) {
+            if (layout.mac && failure == null) {
+                rename(layout.target, layout.payload)
+                rename(layout.previous, layout.target)
+                writeResult(layout, version, "UPDATE_HANDOFF")
+                runCatching { open(layout.program) }
+            }
+            return 1
+        }
         return if (failure == null) 0 else 1
     }
 
@@ -199,14 +248,22 @@ object SelfUpdate {
     }
 
     fun remove(layout: UpdateLayout): Boolean {
-        if (!layout.staging.exists()) return true
-        // jpackage marks the launcher read-only, and Windows refuses to delete a read-only file.
-        layout.staging.walkBottomUp().forEach { it.setWritable(true) }
-        return layout.staging.deleteRecursively()
+        val root = layout.staging.toPath()
+        if (!Files.exists(root, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return true
+        // Never follow links when cleaning a failed or cancelled download.
+        return runCatching {
+            Files.walk(root).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach {
+                    if (!layout.mac && !Files.isSymbolicLink(it)) it.toFile().setWritable(true)
+                    Files.deleteIfExists(it)
+                }
+            }
+            true
+        }.getOrDefault(false)
     }
 }
 
-/** The old version's side of a Windows update. */
+/** Shared download and manual hand-off for packaged desktops. */
 class DesktopUpdateTarget(
     private val layout: UpdateLayout,
     private val unpack: (File, UpdateLayout) -> Unit = SelfUpdate::unpack,
@@ -214,17 +271,23 @@ class DesktopUpdateTarget(
     private val startHelper: (File) -> Unit = SelfUpdate::openDetached,
     private val pid: Long = ProcessHandle.current().pid(),
     private val handOffMillis: Long = 45_000,
+    private val ranges: (ReleasePackage, LongRange) -> InputStream = com.unitrading.app.ReleaseTransfer::openRange,
 ) : UpdateTarget {
     /** The application's deliberate shutdown, set once its window exists. */
     @Volatile var exit: suspend () -> Unit = {}
 
     override val install = UpdateInstall.RESTART
-    override fun assetName(version: String) = Regex("^${SelfUpdate.ProgramName}-${Regex.escape(version)}-windows-x64\\.zip$")
+    override fun assetName(version: String): Regex {
+        val platform = if (layout.mac) "macos-arm64" else "windows-x64"
+        return Regex("^UniTrading-${Regex.escape(version)}-$platform\\.zip$")
+    }
     override fun clear() = SelfUpdate.remove(layout)
     override fun lastOutcome() = SelfUpdate.lastOutcome(layout)
 
     override fun archive(release: ReleasePackage): File {
-        try { Files.createDirectories(layout.staging.toPath()) }
+        try {
+            if (layout.mac) MacBundle.createStaging(layout) else Files.createDirectories(layout.staging.toPath())
+        }
         catch (failure: IOException) { throw UpdateFailure("UPDATE_LOCATION", "The program folder cannot be written", failure) }
         return File(layout.staging, release.name)
     }
@@ -234,6 +297,19 @@ class DesktopUpdateTarget(
         catch (failure: ZipException) { throw UpdateFailure("UPDATE_PACKAGE", "The package cannot be read", failure) }
         catch (failure: IOException) { throw UpdateFailure("UPDATE_LOCATION", "The package cannot be unpacked here", failure) }
         verify(layout.helperLauncher, release.version)
+    }
+
+    override fun prepareIncremental(
+        release: ReleasePackage, open: (ReleasePackage) -> InputStream, alive: () -> Boolean,
+        report: (UpdateProgress) -> Unit,
+    ): Long? {
+        val bytes = DesktopDelta.prepare(layout, release, archive(requireNotNull(release.index)), open, ranges, alive, report)
+            ?: return null
+        if (!alive()) throw kotlinx.coroutines.CancellationException("Update cancelled")
+        report(UpdateProgress.Preparing(release.version))
+        SelfUpdate.copyHelper(layout)
+        verify(layout.helperLauncher, release.version)
+        return bytes
     }
 
     override suspend fun handOff(release: ReleasePackage) {

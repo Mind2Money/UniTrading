@@ -39,8 +39,9 @@ class ChartContextMenuUiTest {
         if (panel != null) runBlocking { assertTrue(runtime.tradingPreferences.setDesktopOrderMode(panel)) }
         if (skipConfirmation) runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
         compose.waitForIdle()
     }
     private fun chart() = compose.onNodeWithTag("trading-chart")
@@ -172,6 +173,21 @@ class ChartContextMenuUiTest {
         compose.onNode(hasTestTag("order-kind-LIMIT") and hasAnyAncestor(hasTestTag("desktop-order"))).assertIsSelected()
         compose.onNode(hasTestTag("order-entry") and hasAnyAncestor(hasTestTag("desktop-order"))).assertTextContains("5490.00")
         assertTrue(broker.placed.isEmpty(), "Choosing a context-menu order must never submit it")
+    }
+
+    @Test fun priceAxisMarginEditorSetsTheRightGapWhenTheViewResets() {
+        render()
+        compose.onNodeWithTag("price-axis-menu-button").performClick()
+        compose.onNodeWithTag("axis-menu-margins").performClick()
+        compose.onNodeWithTag("margin-right").performTextReplacement("17")
+        compose.onNodeWithTag("margin-confirm").performClick()
+        compose.waitUntil(5000) { runtime.chartPreferences.preferences.value.marginsFor("main")?.rightBars == 17 }
+        compose.waitForIdle()
+        chart().performMouseInput { moveTo(center); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        compose.onNodeWithTag("plot-reset").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(-17.0, chartState().getValue("offset").toDouble())
+        assertTrue(broker.placed.isEmpty())
     }
 
     @Test fun desktopMenuOmitsCopyPriceAndResetsTheView() {

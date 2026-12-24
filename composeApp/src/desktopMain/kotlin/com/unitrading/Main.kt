@@ -93,7 +93,11 @@ fun main(args: Array<String>) {
     // An update starts the copy it unpacked with this argument to check it, so it comes before anything else.
     if ("--version" in args) { println(System.getProperty("jpackage.app-version") ?: "source"); return }
     // The helper copy of a new version, opened by the version it replaces, puts the new version in place and exits.
-    if (args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
+    if (isMacOs && args.singleOrNull() == MacBundle.helperArgument) {
+        val job = SelfUpdate.pendingJob(MacBundle.current()?.program) ?: exitProcess(2)
+        exitProcess(SelfUpdate.install(job))
+    }
+    if (!isMacOs && args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
     if (System.getenv("UNITRADING_TDV_DIAGNOSTICS") == "1") com.unitrading.tradovate.ApiDiagnostics.enable()
     com.unitrading.tradovate.ApiRequestLog.enable()
     desktopApplication(args)
@@ -178,8 +182,14 @@ private fun desktopApplication(args: Array<String>) = application {
         community?.start()
         onDispose { community?.stop() }
     }
-    val updateTarget = remember { if (localDemo) null else UpdateLayout.locate(System.getProperty("jpackage.app-path"))?.let { DesktopUpdateTarget(it) } }
-    // A run that cannot replace itself (from source, --local-demo, the macOS package) still checks for new versions.
+    val updateTarget = remember {
+        when {
+            localDemo -> null
+            isMacOs -> MacBundle.current()?.takeIf(MacBundle::writable)
+            else -> UpdateLayout.locate(System.getProperty("jpackage.app-path"))
+        }?.let { DesktopUpdateTarget(it) }
+    }
+    // Source, demos and read-only locations can still check for a release.
     val updates = remember {
         val packaged = System.getProperty("jpackage.app-version")
         ReleaseUpdater(packaged ?: RithmicCredentials.DEFAULT_APP_VERSION, updateTarget?.takeIf { packaged != null } ?: CheckOnlyUpdateTarget, blocked = { runtime.registry.updateBlock() })

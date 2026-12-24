@@ -64,21 +64,24 @@ private fun AxisPreview(value: AxisColors) {
 }
 
 @Composable
-internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation?, save: suspend (AxisColors) -> Boolean, close: () -> Unit) {
+internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation?, save: suspend (AxisColors) -> Boolean,
+    saveAll: (suspend (AxisColors) -> Boolean)? = null, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    fun commit(write: suspend (AxisColors) -> Boolean) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                failed = !write(draft)
+                if (!failed) close()
+            } finally { busy = false }
+        }
+    }
     @Composable fun saveButton() {
-        Button({
-            busy = true
-            scope.launch {
-                try {
-                    failed = !save(draft)
-                    if (!failed) close()
-                } finally { busy = false }
-            }
-        }, Modifier.testTag("axis-colors-save"), enabled = !busy, shape = MaterialTheme.shapes.small) { Text("保存") }
+        Button({ commit(save) }, Modifier.testTag("axis-colors-save"), enabled = !busy, shape = MaterialTheme.shapes.small) { Text("保存") }
     }
     @Composable fun fields() {
         val colors = TradingColors
@@ -123,7 +126,8 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
         }
     }
     if (navigation != null) {
-        SettingsPane("标签与线条样式", navigation, !busy, "axis-colors-back", saveAction = { saveButton() }) { fields(); reset() }
+        SettingsPane("标签与线条样式", navigation, !busy, "axis-colors-back", saveAction = { saveButton() },
+            applyToAll = if (saveAll != null) ({ commit(saveAll) }) else null) { fields(); reset() }
     } else {
         fun dismiss() { if (!busy) close() }
         Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {

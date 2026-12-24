@@ -69,7 +69,7 @@ internal fun ThemeSettingsDialog(controller: ThemeController, onDismiss: () -> U
 
 @Composable
 internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNavigation,
-    chart: ChartPreferencesController? = null, workspace: String = "main") {
+    chart: ChartPreferencesController? = null, workspace: String = "main", openWorkspaces: Set<String> = setOf(workspace)) {
     val theme by controller.settings.collectAsState()
     val candles = chart != null
     val overrides = chart?.preferences?.collectAsState()?.value?.displayFor(workspace)?.candleColors.orEmpty()
@@ -97,24 +97,26 @@ internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNaviga
         draft = if (candles) theme.copy(colors = theme.colors - candleKeys)
             else ThemeSettings(preset, colors = theme.colors.filterKeys { it in candleKeys }, independentCandleParts = true)
     }
+    val canSave = invalid.isEmpty() && !busy
+    fun commit(all: Boolean) {
+        if (!canSave || busy) return
+        busy = true
+        scope.launch {
+            try {
+                val ok = if (chart == null) controller.apply(draft) else {
+                    val parts = candleParts.associate { it.name to colorHex(preview.color(it)) }
+                    chart.updateDisplays(if (all) openWorkspaces else setOf(workspace)) { it.copy(candleColors = parts) }
+                }
+                if (ok) navigation.finish()
+            } finally { busy = false }
+        }
+    }
     Box(Modifier.fillMaxSize().testTag("theme-settings")) {
         SettingsPane(if (candles) "K 线颜色" else "外观与主题", navigation, !busy, cancelTag = "theme-cancel", scroll = false, actions = {
             ActionIcon(AppIcons.RestartAlt, "恢复此主题默认颜色", "theme-reset", enabled = !busy,
                 tint = colors.Muted, iconSize = 20.dp) { reset(draft.preset) }
-        }, saveAction = {
-            SettingsSave("theme-save", invalid.isEmpty() && !busy) {
-                busy = true
-                scope.launch {
-                    try {
-                        val ok = if (chart == null) controller.apply(draft) else {
-                            val parts = candleParts.associate { it.name to colorHex(preview.color(it)) }
-                            chart.updateDisplay(workspace) { it.copy(candleColors = parts) }
-                        }
-                        if (ok) navigation.finish()
-                    }
-                    finally { busy = false }
-                }
-            }
+        }, applyToAll = if (candles) ({ commit(true) }) else null, applyEnabled = canSave, saveAction = {
+            SettingsSave("theme-save", canSave) { commit(false) }
         }) {
             if (invalid.isNotEmpty() || error != null) Text(if (invalid.isNotEmpty()) "颜色须为 #RRGGBB" else error.orEmpty(),
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.Loss, style = MaterialTheme.typography.bodySmall)

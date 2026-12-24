@@ -14,10 +14,15 @@ import kotlinx.serialization.json.longOrNull
 class UpdateFailure(val code: String, message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** One platform's file of a release: where it comes from, in order of preference, and what the download must match. */
-data class ReleasePackage(val version: String, val name: String, val urls: List<String>, val bytes: Long, val sha256: String)
+data class ReleasePackage(
+    val version: String, val name: String, val urls: List<String>, val bytes: Long, val sha256: String,
+    val index: ReleasePackage? = null,
+)
 
 /** The newest published release. [packageFile] is null when it has no verifiable file for this platform. */
-data class AppRelease(val version: String, val pageUrl: String, val packageFile: ReleasePackage?)
+data class AppRelease(val version: String, val pageUrl: String, val packageFile: ReleasePackage?, val notes: String = "")
+
+enum class TransferMode { FULL, CHECKING_FILES, INCREMENTAL, FALLBACK }
 
 sealed interface UpdateCheck {
     data object Idle : UpdateCheck
@@ -31,10 +36,12 @@ sealed interface UpdateCheck {
 
 sealed interface UpdateProgress {
     data object Idle : UpdateProgress
-    data class Downloading(val version: String, val received: Long, val total: Long) : UpdateProgress
+    data class Downloading(
+        val version: String, val received: Long, val total: Long, val mode: TransferMode = TransferMode.FULL,
+    ) : UpdateProgress
     data class Preparing(val version: String) : UpdateProgress
     /** Downloaded and checked. Waits here while the last step is held back, and on Android until the installer finishes. */
-    data class Ready(val version: String) : UpdateProgress
+    data class Ready(val version: String, val incrementalBytes: Long? = null) : UpdateProgress
     data class Restarting(val version: String) : UpdateProgress
     /** The previous run installed this version; reported once after the restart. */
     data class Installed(val version: String) : UpdateProgress
@@ -42,8 +49,8 @@ sealed interface UpdateProgress {
 }
 
 /**
- * Windows replaces its own files and restarts; on Android the system installer takes over and the user confirms there.
- * [MANUAL] is a run that cannot replace itself, from source or the macOS package: it checks and links to the download.
+ * Packaged desktops restart after confirmation. Android hands over to the system installer.
+ * [MANUAL] covers source builds, demos and locations that cannot replace themselves.
  */
 enum class UpdateInstall { RESTART, SYSTEM_INSTALLER, MANUAL }
 
@@ -117,9 +124,13 @@ internal fun parseLatestRelease(text: String, assetName: (version: String) -> Re
     val page = "$ReleasePages/tag/$tag"
     if (root.text("html_url") != page) throw invalid("Unexpected release page")
     val pattern = assetName(tag.removePrefix("v"))
-    val packageFile = (root["assets"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.filter { asset -> asset.text("name")?.let(pattern::matches) == true }
-        .singleOrNull()?.let { asset -> releasePackage(asset, tag) }
-    return AppRelease(tag, page, packageFile)
+    val assets = (root["assets"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+    val file = assets.singleOrNull { it.text("name")?.let(pattern::matches) == true }?.let { releasePackage(it, tag) }
+    val index = file?.takeIf { it.name.endsWith(".zip") }?.let { zip ->
+        assets.singleOrNull { it.text("name") == zip.name + ".index.json" }
+            ?.let { releasePackage(it, tag) }?.takeIf { it.bytes <= (4L shl 20) }
+    }
+    return AppRelease(tag, page, file?.copy(index = index), root.text("body").orEmpty().take(32_768))
 }
 
 private fun releasePackage(asset: JsonObject, tag: String): ReleasePackage? {

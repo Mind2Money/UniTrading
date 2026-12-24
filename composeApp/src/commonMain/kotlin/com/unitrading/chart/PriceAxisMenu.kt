@@ -112,12 +112,17 @@ internal fun PriceAxisMenu(
     onAuto: () -> Unit,
     onColors: () -> Unit,
     onAlert: (() -> Unit)? = null,
+    onMargins: (() -> Unit)? = null,
 ) {
     DesktopContextScale { ChartPopup(expanded, "price-axis-menu", page, onDismiss) {
         if (page == 0) {
             ChartPopupHeader("价格轴设置", AppIcons.Tune)
             if (onAlert != null) ChartPopupItem("创建价格警报", "axis-menu-alert", AppIcons.Notifications) { onDismiss(); onAlert() }
             ChartPopupItem("自动适应屏幕", "axis-menu-fit", AppIcons.Fullscreen, automatic, onClick = onAuto)
+            if (onMargins != null) ChartPopupItem(com.unitrading.ui.reviewText("图表留白", "Chart margins"), "axis-menu-margins", AppIcons.Tune) {
+                onDismiss()
+                onMargins()
+            }
             ChartPopupItem("锁定价格与 K 线比例", "axis-menu-ratio", AppIcons.Lock, settings.lockRatio) {
                 onChange(settings.copy(lockRatio = !settings.lockRatio))
             }

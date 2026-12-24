@@ -332,6 +332,10 @@ private fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Uni
     val c=TradingColors
     val q=feed.route
     val page=feed.page
+    // Keep the item count and keys on one snapshot while publish/replace refreshes the feed.
+    val loading=feed.loading
+    val empty=if(q.filter=="people") page.people.isEmpty()
+        else page.posts.isEmpty() && (q.page!="search" || page.people.isEmpty())
     val rank=q.page=="rank"
     val filters=when(q.page) {
         "scripts","saved"->listOf("all" to "最新发布","popular" to "热门","saved" to "我的收藏")
@@ -385,9 +389,8 @@ private fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Uni
             }
         }
         if(q.filter!="people"&&!rank)items(page.posts,key={it.item}) {p->FeedPost(feed,p)}
-        if(!feed.loading && (if(q.filter=="people") page.people.isEmpty()
-            else page.posts.isEmpty()&&(q.page!="search"||page.people.isEmpty())))item {
-            FeedCard {
+        if(empty)item(key="community-empty") {
+            if(!loading)FeedCard {
                 WideLabel(when(q.page) {
                     "rank"->"暂无符合条件的日榜记录"
                     "search"->"没有匹配的账户或脚本"
@@ -528,12 +531,28 @@ private fun ShareDialog(feed:CommunityFeed,runtime:TradingRuntime,active:BrokerP
     val local=env==BrokerEnvironment.LOCAL_DEMO
     val alias=names.accounts[selectedBroker]?.get(selectedId)?.takeUnless { it==selectedId || it==child?.name }.orEmpty()
     var showAlias by remember(selectedBroker,selectedId) { mutableStateOf(false) }
-    var visible by remember(selectedBroker,selectedId) { mutableStateOf(false) }
-    var join by remember(selectedBroker,selectedId) { mutableStateOf(false) }
+    val owner=feed.page.me.name.ifBlank { feed.viewer }
+    val ownerKey=remember(owner) { communityShareKey(owner) }
+    val settings=runtime.tradingPreferences
+    val preferences by settings.preferences.collectAsState()
+    // A community login has one daily post. Broker, subaccount and eligibility changes must not reset its switches.
+    var edited by remember(ownerKey) { mutableStateOf<CommunityShareOptions?>(null) }
+    val options=edited ?: initialShareOptions(ownerKey?.let { preferences.communityShares[it] },mine)
+    val visible=options.public
+    val join=options.rank
     var note by remember(selectedBroker,selectedId) { mutableStateOf("") }
     var confirmRemove by remember {mutableStateOf(false)}
     var refreshing by remember {mutableStateOf(false)}
     var message by remember {mutableStateOf("")}
+    fun choose(value:CommunityShareOptions) {
+        edited=value
+        val key=ownerKey ?: return
+        // Start before the dialog can be dismissed. Only the local preference write outlives the dialog.
+        scope.launch(start=CoroutineStart.UNDISPATCHED) {
+            val saved=withContext(NonCancellable) { settings.setCommunityShare(key,value) }
+            if(!saved && edited==value) message="分享偏好未能保存，请检查本机存储。"
+        }
+    }
     var expanded by remember { mutableStateOf(false) }
     var preview by remember(selectedBroker,selectedId) {mutableStateOf<SocialSnapshot?>(null)}
     fun read():SocialSnapshot? {
@@ -557,9 +576,13 @@ private fun ShareDialog(feed:CommunityFeed,runtime:TradingRuntime,active:BrokerP
             if(next==null || draft==null || next.copy(asOf=draft.asOf)!=draft) {
                 preview=next
                 message="快照已变化，请核对新金额再确认。"
-            } else feed.act(scope,next.publish(if(showAlias)alias else "",note.trim(),visible,join)) {
-                feed.sharing=false
-                feed.go(SocialQuery(board=next.board.takeUnless {it=="demo"}?:"eval"))
+            } else {
+                val posted=options
+                feed.act(scope,next.publish(if(showAlias)alias else "",note.trim(),posted.public,posted.rank)) {
+                    if(edited==null && ownerKey!=null && preferences.communityShares[ownerKey]==null) choose(posted)
+                    feed.sharing=false
+                    feed.go(SocialQuery(board=next.board.takeUnless {it=="demo"}?:"eval"))
+                }
             }
         }
     }) {
@@ -611,20 +634,23 @@ private fun ShareDialog(feed:CommunityFeed,runtime:TradingRuntime,active:BrokerP
         }
         OutlinedTextField(note,{note=it.replace(Regex("[\\r\\n]")," ").take(100)},Modifier.fillMaxWidth(),
             label={Text("交易心得（可选）")},singleLine=true)
-        @Composable fun option(label:String,hint:String,on:Boolean,enabled:Boolean=true,change:(Boolean)->Unit) {
+        @Composable fun option(label:String,hint:String,on:Boolean,enabled:Boolean=true,tag:String="",change:(Boolean)->Unit) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {WideLabel(label,bold=true);Text(hint,color=c.Muted,fontSize=12.sp)}
-                CompactSwitch(on,change,enabled=enabled)
+                CompactSwitch(on,change,modifier=if(tag.isEmpty()) Modifier else Modifier.testTag(tag),enabled=enabled && !feed.sending)
             }
         }
         option("显示子账户别名",if(alias.isBlank())"尚未设置独立别名" else if(showAlias)alias else "当前隐藏",showAlias,alias.isNotBlank()){showAlias=it}
-        option("公开动态",if(visible)"社区成员可见" else "仅本人和关注者可见",visible){ visible=it;if(!it)join=false }
+        option("公开动态",if(visible)"社区成员可见" else "仅本人和关注者可见",visible,tag="social-public"){
+            choose(options.copy(public=it))
+        }
         option("参与盈利日榜",when {
             local->"本地模拟仅分享动态"
             !visible->"先公开动态后可参榜"
             !allowed->"仅限正盈利的美元子账户"
-            else->"允许暂未核验记录参榜"
-        },join&&allowed,allowed){join=it}
+            join && draft!=null->"分享后参与${groupLabel(draft.board)}日榜，标注暂未核验"
+            else->"仅分享动态，不参与日榜"
+        },join&&allowed,allowed,"social-rank"){choose(options.copy(rank=it))}
         if(mine!=null) Text("同一天只保留一条，确认后替换原分享。",color=c.Muted,fontSize=13.sp)
         if(feed.legacy||message.isNotBlank()||feed.notice.isNotBlank())Text(
             if(feed.legacy)"社区服务待升级，可预览，尚不能发布。" else message.ifBlank {feed.notice},color=c.Loss,fontSize=13.sp)

@@ -48,6 +48,15 @@ data class PriceAxisSettings(
     val fitAllBars: Boolean = false,
 )
 
+/** Percentages are of the full price pane, not of the high-low range. */
+@Serializable
+data class ChartMargins(val topPercent: Int = 10, val bottomPercent: Int = 8, val rightBars: Int = 10) {
+    init {
+        require(topPercent in 0..80 && bottomPercent in 0..80 && topPercent + bottomPercent <= 80)
+        require(rightBars in 0..500)
+    }
+}
+
 data class PriceScale(val low: Double, val high: Double, val top: Float, val bottom: Float,
     val logarithmic: Boolean = false, val inverted: Boolean = false) {
     init { require(high > low && bottom > top) }
@@ -107,6 +116,30 @@ data class PriceScale(val low: Double, val high: Double, val top: Float, val bot
         return copy(low = untransform((a + b - span) / 2), high = untransform((a + b + span) / 2))
     }
     companion object {
+        /** Fit all values sharing the automatic price scale in screen coordinates. */
+        internal fun fitMargins(
+            bars: List<Candle>, margins: ChartMargins, top: Float, bottom: Float, logarithmic: Boolean,
+            inverted: Boolean, extras: List<Long> = emptyList(),
+        ): PriceScale {
+            if (bars.isEmpty()) return from(bars, extras, top, bottom)
+            var min = bars.minOf { it.low }.toDouble()
+            var max = bars.maxOf { it.high }.toDouble()
+            for (price in extras) if (price > 0) {
+                min = minOf(min, price.toDouble())
+                max = maxOf(max, price.toDouble())
+            }
+            if (max <= min) return from(bars, extras, top, bottom)
+            val log = logarithmic && min > 0
+            val lo = if (log) ln(min) else min
+            val hi = if (log) ln(max) else max
+            val unit = (hi - lo) / (100 - margins.topPercent - margins.bottomPercent)
+            val lower = lo - unit * (if (inverted) margins.topPercent else margins.bottomPercent)
+            val upper = hi + unit * (if (inverted) margins.bottomPercent else margins.topPercent)
+            if (upper <= lower) return from(bars, extras, top, bottom)
+            return PriceScale(if (log) exp(lower) else lower, if (log) exp(upper) else upper,
+                top, bottom, logarithmic = log, inverted = inverted)
+        }
+
         fun from(candles: List<Candle>, extras: List<Long>, top: Float, bottom: Float): PriceScale {
             val points = candles.flatMap { listOf(it.low, it.high) } + extras.filter { it > 0 }
             val min = (points.minOrNull() ?: 1).toDouble()
@@ -179,8 +212,18 @@ internal fun replayAxisWindow(previous: ReplayAxisWindow?, requested: PriceScale
     return ReplayAxisWindow(requested.copy(low = low, high = low + span), barTime)
 }
 
+/** Leave whole empty slots after the last candle. Widen a dense reset before clamping to the screen limit. */
+internal fun resetChartViewport(desktop: Boolean, width: Float, total: Int, margins: ChartMargins?): ChartViewport {
+    val bars = margins?.rightBars?.toDouble() ?: 0.0
+    val count = maxOf(if (desktop) 120.0 else ChartViewport().count, ceil(bars / .8))
+    return ChartViewport(count, if (bars == 0.0) 0.0 else -bars).fitPixelWidth(width, total).bounded(total)
+}
+
 /** Continuous bar coordinates preserve fractional movement and allow space after the latest bar. */
 data class ChartViewport(val count: Double = 80.0, val offset: Double = 0.0) {
+    internal fun followsMargin(margins: ChartMargins?) =
+        offset == 0.0 || margins != null && offset == -minOf(margins.rightBars.toDouble(), count * .8)
+
     /** Allow dense views down to half a device pixel per bar while capping the total. */
     fun fitPixelWidth(width: Float, total: Int): ChartViewport {
         if (!width.isFinite() || width <= 0f) return this
