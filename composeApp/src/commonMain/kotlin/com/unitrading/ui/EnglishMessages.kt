@@ -885,6 +885,18 @@ Bearer Token（可选）|Bearer token (optional)
 当前登录中没有该账户|Account outside this login
 无法确认可下单数量|Tradable quantity unconfirmed
 服务器风控的单笔最大数量|Server order size limit
+服务器单笔上限|Server limit per order
+持仓额度可用|Available position allowance
+等待风控资料|Waiting for risk parameters
+风控数据不完整|Incomplete risk data
+持仓或挂单数据不完整|Incomplete positions or working orders
+持仓或挂单数量异常|Invalid position or working order size
+请先同步账户|Sync the account first
+未确认 Micro 比例|Micro ratio unavailable
+按原始限额估算|Using unscaled limits
+已计入持仓和开仓挂单|Includes positions and working entries
+正在核对 Rithmic 上限|Checking Rithmic limits
+数量超过当前可下单上限|Quantity exceeds the current limit
 服务器未提供数量上限|Server did not provide a size limit
 以下单校验为准|subject to order validation
 挂单已结束或不属于当前账户|Working order closed or belongs to another account

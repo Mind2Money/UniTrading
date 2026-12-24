@@ -70,7 +70,8 @@ class SavedTradovateAccounts(
     budgetSnapshots: SnapshotStore? = null,
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
         val broker = RithmicBroker(credentials, chartCacheBars = chartCacheBars,
-            automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = rithmicHistoryScheduler)
+            automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = rithmicHistoryScheduler,
+            ratioStore = budgetSnapshots?.let(::LocalRithmicRatios))
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }
     },

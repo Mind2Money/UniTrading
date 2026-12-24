@@ -207,6 +207,7 @@ internal fun OrderForm(
             if (editor != null && reducible == null) {
                 if (!editor.saved.enabled) TicketSizing(editor, instrument, draft, onDraft, capacity, busy, bracketOrder, quote)
             }
+            if (editor != null) RithmicRatioControl(editor, instrument, draft.side, busy)
             if (capacity.onDemand && reducible == null) {
                 if (capacity.reference?.status != "EMPTY") Text(capacity.reference?.message ?: "等待风险配置",
                     Modifier.testTag("capacity-reference"), color = colors.Muted, style = type.bodySmall)

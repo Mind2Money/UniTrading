@@ -88,6 +88,8 @@ interface AccountSession {
      * [lastKnown] is the limit the caller last got, which a broker may use to confirm an unchanged limit cheaply.
      */
     suspend fun orderCapacity(request: OrderRequest, lastKnown: Long? = null): OrderCapacity = OrderCapacity()
+    /** Explicit refresh from the ticket. Brokers with locally evaluated limits can reload their risk tables here. */
+    suspend fun refreshOrderCapacity(request: OrderRequest, lastKnown: Long? = null): OrderCapacity = orderCapacity(request, lastKnown)
     /** Validity of the exact server result held by the current form. Never a reason to skip a refresh. */
     fun capacityCurrent(request: OrderRequest, result: OrderCapacity): Boolean = true
     fun previewOrderModification(orderId: String, entryPrice: Long): OrderPreview

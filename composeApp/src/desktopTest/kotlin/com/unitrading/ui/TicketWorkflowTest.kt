@@ -24,7 +24,7 @@ class TicketWorkflowTest {
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker))
         runBlocking { assertTrue(runtime.tradingPreferences.setOrderPanelLayout(OrderPanelLayout.DOCKED)) }
         setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
                 Box(Modifier.requiredSize(390.dp, 844.dp)) { TradingScreen(runtime) }
             }
         }

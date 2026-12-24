@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Rithmic 新建订单按买卖方向、持仓和开仓挂单估算可下单数量。Mini / Micro 比例可自动识别，也可按子账户保存在本机。刷新会重新读取账户和品种风控，换算不会提高单笔硬上限。
 - 首次分享盈亏时默认开启“公开动态”和“参与盈利日榜”。本机按社区账户记住两项选择，重新打开管理分享、切换子账户或重启后仍保留。只有确认分享或替换时才会发布。
 - Windows 和 macOS（Apple 芯片）更新时优先复用未变化的程序文件。增量更新不可用时会自动下载完整包。
 - 新版更新窗口展示更新要点、下载进度和节省的流量。桌面端校验完成后，由你确认重启。
@@ -50,6 +51,7 @@
 
 ## English
 
+- The Rithmic ticket estimates available size by side, including positions and working entries. Use automatic Mini / Micro detection or save a ratio locally for each subaccount. Refresh reloads account and product limits. Per-order caps still apply.
 - New P&L shares default to public visibility and daily leaderboard participation. Your device remembers both switches for each community login across subaccount changes and restarts. Only confirming a new or replacement post publishes it.
 - Windows and macOS (Apple silicon) reuse unchanged application files when updating. A full download is available automatically if incremental transfer fails.
 - The update dialog shows release highlights, download progress and data savings. Desktop updates wait for you to confirm the restart after verification.

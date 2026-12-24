@@ -482,6 +482,7 @@ internal fun DesktopTicket(
                                     formatFixed((profit.toDouble() / -loss * 100).toLong(),2) else "—")
                             }
                         }
+                        RithmicRatioControl(editor, spec, draft.side, busy)
                         if (cap.sizedUnder != null && !(risk && cap.sizedUnder == ORDER_SIZE_LIMIT)) Text("受${cap.sizedUnder}限制",color = blue,fontSize = 15.sp)
                         if (cap.onDemand && cap.reference?.status != "EMPTY") cap.reference?.message?.let {
                             Text(it,Modifier.testTag("capacity-reference"),fontSize = 15.sp,color = grey)

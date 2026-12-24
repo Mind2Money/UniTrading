@@ -683,6 +683,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         // Keep sizing local. A fresh broker limit may veto a preview like any manual order,
         // but its expiry must neither disable the calculator nor silently increase the size.
         val tradovateCapacity = plugin.descriptor.id.startsWith("tradovate-") && !localDemo
+        val rithmicCapacity = plugin.descriptor.id.startsWith("rithmic-") && !localDemo
         // Sizing gives way to a quantity typed by hand while the draft works against the position held: these are the lots it may take off.
         val reducible = if (!sizeByRisk || hedging || executionSymbol == null) 0L else symbolExposure(account, executionSymbol).closable(draft.side)
         val (serverCapacity, refreshCapacity) = rememberQuantityCapacity(runtime.orderCapacity, plugin.descriptor.id, session, instrument, draft, account,
@@ -763,7 +764,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
          * The quantity limit [order] is checked against. The order panel's limit belongs to its own side; an order on the
          * other side can only use a matching verified Tradovate result. Other brokers retain their previous cache policy.
          */
-        fun capacityFor(order: OrderRequest): QuantityCapacityState = if (tradovateCapacity || localDemo || order.side == draft.side) capacity else
+        fun capacityFor(order: OrderRequest): QuantityCapacityState = if (rithmicCapacity &&
+            (order.side != draft.side || order.symbol != executionSymbol)) QuantityCapacityState() // The adapter checks this order against its own side.
+        else if (tradovateCapacity || localDemo || order.side == draft.side) capacity else
             runtime.orderCapacity.entries.value[OrderCapacityCache.key(plugin.descriptor.id, session.account.id, order.symbol, order.side)]
                 ?.let { QuantityCapacityState(it.maximum, it.message) } ?: QuantityCapacityState()
         LaunchedEffect(runtime) { runtime.run() }
