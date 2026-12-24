@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- UniTrading 内可搜索和关注社区账户、浏览作者的 Pine 脚本，选择子账户分享当日已实现盈亏。Tradovate 和 Rithmic 支持自愿参与盈利日榜，未独立核验的记录标注“暂未核验”。新功能需要更新社区服务。
+- 手机横屏的账户、行情和设置采用全屏分栏。左手和右手模式同步切换侧栏、图表工具与下单面板位置，并在本机记住选择。
+
 - Pine 加快指标首次加载和复杂循环计算。常用数学运算、技术分析函数及循环内的变量查找开销更低，仍按原顺序计算每根 K 线并判断警报。
 
 - 同周期的跨品种 Pine 指标可复用已收盘的计算结果。行情只更新当前柱时，符合条件的请求只计算最新一根。历史修订、时间错位或不支持的状态仍按原方式计算。
@@ -40,6 +43,9 @@
 - 优化 K 线实体、影线、十字光标、网格和订单线的像素对齐，调整坐标轴文字位置和 Pine 实线转折处的绘制。密集 K 线保留原有子像素绘制。
 
 ## English
+
+- Search and follow community members, browse their Pine scripts and share a child account's realized daily P&L inside UniTrading. Tradovate and Rithmic users can opt into the daily leaderboard. Entries without independent verification are marked unverified. Requires an updated community service.
+- Phone landscape mode uses full-screen split views for accounts, quotes and settings. Left- and right-handed modes move navigation, chart tools and the order panel together. The device remembers the choice.
 
 - Pine indicators load faster and run complex loops with less overhead. Common math operations, technical analysis functions and variable lookups do less work while bars and alerts are evaluated in the same order.
 

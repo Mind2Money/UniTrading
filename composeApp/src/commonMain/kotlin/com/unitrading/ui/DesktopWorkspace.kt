@@ -86,6 +86,9 @@ internal fun DesktopWorkspace(
     onCompactOrderOpen: (() -> Unit)? = null,
     tablet: Boolean = false,
     tabletAccountBar: (@Composable (Modifier) -> Unit)? = null,
+    socialVisible: Boolean = false,
+    socialView: (@Composable (Modifier) -> Unit)? = null,
+    showSocial: (Boolean) -> Unit = {},
 ) {
     val railWidth = if (tablet) 65f else PANEL_RAIL
     val preferred by controller.preferences.collectAsState()
@@ -202,6 +205,7 @@ internal fun DesktopWorkspace(
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                     RailToggle(AppIcons.TrendingUp, "行情", "rail-market", preferred.marketOpen && !showAnalytics && !showAlerts,
                         modifier = Modifier.guideAnchor(GuideTarget.PANELS)) {
+                        showSocial(false)
                         if (showAlerts) onOpenAlerts?.invoke()
                         if (showAnalytics || showAlerts) { analyticsOpen = false; setOpen(DesktopPanel.MARKET, true) }
                         else setOpen(DesktopPanel.MARKET, !preferred.marketOpen)
@@ -209,22 +213,26 @@ internal fun DesktopWorkspace(
                     // Tablets can open the sidebar on demand even when the workspace is narrow.
                     if (toggleFloatingOrder != null || wide || WorkspacePanel.ORDER in detached || onCompactOrderOpen != null)
                         RailToggle(AppIcons.OrderEntry, "下单", "rail-order", if (toggleFloatingOrder != null) floatingOrder else (wide || WorkspacePanel.ORDER in detached) && preferred.orderOpen) {
+                            showSocial(false)
                             if (toggleFloatingOrder != null) toggleFloatingOrder()
                             else if (onCompactOrderOpen != null && !wide) onCompactOrderOpen()
                             else setOpen(DesktopPanel.ORDER, !preferred.orderOpen)
                         }
-                    RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { setOpen(DesktopPanel.TERMINAL, !preferred.terminalOpen) }
+                    RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { showSocial(false); setOpen(DesktopPanel.TERMINAL, !preferred.terminalOpen) }
                     if (analytics != null) RailToggle(AppIcons.Analytics, "分析", "rail-analytics", showAnalytics) {
+                        showSocial(false)
                         if (showAlerts) onOpenAlerts?.invoke()
                         analyticsOpen = !showAnalytics
                     }
                     if (onOpenAlerts != null)
                         RailToggle(AppIcons.Notifications, "警报", "open-alerts", alertsOpen,
-                            modifier = Modifier.guideAnchor(GuideTarget.ALERTS, revealInScroll = true), onToggle = onOpenAlerts)
+                            modifier = Modifier.guideAnchor(GuideTarget.ALERTS, revealInScroll = true), onToggle = { showSocial(false); onOpenAlerts() })
                     if (onOpenSettings != null)
-                        RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = onOpenSettings)
+                        RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = { showSocial(false); onOpenSettings() })
                     LocalCommunity.current?.let { community ->
-                        RailToggle(AppIcons.AccountCircle, "社区", "open-community", false, onToggle = community.account)
+                        RailToggle(AppIcons.AccountCircle, "社区", "open-community", socialVisible) {
+                            if (socialView == null || community.pine == null) community.account() else showSocial(!socialVisible)
+                        }
                     }
                     if (orderFlow != null) RailToggle(if (flowOpen) AppIcons.CandlestickFilled else AppIcons.Candlestick, "订单流", "rail-order-flow", flowOpen) {
                         onOrderFlowOpenChange(!flowOpen)
@@ -243,6 +251,9 @@ internal fun DesktopWorkspace(
                     .width(width.dp).fillMaxHeight())
             }
             ticketOverlay()
+            if (socialVisible && socialView != null) {
+                socialView(Modifier.fillMaxSize().padding(end = railWidth.dp))
+            }
         }
         if (host != null) {
             @Composable

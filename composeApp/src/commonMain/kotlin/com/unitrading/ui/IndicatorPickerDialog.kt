@@ -59,7 +59,7 @@ private data class PineInputConfirmation(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun IndicatorPickerDialog(controller: IndicatorController, library: IndicatorLibrary,
-    onConfirmPine: ((IndicatorConfig, List<PineInputAnchor>) -> Unit)? = null, onDismiss: () -> Unit) {
+    onConfirmPine: ((IndicatorConfig, List<PineInputAnchor>) -> Unit)? = null, initialCommunity: String? = null, onDismiss: () -> Unit) {
     val community = LocalCommunity.current
     val pine = community?.pine
     val sections = IndicatorSection.entries.filter { it != IndicatorSection.COMMUNITY || pine != null }
@@ -69,8 +69,8 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val colors = MaterialTheme.colorScheme
-    var section by remember { mutableStateOf(IndicatorSection.FAVORITES) }
-    var query by remember { mutableStateOf("") }
+    var section by remember { mutableStateOf(if (initialCommunity!=null && pine!=null) IndicatorSection.COMMUNITY else IndicatorSection.FAVORITES) }
+    var query by remember { mutableStateOf(initialCommunity.orEmpty()) }
     var source by remember { mutableStateOf("") }
     var librarySource by remember { mutableStateOf("") }
     var libraryPath by remember { mutableStateOf("") }

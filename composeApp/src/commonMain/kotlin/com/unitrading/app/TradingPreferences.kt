@@ -68,6 +68,7 @@ data class TradingPreferences(
     val fontPercent: Int = 100,
     val spreadDisplay: SpreadDisplay = SpreadDisplay.BOTH,
     val fillAudio: FillAudio = FillAudio(),
+    val landscapeLeft: Boolean = false,
 ) {
     init { require(shortcuts?.valid != false) }
     val fontSize get() = UiFontSize.entries.firstOrNull { it.percent == fontPercent } ?: UiFontSize.STANDARD
@@ -116,6 +117,7 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     suspend fun setSkipConfirmation(enabled: Boolean): Boolean = update { it.copy(skipConfirmation = enabled) }
     suspend fun setKeyboardTrading(enabled: Boolean): Boolean = update { it.copy(keyboardTrading = enabled) }
     suspend fun setOrderPanelLayout(layout: OrderPanelLayout): Boolean = update { it.copy(orderPanelLayout = layout) }
+    suspend fun setLandscapeLeft(left: Boolean) = update { it.copy(landscapeLeft = left) }
     suspend fun setOrderMoreSettings(open: Boolean): Boolean = update { it.copy(orderMoreSettings = open) }
     suspend fun setTradingKeys(keys: TradingKeys): Boolean = update { it.copy(tradingKeys = keys, shortcuts = null) }
     suspend fun setShortcuts(value: TradingShortcuts): Boolean {

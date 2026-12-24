@@ -122,6 +122,7 @@ internal fun SettingsPage(
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
     navigation: SettingsNavigation = remember { SettingsNavigation() },
+    onCommunityFeed: (() -> Unit)? = null,
     onConnectRithmic: (() -> Unit)? = null,
     onConnectHyperprop: (() -> Unit)? = null,
     onChooseHyperpropSource: (() -> Unit)? = null,
@@ -349,11 +350,11 @@ internal fun SettingsPage(
     val home = rememberSaveableStateHolder()
     val categories: @Composable () -> Unit = {
         Column(Modifier.background(colors.Surface).testTag("settings-page")) {
-            PageTopBar("设置", panel = desktopPanel, actions = {
+            if (!LocalPhoneWide.current) PageTopBar("设置", panel = desktopPanel, actions = {
                 barActions()
                 if (onClose != null) ActionIcon(AppIcons.Close, "关闭设置", "close-settings", onClick = onClose)
             })
-            DividerLine()
+            if (!LocalPhoneWide.current) DividerLine()
             if (onWorkspaceGuide != null && !showSettingsGuide && !settingsGuideDismissed && InterfaceGuide.SETTINGS !in tradingPreferences.viewedGuides) {
                 Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("settings-guide-intro"),
                     color = scheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
@@ -454,12 +455,17 @@ internal fun SettingsPage(
 
                 if ((phone || desktopReview) && showFeature("open-community")) LocalCommunity.current?.let { community ->
                     SettingsSection("社区", GuideTarget.SETTINGS_ACCOUNT, anchor = false) {
+                        if (onCommunityFeed!=null && community.pine!=null) SettingsRow("社区动态", "搜索与关注 · 脚本库 · 分享盈亏 · 日榜",
+                            AppIcons.TrendingUp, "community-feed-entry", onCommunityFeed, navigates = true)
                         SettingsRow("社区账户", "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
                             "open-community", community.account, navigates = true)
                     }
                 }
 
                 SettingsSection(tradingTitle, GuideTarget.SETTINGS_TRADING, Modifier.testTag("settings-trading-section")) {
+                    val inlineTrade = LocalPhoneWide.current && LocalFeatureMatches.current == null
+                    if (inlineTrade) WideTradeSettings(runtime.tradingPreferences,tradingPreferences) { showFillAudio = true }
+                    else {
                     if (showFeature("settings-trade-sounds")) PreferenceRow(
                         headlineContent = { Text("成交音效") },
                         supportingContent = {
@@ -476,6 +482,7 @@ internal fun SettingsPage(
                         },
                         modifier = Modifier.testTag("fill-audio-settings").clickable(role = Role.Button) { showFillAudio = true },
                     )
+                    }
                     if (!phone && !showOrderLayout) {
                         val mode by runtime.tradingPreferences.desktopOrderMode.collectAsState()
                         DisplaySetting("下单面板", AppIcons.ViewQuilt, DesktopOrderMode.entries, mode,
@@ -485,7 +492,7 @@ internal fun SettingsPage(
                     }
                     if (showOrderLayout) SettingsRow("下单界面", orderLayout.label, AppIcons.ViewQuilt, "settings-order-layout",
                         { navigation.detail = SettingsDetail.ORDER_LAYOUT }, enabled = !busy, navigates = true)
-                    DisplaySetting(reviewText("点差显示", "Spread"), AppIcons.Tune,
+                    if (!inlineTrade) DisplaySetting(reviewText("点差显示", "Spread"), AppIcons.Tune,
                         com.unitrading.app.SpreadDisplay.entries, tradingPreferences.spreadDisplay, "settings-spread", !savingTradingPreferences,
                         label = { when (it) {
                             com.unitrading.app.SpreadDisplay.BOTH -> if (language == UiLanguage.ENGLISH) "Both" else "双单位"
@@ -498,7 +505,7 @@ internal fun SettingsPage(
                     // What a key does depends on the selected sub-account: its cash amounts add protection, and its sizing takes the keys' orders away.
                     val riskRules by runtime.accountRisk.rules.collectAsState()
                     val brackets = riskRules[plugin.descriptor.id]?.get(accountId)?.brackets ?: AccountBrackets()
-                    if (showFeature("settings-skip-confirmation")) PreferenceRow(
+                    if (!inlineTrade && showFeature("settings-skip-confirmation")) PreferenceRow(
                         headlineContent = { Text("跳过交易确认") },
                         supportingContent = { Text(skipConfirmationSummary(brackets)) },
                         leadingContent = { Icon(AppIcons.Bolt, contentDescription = null) },
@@ -543,6 +550,12 @@ internal fun SettingsPage(
 
                 val appearanceGroup: @Composable () -> Unit = {
                     SettingsSection(if (phone) "外观与图表" else "界面与布局", GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
+                        if(phone) WidePreference(reviewText("横屏惯用手","Landscape controls")) {
+                            CompactOptions(listOf(reviewText("左手模式","Left"),reviewText("右手模式","Right")),
+                                if(tradingPreferences.landscapeLeft) 0 else 1,"landscape-mode") { i ->
+                                preferenceScope.launch { runtime.tradingPreferences.setLandscapeLeft(i==0) }
+                            }
+                        }
                         SettingsRow("外观与主题", "${theme.preset.label} · ${if (theme.colors.isEmpty()) "默认配色" else "自定义配色"}",
                             SettingsGlyph.theme, "open-theme", { navigation.detail = SettingsDetail.THEME }, navigates = true) {
                             val dark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -1054,18 +1067,19 @@ private fun SettingsLayout(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = TradingColors
-    var selected by rememberSaveable { mutableStateOf(GuideTarget.SETTINGS_ACCOUNT) }
+    val landscape = LocalPhoneWide.current
+    var selected by rememberSaveable(landscape) { mutableStateOf(if(landscape) GuideTarget.SETTINGS_TRADING else GuideTarget.SETTINGS_ACCOUNT) }
     val guidePage = LocalGuideAnchors.current?.activeTarget?.settingsPage
     LaunchedEffect(guidePage) { if (guidePage != null) selected = guidePage }
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val wide = desktopPanel && maxWidth >= 660.dp
-        val paged = desktopPanel && (dialog || maxWidth >= 500.dp)
-        val sidebarWidth = if (LocalLanguage.current == UiLanguage.ENGLISH && maxWidth >= 780.dp) 220.dp else 184.dp
+        val wide = landscape || desktopPanel && maxWidth >= 660.dp
+        val paged = landscape || desktopPanel && (dialog || maxWidth >= 500.dp)
+        val sidebarWidth = if (landscape) (maxWidth*.29f).coerceIn(149.dp,249.dp) else if (LocalLanguage.current == UiLanguage.ENGLISH && maxWidth >= 780.dp) 220.dp else 184.dp
         var query by rememberSaveable { mutableStateOf("") }
-        val search = desktopReview && guidePage == null
+        val search = (landscape || desktopReview) && guidePage == null
         val words = if (search) query.trim() else ""
         val matches = if (words.isEmpty()) null else findFeatures(words)
-        val choices = steps.filter { it.targets.first() == it.targets.first().settingsPage }
+        val choices = steps.filter { it.targets.first() == it.targets.first().settingsPage || landscape && it.targets.first() == GuideTarget.SETTINGS_RISK }
         val active = if (!paged || matches != null) null else guidePage ?: selected.takeIf { target ->
             choices.any { it.targets.first() == target }
         } ?: GuideTarget.SETTINGS_ACCOUNT
@@ -1074,11 +1088,11 @@ private fun SettingsLayout(
                 val target = step.targets.first()
                 val chosen = target == active
                 val size = if (wide) Modifier.fillMaxWidth() else Modifier
-                Row(size.heightIn(min = 42.dp).clip(RoundedCornerShape(8.dp))
+                Row(size.heightIn(min = if(landscape) 38.dp else 42.dp).clip(RoundedCornerShape(8.dp))
                     .background(if (chosen) colors.Selection else Color.Transparent)
                     .testTag("settings-nav-${target.name}")
                     .selectable(chosen, role = Role.Tab) { selected = target; query = "" }
-                    .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    .padding(horizontal = if(landscape) 8.dp else 12.dp, vertical = if(landscape) 6.dp else 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (wide) {
                         val icon = when (target) {
                             GuideTarget.SETTINGS_ACCOUNT -> AppIcons.AccountCircle
@@ -1099,7 +1113,7 @@ private fun SettingsLayout(
             }
         }
         Column(Modifier.fillMaxWidth()) {
-            if (search) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            if (search && !landscape) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 PanelSearch(query, reviewText("搜索设置，如手数、快捷键、K 线颜色", "Search settings, e.g. lots, shortcuts or candle colors"),
                     "settings-search") { query = it }
             }
@@ -1107,7 +1121,19 @@ private fun SettingsLayout(
                 .selectableGroup().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) { tabs() }
             Row(Modifier.fillMaxWidth().weight(1f)) {
                 if (wide) {
-                    Column(Modifier.width(sidebarWidth).fillMaxHeight().background(colors.Shell)
+                    if(landscape) Column(Modifier.width(sidebarWidth).fillMaxHeight().background(colors.Shell).padding(horizontal=10.dp)) {
+                        var find by rememberSaveable { mutableStateOf(false) }
+                        Row(Modifier.fillMaxWidth().height(46.dp),verticalAlignment=Alignment.CenterVertically) {
+                            if(find) Box(Modifier.weight(1f)) {
+                                PanelSearch(query, reviewText("搜索设置","Search"),"settings-search") { query=it }
+                            } else WideLabel(reviewText("设置","Settings"),Modifier.weight(1f).padding(start=8.dp),17,bold=true)
+                            IconButton({find=!find;query=""},Modifier.size(34.dp)) {
+                                Icon(if(find)AppIcons.Close else AppIcons.Search,reviewText("搜索设置","Search"),Modifier.size(18.dp))
+                            }
+                        }
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).selectableGroup(),
+                            verticalArrangement=Arrangement.spacedBy(2.dp)){tabs()}
+                    } else Column(Modifier.width(sidebarWidth).fillMaxHeight().background(colors.Shell)
                         .verticalScroll(rememberScrollState()).padding(12.dp).selectableGroup(),
                         verticalArrangement = Arrangement.spacedBy(3.dp)) { tabs() }
                     VerticalDivider(color = colors.Border)
@@ -1119,7 +1145,7 @@ private fun SettingsLayout(
                     key(active, words) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
                             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(20.dp), content = content)
+                            verticalArrangement = Arrangement.spacedBy(if(landscape) 10.dp else 20.dp), content = content)
                     }
                 }
             }
@@ -1131,13 +1157,17 @@ private fun SettingsLayout(
 private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, anchor: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     if (LocalFeatureMatches.current?.groups?.contains(title) == false) return
     val page = LocalSettingsPage.current
-    if (page != null && page != guideTarget.settingsPage) return
+    val landscape=LocalPhoneWide.current
+    if (page != null && page != (if (landscape && guideTarget==GuideTarget.SETTINGS_RISK) guideTarget else guideTarget.settingsPage)) return
     val colors = TradingColors
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, Modifier.padding(start = 2.dp)
             .then(if (anchor) Modifier.guideAnchor(guideTarget, revealInScroll = true) else Modifier).semantics { heading() },
             color = colors.Ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = colors.Surface,
+        if (landscape) {
+            HorizontalDivider(color=colors.Border)
+            Column(content=content)
+        } else Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = colors.Surface,
             border = BorderStroke(1.dp, colors.Border)) {
             Column(content = content)
         }

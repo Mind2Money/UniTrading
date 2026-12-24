@@ -7,7 +7,7 @@ if '--offline' in sys.argv:
     sys.argv.remove('--offline')
     # Run the original SQLite schema, auth, rate limiting and handlers. Stub only the HTTP boundary.
     source = ast.parse((root/'service.py').read_text(encoding='utf8'))
-    funcs = {'connect','init','device','digest','handle','pine','reply'}
+    funcs = {'connect','init','device','digest','handle','pine','reply','pine_schema','social_schema'}
     source.body = [n for n in source.body if
         isinstance(n,ast.FunctionDef) and n.name in funcs or
         isinstance(n,ast.Assign) and getattr(n.targets[0],'id','')=='PINE_OPS' or

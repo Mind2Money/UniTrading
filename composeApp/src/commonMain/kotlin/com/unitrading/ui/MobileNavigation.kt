@@ -77,3 +77,30 @@ internal fun MobileNavigationRail(selected: Int, onSelect: (Int) -> Unit, modifi
         Spacer(Modifier.weight(1f))
     }
 }
+
+@Composable
+internal fun WideNavigation(selected:Int, onSelect:(Int)->Unit, left:Boolean, onHand:()->Unit) {
+    val c=TradingColors
+    if (!left) VerticalDivider(color=c.Border)
+    Column(Modifier.width(55.dp).fillMaxHeight().background(c.Surface).padding(4.dp).testTag("mobile-navigation"),
+        verticalArrangement=Arrangement.SpaceEvenly,horizontalAlignment=Alignment.CenterHorizontally) {
+        destinations.forEach { item ->
+            val chosen = selected==item.id
+            val tone = if(chosen)c.Accent else c.Ink
+            Column(Modifier.weight(1f,fill=false).fillMaxWidth().heightIn(max=57.dp)
+                .clip(RoundedCornerShape(12.dp)).background(if(chosen)c.Selection else c.Surface)
+                .testTag("nav-${item.id}").selectable(chosen,role=Role.Tab){ onSelect(item.id) },
+                verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
+                Icon(if(chosen)item.selectedIcon() else item.icon(),null,Modifier.size(21.dp),tint=tone)
+                WideLabel(LocalLanguage.current.render(item.label),size=11,color=tone,bold=chosen)
+            }
+        }
+        IconButton(onHand,Modifier.size(45.dp).testTag("wide-switch-hand")) {
+            Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                Icon(AppIcons.Sync, if(left)"切换右手模式" else "切换左手模式",Modifier.size(18.dp),tint=c.Muted)
+                WideLabel(if(left) reviewText("左手","Left") else reviewText("右手","Right"),size=11,color=c.Muted)
+            }
+        }
+    }
+    if(left) VerticalDivider(color=c.Border)
+}

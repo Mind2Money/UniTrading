@@ -48,6 +48,7 @@ def init():
         # to require a second secret, so an admin must reissue it before use.
         db.execute('BEGIN IMMEDIATE')
         pine_schema(db)
+        social_schema(db)
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invitations'").fetchone():
             db.execute("""INSERT OR IGNORE INTO access_state SELECT name,code_hash IS NOT NULL,
                        disabled OR code_hash IS NOT NULL FROM invitations""")
@@ -684,19 +685,210 @@ def drawing_templates(db, owner):
     return reply(json.dumps(dict(tool=tool,entries=entries),ensure_ascii=False,separators=(',',':')))
 
 
+# Social records share the authenticated community session, never a broker session.
+def social_day(now):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    # Community cutover for feeds without an exchange date. Do not call it a broker date.
+    return (datetime.fromtimestamp(now, ZoneInfo("America/Chicago")) + timedelta(hours=7)).date().isoformat()
+
+
+def social_schema(db):
+    for stmt in (
+        """CREATE TABLE IF NOT EXISTS follows(who TEXT,author TEXT,PRIMARY KEY(who,author))""",
+        """CREATE INDEX IF NOT EXISTS by_author ON follows(author)""",
+        """CREATE TABLE IF NOT EXISTS social_day(id INTEGER PRIMARY KEY AUTOINCREMENT,
+            day TEXT NOT NULL,author TEXT NOT NULL,origin TEXT NOT NULL,account_key TEXT NOT NULL,
+            board TEXT NOT NULL,amount INTEGER NOT NULL,ccy TEXT NOT NULL,snapshot INTEGER NOT NULL,
+            reported_day TEXT NOT NULL,alias TEXT NOT NULL,note TEXT NOT NULL,
+            public INTEGER NOT NULL,ranking INTEGER NOT NULL,updated INTEGER NOT NULL,
+            verified INTEGER DEFAULT 0,fee INTEGER,UNIQUE(day,author),UNIQUE(day,account_key))""",
+        """CREATE INDEX IF NOT EXISTS leaderboard ON social_day(day,board,ranking,amount)""",
+        """CREATE TABLE IF NOT EXISTS social_marks(item TEXT,who TEXT,kind TEXT,PRIMARY KEY(item,who,kind))""",
+        """CREATE TABLE IF NOT EXISTS social_comments(id INTEGER PRIMARY KEY AUTOINCREMENT,item TEXT,
+            who TEXT,body TEXT,created INTEGER)""",
+        """CREATE INDEX IF NOT EXISTS by_post ON social_comments(item,id)""",
+        """CREATE TRIGGER IF NOT EXISTS drop_post AFTER DELETE ON social_day BEGIN
+            DELETE FROM social_comments WHERE item='d'||OLD.id;
+            DELETE FROM social_marks WHERE item='d'||OLD.id; END""",
+        """CREATE TRIGGER IF NOT EXISTS drop_script AFTER DELETE ON community_pine BEGIN
+            DELETE FROM social_comments WHERE item='s'||OLD.id;
+            DELETE FROM social_marks WHERE item='s'||OLD.id; END"""
+    ):
+        db.execute(stmt)
+
+
+def community_social(db, now, who):
+    # A single explicit request changes at most one object. No automatic publishing.
+    try:
+        data = json.loads(request.get_data())
+        json.dumps(data,ensure_ascii=False).encode()
+    except (ValueError,RecursionError):
+        return reply('FORMAT',400)
+    if type(data) is not dict: return reply('FORMAT',400)
+    def result(**body):
+        return reply(json.dumps(body,ensure_ascii=False,separators=(',',':')))
+    def text_ok(v,limit):
+        return type(v) is str and len(v)<=limit and not re.search(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]',v)
+    day=social_day(now)
+    op=data.get('op')
+    enabled="""SELECT name FROM users LEFT JOIN access_state USING(name)
+               WHERE NOT coalesce(disabled,0) AND NOT coalesce(pending,0)"""
+    def exists(user):
+        return text_ok(user,32) and db.execute(enabled+" AND name=?",(user,)).fetchone()
+    def followed(u):
+        return bool(db.execute("SELECT 1 FROM follows WHERE who=? AND author=?",(who,u)).fetchone())
+    def profile(u):
+        return dict(name=u,following=followed(u),
+            followers=db.execute("SELECT count(*) FROM follows WHERE author=?",(u,)).fetchone()[0],
+            follows=db.execute("SELECT count(*) FROM follows WHERE who=?",(u,)).fetchone()[0],
+            scripts=db.execute("SELECT count(*) FROM community_pine WHERE owner=?",(u,)).fetchone()[0])
+    if op=='follow':
+        to=data.get('author')
+        if not exists(to) or to==who or type(data.get('on')) is not bool: return reply('FORMAT',400)
+        if data['on']: db.execute("INSERT OR IGNORE INTO follows VALUES(?,?)",(who,to))
+        else: db.execute("DELETE FROM follows WHERE who=? AND author=?",(who,to))
+        return result(ok=True)
+    if op=='withdraw':
+        if type(data.get('id')) is not int or not 0<data['id']<2**63: return reply('FORMAT',400)
+        db.execute("DELETE FROM social_day WHERE author=? AND day=? AND id=?",(who,day,data['id']))
+        return result(ok=True)
+    if op=='publish':
+        if set(data) != {'op','origin','board','key','amount','ccy','asOf','day','alias','note','public','rank'}:
+            return reply('FORMAT',400)
+        provider,board,k=data['origin'],data['board'],data['key']
+        amount,ccy,stamp=data['amount'],data['ccy'],data['asOf']
+        if (provider not in ('Tradovate','Rithmic','Hyperprop','Demo') or board not in ('eval','live','demo') or
+            (provider=='Demo') != (board=='demo') or type(k) is not str or not re.fullmatch('[0-9a-f]{64}',k)
+            or type(amount) is not int or abs(amount)>10**16 or type(ccy) is not str or not re.fullmatch('[A-Z]{3}',ccy)
+            or type(stamp) is not int or not text_ok(data['alias'],30) or not text_ok(data['note'],100)
+            or type(data['public']) is not bool or type(data['rank']) is not bool or type(data['day']) is not str):
+            return reply('FORMAT',400)
+        if not (now-86400<=stamp<=now+180 and data['day'] in ('',day) and social_day(stamp)==day):
+            return reply('STALE',422)
+        if data['rank'] and (not data['public'] or amount<=0 or ccy!='USD' or board=='demo'):
+            return reply('INELIGIBLE',400)
+        # account_key is only a deduplication hint, never proof of ownership.
+        if db.execute("SELECT 1 FROM social_day WHERE day=? AND account_key=? AND author!=?",(day,k,who)).fetchone():
+            return reply('DUPLICATE',409)
+        db.execute("DELETE FROM social_day WHERE day=? AND author=? AND account_key<>?",(day,who,k))
+        db.execute("""INSERT INTO social_day(day,author,origin,account_key,board,amount,ccy,snapshot,reported_day,alias,note,public,ranking,updated)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(day,author) DO UPDATE SET
+          board=excluded.board,origin=excluded.origin,amount=excluded.amount,ccy=excluded.ccy,snapshot=excluded.snapshot,
+          reported_day=excluded.reported_day,alias=excluded.alias,note=excluded.note,public=excluded.public,
+          ranking=excluded.ranking,updated=excluded.updated,verified=0,fee=NULL""",
+          (day,who,provider,k,board,amount,ccy,stamp,data['day'],data['alias'].strip(),data['note'].strip(),data['public'],data['rank'],now))
+        db.execute("DELETE FROM social_day WHERE day<?",(day,))
+        return result(ok=True)
+    visible="(public=1 OR author=? OR author IN (SELECT author FROM follows WHERE who=?))"
+    if op in ('like','save','comment','comments'):
+        key=data.get('item')
+        if type(key) is not str or not re.fullmatch('[ds][1-9][0-9]{0,17}',key): return reply('FORMAT',400)
+        num=int(key[1:])
+        if key.startswith('d'):
+            row=db.execute("SELECT author FROM social_day WHERE id=? AND day=? AND "+visible,(num,day,who,who)).fetchone()
+        else:
+            row=db.execute("SELECT owner FROM community_pine WHERE id=?",(num,)).fetchone()
+        if not row or not exists(row[0]): return reply('UNKNOWN',404)
+        if op in ('like','save'):
+            if type(data.get('on')) is not bool: return reply('FORMAT',400)
+            if data['on']: db.execute("INSERT OR IGNORE INTO social_marks VALUES(?,?,?)",(key,who,op))
+            else: db.execute("DELETE FROM social_marks WHERE item=? AND who=? AND kind=?",(key,who,op))
+            return result(ok=True)
+        if op=='comment':
+            body=data.get('body')
+            if not text_ok(body,200) or not body.strip(): return reply('FORMAT',400)
+            db.execute('INSERT INTO social_comments(item,who,body,created) VALUES(?,?,?,?)',(key,who,body.strip(),now))
+        return result(comments=[dict(author=a,body=b,stamp=t) for a,b,t in db.execute(
+            "SELECT who,body,created FROM social_comments WHERE item=? AND who IN ("+enabled+") ORDER BY id DESC LIMIT 50",(key,))])
+    if op!='read': return reply('FORMAT',400)
+    page=data.get('page','home')
+    query=data.get('query','')
+    board=data.get('board','eval')
+    only=data.get('only',False)
+    mode=data.get('filter','all')
+    offset=data.get('offset',0)
+    if (not text_ok(query,64) or page not in ('home','following','rank','scripts','profile','saved','search')
+        or mode not in ('all','following','scripts','pnl','popular','people','saved')
+        or type(only) is not bool or board not in ('eval','live') or type(offset) is not int or not 0<=offset<=100000):
+        return reply('FORMAT',400)
+    user=data.get('author') or who
+    if not exists(user): return reply('UNKNOWN',404)
+    def enrich(key,author,**extra):
+        stats=db.execute("""SELECT count(CASE WHEN kind='like' THEN 1 END),
+            count(CASE WHEN kind='like' AND who=? THEN 1 END), count(CASE WHEN kind='save' AND who=? THEN 1 END)
+            FROM social_marks WHERE item=?""",(who,who,key)).fetchone()
+        return dict(item=key,author=author,following=followed(author),likes=stats[0],liked=bool(stats[1]),saved=bool(stats[2]),
+            replies=db.execute('SELECT count(*) FROM social_comments WHERE item=?',(key,)).fetchone()[0],**extra)
+    def daily(i,a,provider,category,n,unit,stamp,reported,alias,note,pub,rank,t,verified,fee,place=0):
+        return enrich('d'+str(i),a,origin=provider,board=category,amount=n,ccy=unit,asOf=stamp,day=reported,alias=alias,
+            note=note,public=bool(pub),rank=bool(rank),stamp=t,verified=bool(verified),fee=fee,place=place)
+    fields="id,author,origin,board,amount,ccy,snapshot,reported_day,alias,note,public,ranking,updated,verified,fee"
+    ranking=("SELECT *,row_number() OVER (ORDER BY amount DESC,updated,id) AS place FROM social_day "
+             "WHERE day=? AND public=1 AND ranking=1 AND board=? AND amount>0 AND ccy='USD' AND author IN ("+enabled+")")
+    def board_rows(limit,skip,follow):
+        where=" WHERE author IN (SELECT author FROM follows WHERE who=?)" if follow else ""
+        args=(day,board,who) if follow else (day,board)
+        return [daily(*r) for r in db.execute("SELECT "+fields+",place FROM ("+ranking+")"+where+" ORDER BY place LIMIT ? OFFSET ?",args+(limit,skip))]
+    mine=db.execute("SELECT "+fields+" FROM social_day WHERE day=? AND author=?",(day,who)).fetchone()
+    posts=[]
+    if page=='rank':
+        posts=board_rows(31,offset,only)
+    else:
+        args=[who,who,now,day,who,who]
+        filt=''
+        if page=='profile': filt+=" AND author=?";args.append(user)
+        if page=='following' or only: filt+=" AND author IN (SELECT author FROM follows WHERE who=?)";args.append(who)
+        if page=='saved': filt+=" AND kind||id IN (SELECT item FROM social_marks WHERE who=? AND kind='save')";args.append(who)
+        if page=='scripts' or mode=='scripts':filt+=" AND kind='s'"
+        if mode=='pnl':filt+=" AND kind='d'"
+        order="stamp DESC,id DESC,kind"
+        if mode=='popular':
+            order="(SELECT count(*) FROM social_marks m WHERE m.item=feed.kind||feed.id AND m.kind='like') DESC,"+order
+        if query: filt+=" AND (instr(lower(author),lower(?)) OR instr(lower(title),lower(?)))";args.extend([query,query])
+        sql="""SELECT * FROM (
+            SELECT 's' kind,id,owner author,title,access,created stamp,access!='invite' OR owner=? OR EXISTS(
+                SELECT 1 FROM pine_members WHERE script=community_pine.id AND username=? AND (expires=0 OR expires>?)) allowed
+                FROM community_pine
+            UNION ALL SELECT 'd',id,author,note,'',updated,0 FROM social_day WHERE day=? AND """+visible+"""
+            ) AS feed WHERE author IN ("""+enabled+")"+filt+" ORDER BY "+order+" LIMIT 31 OFFSET ?"
+        for kind,i,a,title,access,stamp,allowed in db.execute(sql,(*args,offset)):
+            if kind=='s':
+                posts.append(enrich('s'+str(i),a,title=title,access=access,stamp=stamp,allowed=bool(allowed)))
+            else:
+                posts.append(daily(*db.execute("SELECT "+fields+" FROM social_day WHERE id=?",(i,)).fetchone()))
+    people=[]
+    if page=='search' and query:
+        people=[profile(n) for n, in db.execute(enabled+""" AND instr(name,lower(?))>0
+            ORDER BY name=lower(?) DESC,name LIMIT 25""",(query,query))]
+    elif page=='following':
+        people=[profile(n) for n, in db.execute(enabled+" AND name IN (SELECT author FROM follows WHERE who=?) ORDER BY name LIMIT 60",(who,))]
+    else:
+        people=[profile(n) for n, in db.execute("SELECT owner FROM community_pine WHERE owner IN ("+enabled+
+           ") AND owner!=? AND owner NOT IN (SELECT author FROM follows WHERE who=?) GROUP BY owner ORDER BY count(*) DESC LIMIT 5",(who,who))]
+    return result(me=profile(who),profile=profile(user),people=people,posts=posts[:30],more=len(posts)>30,
+        top=board_rows(5,0,False),mine=daily(*mine) if mine else None,day=day)
+
+
+
 @app.post(prefix+'<action>')
 def handle(action):
     now = int(time.time())
     ip = request.headers.get('X-UT-IP') or request.remote_addr
+    # Browsing, refreshing and filtering should not exhaust the login/layout budget.
+    social = action == 'pine-social'
+    if social: ip = 'social:' + (ip or '')
     with closing(connect()) as db, db:
         db.execute('DELETE FROM limits WHERE reset<=?',(now,))
         db.execute('INSERT INTO limits VALUES(?,?,1) ON CONFLICT(ip) DO UPDATE SET n=n+1',(ip,now+60))
-        if db.execute('SELECT n FROM limits WHERE ip=?',(ip,)).fetchone()[0]>20:
+        if db.execute('SELECT n FROM limits WHERE ip=?',(ip,)).fetchone()[0]>(90 if social else 20):
             return reply('RATE',429)
         db.execute('DELETE FROM sessions WHERE expiry<=?',(now,))
         db.commit()
         if action in ('drawing-templates','subaccount-aliases'):
             if len(request.get_data())>128*1024: return reply('SIZE',413)
+        elif social:
+            if len(request.get_data()) > 4096: return reply('SIZE',413)
         elif action in PINE_OPS:
             if len(request.get_data()) > (6*1024*1024 if action=='pine-seal' else 2*1024*1024 if action=='pine-publish' else 4096):
                 return reply('SIZE',413)
@@ -725,6 +917,8 @@ def handle(action):
             return account_labels(db,owner)
         if action=='drawing-templates':
             return drawing_templates(db,owner)
+        if action=='pine-social':
+            return community_social(db,now,owner)
         if action in PINE_OPS:
             return pine(db,action,now,owner,sid)
         if action in ('devices','device-revoke'):

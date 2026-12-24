@@ -31,6 +31,7 @@ internal fun LandscapeChartRail(
     onOrder: () -> Unit, onSettings: () -> Unit, onAccount: () -> Unit,
     left: Boolean, onHand: () -> Unit, onClean: () -> Unit,
     accounts: @Composable () -> Unit, tools: @Composable RowScope.() -> Unit,
+    onReturn: () -> Unit = onBack,
 ) {
     val scheme = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(false) }
@@ -52,6 +53,7 @@ internal fun LandscapeChartRail(
                     if (!short) Text(label, color = fg, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1)
                 }
             }
+            item("返回", "wide-return", AppIcons.ArrowBack, click = onReturn)
             item("净屏", "landscape-clean", AppIcons.VisibilityOff, click = onClean)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { layout() }
             item("工具", "expand-chart-accounts", AppIcons.Tune, selected = drawing) { expanded = true }
@@ -71,7 +73,7 @@ internal fun LandscapeChartRail(
                 }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                option(if (left) "移到右侧" else "移到左侧", "landscape-hand", AppIcons.Sync, onHand)
+                option(if (left) "右手模式" else "左手模式", "landscape-hand", AppIcons.Sync, onHand)
                 option("指标", "open-indicators", null, onIndicators)
                 option("绘图", "toggle-chart-drawings", AppIcons.Edit, onDraw)
                 option("警报", "open-alerts", AppIcons.Notifications, onAlerts)
