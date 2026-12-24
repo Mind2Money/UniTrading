@@ -383,7 +383,7 @@ jobs:
       (startsWith(github.ref, 'refs/heads/verify/release-2.0.0') ||
        startsWith(github.ref, 'refs/tags/v') ||
        (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') || startsWith(github.event.head_commit.message, 'chore: release v1.8.5') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0'))))))))
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -536,14 +536,15 @@ jobs:
           path: dist/*-ios-unsigned.ipa
           if-no-files-found: error
 
+      # On PR #54 the simulator runs in parallel in cache-ios-verification.yml.
       - name: Check iOS startup and login window on the simulator
-        if: env.MOBILE_192_VERIFICATION == 'true' || (env.RELEASE_200_CHECKS == 'true' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/verify/')))
+        if: env.MOBILE_192_VERIFICATION == 'true' || (env.RELEASE_200_CHECKS == 'true' && startsWith(github.ref, 'refs/heads/verify/'))
         env:
           IOS_ARTIFACT_DIR: ${{ runner.temp }}/ios-release-verification
         run: bash scripts/test-ios.sh
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always() && (env.MOBILE_192_VERIFICATION == 'true' || (env.RELEASE_200_CHECKS == 'true' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/verify/'))))
+        if: always() && (env.MOBILE_192_VERIFICATION == 'true' || (env.RELEASE_200_CHECKS == 'true' && startsWith(github.ref, 'refs/heads/verify/')))
         with:
           name: UniTrading-ios-simulator-login-logs
           path: ${{ runner.temp }}/ios-release-verification/*.log
