@@ -1,11 +1,14 @@
 name: Android release activation and chart
 on:
   push:
-    branches: ['feat/phase4a-community', 'verify/android-1.9.6', 'verify/android-1.9.7']
+    branches: ['feat/phase4a-community', 'verify/android-1.9.6', 'verify/android-1.9.7', 'verify/release-2.0.0*']
+  pull_request:
+    branches: [main]
 permissions:
   contents: read
 jobs:
   phone:
+    if: github.event_name == 'push' || github.event.pull_request.number == 54
     runs-on: ubuntu-latest
     timeout-minutes: 38
     steps:
@@ -33,7 +36,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Exercise activation, relaunch, broker return and order panel
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
           target: google_apis

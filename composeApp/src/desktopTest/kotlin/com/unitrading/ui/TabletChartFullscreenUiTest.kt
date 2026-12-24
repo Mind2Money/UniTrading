@@ -51,15 +51,22 @@ class TabletChartFullscreenUiTest {
             onNodeWithTag("legend-buy").performClick()
             val workspace = onNodeWithTag("fullscreen-chart-workspace").fetchSemanticsNode().boundsInRoot
             val ticket = onNodeWithTag("fullscreen-order-ticket").fetchSemanticsNode().boundsInRoot
-            assertTrue(abs(workspace.center.x - ticket.center.x) <= 1f && abs(workspace.center.y - ticket.center.y) <= 1f)
-            assertTrue(ticket.width <= 288f && ticket.height <= 460f)
+            assertTrue(ticket.left >= workspace.left && ticket.top >= workspace.top &&
+                ticket.right <= workspace.right && ticket.bottom <= workspace.bottom)
+            if (height > width) {
+                assertTrue(abs(workspace.center.x - ticket.center.x) <= 1f && ticket.center.y > workspace.center.y)
+            } else {
+                assertTrue(ticket.center.x > workspace.center.x && abs(workspace.center.y - ticket.center.y) <= 1f)
+            }
+            assertTrue(ticket.width in 320f..384f && ticket.height in 200f..740f)
+            onNodeWithTag("fullscreen-ticket-drag").assertIsDisplayed()
             onNodeWithTag("review-order").assertIsDisplayed()
             val shot = File("../artifacts/desktop-tabs/tablet-${platform.name.lowercase()}-${width}x${height}-fullscreen-order.png")
                 .also { it.parentFile.mkdirs() }
             ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", shot)
-            onNodeWithTag("order-more").performClick()
-            onNodeWithTag("reference-protection").assertExists()
-            onNodeWithTag("order-more").performScrollTo().performClick()
+            onNodeWithTag("order-estimates-toggle").performClick()
+            onNodeWithTag("order-estimates").performScrollTo().assertIsDisplayed()
+            onNodeWithTag("order-estimates-toggle").performClick()
 
             onNodeWithTag("order-sl-enabled").performScrollTo().performClick()
             onNodeWithTag("order-sl").performTextReplacement("5498.00")

@@ -78,13 +78,19 @@ class TabletReplayUiTest {
             assertTrue(abs((startButton.left + periodButton.right) / 2f - controls.center.x) < 12f, "Replay controls must be centered")
             val panel = onNodeWithTag("replay-side-panel").fetchSemanticsNode().boundsInRoot
             val fields = onNodeWithTag("order-fields").fetchSemanticsNode().boundsInRoot
-            val actions = onNodeWithTag("order-actions").fetchSemanticsNode().boundsInRoot
-            assertTrue(panel.width <= 272f && fields.bottom <= actions.top + 1f)
-            trace("expand order details")
+            val review = onNodeWithTag("review-order").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(fields.bottom <= review.top + 1f && review.bottom <= panel.bottom + 1f)
+            if (height > width) {
+                assertTrue(panel.width <= 430f && panel.top >= height * .25f && panel.bottom <= height + 1f)
+            } else {
+                assertTrue(panel.width <= 368f && panel.left >= width / 2f)
+            }
+            trace("check stop and target controls on the shared ticket")
+            onNodeWithTag("order-sl-unit").performScrollTo().performClick()
+            onNodeWithTag("order-sl-TICKS").assertIsDisplayed()
+            onNodeWithTag("order-sl-PRICE").performClick()
+            onNodeWithTag("order-tp-unit").performScrollTo().assertIsDisplayed()
             onNodeWithTag("review-order").assertIsDisplayed()
-            onNodeWithTag("order-more").performScrollTo().performClick()
-            onNodeWithTag("reference-protection").performScrollTo().assertIsDisplayed()
-            onNodeWithTag("order-more").performScrollTo().performClick()
             trace("capture order ticket")
             ImageIO.write(onNodeWithTag("historical-replay").captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-order.png"))
             trace("open restart confirmation")

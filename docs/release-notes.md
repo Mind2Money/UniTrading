@@ -1,102 +1,142 @@
-# Unreleased
+# v2.0.0
 
 ## 简体中文
 
-- Rithmic 新建订单按买卖方向、持仓和开仓挂单估算可下单数量。Mini / Micro 比例可自动识别，也可按子账户保存在本机。刷新会重新读取账户和品种风控，换算不会提高单笔硬上限。
-- 首次分享盈亏时默认开启“公开动态”和“参与盈利日榜”。本机按社区账户记住两项选择，重新打开管理分享、切换子账户或重启后仍保留。只有确认分享或替换时才会发布。
-- Windows 和 macOS（Apple 芯片）更新时优先复用未变化的程序文件。增量更新不可用时会自动下载完整包。
-- 新版更新窗口展示更新要点、下载进度和节省的流量。桌面端校验完成后，由你确认重启。
-- “外观与图表”按作用范围分组。主题、语言、字体、超采样和历史成交标记仍为全局设置。时区、K 线颜色、标签与线条样式、水印、交易日分割线和图表留白可单独修改，点击该项的“应用到全部”只同步这一项到已打开的布局、独立窗口和分屏。交易时段可用时也支持同步，Range K 保持电子交易时段。
-- 从“按布局设置”或价格轴菜单打开“图表留白”，可按主图高度设置自动缩放时的上下边距，按 K 线根数设置重置视图后的右侧留白。弹窗只保留这三项输入。
+**一、下单界面**
 
-- UniTrading 内可搜索和关注社区账户、浏览作者的 Pine 脚本，选择子账户分享当日已实现盈亏。Tradovate 和 Rithmic 支持自愿参与盈利日榜，未独立核验的记录标注“暂未核验”。新功能需要更新社区服务。
-- 手机横屏的账户、行情和设置采用全屏分栏。左手和右手模式同步切换侧栏、图表工具与下单面板位置，并在本机记住选择。
+- 新建订单支持显示实时点差及最小跳动数。
+- 优化 Rithmic 可下单手数计算，修复部分 Micro 合约可下单数量偏小的问题，支持按子账户自动识别或手动设置 Mini / Micro 换算比例。
+- 下单模板支持保存止损、止盈的输入方式，切换账户及重启后保持设置。
+- 优化右键快捷下单，根据当前价格自动显示适用的限价方向。
+- 优化订单确认、修改挂单及批量平仓界面。
+- 移除独立 DOM 面板。
 
-- Pine 加快指标首次加载和复杂循环计算。常用数学运算、技术分析函数及循环内的变量查找开销更低，仍按原顺序计算每根 K 线并判断警报。
+**二、账户管理**
 
-- 同周期的跨品种 Pine 指标可复用已收盘的计算结果。行情只更新当前柱时，符合条件的请求只计算最新一根。历史修订、时间错位或不支持的状态仍按原方式计算。
+- 合并交易平台与子账户选择器，简化账户切换操作。
+- 支持跨自营公司搜索账户及置顶常用公司。
+- 支持直接编辑账户别名及一键云端同步。
+- 优化 Tradovate 登录与验证体验。
 
-- 桌面端将登录和子账户合并为一个入口，宽度随名称自动调整。展开后可置顶公司、跨公司搜索和行内改名。点击公司只筛选列表，选择子账户才切换交易账户。列表底部可直接保存或加载云端子账户别名，加载后可撤销。
-- 手机横屏新增六种看盘布局，最多三图。可将工具栏和下单面板切到左侧，在净屏模式查看图表，双击放大或还原分图。编辑限价单或突破单时可点图选价，收起面板可保留草稿。空间允许时保留其他图表作对照。
-- Pine 指标在时段切换时可使用闲置计算额度处理集中更新的数组与统计表。单根 K 线仍有硬上限，超限时会显示出错的 K 线序号。
-- Pine v6 支持用 `ticker.heikinashi` 请求平均 K 线，可在脚本中区分图表与独立警报的运行模式，并能识别 `display.pine_screener` 显示标志。合成价格仅用于脚本计算，报价和下单沿用原始行情。
-- Pine 设置可搜索参数和分组、记住折叠状态，也可仅看已修改项。编辑源码出错时保留上次有效的参数，图表区分加载、等待行情和脚本错误。点图例旁的性能图标可查看各指标计算耗时、历史根数和跨周期请求。
-- 加快 Pine 复杂指标加载，减少数组循环和固定输入的重复处理。实时跨周期均线、RSI、ATR 等计算可复用已确认的历史，历史行情修正后自动重算。平移和缩放时减少长折线及稀疏曲线的绘制开销。
-- Pine 指标在连续平移或缩放时合并可见时间区间的变化，松手后立即提交最终位置。已启动的指标隐藏后继续计算。实时更新复用已收线的绘图数据，减少多线指标和 `show_last` 的历史复制。
-- 桌面图表右键下单时，低于现价只显示买入限价，高于现价只显示卖出限价，等于现价时隐藏两种限价。买卖市价入口保留。
-- 下单模板按子账户保存在本机。止损与止盈默认使用价格，也可只保存输入单位。切换账户或重启后自动恢复，不保存具体价格。缩放下单面板时，限价和突破价始终居中。
-- 警报触发记录统一在“日志”查看。删除警报前显示具体规则，修改价格时并列显示原价与新价。账户、风控和模板等确认窗口会列出操作范围。
-- 选择文字工具后直接在图表上输入，双击已有文字可原位修改。按 Enter 或点击图表空白处保存，Shift+Enter 换行，Esc 取消。
-- 手机端点铃铛从底部打开警报面板，拖动顶部横条可展开或收起。点警报管理规则，切换到“日志”查看触发历史。桌面和手机均可在每条警报旁点眼睛，单独隐藏或显示该条警报的线和价签。本机记住选择，监控、通知和历史记录照常保留。
-- 移除独立 DOM 面板和入口。旧布局会跳过该面板，保留买卖报价和订单流。设置置顶当前交易账户，集中管理添加连接和本机登录。
-- 新建订单在买卖报价下方显示点差。可选择价格差、跳数、双单位或关闭。
-- 成交音效归入“设置 → 交易与风控”，可选择原版音效、品种语音或自定义 WAV、MP3。品种语音支持中英文女声和品种全名或代码。原有经典模式、缺少匹配女声或自定义音频不可用时使用原版音效。
-- 音量和绘图工具栏中的填充不透明度支持拖动和直接输入百分比。指标与绘图的可见范围改用细轨双滑块，保留起止值输入框。
-- 桌面端点警报从右侧展开，再点收起。切换到“日志”可按日期查看触发消息和各渠道发送结果，警报与日志可以分别搜索。
-- 桌面设置可搜索具体功能并直接操作。搜索“品控”或“手数”可打开手数与品种限制，搜索“快捷键”可启用或自定义快捷键。各设置编辑页的取消、保存按钮固定在右下角。
-- 桌面端区分 Tradovate 切换账号和清除全部登录。修改挂单保护时对照原价与新价，移除已有保护需明确选择。批量平仓突出账户范围和待核对结果，活动记录可搜索核对消息。
-- 持仓面板随窗口宽度调整，分别核对止损、止盈数量。关联不清时标为待核对。增加账户与设置搜索、风控对象提示和快捷键冲突提示。
-- 桌面回放设置可折叠考核规则，开始按钮固定在底部。警报记录区分触发与各渠道送达结果。布局菜单区分当前和已打开的布局，社区指标发布前展示访问权限。账户分析单列待确认的交易。
-- Windows 下载并校验更新后等待确认重启，重启前仍检查交易状态。
-- 下单确认合并相同价格，突出账户、方向、数量和保护价格。手机使用底部确认面板，常规说明可展开。
-- 下单面板支持按券商、子账户和币种在本机保存风险或金额止损参数。再次打开时重新计算，不保存绝对价格和订单。
-- 回放普通窗口和全屏使用统一下单面板。平板可拖动全屏下单浮窗，竖屏回放可收起底部订单面板。
-- 重新绘制外观和图表设置图标，缓存列表支持搜索、排序、选择和清理前核对占用。
-- 社区指标可按已加载的名称、作者和发布方式筛选。子账户列表直接提供别名加载和保存。
-- 桌面端新建布局菜单分别统计云布局和本地模板。每组最多 5 项时直接展示，超过 5 项时整组放入二级菜单。
-- Windows 版 Tradovate 验证成功后自动收起登录窗口，直接返回 UniTrading，取消保存密码的倒计时。
-- Windows 的“清除已保存登录”同时清除 Tradovate 模拟和实盘网页登录记录。在“连接 Tradovate”中也可单独清除 Demo 或 Live 的网页记录，保留当前连接。
-- 桌面端在设置的图表显示中新增图表超采样。可选择 1×、1.25×、1.5× 或 2×，默认使用原生画质，本机保存。多图表或大画布超出资源预算时自动降档。
-- 优化 K 线实体、影线、十字光标、网格和订单线的像素对齐，调整坐标轴文字位置和 Pine 实线转折处的绘制。密集 K 线保留原有子像素绘制。
+**三、图表与个性化设置**
+
+- 新增图表顶部、底部百分比留白及右侧 K 线预留数量设置。
+- 外观与图表设置支持按单项应用到所有已打开的布局及分屏。
+- 重新整理全局设置与独立布局设置。
+- 新增最高 2× 图表超采样，提升图表显示清晰度。
+- 文字绘图工具支持直接在图表内输入和编辑。
+- 支持快捷键保存当前布局。
+- 设置界面新增搜索功能。
+
+**四、Pine 指标性能与兼容性**
+
+- 提升复杂指标首次加载速度。
+- 优化跨品种、跨周期增量计算及复杂循环性能。
+- 提升多指标运行及图表缩放、平移时的流畅度。
+- 新增指标性能监测面板。
+- 支持指标参数搜索、分组折叠及仅显示已修改参数。
+- 增强 Pine Script v6 兼容性，支持平均 K 线（Heikin Ashi）数据请求。
+
+**五、警报与成交音效**
+
+- 支持单独隐藏每条警报的图表标记，保持后台监控及通知正常运行。
+- 优化警报删除、价格修改及日志查看界面。
+- 警报触发历史统一整合至警报日志。
+- 成交音效支持原版音效、品种语音及自定义音效。
+- 新增中英文女声播报，支持交易品种名称及成交方向。
+- 支持分别设置开多、开空、止盈和止损音效。
+
+**六、全新社区功能（删档测试）**
+
+- 支持搜索、关注其他社区用户。
+- 新增个人主页、社区动态及脚本展示，支持点赞、评论及收藏。
+- 支持 Tradovate 和 Rithmic 子账户分享当日已实现盈亏。
+- 新增盈利日榜，区分模拟考核与实盘账户，支持查看全部用户及已关注用户的排名，未经独立核验的盈利记录允许参与排名，并标注「暂未核验」。
+- 自动记住上次的分享偏好，支持替换及撤回分享。
+
+**七、移动端体验升级**
+
+- 全新沉浸式横屏界面，扩大图表可视区域。
+- 新增六种图表布局，最多支持三图同屏。
+- 支持拖动调整分屏比例及双击放大单张图表。
+- 新增左手、右手操作模式。
+- 优化横屏账户、行情、设置及下单界面。
+- 支持直接点击图表选择委托价格。
+
+**八、桌面端更新机制**
+
+- Windows x64 和 Apple 芯片 Mac 支持增量更新，减少重复下载。
+- 更新部分二级菜单界面ui，直观展示更新内容、下载进度及节省的流量。
+- 增量更新不可用时自动回退至完整安装包。
 
 ## English
 
-- The Rithmic ticket estimates available size by side, including positions and working entries. Use automatic Mini / Micro detection or save a ratio locally for each subaccount. Refresh reloads account and product limits. Per-order caps still apply.
-- New P&L shares default to public visibility and daily leaderboard participation. Your device remembers both switches for each community login across subaccount changes and restarts. Only confirming a new or replacement post publishes it.
-- Windows and macOS (Apple silicon) reuse unchanged application files when updating. A full download is available automatically if incremental transfer fails.
-- The update dialog shows release highlights, download progress and data savings. Desktop updates wait for you to confirm the restart after verification.
-- Appearance and chart settings now group global options separately from layout settings. Apply one setting at a time to open tabs, detached windows and split charts. This covers time zone, candle colors, labels and lines, watermark, trading day dividers, margins and, where available, trading sessions. Range bars keep electronic hours.
-- Open Chart margins from Layout settings or the price axis menu. The dialog has three inputs for top and bottom margins as percentages of the main pane height during auto scale and empty bars on the right after a view reset.
+**1. Order entry**
 
-- Search and follow community members, browse their Pine scripts and share a child account's realized daily P&L inside UniTrading. Tradovate and Rithmic users can opt into the daily leaderboard. Entries without independent verification are marked unverified. Requires an updated community service.
-- Phone landscape mode uses full-screen split views for accounts, quotes and settings. Left- and right-handed modes move navigation, chart tools and the order panel together. The device remembers the choice.
+- The order ticket can display the live bid–ask spread in price units and ticks.
+- Fixed understated order limits for some Rithmic Micro contracts. Each subaccount can detect the Mini/Micro ratio automatically or use a manually selected ratio.
+- Order templates remember stop-loss and take-profit input modes across account switches and restarts.
+- The chart context menu shows the applicable limit order side based on the current price.
+- Improved order confirmations, working order edits and bulk position closing.
+- Removed the standalone DOM panel.
 
-- Pine indicators load faster and run complex loops with less overhead. Common math operations, technical analysis functions and variable lookups do less work while bars and alerts are evaluated in the same order.
+**2. Account management**
 
-- Same-timeframe Pine requests across symbols can reuse confirmed history. Eligible live updates recalculate only the current bar. Historical corrections, misaligned feeds and unsupported state retain the existing fallback behavior.
+- Switch platforms and subaccounts from a single selector.
+- Search across prop firms and pin frequently used firms.
+- Edit account aliases directly and sync them to the cloud in one click.
+- Improved Tradovate login and verification.
 
-- The desktop account picker combines logins and subaccounts and fits the displayed names. Pin firms, search across logins and rename accounts inline. Browsing a firm only filters the list. Choose a child to switch accounts. Save and load cloud aliases directly from the footer, with undo after loading.
-- Landscape phones offer six layouts with up to three charts. Move the controls and ticket to the left, hide the toolbar, or double-tap a chart to focus or restore it. Tap the chart to set a limit or stop entry and minimize the ticket to keep a draft. Reference charts stay visible when space allows.
-- Pine scripts can use spare historical work capacity for occasional loop-heavy updates such as rebuilding session statistics. A hard per-bar cap remains in place. Errors now identify the bar that reached the limit.
-- Pine v6 scripts can request Heikin-Ashi prices with `ticker.heikinashi`, distinguish chart and alert calculations, and combine the `display.pine_screener` flag with other display options. Quotes and orders continue to use market prices.
-- Pine settings now support search, remember collapsed groups and can show only modified entries. Script errors preserve the last valid inputs. The chart distinguishes loading, pending data and errors. Open Pine performance beside the legend to see each indicator’s timings, bar count and timeframe requests.
-- Complex Pine indicators load faster with less repeated work in array loops and constant inputs. Live cross-timeframe calculations such as moving averages, RSI and ATR reuse confirmed history and rebuild after data corrections. Long polylines and sparse plots take less work during pan and zoom.
-- Pine coalesces visible time ranges during chart navigation and submits the final view on release. Running indicators keep updating while hidden. Live plots reuse historical data pages to reduce copying for multiple lines and `show_last`.
-- The desktop chart menu offers a buy limit below the current price and a sell limit above it. At the current price, both limit shortcuts are hidden. Market orders remain available.
-- Save order templates locally for each subaccount. Stop loss and take profit default to Price. You can save the units alone and restore them after switching accounts or restarting. Absolute prices are excluded. Limit and stop entry prices stay centered as the panel resizes.
-- Review past alerts in the Log. The delete dialog identifies the rule and the price change dialog compares the old and new levels. Account, risk and template dialogs show which settings or accounts will be affected.
-- Type directly on the chart with the Text tool. Double-click existing text to edit it in place. Press Enter or click elsewhere on the chart to save, Shift+Enter for a new line, or Esc to cancel.
-- On phones, tap the bell for a bottom sheet with Alerts and Log. Drag the handle to expand or collapse it. Tap a rule to manage it. Use the eye on each alert on phones and desktop to hide or show only its chart line and price label. This device remembers the choice. Monitoring, notifications and history continue.
-- Remove the standalone DOM panel and skip it when opening older layouts. Quotes and order flow remain available. Settings now puts the trading account first and groups connections and saved sign-ins.
-- Show the bid–ask spread below order quotes in price units, ticks or both, or turn it off.
-- Find Fill sounds under Trading & risk. Choose original sounds, a female instrument voice in Chinese or English, or custom WAV and MP3 clips. Retired modes, unavailable voices and missing or invalid custom files use the original fill sounds.
-- Drag or type a percentage for volume and drawing toolbar fill opacity. Indicators and drawings now use a slim range slider alongside their visibility fields.
-- Toggle the desktop Alerts panel from the right rail. Switch to Log for dated triggers and delivery details by channel. Search rules and events separately.
-- Search desktop settings for individual controls such as lot limits and keyboard shortcuts. Editors keep Cancel and Save at the bottom right while the form scrolls.
-- Desktop distinguishes switching Tradovate logins from clearing all sign-ins. Compare old and new pending exit prices and explicitly select removals. Review flatten scope, outstanding results and searchable reconciliation messages.
-- Responsive desktop positions compare each linked stop and target with the remaining size and flag uncertain links. Search accounts and settings, see which account a risk rule affects and review shortcut conflicts inline.
-- Desktop replay keeps Start visible and groups optional rules. Alerts separate triggers from delivery results. Layouts distinguish current and open tabs, Pine publishing explains access and analytics separates pending results.
-- Windows now waits for restart confirmation after verifying a download and rechecks trading state before handing off the update.
-- Order review highlights account, side, quantity and protection levels. Duplicate prices are folded together. Phones use a bottom sheet.
-- Save relative risk and protection settings locally per broker, subaccount and currency. Price levels and orders are never restored from these settings.
-- Reuse the order ticket in regular and fullscreen replay with a draggable tablet overlay and a collapsible portrait replay sheet.
-- Distinguish appearance settings with dedicated icons. Search and sort cached instruments and review the selection before clearing.
-- Search loaded community indicators by name or author and filter by access. Load and save aliases directly from the subaccount list.
-- On desktop, the new layout menu lists up to five cloud layouts or local templates inline per group. Larger groups open in their own submenus.
-- Return to UniTrading automatically after Tradovate sign-in on Windows without waiting for a password prompt.
-- On Windows, clearing saved logins also clears the Tradovate Demo and Live sign-in windows. To keep existing connections, clear just one environment in Connect Tradovate.
-- Added desktop chart supersampling in Chart display settings. Choose 1× (native), 1.25×, 1.5× or 2×. The device retains the preference and can reduce sampling for large charts or multiple windows.
-- Aligned candle bodies, wicks, crosshairs, grid lines, order lines and axis text to the pixel grid. Smoothed joins on continuous solid Pine plots. Dense candles retain subpixel rendering.
+**3. Charts and customization**
+
+- Set top and bottom margins as percentages of chart height and specify the number of bars to leave on the right.
+- Apply individual appearance and chart settings to all open layouts and split charts.
+- Grouped global and per-layout settings separately.
+- Supersampling up to 2× improves chart clarity.
+- Add and edit text directly on the chart.
+- Save the current layout with a keyboard shortcut.
+- Search for settings.
+
+**4. Pine indicator performance and compatibility**
+
+- Reduced initial load times for complex indicators.
+- Improved incremental calculations across symbols and timeframes and sped up complex loops.
+- Improved responsiveness when running multiple indicators and zooming or panning charts.
+- Added an indicator performance panel.
+- Search inputs, collapse groups and show only modified inputs.
+- Expanded Pine Script v6 compatibility to support requests for Heikin Ashi data.
+
+**5. Alerts and fill sounds**
+
+- Hide individual alert markers while monitoring and notifications continue.
+- Improved alert deletion, price editing and log viewing.
+- View trigger history in the alert log.
+- Choose the original fill sound, instrument announcements or custom audio.
+- Chinese and English female voices can announce the instrument and trade direction.
+- Assign different sounds to long entries, short entries, take-profit fills and stop-loss fills.
+
+**6. Community beta (test data will be reset)**
+
+- Search for and follow community members.
+- Browse profiles, posts and scripts. Like, comment and bookmark.
+- Share today's realized profit or loss from Tradovate and Rithmic subaccounts.
+- Daily profit rankings separate simulated evaluation accounts from live accounts. View everyone or just the people you follow. Eligible results that have not been independently verified are labeled “Unverified”.
+- Sharing remembers your last choices. Replace or withdraw a shared result.
+
+**7. Mobile experience**
+
+- A new immersive landscape view gives charts more space.
+- Choose from six layouts with up to three charts on screen.
+- Drag dividers to resize charts and double-tap a chart to enlarge it.
+- Choose left-handed or right-handed controls.
+- Improved landscape layouts for accounts, quotes, settings and order entry.
+- Tap the chart to select an order price.
+
+**8. Desktop updates**
+
+- Windows x64 and Apple silicon Macs support incremental updates to reduce downloads.
+- Updated several submenus and made release highlights, download progress and data savings easier to see.
+- The updater downloads the full package when an incremental update is unavailable.
 
 # v1.9.7
 
