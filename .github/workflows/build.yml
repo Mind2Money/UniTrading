@@ -477,9 +477,11 @@ jobs:
       (startsWith(github.ref, 'refs/heads/verify/release-2.0.0') ||
        github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v1.7.0' ||
        startsWith(github.ref, 'refs/tags/v'))
-    runs-on: macos-latest
+    # Keep the app and simulator on the same Xcode image, separate from the desktop build.
+    runs-on: macos-15
     timeout-minutes: 80
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       # Kotlin/Native Release linking exceeds the default 3 GB Gradle heap.
       GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx5g -Dorg.gradle.workers.max=2
     steps:
