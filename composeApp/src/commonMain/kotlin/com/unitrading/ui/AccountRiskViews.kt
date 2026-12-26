@@ -174,10 +174,10 @@ private fun cooldownCountdown(
     if (saved?.lossAtMs == null) return remember { mutableStateOf(0L) }
     // Only tick while a cooldown is active. The controller publishes the next loss through rules.
     return key(controller, plugin, id, saved) {
-        produceState(remember { controller.cooldownRemainingMs(plugin, id) }) {
+        produceState(remember { controller.savedRemainingMs(saved) }) {
             while (value > 0) {
                 delay(minOf(1_000L, value))
-                value = controller.cooldownRemainingMs(plugin, id)
+                value = controller.savedRemainingMs(saved)
             }
         }
     }
@@ -205,23 +205,28 @@ internal fun LossCooldownSettings(
     val softLabel = reviewText("软冻结", "Soft freeze")
     val hardLabel = reviewText("硬冻结", "Hard freeze")
     val unit = reviewText("分钟", "min")
+    val thresholdTitle = reviewText("单笔亏损达到", "Loss per closing order")
+    val anyLoss = reviewText("任意亏损", "Any loss")
+    fun thresholdLabel(amount: Long) = if (amount == 0L) anyLoss else "≥ ${money(amount)} ${account.currency}"
     val countdown = reviewText("冷静期剩余", "Time left") + " " + cooldownClock(remaining)
     if (navigation.detail != SettingsDetail.COOLDOWN) {
         val detail = when {
             unreadable -> "本机风控记录无法读取"
             saved == null -> "未启用"
-            else -> (if (saved.hard) hardLabel else softLabel) + " · " +
+            else -> thresholdLabel(saved.minLossMicros) + " · " + (if (saved.hard) hardLabel else softLabel) + " · " +
                 (if (remaining > 0) countdown else "${saved.minutes} $unit")
         }
         RiskSettingRow(title, detail, AppIcons.LossCooldown, "edit-loss-cooldown", { navigation.detail = SettingsDetail.COOLDOWN },
             enabled = !busy && !unreadable, active = saved != null, unavailable = unreadable, frozen = remaining > 0,
-            summary = reviewText("单笔平仓亏损后，暂停开仓和加仓", "Pause new entries and additions after a losing trade"))
+            summary = reviewText("单笔平仓亏损达到设定金额后，暂停开仓和加仓", "Pause entries and additions when a closing order reaches the loss threshold"))
         return
     }
 
     val locked = saved?.hard == true && remaining > 0
     val scope = rememberCoroutineScope()
     val accountName = LocalAccountAliases.current.account(plugin.descriptor.id, account)
+    var thresholdInput by remember(locked) { mutableStateOf(saved?.let { money(it.minLossMicros) } ?: "100") }
+    val threshold = cooldownAmount(thresholdInput)
     var input by remember(locked) { mutableStateOf((saved?.minutes ?: 10).toString()) }
     var hard by remember(locked) { mutableStateOf(saved?.hard == true) }
     var confirm by remember(locked) { mutableStateOf(false) }
@@ -230,31 +235,41 @@ internal fun LossCooldownSettings(
     val minutes = input.toIntOrNull()?.takeIf { it in 1..10_080 && input.all(Char::isDigit) }
     val editable = !locked && !saving && !busy && !unreadable
     fun save(duration: Int?) {
-        if (!editable) return
+        if (!editable || (duration != null && threshold == null)) return
         saving = true
         error = null
         scope.launch {
-            error = controller.configureCooldown(plugin, account.id, duration, hard)
+            error = controller.configureCooldown(plugin, account.id, duration, hard, threshold ?: 0L)
             saving = false
             if (error == null) navigation.finish()
         }
     }
     val hardNote = reviewText("硬冻结一旦触发，到期前无法修改或停用。", "Once triggered, a hard freeze cannot be changed or disabled until it expires.")
     val durationTitle = reviewText("冷静时长", "Duration")
-    SettingsForm(navigation, title, editable && minutes != null, {
+    SettingsForm(navigation, title, editable && minutes != null && threshold != null, {
         if (hard) confirm = true else minutes?.let { save(it) }
     }, "cooldown-editor", "cancel-cooldown-settings", "save-cooldown-settings", dismissEnabled = !saving) {
         if (desktopReview) ReviewNote("$accountName  ·  ${account.id}  /  ${plugin.descriptor.environment.label}", TradingColors.Accent)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             RiskIntro(accountName, account, LocalAccountAliases.current.login(plugin.descriptor),
-                reviewText("启用后，每笔新的亏损平仓都会从平仓时刻重新计时，即使当日累计仍盈利。按净盈亏判断，缺少净额时使用毛盈亏。",
-                    "Each new losing close restarts the timer from the close time, even on a profitable day. Gross P&L is used when net P&L is unavailable."))
-            RiskGroup(reviewText("计时设置", "Timer"), AppIcons.LossCooldown) {
+                reviewText("平仓订单完成后，合并这笔订单的成交盈亏。单笔亏损达到设定金额时从平仓时刻开始冷静。浮亏和不同订单的亏损不累加。",
+                    "When a closing order finishes, its fills are combined. A loss at or above the threshold starts the timer at the close. Floating losses and other orders do not count."))
+            RiskGroup(reviewText("触发条件与时长", "Trigger and duration"), AppIcons.LossCooldown) {
                 if (remaining > 0) Text(countdown, Modifier.testTag("cooldown-remaining"), color = TradingColors.Accent,
                     style = MaterialTheme.typography.titleMedium)
-                RiskField(input, { input = it }, "cooldown-minutes", durationTitle, unit, editable,
-                    minutes == null, keyboard = KeyboardType.Number, hint = reviewText("请输入 1 至 10080 的整数", "Enter 1 to 10,080 whole minutes"))
+                RiskPair({
+                    RiskField(thresholdInput, { thresholdInput = it }, "cooldown-loss", thresholdTitle, account.currency,
+                        editable, threshold == null, hint = if (threshold == null)
+                            reviewText("请输入非负金额，最多两位小数", "Enter a non-negative amount with up to two decimals")
+                        else reviewText("填 0 表示任意单笔亏损", "Use 0 for any losing order"))
+                }, {
+                    RiskField(input, { input = it }, "cooldown-minutes", durationTitle, unit, editable,
+                        minutes == null, keyboard = KeyboardType.Number, hint = reviewText("请输入 1 至 10080 的整数", "Enter 1 to 10,080 whole minutes"))
+                })
+                Text(reviewText("优先使用净盈亏，缺少净额时使用毛盈亏。再次达到门槛会重新计时。",
+                    "Net P&L is used when available, otherwise gross P&L. Each qualifying loss restarts the timer."),
+                    style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
             }
             RiskGroup(reviewText("冻结模式", "Freeze mode"), AppIcons.Lock, phoneTitle = true) {
                 SegmentedChoice(listOf(false, true), hard, { if (it) hardLabel else softLabel },
@@ -273,11 +288,12 @@ internal fun LossCooldownSettings(
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
     }
-    if (confirm && minutes != null) ActionDialog(
+    if (confirm && minutes != null && threshold != null) ActionDialog(
         reviewText("启用硬冻结？", "Enable hard freeze?"), AppIcons.LossCooldown, reviewText("启用硬冻结", "Enable hard freeze"),
         onDismiss = { confirm = false }, onAction = { confirm = false; save(minutes) },
         tag = "confirm-hard-cooldown", danger = true, busy = saving, enabled = editable, cancel = "返回", width = 460.dp) {
         ConfirmationAccount(plugin, account, null)
+        EstimateRow(thresholdTitle, thresholdLabel(threshold))
         EstimateRow(durationTitle, "$minutes $unit")
         Text(hardNote, style = MaterialTheme.typography.bodySmall, color = TradingColors.Loss)
     }
@@ -334,8 +350,8 @@ internal fun LiveAccountRiskNotice(
     if (!unreadable && rule == null) return
     val snapshot by session.state.collectAsState()
     val remaining by cooldownCountdown(controller, plugin, id, rule?.cooldown)
-    val message = key(unreadable, remaining, snapshot.dailyPnl, snapshot.trades.size) {
-        controller.restriction(plugin, session)
+    val message = key(unreadable, remaining, snapshot.dailyPnl) {
+        controller.displayRestriction(plugin, session, remaining)
     }
     AccountRiskNotice(message, controller.lockingTrigger(plugin, session), session.account.currency, modifier)
 }

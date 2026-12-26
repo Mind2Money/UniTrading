@@ -150,6 +150,94 @@ class AccountRiskTest {
         state.value = state.value.copy(trades = trades.toList())
     }
 
+    @Test fun aHundredDollarCooldownComparesEachCloseAndPersistsTheHardThreshold() = runTest {
+        val broker = RiskFixture()
+        val store = MemorySnapshotStore()
+        val risk = controller(store, broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = true, minLossMicros = 100_000_000L))
+        val state = broker.snapshots.getValue("100")
+        state.value = state.value.copy(equityMicros = state.value.balanceMicros - 200_000_000L)
+        broker.pnl("100", -200_000_000L)
+        assertTrue(session.placeOrder("floating-loss", broker.request).accepted)
+        state.value = state.value.copy(equityMicros = state.value.balanceMicros)
+        broker.clock.time += 1.minutes
+        val win = broker.closed("win", 400_000_000)
+        broker.history(win, broker.closed("flat", 0), broker.closed("small", -50_000_000), broker.closed("near", -99_990_000))
+        broker.pnl("100", 250_010_000)
+        assertTrue(session.placeOrder("small-losses-do-not-add-up", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        val exact = broker.closed("exact", -100_000_000)
+        broker.history(win, exact)
+        broker.pnl("100", 150_010_000)
+        assertFalse(session.placeOrder("at-threshold", broker.request).accepted)
+        broker.clock.time += 3.minutes
+        broker.history(exact, broker.closed("minor", -99_990_000))
+        assertEquals(420_000L, risk.cooldownRemainingMs(broker, "100"))
+        val restored = controller(store, broker.clock)
+        assertEquals(100_000_000L, restored.rule(broker, "100").cooldown?.minLossMicros)
+        assertNotNull(restored.configureCooldown(broker, "100", 10, hard = true, minLossMicros = 200_000_000L))
+        assertEquals(420_000L, restored.cooldownRemainingMs(broker, "100"))
+        broker.history(exact, broker.closed("larger", -100_010_000))
+        assertEquals(600_000L, restored.cooldownRemainingMs(broker, "100"))
+    }
+
+    @Test fun onlyTheCombinedResultOfOneCompletedClosingOrderCanFreezeEntries() = runTest {
+        val broker = RiskFixture(tradingDayPnl = false)
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        assertNull(risk.configureCooldown(broker, "100", 10, false, 100_000_000L))
+        broker.clock.time += 1.minutes
+        val first = broker.closed("a", -120_000_000).copy(closingOrderId = "exit", closingOrderComplete = false)
+        broker.history(first)
+        assertTrue(session.placeOrder("partial", broker.request).accepted)
+        val recovered = broker.closed("b", 50_000_000).copy(closingOrderId = "exit")
+        val independent = broker.closed("c", -60_000_000).copy(closingOrderId = "another")
+        broker.history(first.copy(closingOrderComplete = true), recovered, independent)
+        assertTrue(session.placeOrder("two-small-orders", broker.request).accepted)
+        val part1 = broker.closed("d", -60_000_000).copy(closingOrderId = "stop")
+        broker.clock.time += 1.minutes
+        val part2 = broker.closed("e", -40_000_000).copy(closingOrderId = "stop")
+        broker.history(part1, part2.copy(closingOrderComplete = false))
+        assertTrue(session.placeOrder("still-open", broker.request).accepted)
+        broker.history(part2, part1)
+        assertFalse(session.placeOrder("completed", broker.request).accepted)
+        assertEquals(600_000L, risk.cooldownRemainingMs(broker, "100"))
+        broker.clock.time += 1.minutes
+        assertNull(risk.configureCooldown(broker, "100", 10, false, 200_000_000L))
+        assertEquals(540_000L, risk.cooldownRemainingMs(broker, "100"))
+        broker.clock.time += 1.minutes
+        broker.history(broker.closed("f", -150_000_000))
+        assertEquals(480_000L, risk.cooldownRemainingMs(broker, "100"))
+    }
+
+    @Test fun thresholdsAcceptCentsAndAnExistingRuleKeepsAnyLoss() {
+        assertEquals(100_000_000L, cooldownAmount("100"))
+        assertEquals(99_990_000L, cooldownAmount("99.99"))
+        assertEquals(0L, cooldownAmount("0.00"))
+        for (invalid in listOf("", "100.005", "-1", "1000000000")) assertNull(cooldownAmount(invalid))
+        val old = Json.decodeFromString(LossCooldown.serializer(), """{"minutes":10,"hard":true,"enabledAtMs":1}""")
+        assertEquals(0L, old.minLossMicros)
+        val broker = RiskFixture()
+        val now = broker.clock.now().toEpochMilliseconds()
+        val snapshot = broker.snapshots.getValue("100").value
+        assertEquals(0L, old.observe(snapshot.copy(trades = listOf(broker.closed("flat", 0))), now).remainingMs(now))
+        assertEquals(600_000L, old.observe(snapshot.copy(trades = listOf(broker.closed("tiny", -1))), now).remainingMs(now))
+    }
+
+    @Test fun feesCanTakeASingleCloseToTheThresholdWithoutMovingItsCloseTime() = runTest {
+        val broker = RiskFixture(tradingDayPnl = false)
+        val risk = controller(clock = broker.clock)
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = false, minLossMicros = 100_000_000L))
+        broker.clock.time += 1.minutes
+        val beforeFees = broker.closed("pair", null, gross = -99_000_000)
+        broker.history(beforeFees)
+        assertEquals(0L, risk.cooldownRemainingMs(broker, "100"))
+        broker.clock.time += 2.minutes
+        broker.history(beforeFees.copy(netPnlMicros = -100_000_000, feesMicros = 1_000_000))
+        assertEquals(480_000L, risk.cooldownRemainingMs(broker, "100"))
+    }
+
     @Test fun oneLossAfterAProfitLocksOnlyThatChildEvenOnAProfitableDay() = runTest {
         val broker = RiskFixture()
         val store = MemorySnapshotStore()

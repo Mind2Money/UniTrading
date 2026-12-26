@@ -93,8 +93,13 @@ internal data class LossCooldown(
     val simulatedLedger: Boolean = false,
     // Ignore closes already visible when saving, even on a broker whose clock is slightly ahead.
     val alreadyClosed: Set<String> = emptySet(),
+    /** Zero preserves the original rule for saved accounts: any negative realized result. */
+    val minLossMicros: Long = 0L,
 ) {
-    init { require(minutes in 1..10_080) }
+    init {
+        require(minutes in 1..10_080)
+        require(validLossThreshold(minLossMicros))
+    }
 
     fun remainingMs(now: Long): Long = lossAtMs?.let {
         (minutes * 60_000L - (now - it).coerceAtLeast(0L)).coerceAtLeast(0L)
@@ -105,21 +110,53 @@ internal data class LossCooldown(
         // The built-in simulator appends closed lots in order on its own simulated clock.
         // Use a trade id cursor there and still count elapsed minutes on the device clock.
         if (simulatedLedger) {
-            val loss = snapshot.trades.lastOrNull { it.losingClose() } ?: return this
+            val loss = snapshot.trades.lastOrNull { it.triggersLoss(minLossMicros) } ?: return this
             return if (loss.id == lossId) this else copy(lossId = loss.id, lossAtMs = now)
         }
-        var latest: ClosedTrade? = null
-        for (trade in snapshot.trades) {
-            val time = trade.closedAtMs
-            if (time < enabledAtMs || time <= (latest?.closedAtMs ?: lastCloseMs ?: Long.MIN_VALUE) ||
-                time <= now - minutes * 60_000L || trade.id == lossId || trade.id in alreadyClosed) continue
-            if (trade.losingClose()) latest = trade
+        val after = maxOf(lastCloseMs ?: Long.MIN_VALUE, now - minutes * 60_000L)
+        // One closing order may consume several entry lots or execute in multiple fills. Include all
+        // of its pairs, even if the first partial execution preceded the start of the current window.
+        val candidates = snapshot.trades.asSequence()
+            .filter { it.closingOrderComplete && it.closedAtMs >= enabledAtMs && it.closedAtMs > after }
+            .map { it.cooldownKey() }.filter { it != lossId && it !in alreadyClosed }.toSet()
+        if (candidates.isEmpty()) return this
+        val groups = snapshot.trades.asSequence().filter { it.cooldownKey() in candidates }.groupBy { it.cooldownKey() }
+        var latest: Long? = null
+        var latestId: String? = null
+        for ((id, rows) in groups) {
+            val time = rows.maxOf { it.closedAtMs }
+            if (time <= (latest ?: after)) continue
+            val result = rows.realizedResult() ?: continue
+            if (result < 0L && result <= -minLossMicros) {
+                latest = time
+                latestId = id
+            }
         }
-        return latest?.let { copy(lossAtMs = minOf(now, it.closedAtMs), lossId = it.id, lastCloseMs = it.closedAtMs) } ?: this
+        return latest?.let { copy(lossAtMs = minOf(now, it), lossId = latestId, lastCloseMs = it) } ?: this
     }
 }
 
-private fun ClosedTrade.losingClose() = (netPnlMicros ?: grossPnlMicros ?: 0L) < 0L
+private fun validLossThreshold(value: Long) = value in 0L..999_999_999_990_000L && value % 10_000L == 0L
+
+internal fun cooldownAmount(text: String): Long? =
+    parseFixed(text, 2)?.takeIf { it in 0..99_999_999_999L && !text.trim().startsWith('-') }?.times(10_000L)
+
+private fun ClosedTrade.cooldownKey(): String = closingOrderId?.let { "order:$symbol:$it" } ?: id
+
+private fun ClosedTrade.triggersLoss(threshold: Long): Boolean {
+    val result = netPnlMicros ?: grossPnlMicros ?: return false
+    return closingOrderComplete && result < 0L && result <= -threshold
+}
+
+private fun List<ClosedTrade>.realizedResult(): Long? {
+    var result = 0L
+    for (row in this) {
+        if (!row.closingOrderComplete) return null
+        val amount = row.netPnlMicros ?: row.grossPnlMicros ?: return null
+        result = runCatching { checkedAdd(result, amount) }.getOrNull() ?: return null
+    }
+    return result
+}
 
 internal fun cooldownClock(ms: Long): String {
     val seconds = (ms + 999L) / 1_000L
@@ -420,6 +457,9 @@ internal class AccountRiskController(
         }
     }
 
+    /** The visible countdown reads only the latched time, never a session or a remote endpoint. */
+    fun savedRemainingMs(saved: LossCooldown): Long = saved.remainingMs(clock.now().toEpochMilliseconds())
+
     /** No daily P&L capability or balance request is needed. Only the child's live trade history counts. */
     fun cooldownRemainingMs(broker: BrokerPlugin, id: String): Long {
         val current = rules.value[broker.descriptor.id]?.get(id)?.cooldown ?: return 0L
@@ -446,10 +486,13 @@ internal class AccountRiskController(
         return observed
     }
 
-    suspend fun configureCooldown(broker: BrokerPlugin, id: String, minutes: Int?, hard: Boolean): String? =
+    suspend fun configureCooldown(
+        broker: BrokerPlugin, id: String, minutes: Int?, hard: Boolean, minLossMicros: Long = 0L,
+    ): String? =
         commands(broker, id).withLock {
             storageMutex.withLock save@{
                 if (unreadable.value) return@save "无法读取风控设置，请检查本机存储。"
+                if (minutes != null && !validLossThreshold(minLossMicros)) return@save "请输入有效的单笔亏损金额。"
                 if (minutes != null && minutes !in 1..10_080) return@save "请输入有效的冷静时长。"
                 val snapshot = runCatching { broker.openSession(id).state.value }.getOrNull()
                 if (snapshot == null || snapshot.accountId != id) return@save "账户已更新，请重新选择。"
@@ -459,11 +502,15 @@ internal class AccountRiskController(
                 if (active?.hard == true) return@save "硬冻结期间无法修改或停用冷静期。"
                 val cooldown = when {
                     minutes == null -> null
-                    active != null -> active.copy(minutes = minutes, hard = hard)
+                    active != null && active.minLossMicros == minLossMicros -> active.copy(minutes = minutes, hard = hard)
+                    // An edited threshold is prospective. Retain the original soft timer without
+                    // reconsidering trades closed under the previous threshold.
                     broker is com.unitrading.demo.DemoBroker -> LossCooldown(minutes, hard, now,
-                        lossId = snapshot.trades.lastOrNull { it.losingClose() }?.id, simulatedLedger = true)
-                    else -> LossCooldown(minutes, hard, now, alreadyClosed = snapshot.trades
-                        .filter { it.closedAtMs >= now }.mapTo(mutableSetOf()) { it.id })
+                        lossAtMs = active?.lossAtMs, minLossMicros = minLossMicros, simulatedLedger = true,
+                        lossId = snapshot.trades.lastOrNull { it.triggersLoss(minLossMicros) }?.id)
+                    else -> LossCooldown(minutes, hard, now, lossAtMs = active?.lossAtMs, minLossMicros = minLossMicros,
+                        alreadyClosed = snapshot.trades.filter { it.closingOrderComplete && it.closedAtMs >= now }
+                            .mapTo(mutableSetOf()) { it.cooldownKey() })
                 }
                 // Preserve dormant daily settings too. A cooldown never opts a broker into those rules.
                 val saved = rules.value[broker.descriptor.id]?.get(id) ?: AccountRiskRule()
@@ -561,7 +608,13 @@ internal class AccountRiskController(
         val now = clock.now().toEpochMilliseconds()
         val snapshot = session.state.value
         val observed = if (snapshot.accountId == session.account.id) current.observe(snapshot, now) else current
-        val remaining = observed.remainingMs(now)
+        return cooldownMessage(broker, session, observed.remainingMs(now))
+    }
+
+    fun displayRestriction(broker: BrokerPlugin, session: AccountSession, remaining: Long): String? =
+        dailyRestriction(broker, session) ?: cooldownMessage(broker, session, remaining)
+
+    private fun cooldownMessage(broker: BrokerPlugin, session: AccountSession, remaining: Long): String? {
         if (remaining <= 0) return null
         val warning = if ((broker.descriptor.id to session.account.id) in unsavedCooldowns.value)
             " · 冷静期未能保存，请检查本机存储" else ""

@@ -259,7 +259,7 @@ internal fun SettingsPage(
                 if (riskUnreadable) feature("reset-account-risk", "重置风控设置 reset risk")
                 if (tradingChild != null) {
                     feature("edit-account-risk", "交易锁定 风控 亏损上限 盈利目标 冻结 自动平仓 risk lock daily loss profit")
-                    feature("edit-loss-cooldown", "亏损后冷静期 冷静时长 止损 软冻结 硬冻结 暂停开仓 loss cooldown freeze")
+                    feature("edit-loss-cooldown", "亏损后冷静期 单笔亏损达到 金额 阈值 门槛 冷静时长 止损 软冻结 硬冻结 暂停开仓 loss threshold cooldown freeze")
                     feature("edit-account-order-limits", "手数与品种限制 手数与品控限制 手数上限 单笔上限 最大持仓 品种限制 禁止交易品种 数量限制 风控 lots size quantity symbol limits")
                 }
             }

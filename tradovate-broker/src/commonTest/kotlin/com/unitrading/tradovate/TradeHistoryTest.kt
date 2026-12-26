@@ -24,6 +24,34 @@ class TradeHistoryTest {
         assertEquals(11_999_997L, trades.sumOf { it.netPnlMicros!! })
         assertTrue(trades.all { it.side == Side.BUY && it.directionKnown })
     }
+    @Test fun filledOrderWaitsForAllItsExecutionsAndPairsWithoutMergingHistoryRows() {
+        val b = book()
+        fun trades() = pairedTrades(b, 100, mapOf(200L to spec), emptyMap())
+        b.apply("orderVersion", obj("""{"id":1001,"orderId":20,"orderQty":3}"""))
+        b.apply("order", obj("""{"id":20,"ordStatus":"Filled"}"""))
+        b.apply("fill", obj("""{"id":2,"qty":1}"""))
+        for (id in 2..3) b.apply("fillPair", obj("""{"id":$id,"active":false,"sellFillId":3}"""))
+        assertFalse(trades().single().closingOrderComplete)
+        b.apply("fill", obj("""{"id":3,"orderId":20,"contractId":200,"action":"Sell","qty":2,"price":5501,"active":true,"timestamp":"2026-10-28T11:01:00Z"}"""))
+        b.apply("fillPair", obj("""{"id":2,"active":true}"""))
+        assertEquals(listOf(false, false), trades().map { it.closingOrderComplete })
+        b.apply("fillPair", obj("""{"id":3,"active":true}"""))
+        val complete = trades()
+        assertEquals(listOf("pair-1", "pair-2", "pair-3"), complete.map { it.id })
+        assertTrue(complete.all { it.closingOrderId == "20" && it.closingOrderComplete })
+    }
+    @Test fun cancelledRemainderOnlyNeedsTheExecutedQuantity() {
+        val b = book()
+        fun trades() = pairedTrades(b, 100, mapOf(200L to spec), emptyMap())
+        b.apply("orderVersion", obj("""{"id":1002,"orderId":20,"orderQty":5}"""))
+        b.apply("order", obj("""{"id":20,"ordStatus":"PendingCancel"}"""))
+        assertEquals(3, trades().count { !it.closingOrderComplete })
+        b.apply("order", obj("""{"id":20,"ordStatus":"Canceled"}"""))
+        b.apply("fillPair", obj("""{"id":3,"active":false}"""))
+        assertEquals(2, trades().count { !it.closingOrderComplete })
+        b.apply("fillPair", obj("""{"id":3,"active":true}"""))
+        assertEquals(3, trades().count { it.closingOrderComplete })
+    }
     @Test fun missingFeesNeverBecomeZeroOrFabricatedNetProfit() {
         val trades = pairedTrades(book(), 100, mapOf(200L to spec), mapOf(1L to 0L))
         assertEquals(3, trades.size)
@@ -45,9 +73,14 @@ class TradeHistoryTest {
     }
     @Test fun shortAndSameTimestampPairsPreserveWhatServerEvidenceActuallyProves() {
         val b = book()
+        b.apply("order", obj("""{"id":10,"ordStatus":"Filled"}"""))
         b.apply("fill", obj("""{"id":1,"timestamp":"2026-10-28T12:00:00Z"}"""))
-        assertTrue(pairedTrades(b, 100, mapOf(200L to spec), emptyMap()).all { it.side == Side.SELL })
+        assertTrue(pairedTrades(b, 100, mapOf(200L to spec), emptyMap()).all {
+            it.side == Side.SELL && it.closingOrderId == "10" && it.closingOrderComplete
+        })
         b.apply("fill", obj("""{"id":2,"timestamp":"2026-10-28T12:00:00Z"}"""))
-        assertTrue(pairedTrades(b, 100, mapOf(200L to spec), emptyMap()).all { !it.directionKnown && it.grossPnlMicros == 5_000_000L })
+        assertTrue(pairedTrades(b, 100, mapOf(200L to spec), emptyMap()).all {
+            !it.directionKnown && it.grossPnlMicros == 5_000_000L && it.closingOrderId == null && !it.closingOrderComplete
+        })
     }
 }
