@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.toAwtImage
 import kotlin.test.assertTrue
 import com.unitrading.app.UiLanguage
 import com.unitrading.tradovate.ApiUsage
+import com.unitrading.rithmic.RithmicApiUsage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
 
@@ -31,6 +32,19 @@ class ApiBudgetStatusTest {
         for ((n, label) in listOf(80 to "2%", 200 to "5%", 120 to "3%", 119 to "2%", 80 to "2%", 39 to "0%", 0 to "0%")) {
             runOnIdle { usage.value = ApiUsage(rest = n / 2, ws = n - n / 2) }
             onNodeWithTag("api-percent").performScrollTo().assertTextEquals(label)
+        }
+    }
+
+    @Test fun rithmicUsesTheSameStripWithHourlyCountsAndNoTradovateQuota() = runDesktopComposeUiTest(width = 400, height = 140) {
+        val usage = MutableStateFlow(RithmicApiUsage())
+        val compact = mutableStateOf(false)
+        setContent {
+            AccountStrip(com.unitrading.broker.AccountSnapshot("test", 0L), compact = compact.value, rithmicUsage = usage)
+        }
+        for (n in listOf(7, 4100, 0)) {
+            runOnIdle { compact.value = !compact.value; usage.value = RithmicApiUsage(total = n) }
+            onNodeWithTag("api-hourly").performScrollTo().assertTextEquals("$n/h").assertHasNoClickAction()
+            onNodeWithTag("api-percent").assertDoesNotExist()
         }
     }
 

@@ -2,6 +2,13 @@ package com.unitrading.rithmic
 
 import com.unitrading.broker.*
 
+internal fun marketTrade(time: Long, price: Long, size: Long, side: Int?) =
+    MarketTrade(time, price, size, when (side) {
+        RithmicEnums.BUY -> Side.BUY
+        RithmicEnums.SELL -> Side.SELL
+        else -> null
+    })
+
 internal const val ORDER_FLOW_TRADE_LIMIT = 20_000
 private const val ORDER_FLOW_DEPTH_LIMIT = 10_000
 
@@ -32,13 +39,9 @@ internal class RithmicOrderFlow {
         bestAsk = if (ask != null && askSize != null) DepthLevel(ask, askSize) else null
     }
 
-    fun trade(price: Long, size: Long, time: Long, side: Int?) {
-        if (size <= 0) return
-        trades.addLast(MarketTrade(time, price, size, when (side) {
-            RithmicEnums.BUY -> Side.BUY
-            RithmicEnums.SELL -> Side.SELL
-            else -> null
-        }))
+    fun trade(trade: MarketTrade) {
+        if (trade.size <= 0) return
+        trades.addLast(trade)
         if (trades.size > ORDER_FLOW_TRADE_LIMIT) { trades.removeFirst(); truncated = true }
     }
 

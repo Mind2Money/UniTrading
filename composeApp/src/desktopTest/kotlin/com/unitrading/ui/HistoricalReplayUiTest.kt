@@ -439,6 +439,15 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-realized").assertTextContains("-2.50", substring = true)
         compose.onNodeWithTag("replay-daily-pnl").assertTextContains("-2.50", substring = true)
         assertTrue(chartHistory() == "1")
+        fun toggleTradeMarks() {
+            compose.onNodeWithTag("drawing-hide-menu").performScrollTo().performClick()
+            compose.onNodeWithTag("drawing-hide-history").performClick()
+        }
+        toggleTradeMarks()
+        assertTrue(chartHistory() == "0")
+        compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 1 笔", substring = true)
+        toggleTradeMarks()
+        assertTrue(chartHistory() == "1")
         compose.onNodeWithTag("replay-history-toggle").performClick()
         assertTrue(chartHistory() == "0")
         compose.onNodeWithTag("replay-history-toggle").performClick()

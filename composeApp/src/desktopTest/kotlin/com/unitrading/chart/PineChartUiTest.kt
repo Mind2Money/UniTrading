@@ -47,6 +47,7 @@ class PineChartUiTest {
     private val currentFrame = mutableStateOf(Timeframe.M1)
     private val quote = mutableStateOf<Quote?>(null)
     private val orderAccount = mutableStateOf("account-1")
+    private val replaySession = mutableStateOf<String?>(null)
 
     private fun display(axis: PriceAxisSettings = PriceAxisSettings(fitAllBars = true), ordering: Boolean = false,
         editIndicator: ((String, String) -> Unit)? = null, platform: ChartPlatform = ChartPlatform.DESKTOP,
@@ -58,7 +59,7 @@ class PineChartUiTest {
                         emptyList(), actions, modifier = Modifier.size(720.dp, 460.dp), indicators = configs.value,
                         indicatorPaneFractions = paneFractions,
                         chrome = ChartChrome(sharedToolbar = true, showNavigation = false, desktopAxisStyle = platform == ChartPlatform.DESKTOP, priceAxis = axis, ordering = ordering,
-                            onEditIndicator = editIndicator))
+                            onEditIndicator = editIndicator, replayAxisSession = replaySession.value))
                 }
             }
         }
@@ -221,6 +222,128 @@ class PineChartUiTest {
         compose.runOnIdle { assertEquals(0, edits.value) }
     }
 
+    private fun doubleClickPrice() {
+        val chart = compose.onNodeWithTag("trading-chart")
+        val point = Offset(chart.fetchSemanticsNode().size.width * .76f, chartValue("plotTop").toFloat() + 14f)
+        chart.performMouseInput { advanceEventTime(600); click(point); advanceEventTime(60); click(point) }
+        compose.waitForIdle()
+    }
+
+    private fun verifyPriceOnlyIntervalChanges(replay: Boolean) {
+        if (replay) {
+            orderAccount.value = "local-historical-replay-run1-main"
+            replaySession.value = "run1:false:0"
+        }
+        configs.value = listOf(IndicatorConfig("ma", IndicatorKind.MA), IndicatorConfig("rsi", IndicatorKind.RSI),
+            IndicatorConfig("macd", IndicatorKind.MACD))
+        display(paneFractions = mapOf("rsi" to .23f, "macd" to .24f))
+        compose.waitUntil(5_000) { chartValue("panes") == "2" }
+        val splitBottom = chartValue("plotBottom").toFloat()
+        doubleClickPrice()
+        val fullBottom = chartValue("plotBottom").toFloat()
+        assertTrue(fullBottom > splitBottom)
+        fun assertPriceOnly() {
+            assertEquals("0", chartValue("panes"))
+            assertEquals("true", chartValue("pricePane"))
+            assertEquals("1", chartValue("overlays"))
+            assertEquals(fullBottom, chartValue("plotBottom").toFloat())
+            compose.onNodeWithTag("resize-indicator-rsi").assertDoesNotExist()
+            compose.onNodeWithTag("resize-indicator-macd").assertDoesNotExist()
+        }
+        assertPriceOnly()
+        for (interval in listOf(Timeframe.M5, Timeframe.M15, Timeframe.M1)) {
+            compose.runOnIdle {
+                currentFrame.value = interval
+                candles.value = emptyList()
+                if (replay) replaySession.value = "run1:false:" + interval.seconds
+            }
+            compose.waitForIdle()
+            assertPriceOnly()
+            compose.runOnIdle { candles.value = bars.filterIndexed { i, _ -> i % (interval.seconds / Timeframe.MINUTE) == 0 } }
+            compose.waitForIdle()
+            assertPriceOnly()
+        }
+        doubleClickPrice()
+        assertEquals("2", chartValue("panes"))
+        assertEquals(splitBottom, chartValue("plotBottom").toFloat())
+        compose.onNodeWithTag("resize-indicator-rsi").assertExists()
+        compose.onNodeWithTag("resize-indicator-macd").assertExists()
+        compose.runOnIdle { currentFrame.value = Timeframe.M5 }
+        compose.waitForIdle()
+        assertEquals("2", chartValue("panes"))
+    }
+
+    @Test fun priceStaysMaximizedAcrossLiveIntervals() = verifyPriceOnlyIntervalChanges(replay = false)
+
+    @Test fun priceStaysMaximizedAcrossReplayIntervals() = verifyPriceOnlyIntervalChanges(replay = true)
+
+    @Test fun replayPinePaneDoesNotReopenWhenItsNewIntervalFinishesLoading() {
+        orderAccount.value = "local-historical-replay-run1-main"
+        replaySession.value = "run1:false:0"
+        configs.value = listOf(IndicatorConfig("detail", IndicatorKind.PINE,
+            visibility = IndicatorVisibility(mapOf(IndicatorInterval.MINUTES to IndicatorIntervalRange(through = 5))),
+            pineSource = """
+                //@version=6
+                indicator("Detail", overlay=false)
+                plot(close)
+                plot(close, force_overlay=true)
+            """.trimIndent()))
+        display()
+        compose.waitUntil(15_000) { chartValue("panes") == "1" && chartValue("overlays") == "1" }
+        doubleClickPrice()
+        assertEquals("0", chartValue("panes"))
+        compose.runOnIdle { currentFrame.value = Timeframe.M15 }
+        compose.waitUntil(5_000) { chartValue("overlays") == "0" }
+        compose.runOnIdle { currentFrame.value = Timeframe.M5 }
+        // The same script paints on both axes. Its price plot confirms the new result really arrived.
+        compose.waitUntil(15_000) { chartValue("overlays") == "1" }
+        assertEquals("0", chartValue("panes"))
+        doubleClickPrice()
+        compose.waitUntil(5_000) { chartValue("panes") == "1" }
+    }
+
+    @Test fun periodWithNoVisiblePanesKeepsPriceFocusUntilExplicitRestore() {
+        configs.value = listOf(IndicatorConfig("rsi", IndicatorKind.RSI, visibility = IndicatorVisibility(
+            mapOf(IndicatorInterval.MINUTES to IndicatorIntervalRange(through = 1)))))
+        display()
+        compose.waitUntil(5_000) { chartValue("panes") == "1" }
+        doubleClickPrice()
+        fun switchTo(frame: Timeframe) {
+            compose.runOnIdle { currentFrame.value = frame }
+            compose.waitForIdle()
+        }
+        switchTo(Timeframe.M5)
+        switchTo(Timeframe.M1)
+        assertEquals("0", chartValue("panes"))
+        switchTo(Timeframe.M5)
+        doubleClickPrice()
+        switchTo(Timeframe.M1)
+        assertEquals("1", chartValue("panes"))
+    }
+
+    @Test fun priceFocusEndsOnNewReplayRunOrRemovalOfLastIndicator() {
+        orderAccount.value = "local-historical-replay-run1-main"
+        replaySession.value = "run1:false:0"
+        val rsi = IndicatorConfig("rsi", IndicatorKind.RSI)
+        configs.value = listOf(rsi)
+        display()
+        compose.waitUntil(5_000) { chartValue("panes") == "1" }
+        doubleClickPrice()
+        assertEquals("0", chartValue("panes"))
+        compose.runOnIdle {
+            orderAccount.value = "local-historical-replay-run2-main"
+            replaySession.value = "run2:false:0"
+        }
+        compose.waitForIdle()
+        assertEquals("1", chartValue("panes"))
+        doubleClickPrice()
+        compose.runOnIdle { configs.value = emptyList() }
+        compose.waitForIdle()
+        compose.runOnIdle { configs.value = listOf(rsi) }
+        compose.waitForIdle()
+        assertEquals("1", chartValue("panes"))
+    }
+
     @Test fun touchOffersRestoreAndReturnsToTheChartIfTheFocusedPaneIsRemoved() {
         val rsi = IndicatorConfig("rsi", IndicatorKind.RSI)
         val macd = IndicatorConfig("macd", IndicatorKind.MACD)
@@ -252,13 +375,35 @@ class PineChartUiTest {
             plot(close[-1])
         """.trimIndent())
         val working = IndicatorConfig("good", IndicatorKind.MA)
-        configs.value = listOf(failing, working)
+        configs.value = listOf(working)
         display()
+        fun plotBounds() = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().boundsInRoot
+        val initial = plotBounds()
+        compose.runOnIdle { configs.value = listOf(failing, working) }
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(initial, plotBounds(), "a script failure must not displace or shrink the plot")
+        assertTrue(initial.contains(compose.onNodeWithTag("chart-pine-error").fetchSemanticsNode().boundsInRoot.center))
         assertTrue(chartValue("overlays") == "1")
         compose.onNodeWithText("简单移动平均(20)").assertExists()
         compose.runOnIdle { configs.value = listOf(working) }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes().isEmpty() }
+        assertEquals(initial, plotBounds())
+    }
+
+    @Test fun dismissingAnErrorKeepsThePlotStillAndDoesNotHideTheNextFailure() {
+        val first = IndicatorConfig("first", IndicatorKind.PINE, pineSource = "indicator(\"First\")\nplot(close[-1])")
+        val next = IndicatorConfig("next", IndicatorKind.PINE, pineSource = "indicator(\"Next\")\nplot(close[-1])")
+        configs.value = listOf(first)
+        display()
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes().isNotEmpty() }
+        val plot = compose.onNodeWithTag("trading-chart")
+        val before = plot.fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("chart-pine-dismiss").performClick()
+        compose.onNodeWithTag("chart-pine-error").assertDoesNotExist()
+        assertEquals(before, plot.fetchSemanticsNode().boundsInRoot)
+        compose.runOnIdle { configs.value = listOf(next) }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("chart-pine-error").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("chart-pine-error").assertTextContains("Next", substring = true)
     }
 
     @Test fun namedErrorOpensDetailsAndRoutesToTheRightIndicator() {

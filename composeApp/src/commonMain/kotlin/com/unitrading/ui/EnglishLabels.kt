@@ -301,6 +301,7 @@ TL 订单记录|TL order history
 TL 账户与订单|TL account & orders
 TP 止盈|TP Take profit
 Traders Launch 账户|Traders Launch account
+图表 K 线缓存|Chart candle cache
 Tradovate 图表 K 线缓存|Tradovate chart cache
 Tradovate 的平仓请求本身也会撤掉该合约的挂单|Tradovate also cancels orders for that contract when flattening
 UTC / 雷克雅未克|UTC / Reykjavik
@@ -1598,6 +1599,7 @@ SL 盈亏|SL P/L
 拖动回放控制栏|Drag replay controls
 拖动图表平移|Drag to pan
 拖动工具条|Drag toolbar
+取消选择|Deselect
 拖动指标窗口上沿调整高度|Drag the top of an indicator pane to resize
 拖动排序|Drag to reorder
 拖动收藏栏|Drag favorites
@@ -3055,10 +3057,13 @@ SL 盈亏|SL P/L
 随附 Pine 指标源码校验失败|Bundled indicator validation failed
 随附指标|Bundled indicators
 隐藏|Hide
-隐藏仓位和订单|Hide positions and orders
+隐藏持仓|Hide positions
+隐藏交易记录|Hide trade history
+隐藏警报|Hide alerts
+部分隐藏|Partially hidden
 隐藏密码|Hide password
 隐藏所有|Hide all
-隐藏所有图形|Hide all shapes
+图表可见性|Chart visibility
 隐藏指标|Hide indicators
 隐藏授权码|Hide code
 隐藏绘图|Hide drawings

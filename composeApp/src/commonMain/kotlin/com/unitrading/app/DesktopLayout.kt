@@ -16,7 +16,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** The panels the desktop workspace can fold away. */
-enum class DesktopPanel { MARKET, ORDER, TERMINAL }
+enum class DesktopPanel { MARKET, ORDER, TERMINAL, FUNDS }
 
 /** Every part of the desktop workspace; each can leave the main window for a window of its own. */
 @Serializable
@@ -36,7 +36,8 @@ data class WindowBounds(val x: Float, val y: Float, val width: Float, val height
 data class DesktopLayoutPreferences(
     val sidebarWidth: Float = 320f,
     val orderWidth: Float = 296f,
-    val terminalHeight: Float = 220f,
+    // Five standard rows with the shared toolbar, column header and totals when space permits.
+    val terminalHeight: Float = 396f,
     val marketOpen: Boolean = true,
     val orderOpen: Boolean = true,
     val terminalOpen: Boolean = true,
@@ -50,6 +51,8 @@ data class DesktopLayoutPreferences(
     val tabletSidebarWidth: Float = 280f,
     val tabletOrderWidth: Float = 272f,
     val tabletAnalyticsWidth: Float = 460f,
+    /** The bottom account strip is independent of the positions list. */
+    val fundsOpen: Boolean = true,
 ) {
     fun validate() {
         require(listOf(sidebarWidth, orderWidth, terminalHeight, analyticsWidth,
@@ -65,6 +68,7 @@ data class DesktopLayoutPreferences(
         DesktopPanel.MARKET -> copy(marketOpen = open)
         DesktopPanel.ORDER -> copy(orderOpen = open)
         DesktopPanel.TERMINAL -> copy(terminalOpen = open)
+        DesktopPanel.FUNDS -> copy(fundsOpen = open)
     }
 
     companion object { const val MAX_WINDOWS = 64 }

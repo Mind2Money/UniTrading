@@ -11,6 +11,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.SettingsGlyph
 import com.unitrading.ui.DividerLine
 import com.unitrading.ui.IndicatorValueField
 import com.unitrading.ui.LocalLanguage
@@ -88,7 +89,7 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
         }
     }
     Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        ChartListPanel("图表模板", AppIcons.Layers, "chart-templates", "chart-templates-close", ::dismiss,
+        ChartListPanel("图表模板", SettingsGlyph.template, "chart-templates", "chart-templates-close", ::dismiss,
             phone, if (phone) 440.dp else 560.dp, enabled = !busy) { side ->
             val colors = TradingColors
             val type = MaterialTheme.typography

@@ -253,6 +253,7 @@ internal fun bulkFlattenTargets(plugins: List<BrokerPlugin>): Pair<List<FlattenT
 internal interface GuardedAccountSession : AccountSession {
     suspend fun placeReviewedOrder(requestId: String, request: OrderRequest, reversing: Position?, exit: KeyboardExit? = null): TradeResult
     suspend fun closeReviewedPosition(requestId: String, reviewed: Position): TradeResult
+    suspend fun reduceDemoPosition(requestId: String, reviewed: Position, lots: Long): TradeResult
     suspend fun cancelReviewedOrder(requestId: String, reviewed: PendingOrder): TradeResult
 }
 
@@ -700,6 +701,15 @@ internal class AccountRiskController(
 
         override suspend fun closePosition(requestId: String, positionId: String) =
             close(requestId, positionId, null)
+
+        override suspend fun reduceDemoPosition(requestId: String, reviewed: Position, lots: Long) = submit(null) {
+            val demo = broker as? com.unitrading.demo.DemoBroker
+                ?: return@submit TradeResult(false, "仅本地模拟支持部分平仓")
+            val snapshot = raw.state.value
+            if (account.readOnly || snapshot.accountId != account.id || snapshot.positions.singleOrNull { it.id == reviewed.id } != reviewed)
+                return@submit TradeResult(false, "仓位已关闭或已更新，请重新选择")
+            demo.reducePosition(account.id, requestId, reviewed, lots)
+        }
 
         override suspend fun closeReviewedPosition(requestId: String, reviewed: Position) =
             close(requestId, reviewed.id, reviewed)

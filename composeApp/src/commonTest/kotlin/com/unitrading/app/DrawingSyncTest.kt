@@ -44,6 +44,25 @@ class DrawingSyncTest {
         assertEquals(220f, restored.favoriteWorkspacePosition?.x)
         assertEquals(140f, restored.favoriteWorkspacePosition?.y)
     }
+
+    @Test fun drawingAndFavoriteBarPositionsPersistIndependently() = runTest {
+        val store = MemorySnapshotStore()
+        val runtime = TradingRuntime(store, includeDemoBrokers = false)
+        val main = runtime.drawingsForChart("main")
+        val split = runtime.drawingsForChart("split1")
+        main.setFavoriteWorkspacePosition(220f, 140f)
+        assertNull(split.editingBarPosition)
+        split.setEditingBarPosition(132.5f, 94f)
+        assertEquals(132.5f, main.editingBarPosition?.x)
+        main.setFavoriteWorkspacePosition(360f, 250f)
+        assertTrue(runtime.flushChartDrawings())
+        val restored = TradingRuntime(store, includeDemoBrokers = false).drawingsForChart("c1")
+        assertEquals(132.5f, restored.editingBarPosition?.x)
+        assertEquals(94f, restored.editingBarPosition?.y)
+        assertEquals(360f, restored.favoriteWorkspacePosition?.x)
+        assertEquals(250f, restored.favoriteWorkspacePosition?.y)
+    }
+
     @Test fun onlyNewDrawingsShareWithinTheirChosenScopeAndRestore() = runTest {
         val store = MemorySnapshotStore()
         val runtime = TradingRuntime(store, includeDemoBrokers = false)

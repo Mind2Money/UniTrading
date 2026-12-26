@@ -99,7 +99,7 @@ fun main(args: Array<String>) {
     }
     if (!isMacOs && args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
     if (System.getenv("UNITRADING_TDV_DIAGNOSTICS") == "1") com.unitrading.tradovate.ApiDiagnostics.enable()
-    com.unitrading.tradovate.ApiRequestLog.enable()
+    com.unitrading.broker.diagnostics.ApiRequestLog.enable()
     desktopApplication(args)
 }
 
@@ -250,12 +250,11 @@ private fun desktopApplication(args: Array<String>) = application {
             Separator()
             Item(style.labels[2], onClick = ::requestClose)
         }
-        if (windows) LaunchedEffect(windowTitle, style) {
-            // Compose attaches its AWT popup during composition. Update it on the
-            // next event loop turn, including after an in-app language change.
-            java.awt.EventQueue.invokeLater {
-                java.awt.SystemTray.getSystemTray().trayIcons.firstOrNull { it.toolTip == windowTitle }
-                    ?.popupMenu?.let { applyTrayFont(it, style.font) }
+        if (windows && style.usesChineseFont) {
+            val actions by rememberUpdatedState(listOf<() -> Unit>(::restore, { inTray = true }, ::requestClose))
+            DisposableEffect(windowTitle, style) {
+                val popup = WindowsTrayPopup(windowTitle, style) { index -> actions[index]() }
+                onDispose { popup.close() }
             }
         }
     }

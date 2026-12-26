@@ -1366,7 +1366,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     Column(Modifier.fillMaxSize().focusRequester(workspaceFocus).onFocusChanged { if (workspaceFocused && !it.isFocused) heldKey = null
             workspaceFocused = it.isFocused }
         .onPreviewKeyEvent { event ->
-            if (drawings.inlineText != null) return@onPreviewKeyEvent false
+            if (drawings.inlineText != null || (event.key == Key.Escape && drawings.capturesEscape)) return@onPreviewKeyEvent false
             if (fullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
                 setFullscreen(false); true
             } else workspaceFocused && replayKey(event)
@@ -1416,7 +1416,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (!fullscreen && (!tablet || drawings.toolbarOpen)) DrawingToolbar(drawings, indicatorSettings.indicators.size,
-                        { scope.launch { indicatorController.apply(IndicatorSettings()) } })
+                        { scope.launch { indicatorController.apply(IndicatorSettings()) } },
+                        historyVisible = showHistory, onHistoryChange = { showHistory = it })
                     ChartSplitWorkspace(layout, activeChart, { id, cellModifier ->
                         val product = seriesFor(id)
                         val instrument = product.instrument

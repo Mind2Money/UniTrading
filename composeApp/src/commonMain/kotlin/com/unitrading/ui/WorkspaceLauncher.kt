@@ -117,7 +117,7 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
     choice(t("空白布局", "Blank layout"), AppIcons.Add, "workspace-blank", TradingColors.Ink, enabled = canCreate) {
         dismiss(); action.blank()
     }
-    choice(t("复制此布局", "Duplicate this layout"), AppIcons.Layers, "workspace-copy", enabled = canCreate) {
+    choice(t("复制此布局", "Duplicate this layout"), WorkspaceIcons.copy, "workspace-copy", enabled = canCreate) {
         dismiss(); action.copy()
     }
     HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = TradingColors.Border)
@@ -147,7 +147,7 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
     }
     HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = TradingColors.Border)
     group(local.size, t("从本地模板开始", "Start from a local template"),
-        t("全部本地模板", "All local templates"), AppIcons.Layers, "workspace-all-local") {
+        t("全部本地模板", "All local templates"), SettingsGlyph.template, "workspace-all-local") {
         if (local.isEmpty()) caption(t("尚未保存本地模板","No local templates yet"))
         local.forEachIndexed { index, item ->
             choice(item.name, SettingsGlyph.template, "workspace-local-$index", enabled = canCreate) {

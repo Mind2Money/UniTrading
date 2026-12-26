@@ -1,12 +1,10 @@
 package com.unitrading.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,7 +22,7 @@ internal fun DetachedWorkspace(
     market: @Composable (Modifier, close: () -> Unit) -> Unit,
     order: @Composable (Modifier, close: () -> Unit) -> Unit,
     terminal: @Composable (Modifier) -> Unit,
-    terminalSummary: String,
+    restoreFunds: (() -> Unit)?,
     orderRequest: Int,
     onActivate: () -> Unit,
     fullscreen: Boolean = false,
@@ -33,6 +31,13 @@ internal fun DetachedWorkspace(
 ) {
     var side by remember(id) { mutableStateOf<DetachedSidePanel?>(DetachedSidePanel.MARKET) }
     var tradeOpen by remember(id) { mutableStateOf(false) }
+    var enlarged by remember(id, fullscreen) { mutableStateOf(false) }
+    fun setTerminalOpen(open: Boolean) {
+        onActivate()
+        enlarged = false
+        tradeOpen = open
+    }
+    var terminalHeight by remember(id) { mutableFloatStateOf(240f) }
     LaunchedEffect(toggleFloatingOrder != null) {
         if (toggleFloatingOrder != null && side == DetachedSidePanel.ORDER) side = null
     }
@@ -43,24 +48,28 @@ internal fun DetachedWorkspace(
     }
     BoxWithConstraints(Modifier.fillMaxSize().testTag("detached-workspace-$id")) {
         val sideWidth = minOf(320.dp, maxWidth * .42f)
+        val maximum = maxOf(100f, maxHeight.value - 218f)
         Row(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                chart(Modifier.weight(1f).fillMaxWidth())
-                if (!fullscreen && tradeOpen) {
-                    DividerLine()
-                    Column(Modifier.heightIn(min = 150.dp, max = 240.dp).fillMaxWidth().weight(.55f, fill = false)
-                        .background(TradingColors.Surface).testTag("detached-terminal-$id")) {
-                        PanelHeader("交易", Modifier.background(TradingColors.Surface), terminalSummary.ifBlank { null }) {
-                            ActionIcon(AppIcons.ExpandMore, "收起交易面板", "detached-terminal-close-$id") { tradeOpen = false }
-                        }
-                        terminal(Modifier.weight(1f).fillMaxWidth())
+                chart((if (enlarged) Modifier.hiddenForTerminal() else Modifier.weight(1f)).fillMaxWidth())
+                if (!fullscreen) {
+                    val minimum = minOf(160f, maximum)
+                    val height = terminalHeight.coerceIn(minimum, maximum)
+                    if (!tradeOpen) DividerLine()
+                    else if (!enlarged) PanelResizeHandle("交易区高度", "detached-resize-terminal-$id", horizontal = false,
+                        dimension = PanelDimension(height, minimum, maximum), direction = -1f,
+                        onChange = { terminalHeight = it }, onFinish = {}, onReset = { terminalHeight = 240f })
+                    val terminalSize = when {
+                        !tradeOpen -> Modifier
+                        enlarged -> Modifier.weight(1f)
+                        else -> Modifier.height(height.dp)
                     }
-                } else if (!fullscreen) {
-                    DividerLine()
-                    PanelHeader("交易", Modifier.background(TradingColors.Surface), terminalSummary.ifBlank { null }) {
-                        ActionIcon(AppIcons.ExpandLess, "展开交易面板", "detached-terminal-open-$id") {
-                            onActivate(); tradeOpen = true
-                        }
+                    val tag = if (tradeOpen) "detached-terminal-close-$id" else "detached-terminal-open-$id"
+                    val controls = TerminalControls(::setTerminalOpen, tag, enlarged, tradeOpen,
+                        maximize = { onActivate(); tradeOpen = true; enlarged = !enlarged },
+                        reset = { enlarged = false; terminalHeight = 240f })
+                    CompositionLocalProvider(LocalTerminalControls provides controls) {
+                        terminal(terminalSize.fillMaxWidth().testTag("detached-terminal-$id"))
                     }
                 }
             }
@@ -83,10 +92,10 @@ internal fun DetachedWorkspace(
                         RailToggle(AppIcons.OrderEntry, "下单", "detached-rail-order-$id", if (toggleFloatingOrder != null) floatingOrder else side == DetachedSidePanel.ORDER) {
                             if (toggleFloatingOrder != null) { onActivate(); toggleFloatingOrder() } else toggle(DetachedSidePanel.ORDER)
                         }
-                        RailToggle(if (tradeOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "detached-rail-terminal-$id", tradeOpen) {
-                            onActivate(); tradeOpen = !tradeOpen
-                        }
+                        RailToggle(if (tradeOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "detached-rail-terminal-$id", tradeOpen,
+                            onToggle = { setTerminalOpen(!tradeOpen) })
                     }
+                    if (restoreFunds != null) RestoreFundsButton("detached-rail-funds-$id", restoreFunds)
                 }
             }
         }

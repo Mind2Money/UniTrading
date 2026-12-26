@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Instrument
@@ -37,6 +38,8 @@ import com.unitrading.broker.Quote
 import com.unitrading.broker.Side
 import com.unitrading.ui.DividerLine
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.SettingsGlyph
+import com.unitrading.ui.WorkspaceIcons
 import com.unitrading.ui.TradingColors
 import com.unitrading.ui.label
 import kotlin.math.roundToInt
@@ -130,7 +133,8 @@ internal fun BreakEvenMenuItem(modifier: Modifier, phone: Boolean, compact: Bool
 internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundredths: Long?, onDismiss: () -> Unit,
     onReset: () -> Unit, onLine: (() -> Unit)?, onOrder: (PlotOrder) -> Unit,
     stopRequiredForSizing: Boolean = false, attached: String? = null, desktopActions: PlotMenuActions? = null,
-    phone: Boolean = false, compact: Boolean = false, moveStopToEntry: (() -> Unit)? = null, onAlert: (() -> Unit)? = null) {
+    phone: Boolean = false, compact: Boolean = false, moveStopToEntry: (() -> Unit)? = null, onAlert: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null) {
     val colors = TradingColors
     val extended = menu.desktop || phone
     val shortcut = menu.desktop && !phone
@@ -186,6 +190,10 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                     onClick = { onDismiss(); onReset() }, modifier = itemSize.testTag("plot-reset"))
                 if (menu.desktop) OrderDivider(compactVisual)
             }
+            if (onShare != null) OrderAction(compactVisual,
+                text = { Text("分享图表", style = itemText) },
+                leadingIcon = { PlotMenuIcon(AppIcons.Send, "share", colors.Muted, compactVisual) },
+                onClick = { onDismiss(); onShare() }, modifier = itemSize.testTag("plot-menu-share"))
             if (onAlert != null) OrderAction(compactVisual,
                 text = { Text(LocalLanguage.current.render("创建价格警报") + " · " + instrument.formatPrice(menu.price), style = itemText) },
                 leadingIcon = { PlotMenuIcon(AppIcons.Notifications, "alert", colors.Muted, compactVisual) },
@@ -226,13 +234,13 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                 OrderDivider(compactVisual)
                 if (!phone) {
                     OrderAction(compactVisual, text = { Text("对象树", style = itemText) }, enabled = desktopActions.showObjects != null,
-                        leadingIcon = { PlotMenuIcon(AppIcons.Layers, "objects", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showObjects?.invoke() }, modifier = itemSize.testTag("plot-objects"))
+                        leadingIcon = { PlotMenuIcon(WorkspaceIcons.objects, "objects", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showObjects?.invoke() }, modifier = itemSize.testTag("plot-objects"))
                     OrderAction(compactVisual, text = { Text("图表模板", style = itemText) }, enabled = desktopActions.showTemplates != null,
-                        leadingIcon = { PlotMenuIcon(AppIcons.ViewQuilt, "templates", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showTemplates?.invoke() }, modifier = itemSize.testTag("plot-templates"))
+                        leadingIcon = { PlotMenuIcon(SettingsGlyph.template, "templates", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showTemplates?.invoke() }, modifier = itemSize.testTag("plot-templates"))
                     OrderDivider(compactVisual)
                 }
                 if (!phone) OrderAction(compactVisual, text = { Text("移除 ${desktopActions.indicatorCount} 个指标", style = itemText) }, enabled = desktopActions.removeIndicators != null && desktopActions.indicatorCount > 0,
-                    leadingIcon = { PlotMenuIcon(AppIcons.Tune, "remove-indicators", phone = compactVisual) },
+                    leadingIcon = { PlotMenuIcon(WorkspaceIcons.removeIndicators, "remove-indicators", phone = compactVisual) },
                     onClick = { onDismiss(); desktopActions.removeIndicators?.invoke() }, modifier = itemSize.testTag("plot-remove-indicators"))
                 OrderAction(compactVisual, text = { Text("移除 ${desktopActions.drawingCount} 个绘图", style = itemText) }, enabled = desktopActions.removeDrawings != null && desktopActions.drawingCount > 0,
                     leadingIcon = { PlotMenuIcon(AppIcons.Delete, "remove-drawings", phone = compactVisual) },
@@ -250,11 +258,12 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
 
 /** Phone rows grow for multiline labels. Tablet and desktop retain their own density. */
 @Composable
-internal fun ChartOrderMenu(onDismiss: () -> Unit, modifier: Modifier, compact: Boolean, phone: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+internal fun ChartOrderMenu(onDismiss: () -> Unit, modifier: Modifier, compact: Boolean, phone: Boolean = false,
+    offset: DpOffset = DpOffset(0.dp, 0.dp), content: @Composable ColumnScope.() -> Unit) {
     val colors = TradingColors
     val density = if (compact) LocalCompactMenuDensity.current ?: LocalDensity.current else LocalDensity.current
     CompositionLocalProvider(LocalDensity provides density, LocalPhonePanel provides phone) {
-        DropdownMenu(true, onDismiss, modifier, shape = RoundedCornerShape(12.dp), containerColor = colors.Surface,
+        DropdownMenu(true, onDismiss, modifier, offset = offset, shape = RoundedCornerShape(12.dp), containerColor = colors.Surface,
             border = BorderStroke(1.dp, colors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp, content = content)
     }
 }

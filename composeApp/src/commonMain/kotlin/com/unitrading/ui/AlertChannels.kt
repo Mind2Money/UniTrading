@@ -37,7 +37,7 @@ internal fun AlertChannelSettings(controller: AlertController, initialChannel: A
     }
     val seed = initial
     if (seed == null) {
-        AlertShell("通知渠道", AppIcons.Tune, "channels-loading", "channels-cancel", dismiss,
+        AlertShell("通知渠道", WorkspaceIcons.channels, "channels-loading", "channels-cancel", dismiss,
             754.dp, 676.dp, "所有警报共用此设备的渠道配置") {
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 if (message == null) CircularProgressIndicator()
@@ -101,7 +101,7 @@ internal fun AlertChannelSettings(controller: AlertController, initialChannel: A
         }
     }
     val c = TradingColors
-    AlertShell("通知渠道", AppIcons.Tune, "alert-channels", "channels-cancel", dismiss,
+    AlertShell("通知渠道", WorkspaceIcons.channels, "alert-channels", "channels-cancel", dismiss,
         754.dp, 676.dp, "所有警报共用此设备的渠道配置", !busy) { wide ->
         Row(Modifier.fillMaxWidth().weight(1f)) {
             if (wide) {

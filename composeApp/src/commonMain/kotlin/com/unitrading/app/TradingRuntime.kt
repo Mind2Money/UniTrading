@@ -119,6 +119,13 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     private val layoutDrawingLibraries = mutableMapOf<String, com.unitrading.chart.drawing.DrawingLibrary>()
     private val chartObjectLayers = mutableMapOf<String, com.unitrading.chart.ChartObjectLayers>()
     private val chartUndoControllers = mutableMapOf<String, ChartUndoCoordinator>()
+    internal fun communityDraft(owner:String,value:String?=null):String? {
+        val key="social-draft-"+(communityShareKey(owner) ?: return null)
+        if(value==null)return store.read(key)
+        if(value.isEmpty())store.delete(key) else store.write(key,value)
+        return null
+    }
+
     private fun chartStore(id: String): SnapshotStore {
         val files = workspace.files
         val safeId = id.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
@@ -185,7 +192,9 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     }
     val registry = BrokerRegistry(brokers + additionalPlugins)
     val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = candleCacheSettings.cacheStore,
-        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value }, automaticHistoryLimit = automaticHistoryLimit,
+        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value },
+        rithmicCacheSize = { candleCacheSettings.sizeFor(CandleCacheProvider.RITHMIC).value },
+        automaticHistoryLimit = automaticHistoryLimit,
         verifiedFillFeeItemsHost = verifiedFillFeeItemsHost, budgetSnapshots = store)
     private val candleReset = Mutex()
     internal val candleResetRevision = MutableStateFlow(CandleResetRevision())

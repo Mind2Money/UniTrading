@@ -98,8 +98,10 @@ internal class DrawingLayer(val controller: ChartDrawings) {
 
     /** Which pointer shape the chart shows; null leaves it to the order lines. */
     val cursor: PointerIcon? get() = when {
-        controller.tool != null || controller.zooming || controller.cursor == ChartCursor.DEMONSTRATION -> PointerIcon.Crosshair
+        controller.tool != null || controller.zooming || controller.pasting.isNotEmpty() || controller.cursor == ChartCursor.DEMONSTRATION -> PointerIcon.Crosshair
         controller.cursor == ChartCursor.ERASER -> if (controller.hoveredId != null) PointerIcon.Hand else PointerIcon.Crosshair
+        controller.overCaption -> PointerIcon.Text
+        controller.pointerShape != null && !controller.lockDrawings -> controller.pointerShape?.let(::drawingPointer)
         controller.hoveredId != null -> PointerIcon.Hand
         else -> null
     }
@@ -133,6 +135,7 @@ internal fun rememberDrawingLayer(
         { text, size, bold, italic, maxWidth -> measurer.layout(text, size, bold, italic, maxWidth).size.let { Size(it.width.toFloat(), it.height.toFloat()) } },
         images.mapValues { (_, bitmap) -> Size(bitmap.width.toFloat(), bitmap.height.toFloat()) }, zoneId,
         com.unitrading.ui.LocalLanguage.current == com.unitrading.app.UiLanguage.ENGLISH,
+        chart = palette.Chart,
     )
     LaunchedEffect(controller.demoStrokes.any { it.endedAtMs != null }) {
         while (controller.demoStrokes.any { it.endedAtMs != null }) withFrameMillis { controller.tickDemo(currentTimeMs()) }
@@ -182,7 +185,7 @@ internal fun Modifier.drawingInput(layer: DrawingLayer): Modifier {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.changes.any { it.isConsumed }) {
-                            hold?.cancel(); taken = false
+                            hold?.cancel(); controller.cancelTextTap(); taken = false
                             continue
                         }
                         val change = event.changes.firstOrNull() ?: continue
@@ -190,7 +193,7 @@ internal fun Modifier.drawingInput(layer: DrawingLayer): Modifier {
                         val touch = change.type == PointerType.Touch
                         fun info(pressed: Boolean) = PointerInfo(change.position, event.keyboardModifiers.isCtrlPressed || event.keyboardModifiers.isMetaPressed, event.keyboardModifiers.isShiftPressed, touch, pressed, change.uptimeMillis)
                         when {
-                            event.type == PointerEventType.Scroll -> Unit
+                            event.type == PointerEventType.Scroll -> controller.cancelTextTap()
                             event.type == PointerEventType.Exit -> { layer.hoverPoint = null; controller.pointerExit() }
                             change.changedToDown() -> {
                                 runCatching { layer.focus.requestFocus() }
@@ -198,7 +201,7 @@ internal fun Modifier.drawingInput(layer: DrawingLayer): Modifier {
                                     if (controller.openMenuAt(change.position, ctx, layer.orderLineAt)) event.changes.forEach { it.consume() }
                                     continue
                                 }
-                                val placing = controller.tool != null || controller.zooming
+                                val placing = controller.tool != null || controller.zooming || controller.pasting.isNotEmpty()
                                 taken = controller.pointerDown(info(true), ctx, layer.indicatorValues(change.position.x), layer.orderLineAt)
                                 if (taken) event.changes.forEach { it.consume() }
                                 hold?.cancel()
@@ -208,6 +211,7 @@ internal fun Modifier.drawingInput(layer: DrawingLayer): Modifier {
                                 // same menus as a right click and shows the values only where none opens.
                                 if (!placing && touch == taken) hold = scope.launch {
                                     delay(450)
+                                    controller.cancelTextTap()
                                     if (taken) controller.openMenuAt(at, ctx, layer.orderLineAt) else controller.showTooltip(at)
                                 }
                             }
@@ -222,7 +226,11 @@ internal fun Modifier.drawingInput(layer: DrawingLayer): Modifier {
                                 if (kotlin.math.abs(change.position.x - change.previousPosition.x) + kotlin.math.abs(change.position.y - change.previousPosition.y) > 1f) hold?.cancel()
                                 if (controller.pointerMove(info(true), ctx, layer.indicatorValues(change.position.x)) || taken) event.changes.forEach { it.consume() }
                             }
-                            else -> { layer.hoverPoint = change.position; controller.pointerHover(info(false), ctx, layer.indicatorValues(change.position.x)) }
+                            else -> {
+                                layer.hoverPoint = change.position
+                                if (controller.tool == null && controller.pasting.isEmpty() && layer.orderLineAt(change.position)) controller.pointerExit()
+                                else controller.pointerHover(info(false), ctx, layer.indicatorValues(change.position.x))
+                            }
                         }
                     }
                 }
@@ -238,6 +246,7 @@ internal fun Modifier.drawingCursor(layer: DrawingLayer): Modifier {
 
 private fun handleKey(event: KeyEvent, layer: DrawingLayer): Boolean {
     val controller = layer.controller
+    if (controller.inlineText != null || controller.settingsId != null) return false
     val ctx = layer.ctx
     if (event.key == Key.ShiftLeft || event.key == Key.ShiftRight) {
         if (ctx != null) controller.lineShiftChanged(event.type == KeyEventType.KeyDown, ctx, layer::indicatorValues)
@@ -248,8 +257,8 @@ private fun handleKey(event: KeyEvent, layer: DrawingLayer): Boolean {
     if (command) return when (event.key) {
         Key.Z -> { if (event.isShiftPressed) controller.requestRedo() else controller.requestUndo(); true }
         Key.Y -> { controller.requestRedo(); true }
-        Key.C -> { controller.copySelected(); false }
-        Key.V -> { controller.paste(); false }
+        Key.C -> if (controller.selected != null) { controller.copySelected(); true } else false
+        Key.V -> if (controller.canPaste) { controller.paste(); true } else false
         else -> false
     }
     if (event.isAltPressed) {

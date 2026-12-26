@@ -89,7 +89,7 @@ internal fun AppUpdateRows(updates: AppUpdates, registry: BrokerRegistry, busy: 
     release?.let {
         SettingsRow(if (available == null) "前往下载 ${it.version}" else "发布页", "查看 ${it.version} 更新说明或手动下载", AppIcons.OpenInNew, "update-release-page", { runCatching { links.openUri(it.pageUrl) } })
     }
-    SettingsRow("更新日志", "在 GitHub 查看各版本的更新内容", AppIcons.ReceiptLong, "update-changelog", { runCatching { links.openUri(ReleasePages) } })
+    SettingsRow("更新日志", "在 GitHub 查看各版本的更新内容", WorkspaceIcons.changelog, "update-changelog", { runCatching { links.openUri(ReleasePages) } })
     UpdateNote("自动检查只读取 GitHub 公开发布信息，不发送账户数据；下载和安装需手动操作。", "update-privacy", TradingColors.Muted)
 }
 

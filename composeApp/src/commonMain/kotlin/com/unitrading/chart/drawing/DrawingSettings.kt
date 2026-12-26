@@ -2,6 +2,7 @@ package com.unitrading.chart.drawing
 
 import com.unitrading.ui.CompactSwitch
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -10,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -252,6 +254,15 @@ private fun StyleTab(d: Drawing, change: (Drawing) -> Unit) {
         }
         if (options.isNotEmpty()) ToggleGrid(options)
     }
+    if (tool == DrawingTool.RECTANGLE) SettingsBlock("区域数据") {
+        ToggleGrid(zoneOptions.map { (key, title) ->
+            Toggle(title, "settings-zone-$key", key in d.style.zoneFields) { on ->
+                style { copy(zoneFields = if (on) zoneFields + key else zoneFields - key) }
+            }
+        })
+        Text("百分比按下沿计算，K 线数包含两个锚点，不计延伸区域。", style = MaterialTheme.typography.bodySmall,
+            color = TradingColors.Muted)
+    }
     val square = tool == DrawingTool.GANN_SQUARE || tool == DrawingTool.GANN_SQUARE_FIXED
     LevelsEditor(if (square) "网格" else "比例层级", d.levels, "settings-levels") { change(d.copy(levels = it)) }
     LevelsEditor(if (square) "角度线" else "时间层级", d.levels2, "settings-levels2") { change(d.copy(levels2 = it)) }
@@ -275,18 +286,90 @@ private fun StyleTab(d: Drawing, change: (Drawing) -> Unit) {
 }
 
 @Composable
+private fun TableFields(rows: List<List<String>>, change: (List<List<String>>) -> Unit) {
+    val columns = rows.firstOrNull()?.size ?: 0
+    Column(Modifier.horizontalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        rows.forEachIndexed { r, row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEachIndexed { c, cell ->
+                    OutlinedTextField(cell, { value ->
+                        val next = rows.toMutableList()
+                        next[r] = row.toMutableList().also { it[c] = value }
+                        change(next)
+                    }, Modifier.width(132.dp).testTag("table-cell-$r-$c"), maxLines = 4)
+                }
+            }
+        }
+    }
+    Row {
+        TextButton({ change(rows + listOf(List(columns) { "" })) }, Modifier.testTag("table-add-row"), enabled = rows.size < 20) { Text("添加行") }
+        TextButton({ change(rows.dropLast(1)) }, Modifier.testTag("table-remove-row"), enabled = rows.size > 1) { Text("删除行") }
+    }
+    Row {
+        TextButton({ change(rows.map { it + "" }) }, Modifier.testTag("table-add-column"), enabled = columns < 10) { Text("添加列") }
+        TextButton({ change(rows.map { it.dropLast(1) }) }, Modifier.testTag("table-remove-column"), enabled = columns > 1) { Text("删除列") }
+    }
+}
+
+@Composable
+private fun RectangleTextOptions(d: Drawing, change: (Drawing) -> Unit) {
+    fun style(transform: DrawingStyle.() -> DrawingStyle) = change(d.copy(style = d.style.transform()))
+    val labels = listOf("左上", "上中", "右上", "左中", "居中", "右中", "左下", "下中", "右下")
+    SettingsBlock("文字位置") {
+        for (r in 0..2) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (i in r * 3..r * 3 + 2) {
+                    val active = d.style.captionSlot == i
+                    val tone = MaterialTheme.colorScheme
+                    Surface(onClick = { style { copy(captionSlot = i) } },
+                        modifier = Modifier.weight(1f).height(34.dp).testTag("drawing-align-$i"),
+                        shape = MaterialTheme.shapes.small, color = if (active) tone.primary else tone.surfaceVariant,
+                        contentColor = if (active) tone.onPrimary else tone.onSurfaceVariant) {
+                        Box(contentAlignment = Alignment.Center) { Text(labels[i], style = MaterialTheme.typography.labelMedium) }
+                    }
+                }
+            }
+        }
+        SwitchRow("自动换行", d.style.captionWrap, "settings-wrap") { style { copy(captionWrap = it) } }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("边距")
+            ChartSettingsSlider(d.style.captionInset / 36f, { style { copy(captionInset = (it * 36).roundToInt()) } },
+                Modifier.weight(1f).testTag("settings-caption-inset"))
+            Text("${d.style.captionInset} dp")
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                SwitchRow("文字背景", d.style.captionBackground != null, "settings-caption-background") { on ->
+                    style { copy(captionBackground = if (on) "#E5EDF8E6" else null) }
+                }
+            }
+            d.style.captionBackground?.let { bg ->
+                ChartColorButton("文字背景颜色", bg, "settings-caption-color", showHex = true) { style { copy(captionBackground = it) } }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TextTab(d: Drawing, change: (Drawing) -> Unit) {
     fun style(transform: DrawingStyle.() -> DrawingStyle) = change(d.copy(style = d.style.transform()))
     SettingsBlock {
-        OutlinedTextField(d.text, { change(d.copy(text = it)) }, Modifier.fillMaxWidth().testTag("settings-text"),
+        if (d.tool == DrawingTool.TABLE) TableFields(d.table) { change(d.copy(table = it)) }
+        else OutlinedTextField(d.text, { change(d.copy(text = it)) }, Modifier.fillMaxWidth().testTag("settings-text"),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = TradingColors.Ink),
             shape = MaterialTheme.shapes.small, label = { Text("文字") }, minLines = 3)
         if (d.tool == DrawingTool.SIGNPOST)
             OutlinedTextField(d.glyph.orEmpty(), { change(d.copy(glyph = it.ifBlank { null })) }, Modifier.fillMaxWidth().testTag("settings-glyph"),
                 shape = MaterialTheme.shapes.small, label = { Text("表情") }, singleLine = true)
-        if (d.tool == DrawingTool.POST || d.tool == DrawingTool.IDEA)
+        if (d.tool == DrawingTool.POST || d.tool == DrawingTool.IDEA) {
+            val uriHandler = LocalUriHandler.current
             OutlinedTextField(d.link, { change(d.copy(link = it)) }, Modifier.fillMaxWidth().testTag("settings-link"),
                 shape = MaterialTheme.shapes.small, label = { Text("链接") }, singleLine = true)
+            if (d.link.isNotBlank()) TextButton({ runCatching { uriHandler.openUri(d.link.trim()) } },
+                Modifier.testTag("drawing-open-link")) { Text("打开链接") }
+        }
     }
+    if (d.tool == DrawingTool.RECTANGLE) RectangleTextOptions(d, change)
     SettingsBlock {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("文字颜色", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -313,7 +396,7 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
     val tabs = buildList {
         if (d.tool.isPosition) add("输入")
         add("样式")
-        if (d.tool.hasText && !d.tool.isPosition) add("文字")
+        if (d.tool.hasText || d.tool == DrawingTool.TABLE) add("文字")
         add("可见范围")
     }
     var tab by remember(id) { mutableIntStateOf(if (drawings.openVisibility) tabs.lastIndex else 0) }
@@ -321,9 +404,10 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
     var generation by remember(id) { mutableIntStateOf(0) }
     var visibility by remember(id, generation) { mutableStateOf(IndicatorVisibilityDraft.from(d.editableVisibility())) }
     var inputs by remember(id, generation) { mutableStateOf(if (d.tool.isPosition) PositionInputs.from(d, instrument) else null) }
-    val valid = visibility.value() != null && (inputs == null || inputs?.resolve(d, instrument) != null)
-    fun change(value: Drawing) { d = value; drawings.preview(value) }
-    fun dismiss() { drawings.preview(original); drawings.closeSettings() }
+    val readOnly = drawings.lockDrawings || drawings.drawings.firstOrNull { it.id == id }?.locked != false
+    val valid = !readOnly && visibility.value() != null && (inputs == null || inputs?.resolve(d, instrument) != null)
+    fun change(value: Drawing) { if (!readOnly) { d = value; drawings.preview(value) } }
+    fun dismiss() { if (!readOnly) drawings.preview(original); drawings.closeSettings() }
     val language = LocalLanguage.current
     val label = language.render(d.tool.label)
     val english = language == UiLanguage.ENGLISH
@@ -333,7 +417,8 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
                 defaultStatus?.let { Text(it,Modifier.testTag("settings-default-status"),
                     style = MaterialTheme.typography.bodySmall, color = TradingColors.Accent) }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DrawingTemplateMenu(drawings,d,valid,english,
+                    if (readOnly) Text("已锁定 · 仅查看", color = TradingColors.Muted)
+                    else DrawingTemplateMenu(drawings,d,valid,english,
                         onApply = { name, settings ->
                             change(settings.applyTo(d))
                             generation++

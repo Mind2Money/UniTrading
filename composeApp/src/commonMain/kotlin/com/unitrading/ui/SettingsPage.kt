@@ -191,10 +191,10 @@ internal fun SettingsPage(
     val activeSession = if (enforceRange && activeChartId in chartPreferences.chartRangeTicks)
         ChartSession.ELECTRONIC else chartPreferences.sessionForChart(activeChartId)
     val candleSettings = runtime.candleCacheSettings
-    val candleCount by candleSettings.size.collectAsState()
-    val cacheUsage by candleSettings.usage.collectAsState()
+    var cacheProvider by remember { mutableStateOf(CandleCacheProvider.TRADOVATE) }
+    val candleCount by candleSettings.sizeFor(cacheProvider).collectAsState()
+    val cacheUsage by candleSettings.usageFor(cacheProvider).collectAsState()
     val connectedPlugins by runtime.registry.state.collectAsState()
-    val cacheProvider = CandleCacheProvider.TRADOVATE
     val cacheSymbols = (cacheUsage.keys + connectedPlugins
         .filter { candleCacheProviderForBroker(it.descriptor.id) == cacheProvider }.flatMap { it.chartSymbols() }).sorted()
     val candleError by candleSettings.error.collectAsState()
@@ -211,7 +211,7 @@ internal fun SettingsPage(
         if (runtime.savedLogins.available) add(settingsGuideStep("已保存的登录", "查看和管理本机保存的账户登录。", GuideTarget.SETTINGS_LOGINS))
         add(settingsGuideStep(tradingTitle, if (phone) "管理交易确认与成交音效。" else "管理交易确认、键盘快捷键与成交音效。", GuideTarget.SETTINGS_TRADING))
         if (showRisk) add(settingsGuideStep("子账户风控", "查看并管理所选子账户的风控规则。", GuideTarget.SETTINGS_RISK))
-        add(settingsGuideStep("外观与图表", "更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。" +
+        add(settingsGuideStep("外观与图表", "更改主题、图表时区、水印和交易日分割线。可分别管理 Tradovate 和 Rithmic 图表 K 线缓存。" +
             if (showReplayCache) "回放 K 线缓存有独立的保留和清理设置。" else "", GuideTarget.SETTINGS_APPEARANCE))
         if (showDesktopExitSetting) add(settingsGuideStep("保存布局", "选择退出时是否保存窗口与图表布局。", GuideTarget.SETTINGS_LAYOUT))
         if (notificationsAvailable) add(settingsGuideStep("通知", "管理持仓盈亏通知。", GuideTarget.SETTINGS_NOTIFICATIONS))
@@ -281,7 +281,7 @@ internal fun SettingsPage(
             }
             group(toolsTitle) {
                 if (onTemplates != null) feature("settings-templates", "图表模板 模版 导入 导出 template")
-                feature("settings-candle-cache", "Tradovate 图表 K线缓存 TDV 数据 根数 清理 candle cache")
+                feature("settings-candle-cache", "Tradovate Rithmic 图表 K线缓存 TDV 数据 根数 清理 candle cache")
                 if (showReplayCache) feature("settings-replay-cache", "回放 K线缓存 根数 清理 replay cache")
             }
             if (notificationsAvailable) group("通知") { feature("live-pnl", "持仓盈亏通知 notifications") }
@@ -295,7 +295,7 @@ internal fun SettingsPage(
             }
             group("其他") {
                 if (onWorkspaceGuide != null) feature("settings-interface-guide", "新手引导 导览 教程 guide")
-                if (exportAvailable) feature("export-api", "导出脱敏 API 日志 export logs")
+                if (exportAvailable) feature(API_EXPORT_TAG, "导出 API 日志 脱敏 Tradovate TDV Rithmic export API log logs")
                 feature("open-activity", "活动记录 交易记录 操作记录 activity logs")
             }
         }
@@ -327,13 +327,13 @@ internal fun SettingsPage(
     val caches: @Composable () -> Unit = {
         if (onTemplates != null) SettingsRow("图表模板", "导入或导出图表设置", SettingsGlyph.template,
             "settings-templates", onTemplates, navigates = true)
-        SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", SettingsGlyph.cache,
+        SettingsRow("图表 K 线缓存", "Tradovate / Rithmic · 查看占用与清理", SettingsGlyph.cache,
             "settings-candle-cache", {
-                countInput = candleCount.toString()
+                cacheProvider = CandleCacheProvider.TRADOVATE
+                countInput = candleSettings.size.value.toString()
                 selectedSymbols = emptySet()
                 clearAllCandles = false
                 navigation.detail = SettingsDetail.CHART_CACHE
-                preferenceScope.launch { candleSettings.refresh(cacheProvider) }
             }, navigates = true)
         if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory) {
             navigation.detail = SettingsDetail.REPLAY_CACHE
@@ -496,8 +496,8 @@ internal fun SettingsPage(
                 if ((phone || desktopReview) && showFeature("open-community")) LocalCommunity.current?.let { community ->
                     SettingsSection("社区", GuideTarget.SETTINGS_ACCOUNT, anchor = false) {
                         if (onCommunityFeed!=null && community.pine!=null) SettingsRow("社区动态", "搜索与关注 · 脚本库 · 分享盈亏 · 日榜",
-                            AppIcons.TrendingUp, "community-feed-entry", onCommunityFeed, navigates = true)
-                        SettingsRow("社区账户", "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
+                            WorkspaceIcons.feed, "community-feed-entry", onCommunityFeed, navigates = true)
+                        SettingsRow("社区账户", if(community.socialOnly)"登录社区 · 管理本次会话" else "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
                             "open-community", community.account, navigates = true)
                     }
                 }
@@ -563,7 +563,7 @@ internal fun SettingsPage(
                                 onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
                                 .testTag("settings-keyboard-trading"),
                         )
-                        SettingsRow("自定义快捷键", "下单、持仓、数量预设与图表定位", AppIcons.Tune, "settings-shortcuts",
+                        SettingsRow("自定义快捷键", "下单、持仓、数量预设与图表定位", WorkspaceIcons.shortcuts, "settings-shortcuts",
                             { navigation.detail = SettingsDetail.SHORTCUTS }, enabled = !savingTradingPreferences, navigates = true)
                     }
                     DisplaySetting("盈亏显示", AppIcons.TrendingUp,
@@ -674,7 +674,7 @@ internal fun SettingsPage(
                 SettingsSection("其他", GuideTarget.SETTINGS_OTHER, Modifier.testTag("settings-other-section")) {
                     if (onWorkspaceGuide != null) SettingsRow("新手引导", "重看主界面、设置和回放说明", AppIcons.Info,
                         "settings-interface-guide", { navigation.detail = SettingsDetail.GUIDES }, navigates = true)
-                    if (showFeature("export-api")) LocalApiExportRow.current?.invoke()
+                    if (showFeature(API_EXPORT_TAG)) LocalApiExportRow.current?.invoke()
                     SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
                 }
             }
@@ -751,13 +751,14 @@ internal fun SettingsPage(
                 SettingsDetail.CHART_CACHE -> {
                     var savingSize by remember { mutableStateOf(false) }
                     val valid = (countInput.toIntOrNull() ?: 0) in candleSettings.minimum..candleSettings.maximum
-                    SettingsPane("Tradovate 图表 K 线缓存", navigation, !clearingCandles && !savingSize, scroll = false, saveAction = {
+                    LaunchedEffect(cacheProvider) { candleSettings.refresh(cacheProvider) }
+                    SettingsPane("图表 K 线缓存", navigation, !clearingCandles && !savingSize, scroll = false, saveAction = {
                         SettingsSave("candle-cache-count-save", valid && countInput.toIntOrNull() != candleCount && !savingSize && !clearingCandles) {
                             val amount = countInput.toIntOrNull() ?: return@SettingsSave
                             savingSize = true
                             preferenceScope.launch {
                                 try {
-                                    if (candleSettings.setSize(amount)) countInput = candleSettings.size.value.toString()
+                                    if (candleSettings.setSize(amount, cacheProvider)) countInput = amount.toString()
                                 } finally { savingSize = false }
                             }
                         }
@@ -766,6 +767,14 @@ internal fun SettingsPage(
                         fun t(cn: String, en: String) = if (english) en else cn
                         var query by remember { mutableStateOf("") }
                         var bySize by remember { mutableStateOf(true) }
+                        DisplayOptions(CandleCacheProvider.entries, cacheProvider, "candle-cache-provider",
+                            !savingSize && !clearingCandles, { it.label }, { next ->
+                                selectedSymbols = emptySet()
+                                clearAllCandles = false
+                                query = ""
+                                countInput = candleSettings.sizeFor(next).value.toString()
+                                cacheProvider = next
+                            }, Modifier.fillMaxWidth().padding(horizontal = if (phone) 12.dp else 20.dp))
                         val shown = remember(cacheSymbols, cacheUsage, query, bySize) {
                             val found = cacheSymbols.filter { it.contains(query.trim(), ignoreCase = true) }
                             if (bySize) found.sortedByDescending { cacheUsage[it] ?: 0L } else found
@@ -881,8 +890,8 @@ internal fun SettingsPage(
             Text((if (clearAllCandles) (if (language == UiLanguage.ENGLISH) "All symbols" else "全部品种")
                 else selectedSymbols.sorted().joinToString("、")) + " · " + candleCacheSizeLabel(selectedSymbols.sumOf { cacheUsage[it] ?: 0L }))
             Text(if (language == UiLanguage.ENGLISH)
-                "Also clears linked contracts across all intervals, sessions and Range charts. Open Tradovate charts will reload. Replay records are unchanged."
-                else "同时清理关联连续合约和当前月份的各周期、时段及 Range 缓存。已打开的 Tradovate 图表会重新加载，回放记录不受影响。")
+                "Also clears linked contracts across all intervals, sessions and Range charts. Open ${cacheProvider.label} charts will reload. Replay records are unchanged."
+                else "同时清理关联连续合约和当前月份的各周期、时段及 Range 缓存。已打开的 ${cacheProvider.label} 图表会重新加载，回放记录不受影响。")
             candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
         } },
         confirmButton = { Button(shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = colors.Loss),
@@ -1348,4 +1357,5 @@ private fun candleCacheSizeLabel(bytes: Long): String {
     return "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')} $unit"
 }
 
+internal const val API_EXPORT_TAG = "settings-export-api-log"
 internal val LocalApiExportRow = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }

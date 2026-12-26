@@ -8,6 +8,9 @@ private fun flowMessage(build: ProtoWriter.() -> Unit) = decodeProto(ProtoWriter
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class RithmicOrderFlowTest {
+    private fun RithmicOrderFlow.trade(price: Long, size: Long, time: Long, side: Int?) =
+        trade(marketTrade(time, price, size, side))
+
     private val spec = RithmicSpec(Instrument("MESZ6", "MES", "CME", 2, 25, 1_250_000), "CME", PriceScale(2), "MES", null)
 
     @Test fun tapePreservesUnknownAggressorsAndBoundsTheContiguousWindow() {

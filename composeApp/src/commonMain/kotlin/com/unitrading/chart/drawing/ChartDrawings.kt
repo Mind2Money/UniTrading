@@ -37,17 +37,19 @@ internal data class DrawingToolPrefs(
     val removeLocked: Boolean = false,
     val favoritesBarVisible: Boolean = true,
     /** Positions are in dp so restoring on a device with a different density remains predictable. */
-    val favoritesWorkspacePosition: FavoriteBarPosition? = null,
-    val favoritesChartOffset: FavoriteBarPosition? = null,
+    val favoritesWorkspacePosition: DrawingToolbarPosition? = null,
+    val favoritesChartOffset: DrawingToolbarPosition? = null,
+    val editingBarPosition: DrawingToolbarPosition? = null,
     val newDrawingSyncScope: DrawingSyncScope = DrawingSyncScope.LOCAL,
     /** The look a tool starts with after "设为默认". */
     /** A tool's look as saved before [toolDefaults] existed; read for a tool without one, never written again. */
     val defaults: Map<DrawingTool, DrawingStyle> = emptyMap(),
     val toolDefaults: Map<DrawingTool, DrawingDefaults> = emptyMap(),
+    val zones: List<ZonePreset> = zonePresets,
 )
 
 @Serializable
-internal data class FavoriteBarPosition(val x: Float, val y: Float)
+internal data class DrawingToolbarPosition(val x: Float, val y: Float)
 
 /**
  * What a tool's settings dialog sets, saved as the tool's default so new drawings of the tool start with it: the look
@@ -123,7 +125,12 @@ class DrawingLibrary(internal val store: SnapshotStore, saveDispatcher: Coroutin
             store.read(STATE_KEY)?.let { runCatching { store.write("$STATE_KEY-unreadable", it) } }
             notice = "图表绘图无法读取，原文件已另存。"
         }
-        scope.launch { for (ignored in saves) runCatching { saveMutex.withLock { store.write(STATE_KEY, json.encodeToString(lists.toMap().filterValues { it.isNotEmpty() })) } } }
+        scope.launch {
+            for (ignored in saves) saveMutex.withLock {
+                runCatching { store.write(STATE_KEY, json.encodeToString(lists.toMap().filterValues { it.isNotEmpty() })) }
+                    .onFailure { notice = "绘图保存失败" }
+            }
+        }
         scope.launch { for (ignored in prefSaves) runCatching { saveMutex.withLock { store.write(PREFS_KEY, json.encodeToString(prefs)) } } }
     }
 
@@ -199,6 +206,15 @@ internal class DrawingHistory {
     private fun refresh() { canUndo = undone.isNotEmpty(); canRedo = redone.isNotEmpty() }
 }
 
+/** Overlays in eye-menu order. History follows the shared marker preference or the replay session. */
+internal enum class OverlayLayer(val label: String, val tag: String) {
+    DRAWINGS("隐藏绘图", "drawings"),
+    INDICATORS("隐藏指标", "indicators"),
+    TRADING("隐藏持仓", "trading"),
+    HISTORY("隐藏交易记录", "history"),
+    ALERTS("隐藏警报", "alerts"),
+}
+
 /**
  * One chart's drawings and its toolbar's state: the tool armed, the selection and the placement under way. A chart
  * [bind]s the symbol it shows; time anchors are absolute, so one list serves every interval. The lists and their undo
@@ -271,13 +287,17 @@ class ChartDrawings internal constructor(
     var favoritesBarVisible: Boolean
         get() = defaultsLibrary.prefs.favoritesBarVisible
         set(value) { defaultsLibrary.updatePrefs { it.copy(favoritesBarVisible = value) } }
-    internal val favoriteWorkspacePosition: FavoriteBarPosition? get() = defaultsLibrary.prefs.favoritesWorkspacePosition
-    internal val favoriteChartOffset: FavoriteBarPosition? get() = defaultsLibrary.prefs.favoritesChartOffset
+    internal val favoriteWorkspacePosition: DrawingToolbarPosition? get() = defaultsLibrary.prefs.favoritesWorkspacePosition
+    internal val favoriteChartOffset: DrawingToolbarPosition? get() = defaultsLibrary.prefs.favoritesChartOffset
+    internal val editingBarPosition: DrawingToolbarPosition? get() = defaultsLibrary.prefs.editingBarPosition
+    internal fun setEditingBarPosition(x: Float, y: Float) {
+        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(editingBarPosition = DrawingToolbarPosition(x, y)) }
+    }
     internal fun setFavoriteWorkspacePosition(x: Float, y: Float) {
-        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(favoritesWorkspacePosition = FavoriteBarPosition(x, y)) }
+        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(favoritesWorkspacePosition = DrawingToolbarPosition(x, y)) }
     }
     internal fun setFavoriteChartOffset(x: Float, y: Float) {
-        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(favoritesChartOffset = FavoriteBarPosition(x, y)) }
+        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(favoritesChartOffset = DrawingToolbarPosition(x, y)) }
     }
     val favorites: List<DrawingTool> get() = defaultsLibrary.prefs.favorites
     val supportsDrawingSync: Boolean get() = layoutLibrary != null && globalLibrary != null
@@ -286,9 +306,56 @@ class ChartDrawings internal constructor(
         set(value) { if (supportsDrawingSync) defaultsLibrary.updatePrefs { it.copy(newDrawingSyncScope = value) } }
     var lockDrawings by mutableStateOf(false)
     var lockIndicators by mutableStateOf(false)
-    var hideDrawings by mutableStateOf(false)
-    var hideIndicators by mutableStateOf(false)
-    var hideTrading by mutableStateOf(false)
+    private var hiddenLayers by mutableStateOf(emptySet<OverlayLayer>())
+    private var beforeHideAll = emptySet<OverlayLayer>()
+    internal val allHidden get() = hiddenLayers.size == OverlayLayer.entries.size
+    internal val anyHidden get() = hiddenLayers.isNotEmpty()
+    internal fun hidden(layer: OverlayLayer) = layer in hiddenLayers
+
+    internal fun setHidden(layer: OverlayLayer, hide: Boolean) {
+        if (hidden(layer) == hide) return
+        // A manual change ends a hide-all cycle. Never restore an older chart selection later.
+        beforeHideAll = emptySet()
+        hiddenLayers = if (hide) hiddenLayers + layer else hiddenLayers - layer
+    }
+
+    // Live charts and replay each supply one source of truth for history. Never keep a
+    // second history mask on a bound chart, even when restoring a partial selection.
+    internal fun menuLayers(historyVisible: Boolean?): Set<OverlayLayer> = when (historyVisible) {
+        true -> hiddenLayers - OverlayLayer.HISTORY
+        false -> hiddenLayers + OverlayLayer.HISTORY
+        null -> hiddenLayers
+    }
+
+    internal fun toggleHideAll(historyVisible: Boolean? = null, setHistory: (Boolean) -> Unit = {}) {
+        val current = menuLayers(historyVisible)
+        val restore = current.size == OverlayLayer.entries.size
+        val next = if (restore) beforeHideAll else OverlayLayer.entries.toSet()
+        beforeHideAll = if (restore) emptySet() else current
+        hiddenLayers = if (historyVisible == null) next else next - OverlayLayer.HISTORY
+        val visible = OverlayLayer.HISTORY !in next
+        if (historyVisible != null && historyVisible != visible) setHistory(visible)
+    }
+
+    internal fun toggleHistory(visible: Boolean, setHistory: (Boolean) -> Unit) {
+        beforeHideAll = emptySet()
+        setHistory(!visible)
+    }
+
+    var hideDrawings: Boolean
+        get() = hidden(OverlayLayer.DRAWINGS)
+        set(value) = setHidden(OverlayLayer.DRAWINGS, value)
+    var hideIndicators: Boolean
+        get() = hidden(OverlayLayer.INDICATORS)
+        set(value) = setHidden(OverlayLayer.INDICATORS, value)
+    var hideTrading: Boolean
+        get() = hidden(OverlayLayer.TRADING)
+        set(value) = setHidden(OverlayLayer.TRADING, value)
+    internal var hideHistory: Boolean
+        get() = hidden(OverlayLayer.HISTORY)
+        set(value) = setHidden(OverlayLayer.HISTORY, value)
+    internal val hideAlerts get() = hidden(OverlayLayer.ALERTS)
+
     /** Whether a phone shows the toolbar; wider layouts always do. */
     var toolbarOpen by mutableStateOf(false)
 
@@ -299,6 +366,7 @@ class ChartDrawings internal constructor(
     fun isFavorite(value: DrawingTool) = value in favorites
 
     fun chooseCursor(value: ChartCursor) {
+        multiMode = false
         cancelPlacement()
         zooming = false
         cursor = value
@@ -312,29 +380,40 @@ class ChartDrawings internal constructor(
         zooming = false
         if (glyph != null) iconGlyph = glyph
         if (same) return
+        multiMode = false; extraIds = emptySet(); overlapIds = emptyList()
         tool = value
         ToolGroup.entries.firstOrNull { value in it.tools }?.let { group -> updatePrefs { it.copy(recent = it.recent + (group.name to value)) } }
     }
 
-    fun toggleZoom() { cancelPlacement(); zooming = !zooming }
-    fun cancelTool() { cancelPlacement() }
+    fun toggleZoom() { multiMode = false; cancelPlacement(); zooming = !zooming }
+    fun cancelTool() { multiMode = false; cancelPlacement() }
+    internal fun toggleMultiMode() {
+        val enable = !multiMode
+        cancelPointerGesture()
+        if (enable && (cursor == ChartCursor.ERASER || cursor == ChartCursor.DEMONSTRATION)) chooseCursor(ChartCursor.CROSS)
+        multiMode = enable
+    }
     /** Selected drawing, if any. */
     val selected: Drawing? get() = drawings.firstOrNull { it.id == selectedId }
 
     // Placement and selection state ----------------------------------------------------------------------------------
     var selectedId by mutableStateOf<String?>(null); private set
     internal var hoveredId by mutableStateOf<String?>(null); private set
+    internal var overCaption by mutableStateOf(false); private set
     internal var draft by mutableStateOf<Drawing?>(null); private set
     /** The result of the last measurement, shown until the next click. */
     internal var measured by mutableStateOf<Drawing?>(null); private set
     internal var zoomBox by mutableStateOf<Rect?>(null); private set
     internal var demoStrokes by mutableStateOf<List<DemoStroke>>(emptyList()); private set
     var menuAt by mutableStateOf<Offset?>(null); private set
-    /** Drawing whose text is being asked for. */
-    // Identifies an editing session even when the same drawing is opened twice in a row.
-    internal class TextEdit(val source: Drawing, val isNew: Boolean)
+    // A separate session identity prevents a stale focus/disposal callback saving into the next field.
+    internal class TextEdit(val source: Drawing, val isNew: Boolean, val cell: DrawingCell? = null) {
+        val initialText: String = if (cell == null) source.text else source.table[cell.row][cell.column]
+    }
     internal var inlineText by mutableStateOf<TextEdit?>(null); private set
-    var textEditId by mutableStateOf<String?>(null); private set
+    private class TextTap(val id: String, val start: Offset, val cell: DrawingCell?)
+    private var textTap: TextTap? = null
+    internal fun cancelTextTap() { textTap = null }
     var settingsId by mutableStateOf<String?>(null); private set
     var pendingImageId by mutableStateOf<String?>(null); private set
     internal var tooltipAt by mutableStateOf<Offset?>(null); private set
@@ -358,8 +437,88 @@ class ChartDrawings internal constructor(
     private var lastClickAt = Offset.Zero
     private var lastClickDrawing: String? = null
     private var demoPoints: MutableList<Offset>? = null
-    private var clipboard: Drawing? = null
-    val canPaste: Boolean get() = clipboard != null
+    private var clipboard by mutableStateOf<List<Drawing>>(emptyList())
+    internal var pasting by mutableStateOf<List<Drawing>>(emptyList())
+        private set
+    private var pastePoint by mutableStateOf<Offset?>(null)
+    private var dragSet = emptyList<Drawing>()
+    private var dragSelection = emptySet<String>()
+    internal var peek by mutableStateOf(false)
+    internal var pointerShape by mutableStateOf<PointerShape?>(null)
+        private set
+    internal var snapHint by mutableStateOf<Pair<Offset, String>?>(null)
+        private set
+    internal var captionHint by mutableStateOf<String?>(null)
+        private set
+    internal var multiMode by mutableStateOf(false)
+    private var extraIds by mutableStateOf<Set<String>>(emptySet())
+    internal var overlapIds by mutableStateOf<List<String>>(emptyList())
+        private set
+    internal val selection: Set<String> get() {
+        val id = selectedId ?: return emptySet()
+        val all = drawings
+        val ids = extraIds + id
+        val primary = all.firstOrNull { it.id == id } ?: return emptySet()
+        if (extraIds.isEmpty() && primary.groupId == null) return setOf(id)
+        val groups = all.filter { it.id in ids }.mapNotNull { it.groupId }.toSet()
+        return all.filter { it.id in ids || (it.groupId != null && it.groupId in groups) }.mapTo(mutableSetOf()) { it.id }
+    }
+    internal val presets get() = defaultsLibrary.prefs.zones
+    internal fun setPreset(index: Int, value: ZonePreset) {
+        if (value.name.isBlank() || index !in presets.indices) return
+        defaultsLibrary.updatePrefs { it.copy(zones = it.zones.toMutableList().apply { this[index] = value }) }
+    }
+
+    internal fun applyPreset(preset: ZonePreset) {
+        val ids = selection
+        if (lockDrawings) return
+        commit(drawings.map {
+            if (it.id !in ids || it.locked || it.tool != DrawingTool.RECTANGLE) it
+            else it.copy(text = preset.text, style = it.style.copy(color = preset.color, fill = preset.color,
+                textColor = null, fillAlpha = preset.opacity.coerceIn(0, 100) / 100f))
+        })
+    }
+
+    private fun memberIds(id: String): Set<String> {
+        val group = drawings.firstOrNull { it.id == id }?.groupId ?: return setOf(id)
+        return drawings.filter { it.groupId == group }.mapTo(mutableSetOf()) { it.id }
+    }
+    private fun idsFor(id: String): Set<String> = selection.takeIf { id in it } ?: memberIds(id)
+    internal fun selectMany(ids: Set<String>) {
+        val existing = drawings.map { it.id }.toSet()
+        val valid = ids.filter { it in existing }
+        selectedId = valid.firstOrNull()
+        extraIds = valid.drop(1).toSet()
+        menuAt = null
+    }
+    internal fun toggleSelection(id: String) {
+        val ids = selection
+        val members = memberIds(id)
+        selectMany(if (id in ids) ids - members else ids + members)
+    }
+    internal fun groupSelection(join: Boolean) {
+        val ids = selection
+        if (lockDrawings || ids.isEmpty() || (join && ids.size < 2)) return
+        if (drawings.any { it.id in ids && it.locked }) { notice = "请先解锁选中的绘图"; return }
+        val group = if (join) newId() else null
+        commit(drawings.map { if (it.id in ids) it.copy(groupId = group) else it })
+        multiMode = false
+        if (join) extraIds = emptySet() else select(selectedId)
+    }
+    internal fun assignFolder(ids: Set<String>, name: String) {
+        if (lockDrawings) return
+        commit(drawings.map { if (it.id in ids && !it.locked) it.copy(folder = name.trim().take(40)) else it })
+    }
+    internal fun cycleSelection() {
+        val ids = overlapIds.filter { id -> drawings.any { it.id == id && !it.hidden } }
+        if (ids.size < 2) return
+        val index = (ids.indexOf(selectedId.orEmpty()) + 1) % ids.size
+        select(ids[index])
+        lastClickDrawing = null
+    }
+    internal val capturesEscape get() = inlineText != null || pasting.isNotEmpty() || dragOriginal != null ||
+        draft != null || tool != null || zooming || multiMode
+    val canPaste: Boolean get() = clipboard.isNotEmpty()
     private val history get() = library.history(symbol)
     val canUndo: Boolean get() = history.canUndo
     val canRedo: Boolean get() = history.canRedo
@@ -377,6 +536,7 @@ class ChartDrawings internal constructor(
 
     private fun cancelPlacement() {
         clearLineLock()
+        pasting = emptyList(); pastePoint = null; snapHint = null; captionHint = null
         draft = null
         placed = 0
         freehand = false
@@ -386,9 +546,13 @@ class ChartDrawings internal constructor(
 
     fun bind(value: String) {
         if (value == symbol) return
-        cancelPlacement()
+        cancelPointerGesture()
+        extraIds = emptySet(); overlapIds = emptyList(); multiMode = false
+        pointerShape = null; peek = false; settingsId = null
         inlineText = null
-        textEditId = null
+        cancelTextTap()
+        scenes = emptyList()
+        overCaption = false
         symbol = value
         selectedId = null
         hoveredId = null
@@ -419,6 +583,7 @@ class ChartDrawings internal constructor(
 
     /** Records [next] as the symbol's list; `before` goes on the undo stack. */
     private fun commit(next: List<Drawing>, before: List<Drawing> = drawings) {
+        if (before == next) return
         history.record(before, next)
         drawings = next
         persist()
@@ -436,7 +601,7 @@ class ChartDrawings internal constructor(
         val previous = library.history(target).undo(drawingsFor(target)) ?: return false
         setDrawingsFor(target, previous)
         if (target == symbol) {
-            if (previous.none { it.id == selectedId }) selectedId = null
+            if (previous.none { it.id == selectedId }) select(null)
         } else notice = "已撤销 $target 的绘图更改"
         persist()
         return true
@@ -446,6 +611,7 @@ class ChartDrawings internal constructor(
         val next = library.history(target).redo(drawingsFor(target)) ?: return false
         setDrawingsFor(target, next)
         if (target != symbol) notice = "已重做 $target 的绘图更改"
+        else if (next.none { it.id == selectedId }) select(null)
         persist()
         return true
     }
@@ -455,12 +621,17 @@ class ChartDrawings internal constructor(
     private fun replace(value: Drawing) { drawings = drawings.map { if (it.id == value.id) value else it } }
 
     // Edits from menus and panels -----------------------------------------------------------------------------------
-    fun update(value: Drawing) { if (drawings.any { it.id == value.id }) commit(drawings.map { if (it.id == value.id) value else it }) }
+    fun update(value: Drawing) {
+        val prior = drawings.firstOrNull { it.id == value.id } ?: return
+        if ((prior.locked || lockDrawings) && prior.copy(locked = value.locked, hidden = value.hidden) != value) return
+        commit(drawings.map { if (it.id == value.id) value else it })
+    }
     /** Move just this drawing to another local scope, keeping its image available for undo and restart. */
     suspend fun changeSyncScope(id: String, scope: DrawingSyncScope): Boolean {
         if (!supportsDrawingSync) return false
         val original = drawings.firstOrNull { it.id == id } ?: return false
         if (original.syncScope == scope) return true
+        if (lockDrawings || original.locked) { notice = "请先解锁绘图"; return false }
         val source = libraryFor(original.syncScope)
         val target = libraryFor(scope)
         val imageId = original.imageId
@@ -484,27 +655,57 @@ class ChartDrawings internal constructor(
         return true
     }
     /** Shows [value] on the chart without recording it, while a settings dialog is open. */
-    internal fun preview(value: Drawing) = replace(value)
-    fun select(id: String?) { selectedId = id; menuAt = null }
-    fun remove(id: String) {
-        if (drawings.none { it.id == id }) return
-        // Keep image data while this drawing can be restored by undo.
-        if (selectedId == id) selectedId = null
-        if (hoveredId == id) hoveredId = null
-        menuAt = null
-        commit(drawings.filterNot { it.id == id })
+    internal fun preview(value: Drawing) {
+        if (!lockDrawings && drawings.any { it.id == value.id && !it.locked }) replace(value)
     }
-    /** Delete key: a locked drawing stays unless the "always remove locked" option is on. */
-    fun removeSelected() { selected?.takeIf { !it.locked || removeLockedToo }?.let { remove(it.id) } }
+    fun select(id: String?) { selectedId = id; extraIds = emptySet(); menuAt = null }
+    fun remove(id: String) = removeIds(idsFor(id))
+    internal fun removeGroup(id: String) = removeIds(memberIds(id))
+    private fun removeIds(ids: Set<String>) {
+        if (lockDrawings) return
+        val kept = drawings.filterNot { it.id in ids && (!it.locked || removeLockedToo) }
+        if (kept.size == drawings.size) return
+        if (selectedId.orEmpty() in ids) select(null)
+        if (hoveredId.orEmpty() in ids) hoveredId = null
+        menuAt = null
+        commit(kept)
+    }
+    fun removeSelected() { selectedId?.let(::remove) }
+
+    private fun copies(items: List<Drawing>): List<Drawing> {
+        val groups = mutableMapOf<String, String>()
+        return items.map { d -> d.copy(id = newId(), hidden = false,
+            groupId = d.groupId?.let { groups.getOrPut(it) { newId() } }) }
+    }
     fun clone(id: String) {
-        val source = drawings.firstOrNull { it.id == id } ?: return
-        val copy = source.copy(id = newId())
+        val ids = idsFor(id)
+        val copy = copies(drawings.filter { it.id in ids })
+        if (copy.isEmpty() || !roomFor(copy.size)) return
         commit(drawings + copy)
-        selectedId = copy.id
-        menuAt = null
+        selectMany(copy.map { it.id }.toSet())
     }
-    fun copySelected() { clipboard = selected }
-    fun paste() { clipboard?.let { val copy = it.copy(id = newId()); commit(drawings + copy); selectedId = copy.id } }
+    fun copySelected() {
+        val ids = selection
+        clipboard = drawings.filter { it.id in ids }.sortedByDescending { it.id == selectedId }
+    }
+    private fun roomFor(count: Int): Boolean {
+        if (drawings.size + count <= MAX_DRAWINGS_PER_SYMBOL) return true
+        notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"
+        return false
+    }
+    fun paste() {
+        if (!canPaste || inlineText != null || !roomFor(clipboard.size)) return
+        cancelPointerGesture()
+        multiMode = false
+        select(null)
+        hideDrawings = false
+        pasting = copies(clipboard)
+    }
+    internal fun duplicateSelection() { copySelected(); paste() }
+    private fun placedCopies(at: Offset, ctx: DrawingContext): List<Drawing> {
+        val origin = pasting.firstOrNull()?.moveOrigin(ctx) ?: return emptyList()
+        return pasting.map { it.shiftTo(at, origin, ctx) }
+    }
     /**
      * Draws a horizontal line through [point] in one step, as the plot's context menu does, and selects it. Hidden drawings
      * come back, because the new line would not show among them.
@@ -515,10 +716,27 @@ class ChartDrawings internal constructor(
         val line = defaultsFor(DrawingTool.HORIZONTAL_LINE, newDrawing(DrawingTool.HORIZONTAL_LINE, newId(), listOf(point))).copy(syncScope = newDrawingSyncScope)
         hideDrawings = false
         commit(drawings + line)
-        selectedId = line.id
+        select(line.id)
     }
-    fun toggleLock(id: String) { drawings.firstOrNull { it.id == id }?.let { update(it.copy(locked = !it.locked)) }; menuAt = null }
-    fun hide(id: String) { drawings.firstOrNull { it.id == id }?.let { update(it.copy(hidden = true)) }; if (selectedId == id) selectedId = null; menuAt = null }
+    fun toggleLock(id: String) = lockIds(idsFor(id))
+    internal fun toggleGroupLock(id: String) = lockIds(memberIds(id))
+    private fun lockIds(ids: Set<String>) {
+        if (lockDrawings) return
+        val lock = drawings.any { it.id in ids && !it.locked }
+        commit(drawings.map { if (it.id in ids) it.copy(locked = lock) else it })
+        menuAt = null
+    }
+    internal fun setGroupHidden(id: String, hidden: Boolean) {
+        val ids = memberIds(id)
+        commit(drawings.map { if (it.id in ids) it.copy(hidden = hidden) else it })
+        if (hidden && selectedId.orEmpty() in ids) select(null)
+    }
+    fun hide(id: String) {
+        val ids = idsFor(id)
+        commit(drawings.map { if (it.id in ids) it.copy(hidden = true) else it })
+        if (selectedId.orEmpty() in ids) select(null)
+        menuAt = null
+    }
     /** Moves a drawing in the paint order; a positive [delta] brings it towards the front. */
     fun moveOrder(id: String, delta: Int) {
         orderHandlers.values.lastOrNull()?.let { move -> menuAt = null; move(id, delta); return }
@@ -533,34 +751,42 @@ class ChartDrawings internal constructor(
     fun openSettings(id: String, visibility: Boolean = false) { menuAt = null; openVisibility = visibility; settingsId = id }
     fun closeSettings() { settingsId = null }
     fun openText(id: String) {
-        menuAt = null
-        val source = drawings.firstOrNull { it.id == id } ?: return
-        if (source.tool == DrawingTool.TEXT) inlineText = TextEdit(source, isNew = false)
-        else textEditId = id
+        if (lockDrawings) return
+        val source = drawings.firstOrNull { it.id == id && it.tool.hasText && !it.locked } ?: return
+        startEditing(source, null)
     }
 
-    /** Only a confirmed, non-empty text change enters the library and its undo history. */
+    private fun startEditing(source: Drawing, cell: DrawingCell?) {
+        menuAt = null
+        lastClickDrawing = null
+        select(source.id)
+        inlineText = TextEdit(source, isNew = false, cell = cell)
+    }
+
+    /** A new annotation is one history entry. Cancelling or abandoning its empty field records nothing. */
     internal fun finishText(edit: TextEdit, text: String?) {
         if (inlineText !== edit) return
         inlineText = null
-        if (text.isNullOrBlank()) return
         val source = edit.source
+        if (text == null || (text.isBlank() && (edit.isNew || source.tool == DrawingTool.TEXT))) return
         if (edit.isNew) {
             if (drawings.size >= MAX_DRAWINGS_PER_SYMBOL) { notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"; return }
             commit(drawings + source.copy(text = text))
-            selectedId = source.id
-        } else if (text != source.text) {
-            // A synced drawing may have been removed or restyled during editing.
-            val current = drawings.firstOrNull { it.id == source.id && it.text == source.text } ?: return
-            update(current.copy(text = text))
+            select(source.id)
+            return
         }
-    }
-
-    fun closeText(cancelled: Boolean) {
-        val id = textEditId
-        textEditId = null
-        // A note dismissed before it got any text was never wanted.
-        if (cancelled && id != null) drawings.firstOrNull { it.id == id }?.takeIf { it.text.isBlank() && it.link.isBlank() && it.tool.promptsForText }?.let { remove(it.id) }
+        if (text == edit.initialText || lockDrawings) return
+        // Do not replace another chart's changes, or resurrect a removed drawing.
+        val current = drawings.firstOrNull { it.id == source.id && it.tool == source.tool && !it.locked } ?: return
+        val cell = edit.cell
+        if (cell == null) {
+            if (current.text == edit.initialText) update(current.copy(text = text))
+        } else {
+            if (current.table.getOrNull(cell.row)?.getOrNull(cell.column) != edit.initialText) return
+            val rows = current.table.toMutableList()
+            rows[cell.row] = rows[cell.row].toMutableList().also { it[cell.column] = text }
+            update(current.copy(table = rows))
+        }
     }
     fun closeMenu() { menuAt = null }
     fun clearNotice() { notice = null }
@@ -579,9 +805,10 @@ class ChartDrawings internal constructor(
     fun drawingCount(): Int = drawings.size
     /** Removes the symbol's drawings; locked ones only with the "always remove locked" option. */
     fun removeAllDrawings() {
+        if (lockDrawings) return
         val kept = if (removeLockedToo) emptyList() else drawings.filter { it.locked }
         if (kept == drawings) return
-        selectedId = null
+        select(null)
         // Image bytes must remain available to the undo history.
         commit(kept)
     }
@@ -624,12 +851,26 @@ class ChartDrawings internal constructor(
 
     /** What the chart paints this frame; hit tests use the same scenes. */
     internal fun frame(ctx: DrawingContext, layer: (String) -> Long = { 0L }): DrawingFrame {
-        val editing = inlineText?.source?.id
-        val list = if (hideDrawings) emptyList() else drawings.filter { it.id != editing && it.visibleOn(ctx.timeframe, ctx.coords.isRange) }
-        val built = list.sortedBy { layer(it.id) }.map { buildScene(it, ctx, expanded = it.id == hoveredId || it.id == selectedId) }
+        val edit = inlineText
+        if (peek) {
+            scenes = emptyList()
+            return DrawingFrame(emptyList(), null, null, emptyMap(), null, null, emptyList())
+        }
+        val list = if (hideDrawings) emptyList() else drawings.filter {
+            it.visibleOn(ctx.timeframe, ctx.coords.isRange)
+        }
+        val built = list.sortedBy { layer(it.id) }.map {
+            val active = edit?.takeIf { session -> session.source.id == it.id }
+            buildScene(it, ctx, expanded = it.id == hoveredId || it.id == selectedId,
+                editingText = active != null, editingCell = active?.cell)
+        }
         scenes = built
-        val transient = draft ?: measured
-        return DrawingFrame(built, selectedId, hoveredId, images, transient?.let { buildScene(it, ctx, expanded = true) }, zoomBox, demoStrokes)
+        val pending = edit?.takeIf { it.isNew && it.source.tool != DrawingTool.TEXT }?.source
+        val transient = draft ?: measured ?: pending
+        val preview = pastePoint?.let { point -> placedCopies(point, ctx).map { buildScene(it, ctx) } }.orEmpty()
+        return DrawingFrame(built, selectedId, hoveredId, images,
+            transient?.let { buildScene(it, ctx, expanded = true, editingText = it == pending) }, zoomBox, demoStrokes, selection, preview,
+            if (edit == null && (captionHint != null || snapHint != null)) ctx.drawingHint(built, captionHint, snapHint) else null)
     }
 
     internal fun hitAt(point: Offset, tolerance: Float, handleTolerance: Float): DrawingHit? {
@@ -642,6 +883,7 @@ class ChartDrawings internal constructor(
     }
 
     private fun clearLineLock() {
+        snapHint = null
         linePointer = null
         lockedDirection = null
     }
@@ -656,6 +898,7 @@ class ChartDrawings internal constructor(
         point: Offset, ctx: DrawingContext, info: PointerInfo, indicatorValues: List<Double>,
         snapToBar: Boolean = true, drawing: Drawing? = null, handle: Int = 1,
     ): DrawingPoint {
+        snapHint = null
         if (drawing != null && drawing.tool.supportsAngleLock && handle in 0..1 && !info.touch) {
             linePointer = info
             if (!info.shift) lockedDirection = null
@@ -675,6 +918,7 @@ class ChartDrawings internal constructor(
         var mode = magnet
         if (info.ctrl) mode = if (mode == MagnetMode.OFF) MagnetMode.STRONG else MagnetMode.OFF
         val snapped = ctx.coords.magnetize(raw, mode, 16f * ctx.density, if (magnetIndicators) indicatorValues else emptyList())
+        snapHint = if (snapped === raw) null else ctx.snapLabel(snapped)?.let { ctx.coords.offset(snapped) to it }
         return if (snapped === raw) raw.copy(price = ctx.snapToTick(raw.price)) else snapped
     }
 
@@ -705,16 +949,13 @@ class ChartDrawings internal constructor(
         if (finished.tool == DrawingTool.MEASURE) { measured = finished; tool = null; return }
         if (drawings.size >= MAX_DRAWINGS_PER_SYMBOL) { tool = null; notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"; return }
         if (!keepDrawing) tool = null
-        if (finished.tool == DrawingTool.TEXT) {
+        if (finished.tool.promptsForText) {
             inlineText = TextEdit(finished, isNew = true)
             return
         }
         commit(drawings + finished)
-        selectedId = finished.id
-        when {
-            finished.tool.promptsForText -> textEditId = finished.id
-            finished.tool == DrawingTool.IMAGE -> pendingImageId = finished.id
-        }
+        select(finished.id)
+        if (finished.tool == DrawingTool.IMAGE) pendingImageId = finished.id
     }
 
     private fun updateRubberBand(point: DrawingPoint) {
@@ -722,10 +963,57 @@ class ChartDrawings internal constructor(
         if (placed < current.points.size) draft = current.copy(points = current.points.toMutableList().also { it[placed] = point })
     }
 
+    // Caption-only regions never own a press. Leave it available to the chart until a stationary release.
+    private fun freeTextTarget(point: Offset, density: Float): DrawingScene? = scenes.asReversed().firstOrNull {
+        !it.drawing.locked && (it.captionAt(point, density) || it.cellAt(point) != null)
+    }
+
+    private fun pendingTap(info: PointerInfo, ctx: DrawingContext, hit: DrawingHit?): TextTap? {
+        if (lockDrawings || info.ctrl || info.shift || hit?.drawing?.locked == true || hideDrawings || peek || cursor == ChartCursor.ERASER) return null
+        val point = info.position
+        val scene = if (hit == null) freeTextTarget(point, ctx.density) else scenes.firstOrNull { it.drawing.id == hit.drawing.id }
+        if (scene == null) return null
+        val drawing = scene.drawing
+        val cell = scene.cellAt(point)
+        if (cell != null) return TextTap(drawing.id, point, cell)
+        if (!drawing.tool.hasText) return null
+        // Border and resize handles select the rectangle even where a long caption reaches the edge.
+        if (drawing.tool.shapeCaption && hit != null) return null
+        if (drawing.tool.lineCaption) {
+            if (hit is DrawingHit.Grab && drawing.text.isBlank()) return null
+            if (!scene.lineTextAt(point, ctx.density)) return null
+        }
+        return TextTap(drawing.id, point, null)
+    }
+
+    private fun finishTap(tap: TextTap?, info: PointerInfo, ctx: DrawingContext): Boolean {
+        if (tap == null || lockDrawings || info.ctrl || info.shift || menuAt != null || settingsId != null ||
+            distance(tap.start, info.position) >= (if (info.touch) 10f else 3f) * ctx.density) return false
+        val source = drawings.firstOrNull { it.id == tap.id && !it.locked && !it.hidden } ?: return false
+        val cell = tap.cell
+        if (cell != null && source.table.getOrNull(cell.row)?.getOrNull(cell.column) == null) return false
+        startEditing(source, cell)
+        return true
+    }
+
     /** Press on the chart. Returns whether the drawing layer took it, in which case the chart must not pan or select. */
     internal fun pointerDown(info: PointerInfo, ctx: DrawingContext, indicatorValues: List<Double>, orderLineAt: (Offset) -> Boolean): Boolean {
+        cancelTextTap()
+        touchCandidate = null
         val point = info.position
         if (!ctx.coords.plot.contains(point)) return false
+        captionHint = null
+        pointerShape = null
+        if (pasting.isNotEmpty()) {
+            if (orderLineAt(point)) return true
+            val placed = placedCopies(point, ctx)
+            if (roomFor(placed.size)) {
+                commit(drawings + placed)
+                selectMany(placed.map { it.id }.toSet())
+                cancelPlacement()
+            }
+            return true
+        }
         tooltipAt = null
         measured?.let { measured = null }
         if (zooming) { zoomBox = Rect(point, point); downAt = point; return true }
@@ -761,43 +1049,71 @@ class ChartDrawings internal constructor(
             return true
         }
         if (cursor == ChartCursor.DEMONSTRATION) { demoPoints = mutableListOf(point); return true }
-        val hit = hitAt(point, (if (info.touch) 14f else 6f) * ctx.density, (if (info.touch) 18f else 9f) * ctx.density)
+        val tolerance = (if (info.touch) 14f else 6f) * ctx.density
+        val top = hitAt(point, tolerance, (if (info.touch) 18f else 9f) * ctx.density)
+        // The overlap selector may have deliberately selected an object behind the first hit.
+        val preferred = selectedId?.takeIf { it in overlapIds && overlapIds.size > 1 }
+        val hit = if (top is DrawingHit.Body && preferred != null)
+            scenes.firstOrNull { it.drawing.id == preferred && it.hits(point, tolerance) }?.let { DrawingHit.Body(it.drawing) } ?: top
+        else top
+        overlapIds = if (hit == null) emptyList() else scenes.asReversed().filter { it.hits(point, tolerance) }.map { it.drawing.id }
+        if (multiMode && cursor != ChartCursor.ERASER) {
+            if (orderLineAt(point)) return false
+            val id = hit?.drawing?.id ?: freeTextTarget(point, ctx.density)?.drawing?.id ?: return false
+            toggleSelection(id)
+            return true
+        }
         if (cursor == ChartCursor.ERASER) {
             if (hit != null && !(hit.drawing.locked || lockDrawings)) remove(hit.drawing.id)
             return hit != null
         }
         val lineHandle = hit is DrawingHit.Grab && hit.drawing.tool.supportsAngleLock && !hit.drawing.locked && !lockDrawings
         if (info.shift && !info.touch && !lineHandle) {
-            selectedId = null
+            select(null)
             tool = DrawingTool.MEASURE
             startDraft(DrawingTool.MEASURE, anchorAt(point, ctx, info, indicatorValues), ctx)
             downAt = point
             return true
         }
-        if (hit == null) { selectedId = null; lastClickDrawing = null; return false }
-        // Order lines stay reachable through a drawing lying on top of them; only a selected drawing's handles win over them.
+        // A chart drag, order line, or drawing handle must still be able to use this same press.
+        if (hit == null) {
+            select(null)
+            lastClickDrawing = null
+            textTap = pendingTap(info, ctx, null)?.takeUnless { orderLineAt(point) }
+            return false
+        }
         if (hit is DrawingHit.Body && orderLineAt(point)) return false
+        textTap = pendingTap(info, ctx, hit)
         if (info.touch && hit is DrawingHit.Body && hit.drawing.id != selectedId) { touchCandidate = hit.drawing.id; downAt = point; return false }
         val positionHandle = hit is DrawingHit.Grab && hit.drawing.tool.isPosition
         val doubleClick = !positionHandle && info.uptimeMs - lastClickMs < DOUBLE_CLICK_MS && lastClickDrawing == hit.drawing.id
         lastClickMs = info.uptimeMs
         lastClickDrawing = hit.drawing.id.takeUnless { positionHandle }
-        selectedId = hit.drawing.id
-        if (doubleClick) {
-            if (hit.drawing.tool.promptsForText || hit.drawing.tool == DrawingTool.TABLE) openText(hit.drawing.id) else openSettings(hit.drawing.id)
+        val currentSelection = selection
+        if (hit.drawing.id !in currentSelection) select(hit.drawing.id)
+        else if (hit.drawing.id != selectedId) selectMany(setOf(hit.drawing.id) + currentSelection)
+        if (doubleClick && textTap == null) {
+            openSettings(hit.drawing.id)
             return true
         }
         if (hit.drawing.locked || lockDrawings) return false
         var source = hit.drawing
+        dragSelection = setOf(source.id) + selection
+        val together = dragSelection.size > 1
+        dragSet = drawings.filter { it.id in dragSelection }
+        if (dragSet.any { it.locked }) return false
+        if (info.ctrl && !roomFor(dragSet.size)) return true
         dragBefore = drawings
         dragCloned = info.ctrl
         if (info.ctrl) {
-            source = source.copy(id = newId())
-            drawings = drawings + source
-            selectedId = source.id
+            val index = dragSet.indexOfFirst { it.id == source.id }
+            dragSet = copies(dragSet)
+            source = dragSet[index]
+            drawings = drawings + dragSet
+            selectMany(setOf(source.id) + dragSet.map { it.id })
         }
         dragOriginal = source
-        dragHandle = (hit as? DrawingHit.Grab)?.handle
+        dragHandle = if (together) null else (hit as? DrawingHit.Grab)?.handle
         dragStart = point
         dragMoved = false
         return true
@@ -806,7 +1122,14 @@ class ChartDrawings internal constructor(
     /** Pointer movement with the button down or, for placement previews, up. Returns whether the chart must ignore it. */
     internal fun pointerMove(info: PointerInfo, ctx: DrawingContext, indicatorValues: List<Double>): Boolean {
         val point = info.position
+        if (pasting.isNotEmpty()) {
+            pastePoint = point.takeIf { ctx.coords.plot.contains(it) }
+            return true
+        }
         tooltipAt?.let { tooltipAt = null }
+        textTap?.let {
+            if (distance(it.start, point) >= (if (info.touch) 10f else 3f) * ctx.density) cancelTextTap()
+        }
         if (zoomBox != null) { zoomBox = absoluteRect(downAt, point); return true }
         demoPoints?.let { it += point; demoStrokes = demoStrokes.filter { s -> s.endedAtMs != null } + DemoStroke(it.toList(), null, 1f); return true }
         val armed = tool
@@ -821,9 +1144,13 @@ class ChartDrawings internal constructor(
             updateRubberBand(anchorAt(point, ctx, info, indicatorValues, drawing = current))
             return info.pressed
         }
+        if (armed != null && current == null && !info.pressed && armed.anchors != FREEHAND && ctx.coords.plot.contains(point)) {
+            anchorAt(point, ctx, info, indicatorValues)
+        }
         val original = dragOriginal ?: return false
         if (!dragMoved && distance(point, dragStart) < 3f * ctx.density) return true
         dragMoved = true
+        cancelTextTap()
         val handle = dragHandle
         if (handle != null) {
             val target = if (original.tool.isPosition && original.points.size >= 4 && (handle in 0..1 || handle == POSITION_ENTRY_LINE)) {
@@ -832,18 +1159,19 @@ class ChartDrawings internal constructor(
             } else point
             replace(moveHandle(original, handle, anchorAt(target, ctx, info, indicatorValues, drawing = original, handle = handle), ctx))
         } else {
-            val bars = ((point.x - dragStart.x) / ctx.coords.step).roundToInt().toDouble()
-            val price = ctx.snapToTick(ctx.coords.priceAt(point.y) - ctx.coords.priceAt(dragStart.y))
-            replace(translate(original, bars, price, point - dragStart, ctx))
+            val shifted = dragSet.associate { it.id to it.shiftTo(point, dragStart, ctx) }
+            drawings = drawings.map { shifted[it.id] ?: it }
         }
         return true
     }
 
     /** A multi-touch chart gesture takes over; roll back any uncommitted drawing drag. */
     internal fun cancelPointerGesture() {
-        dragBefore?.let { drawings = it }
+        dragBefore?.let { drawings = it; selectMany(dragSelection) }
+        dragSet = emptyList(); lastClickDrawing = null
         dragOriginal = null; dragBefore = null; dragHandle = null; dragMoved = false; dragCloned = false
         touchCandidate = null
+        cancelTextTap()
         cancelPlacement()
         zooming = false
         hideTooltip()
@@ -853,7 +1181,9 @@ class ChartDrawings internal constructor(
     /** Button released. Returns whether this ended something the layer had taken. */
     internal fun pointerUp(info: PointerInfo, ctx: DrawingContext, indicatorValues: List<Double>, onZoom: (Double, Double) -> Unit): Boolean {
         val point = info.position
-        touchCandidate?.let { id -> touchCandidate = null; if (distance(point, downAt) < 12f * ctx.density) selectedId = id }
+        val tap = textTap
+        cancelTextTap()
+        touchCandidate?.let { id -> touchCandidate = null; if (distance(point, downAt) < 12f * ctx.density && id !in selection) select(id) }
         zoomBox?.let { box ->
             zoomBox = null
             zooming = false
@@ -877,40 +1207,61 @@ class ChartDrawings internal constructor(
             }
             return true
         }
-        if (dragOriginal == null) return false
+        if (dragOriginal == null) return finishTap(tap, info, ctx)
         if (dragMoved && linePointer != null) pointerMove(info, ctx, indicatorValues)
         clearLineLock()
         val before = dragBefore
         val moved = dragMoved
-        val source = dragOriginal
+        dragSet = emptyList()
         dragOriginal = null
         dragHandle = null
         dragBefore = null
         if (before != null) {
             if (moved) commit(drawings, before)
             // Ctrl + click without a drag leaves no copy behind.
-            else if (dragCloned) { drawings = before; selectedId = before.lastOrNull { it.points == source?.points && it.tool == source.tool }?.id }
+            else if (dragCloned) { drawings = before; selectMany(dragSelection) }
         }
+        if (moved) lastClickDrawing = null else finishTap(tap, info, ctx)
         return true
     }
 
     /** Mouse over the chart with no button down: hover highlight and placement preview. */
     internal fun pointerHover(info: PointerInfo, ctx: DrawingContext, indicatorValues: List<Double>) {
         pointerMove(info, ctx, indicatorValues)
-        if (tool != null || zooming) { hoveredId = null; return }
+        captionHint = null
+        pointerShape = null
+        if (tool != null || zooming || pasting.isNotEmpty()) { hoveredId = null; overCaption = false; return }
         val inside = ctx.coords.plot.contains(info.position)
-        hoveredId = if (inside) hitAt(info.position, 6f * ctx.density, 9f * ctx.density)?.drawing?.id else null
+        val hit = if (inside) hitAt(info.position, 6f * ctx.density, 9f * ctx.density) else null
+        hoveredId = hit?.drawing?.id
+        val target = if (inside && !multiMode && inlineText == null) pendingTap(info, ctx, hit) else null
+        overCaption = target != null
+        if (target != null && hit == null) captionHint = target.id
+        if (!lockDrawings && hit != null && !hit.drawing.locked && !multiMode) {
+            val ids = selection
+            pointerShape = if (ids.size > 1 && hit.drawing.id in ids) PointerShape.MOVE else hit.pointerShape(ctx)
+        }
     }
 
-    internal fun pointerExit() { hoveredId = null }
+    internal fun pointerExit() {
+        hoveredId = null; overCaption = false; captionHint = null; pointerShape = null
+        pastePoint = null; snapHint = null; cancelTextTap()
+    }
 
     /** Right click or long press on a drawing opens its menu. */
     internal fun openMenuAt(point: Offset, ctx: DrawingContext, orderLineAt: (Offset) -> Boolean): Boolean {
-        if (draft != null) { cancelPlacement(); return true }
+        cancelTextTap()
+        if (pasting.isNotEmpty()) { cancelPlacement(); return true }
+        if (draft != null) {
+            // A path ends at the last confirmed vertex, never at the moving preview or menu click.
+            if (tool != DrawingTool.PATH || !finishOpen(ctx)) cancelPlacement()
+            return true
+        }
         if (!ctx.coords.plot.contains(point)) return false
         val hit = hitAt(point, 8f * ctx.density, 12f * ctx.density) ?: return false
         if (orderLineAt(point)) return false
-        selectedId = hit.drawing.id
+        overlapIds = scenes.asReversed().filter { it.hits(point, 8f * ctx.density) }.map { it.drawing.id }
+        if (hit.drawing.id !in selection && selectedId.orEmpty() !in overlapIds) select(hit.drawing.id)
         menuAt = point
         return true
     }
@@ -937,14 +1288,16 @@ class ChartDrawings internal constructor(
         return true
     }
 
-    internal val placementActive: Boolean get() = draft != null
+    internal val placementActive: Boolean get() = draft != null || pasting.isNotEmpty()
     internal fun chooseMeasure() { chooseTool(DrawingTool.MEASURE) }
     /** Esc: the current placement first, then the selection. */
     internal fun escape(): Boolean {
+        if (dragOriginal != null || pasting.isNotEmpty()) { cancelPointerGesture(); return true }
+        if (multiMode) { multiMode = false; return true }
         if (zooming || zoomBox != null) { zooming = false; zoomBox = null; return true }
         if (tool != null || draft != null) { cancelPlacement(); return true }
         if (measured != null) { measured = null; return true }
-        if (selectedId != null) { selectedId = null; return true }
+        if (selectedId != null) { select(null); return true }
         return false
     }
 
