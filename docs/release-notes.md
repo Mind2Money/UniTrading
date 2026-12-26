@@ -4,7 +4,7 @@
 
 - 「隐藏交易记录」与设置中的「历史成交标记」双向同步，重启后保留选择。回放使用独立的显示开关。
 - 双击桌面窗口标题栏的非标签空白区域可最大化窗口，再次双击恢复原大小。修复 Windows 托盘菜单中文显示为方框的问题。
-- 绘图操作条默认在选中图形或组合的下方居中，靠近图表边缘时自动调整位置。优化多选计数、组合和快捷操作的布局。
+- 绘图工具条默认固定在图表底部正中。拖动左侧手柄可调整位置，切换绘图和重启后保留位置，与收藏工具栏分别保存。优化多选计数、组合和快捷操作的布局。
 
 - 主图、回放和指标窗口统一使用 ƒx 图标。区分对象树、图层、模板、订单流、社区、消息和设置等入口。
 - 绘图工具栏的「图表可见性」可分别隐藏绘图、指标、持仓（含挂单）、交易记录和警报。再次点「隐藏所有」恢复之前的选择。隐藏警报只影响图表显示，规则和通知继续生效。
@@ -43,7 +43,7 @@
 
 - Hide trade history and Trade execution markers now control the same saved preference. Replay keeps its own visibility setting.
 - Double-click an empty part of the desktop title bar to maximize or restore the window. Fixed missing Chinese glyphs in the Windows tray menu.
-- The drawing toolbar follows the selected drawing or group, centers below it and adjusts near chart edges. Updated the selection count, grouping controls and quick actions.
+- The drawing toolbar starts at the bottom center of the chart. Drag its left handle to choose a position that persists across selections and restarts, independently of the favorites toolbar. Updated the selection count, grouping controls and quick actions.
 
 - Live charts, replay and the indicator picker now share the ƒx icon. The object tree, layers, templates, order flow, community, messages and settings have distinct icons.
 - Chart visibility in the drawing toolbar lets you hide drawings, indicators, positions (including pending orders), trade history and alerts separately. Select Hide all again to restore the previous selection. Hiding alert lines keeps monitoring and notifications active.

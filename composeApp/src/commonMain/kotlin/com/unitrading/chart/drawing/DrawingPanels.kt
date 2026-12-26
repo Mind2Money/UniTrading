@@ -27,7 +27,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -122,24 +123,24 @@ private fun MenuButton(label: String, tag: String, content: @Composable (close: 
 /** Quick edits of the selected drawing; it can be dragged away from what it covers. */
 @Composable
 internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Modifier, onAlert: ((Drawing) -> Unit)? = null,
-    layer: DrawingLayer? = null) {
+    compact: Boolean = false) {
     val d = drawings.selected ?: return
-    var offset by remember(drawings.selection) { mutableStateOf(IntOffset.Zero) }
+    val density = LocalDensity.current.density
+    val saved = drawings.editingBarPosition
+    val position = remember(drawings, saved, density, compact) {
+        DrawingBarPlacement(saved?.let { Offset(it.x * density, it.y * density) }, (if (compact) 96f else 38f) * density)
+    }
     /** The drawing as it was before an opacity drag, so the whole drag is one undo step. */
     var opacityStart by remember(d.id) { mutableStateOf<Drawing?>(null) }
     val batch = drawings.selection.size > 1
     val locked = d.locked || drawings.lockDrawings
     val button = Modifier.size(32.dp)
     fun style(change: DrawingStyle.() -> DrawingStyle) = drawings.update(d.copy(style = d.style.change()))
-    val placement = if (layer == null) modifier.offset { offset } else modifier.layout { measurable, constraints ->
-        val anchor = layer.barAnchor
-        val chart = Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
-        val plot = anchor?.plot?.intersect(chart)?.takeIf { it.width > 48.dp.toPx() && it.height > 48.dp.toPx() } ?: chart
-        val area = plot.deflate(6.dp.toPx()).takeUnless { it.isEmpty } ?: chart
-        val bar = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0, maxWidth = area.width.toInt()))
-        layout(constraints.maxWidth, constraints.maxHeight) {
-            val point = drawingBarPosition(area, anchor?.selection, IntSize(bar.width, bar.height), 12.dp.toPx(), offset)
-            bar.place(point.x, point.y)
+    val placement = modifier.layout { measurable, constraints ->
+        val bar = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val chartSize = IntSize(constraints.maxWidth, constraints.maxHeight)
+        layout(chartSize.width, chartSize.height) {
+            bar.place(position.place(chartSize, IntSize(bar.width, bar.height)))
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -147,8 +148,14 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
         border = BorderStroke(1.dp, colors.outlineVariant), shadowElevation = 5.dp) {
         Column(Modifier.widthIn(max = 460.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(width = 20.dp, height = 32.dp).testTag("drawing-bar-grip").pointerInput(drawings.selection) {
-                    detectDragGestures { change, amount -> change.consume(); offset = IntOffset(offset.x + amount.x.roundToInt(), offset.y + amount.y.roundToInt()) }
+                Box(Modifier.size(width = 20.dp, height = 32.dp).testTag("drawing-bar-grip").pointerInput(position) {
+                    fun savePosition() {
+                        position.dragged?.let { drawings.setEditingBarPosition(it.x / density, it.y / density) }
+                    }
+                    detectDragGestures(onDragEnd = { savePosition() }, onDragCancel = { savePosition() }) { change, amount ->
+                        change.consume()
+                        position.moveBy(amount)
+                    }
                 }, contentAlignment = Alignment.Center) { Icon(AppIcons.DragIndicator, contentDescription = "拖动工具条", Modifier.size(17.dp), tint = TradingColors.Muted) }
                 if (batch) {
                     BatchActions(drawings, d)
@@ -293,10 +300,8 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, instrument: Inst
         }
     }
     DrawingValuesTooltip(layer)
-    // A phone's legend and toolbar leave no room at the top, so the bar sits above the navigation there.
     if (drawings.inlineText == null && !drawings.peek && !drawings.hideDrawings) {
-        if (compact) DrawingFloatingBar(drawings, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp), onAlert)
-        else DrawingFloatingBar(drawings, onAlert = onAlert, layer = layer)
+        DrawingFloatingBar(drawings, onAlert = onAlert, compact = compact)
     }
     if (drawings.pasting.isNotEmpty()) LaunchedEffect(layer) { runCatching { layer.focus.requestFocus() } }
     DrawingModeBanner(drawings)

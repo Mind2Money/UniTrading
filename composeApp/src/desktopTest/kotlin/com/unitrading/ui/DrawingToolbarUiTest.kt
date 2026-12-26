@@ -439,7 +439,8 @@ class DrawingToolbarUiTest {
         assertFalse(prefs.historyVisible.value)
     }
 
-    @Test fun drawingBarFollowsSelectionAndSupportsGroupActions() {
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun drawingBarStaysCenteredUntilDraggedAndKeepsItsPosition() {
         show()
         fun line(x: Float, y: Float) {
             compose.runOnIdle { drawings.chooseTool(DrawingTool.TREND_LINE) }
@@ -450,18 +451,35 @@ class DrawingToolbarUiTest {
         val chart = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().boundsInRoot
         fun bar() = compose.onNodeWithTag("drawing-bar").fetchSemanticsNode().boundsInRoot
         val first = bar()
-        assertTrue(first.center.x < chart.center.x && first.top > chart.top + chart.height * .38f, "$first in $chart")
+        assertEquals(chart.center.x, first.center.x, 1f)
+        assertEquals(38f * .6f, chart.bottom - first.bottom, 1f)
         line(.56f, .56f)
-        val second = bar()
-        assertTrue(second.center.x > first.center.x && second.top > first.top, "$first -> $second")
+        assertEquals(first, bar())
         compose.runOnIdle { drawings.selectMany(drawings.drawings.map { it.id }.toSet()) }
         compose.onNodeWithTag("drawing-group").performClick()
         compose.onNodeWithTag("drawing-ungroup").assertExists()
         val group = bar()
-        assertTrue(group.center.x in first.center.x..second.center.x)
-        assertTrue(group.left >= chart.left && group.right <= chart.right && group.bottom <= chart.bottom)
+        assertEquals(chart.center.x, group.center.x, 1f)
+        assertEquals(first.bottom, group.bottom, 1f)
+        compose.onNodeWithTag("drawing-bar-grip").performMouseInput {
+            moveTo(center)
+            press()
+            repeat(4) { moveBy(Offset(-12f, -14f)) }
+            release()
+        }
+        val moved = bar()
+        assertTrue(moved.left < group.left - 20 && moved.top < group.top - 20, "$group -> $moved")
+        compose.runOnIdle {
+            val saved = assertNotNull(drawings.editingBarPosition)
+            assertEquals(moved.left - chart.left, saved.x * .6f, 1f)
+            assertEquals(moved.top - chart.top, saved.y * .6f, 1f)
+        }
         compose.onNodeWithTag("drawing-deselect").performClick()
         compose.onNodeWithTag("drawing-bar").assertDoesNotExist()
+        compose.runOnIdle { drawings.select(drawings.drawings.first().id) }
+        assertEquals(moved, bar())
+        compose.onNodeWithTag("drawing-ungroup").performClick()
+        assertEquals(moved.topLeft, bar().topLeft)
     }
 
     @Test fun hideAndCursorControlsReachTheChart() {

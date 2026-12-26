@@ -37,8 +37,9 @@ internal data class DrawingToolPrefs(
     val removeLocked: Boolean = false,
     val favoritesBarVisible: Boolean = true,
     /** Positions are in dp so restoring on a device with a different density remains predictable. */
-    val favoritesWorkspacePosition: FavoriteBarPosition? = null,
-    val favoritesChartOffset: FavoriteBarPosition? = null,
+    val favoritesWorkspacePosition: DrawingToolbarPosition? = null,
+    val favoritesChartOffset: DrawingToolbarPosition? = null,
+    val editingBarPosition: DrawingToolbarPosition? = null,
     val newDrawingSyncScope: DrawingSyncScope = DrawingSyncScope.LOCAL,
     /** The look a tool starts with after "设为默认". */
     /** A tool's look as saved before [toolDefaults] existed; read for a tool without one, never written again. */
@@ -48,7 +49,7 @@ internal data class DrawingToolPrefs(
 )
 
 @Serializable
-internal data class FavoriteBarPosition(val x: Float, val y: Float)
+internal data class DrawingToolbarPosition(val x: Float, val y: Float)
 
 /**
  * What a tool's settings dialog sets, saved as the tool's default so new drawings of the tool start with it: the look
@@ -286,13 +287,17 @@ class ChartDrawings internal constructor(
     var favoritesBarVisible: Boolean
         get() = defaultsLibrary.prefs.favoritesBarVisible
         set(value) { defaultsLibrary.updatePrefs { it.copy(favoritesBarVisible = value) } }
-    internal val favoriteWorkspacePosition: FavoriteBarPosition? get() = defaultsLibrary.prefs.favoritesWorkspacePosition
-    internal val favoriteChartOffset: FavoriteBarPosition? get() = defaultsLibrary.prefs.favoritesChartOffset
+    internal val favoriteWorkspacePosition: DrawingToolbarPosition? get() = defaultsLibrary.prefs.favoritesWorkspacePosition
+    internal val favoriteChartOffset: DrawingToolbarPosition? get() = defaultsLibrary.prefs.favoritesChartOffset
+    internal val editingBarPosition: DrawingToolbarPosition? get() = defaultsLibrary.prefs.editingBarPosition
+    internal fun setEditingBarPosition(x: Float, y: Float) {
+        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(editingBarPosition = DrawingToolbarPosition(x, y)) }
+    }
     internal fun setFavoriteWorkspacePosition(x: Float, y: Float) {
-        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(favoritesWorkspacePosition = FavoriteBarPosition(x, y)) }
+        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(favoritesWorkspacePosition = DrawingToolbarPosition(x, y)) }
     }
     internal fun setFavoriteChartOffset(x: Float, y: Float) {
-        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(favoritesChartOffset = FavoriteBarPosition(x, y)) }
+        if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(favoritesChartOffset = DrawingToolbarPosition(x, y)) }
     }
     val favorites: List<DrawingTool> get() = defaultsLibrary.prefs.favorites
     val supportsDrawingSync: Boolean get() = layoutLibrary != null && globalLibrary != null

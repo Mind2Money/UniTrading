@@ -74,6 +74,31 @@ class ChartWindowsUiTest {
 
     private fun newRuntime() = TradingRuntime(store, listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
 
+    @Test fun draggedDrawingToolbarReturnsToTheSamePlaceAfterRestart() {
+        render()
+        val id = compose.runOnIdle {
+            val drawings = runtime.drawingsForChart(MAIN_CHART)
+            drawings.addHorizontalLine(DrawingPoint(1_000L, 100.0))
+            drawings.drawings.single().id.also { drawings.select(it) }
+        }
+        fun position(): Offset {
+            val chart = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().boundsInRoot
+            return compose.onNodeWithTag("drawing-bar").fetchSemanticsNode().boundsInRoot.topLeft - chart.topLeft
+        }
+        val start = position()
+        compose.onNodeWithTag("drawing-bar-grip").performTouchInput {
+            down(center)
+            repeat(4) { moveBy(Offset(12f, -12f)) }
+            up()
+        }
+        val moved = position()
+        assertTrue(moved.x > start.x && moved.y < start.y)
+        assertTrue(runBlocking { runtime.flushChartDrawings() })
+        restart()
+        compose.runOnIdle { runtime.drawingsForChart(MAIN_CHART).select(id) }
+        assertEquals(moved, position())
+    }
+
     @Test fun favoritesFloatAcrossSplitChartsAndTargetTheSelectedChart() {
         runtime.drawingsForChart(MAIN_CHART).toggleFavorite(DrawingTool.TREND_LINE)
         render()
