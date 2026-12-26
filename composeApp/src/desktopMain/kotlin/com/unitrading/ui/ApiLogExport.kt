@@ -2,9 +2,9 @@ package com.unitrading.ui
 
 import androidx.compose.runtime.*
 import com.unitrading.app.UiLanguage
-import com.unitrading.tradovate.ApiLogRow
-import com.unitrading.tradovate.ApiLogSnapshot
-import com.unitrading.tradovate.ApiRequestLog
+import com.unitrading.broker.diagnostics.ApiLogRow
+import com.unitrading.broker.diagnostics.ApiLogSnapshot
+import com.unitrading.broker.diagnostics.ApiRequestLog
 import kotlinx.coroutines.*
 import java.io.File
 import java.io.OutputStream
@@ -18,13 +18,13 @@ import java.util.zip.ZipOutputStream
 @Composable
 internal fun DesktopApiExportRow(choose: ((String) -> File?)? = null) {
     val english = LocalLanguage.current == UiLanguage.ENGLISH
-    val title = if (english) "Export Tradovate API log" else "导出 Tradovate API 日志"
-    val hint = if (english) "All logins since launch · Last 20,000 requests · Redacted ZIP"
-        else "本次启动以来所有登录 · 最近 20,000 条请求 · 脱敏 ZIP"
+    val title = if (english) "Export API log" else "导出 API 日志"
+    val hint = if (english) "Tradovate / Rithmic · Last 20,000 requests since launch · Redacted ZIP"
+        else "Tradovate / Rithmic · 本次启动以来最近 20,000 条请求 · 脱敏 ZIP"
     var busy by remember { mutableStateOf(false) }
     var status by remember(english) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    SettingsRow(title, status ?: hint, AppIcons.Download, "settings-export-api-log", {
+    SettingsRow(title, status ?: hint, AppIcons.Download, API_EXPORT_TAG, {
         if (busy) return@SettingsRow
         busy = true
         scope.launch {
@@ -82,40 +82,50 @@ internal fun writeApiArchive(stream: OutputStream, snapshot: ApiLogSnapshot) {
             out.flush()
             zip.closeEntry()
         }
-        csv("requests.csv", "sequence,sent_utc,group,transport,endpoint,source,chart,retry,status,response,elapsed_ms") { line ->
+        csv("requests.csv", "sequence,sent_utc,group,transport,endpoint,source,chart,retry,status,response,elapsed_ms,broker,plant,template_id,rp_code") { line ->
             for (r in rows) line(listOf(r.number, Instant.ofEpochMilli(r.epochMs), r.group ?: "", r.transport, r.route,
-                r.source, r.chart, if (r.retry) 1 else 0, r.status ?: "", r.result, r.elapsedMs ?: "").joinToString(","))
+                r.source, r.chart, if (r.retry) 1 else 0, r.status ?: "", r.result, r.elapsedMs ?: "",
+                r.broker, r.plant ?: "", r.templateId ?: "", r.rpCode ?: "").joinToString(","))
         }
         fun stats(items: List<ApiLogRow>): String {
             val ms = items.mapNotNull { it.elapsedMs }.sorted()
             val p95 = if (ms.isEmpty()) "" else ms[(ms.size * 95 - 1) / 100].toString()
             return listOf(items.size, items.count { it.retry }, items.count { it.status == 429 },
                 items.count { "PENALTY" in it.result }, items.count { it.result == "TIMEOUT" },
-                items.count { it.result == "CANCELLED" }, items.count { it.result == "PENDING" }, p95).joinToString(",")
+                items.count { it.result == "CANCELLED" }, items.count { it.result == "PENDING" }, p95,
+                items.count { it.result == "REMOTE_REJECT" || it.result == "BUSINESS_REJECT" },
+                items.count { it.result == "NETWORK" }, items.count { it.result == "NO_DATA" }).joinToString(",")
         }
-        val columns = "requests,retries,status_429,penalties,timeouts,cancelled,pending,p95_ms"
-        csv("endpoints.csv", "transport,endpoint,source,$columns") { line ->
-            rows.groupBy { "${it.transport},${it.route},${it.source}" }.entries.sortedByDescending { it.value.size }
-                .forEach { (key, items) -> line("$key,${stats(items)}") }
+        val columns = "requests,retries,status_429,penalties,timeouts,cancelled,pending,p95_ms,rejected,network_errors,no_data"
+        csv("endpoints.csv", "transport,endpoint,source,$columns,broker,plant,template_id") { line ->
+            rows.groupBy { listOf(it.broker, it.plant, it.templateId, it.transport, it.route, it.source) }
+                .values.sortedByDescending { it.size }.forEach { items ->
+                    val r = items.first()
+                    line("${r.transport},${r.route},${r.source},${stats(items)},${r.broker},${r.plant ?: ""},${r.templateId ?: ""}")
+                }
         }
-        csv("minutes.csv", "minute_utc,rest,ws,dryrun,$columns") { line ->
-            rows.groupBy { it.epochMs / 60000 }.toSortedMap().forEach { (minute, items) ->
+        csv("minutes.csv", "minute_utc,rest,ws,dryrun,$columns,broker") { line ->
+            rows.groupBy { it.epochMs / 60000 to it.broker }.entries.sortedBy { it.key.first }.forEach { (key, items) ->
+                val (minute, broker) = key
                 val rest = items.count { it.transport == "REST" }
                 val dry = items.count { it.route == "order/dryrun" }
-                line("${Instant.ofEpochSecond(minute * 60)},$rest,${items.size - rest},$dry,${stats(items)}")
+                line("${Instant.ofEpochSecond(minute * 60)},$rest,${items.size - rest},$dry,${stats(items)},$broker")
             }
         }
         zip.putNextEntry(ZipEntry("README.txt"))
-        zip.write("""UniTrading · Tradovate API
+        zip.write("""UniTrading · Tradovate / Rithmic API
 本进程累计请求 / Since launch: ${snapshot.total}
 本次导出 / Included: ${rows.size}
 未包含（容量或并发快照边界）/ Not included: ${snapshot.total - rows.size}
-requests.csv 是明细。endpoints.csv 按接口和来源降序统计。minutes.csv 使用 UTC 自然分钟。
-按 REST / WS 主动发送尝试计数。重试与 dryrun 已包含在总数内，不重复相加。排队取消、缓存命中、心跳和推送不计入。
-group 是进程内的匿名预算组。空白表示未绑定预算。含所有登录，不含上次运行保存的预算，不能直接等同底栏单登录滚动小时。
-RESPONSE 仅指收到响应，不能作为订单成功或成交证明。PENDING 表示采样时未取得结果。
-elapsed_ms 为传输层响应耗时，不含排队及图表后续数据。p95_ms 不含未完成请求。未识别接口归为 other。
-Times are UTC. Retries and dry runs are subsets. Transport responses do not confirm order execution.
+requests.csv 是明细。endpoints.csv 按券商、服务、接口和来源统计。minutes.csv 按券商和 UTC 自然分钟统计。
+按 REST / WS 主动发送尝试计数。重试与 dryrun 已包含在总数内。排队取消、缓存命中、合并的等待方、心跳和推送不计入。
+broker 区分券商。group 是匿名的 TDV 预算组或 Rithmic 登录实例，独立网关查询可能留空。
+导出包含本进程所有登录的最近 20,000 条请求，与底栏当前登录的滚动一小时统计口径不同。
+status 仅记录 TDV 传输状态。Rithmic 的 plant、template_id 和 rp_code 分别表示服务、请求模板、协议返回码。
+RESPONSE 仅指收到响应，不能作为订单成功或成交证明。PENDING 表示尚无结果，SENT 表示仅发送，NO_DATA 表示无数据。
+elapsed_ms 为发送到终态的耗时，不含排队。p95_ms 不含未完成请求。未识别接口归为 other。
+Times are UTC. Broker totals are separate. Retries and dry runs are subsets. Responses do not confirm order execution.
+Rithmic uses WS. Its rp_code is a protocol code, independent of TDV status. SENT has no correlated response.
 """.toByteArray(Charsets.UTF_8))
         zip.closeEntry()
     }

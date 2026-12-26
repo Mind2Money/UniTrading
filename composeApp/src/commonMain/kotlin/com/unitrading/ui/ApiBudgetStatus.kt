@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.UiLanguage
+import com.unitrading.rithmic.RithmicApiUsage
 import com.unitrading.tradovate.ApiPressure
 import com.unitrading.tradovate.ApiUsage
 import com.unitrading.tradovate.GLOBAL_HOURLY_WARNING
@@ -30,6 +31,13 @@ internal fun ApiPercent(usage: StateFlow<ApiUsage>) {
     }
     val percent = current.total.toLong() * 100 / GLOBAL_HOURLY_WARNING
     Metric("API", "$percent%", color = color, valueTag = "api-percent")
+}
+
+/** Rithmic has no configured warning threshold. Do not apply Tradovate's budget here. */
+@Composable
+internal fun RithmicApiCount(usage: StateFlow<RithmicApiUsage>) {
+    val current by usage.collectAsState()
+    Metric("API", "${current.total}/h", valueTag = "api-hourly")
 }
 
 /** A trade with an unknown outcome needs an independent, persistent warning. */

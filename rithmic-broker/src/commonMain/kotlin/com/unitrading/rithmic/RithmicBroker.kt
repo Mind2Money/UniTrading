@@ -1,6 +1,7 @@
 package com.unitrading.rithmic
 
 import com.unitrading.broker.*
+import com.unitrading.broker.diagnostics.ApiSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -54,6 +55,8 @@ class RithmicBroker(
     private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
     private val ratioStore: RithmicRatioStore? = null,
 ) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed {
+    private val api = RithmicApiMeter()
+    val apiUsage: StateFlow<RithmicApiUsage> = api.usage
     override val descriptor = BrokerDescriptor(credentials.brokerId,
         if (credentials.systemName.trim().startsWith("Rithmic", ignoreCase = true)) credentials.systemName.trim() else "Rithmic · ${credentials.systemName.trim()}",
         "R | Protocol 行情与净额期货账户", simulated = !credentials.environment.live,
@@ -327,7 +330,7 @@ class RithmicBroker(
                 }
                 if (active) { regular.connectionLost(); scheduleReconnect() }
             }
-        }, historyScheduler = historyScheduler.takeIf { name == "history" })
+        }, historyScheduler = historyScheduler.takeIf { name == "history" }, api = api)
         plant.start()
         when (name) { "order" -> orderPlant = plant; "pnl" -> pnlPlant = plant; "ticker" -> ticker = plant; "history" -> historyPlant = plant }
         return plant
@@ -335,7 +338,7 @@ class RithmicBroker(
 
     /** Documented handshake: ask a fresh connection for the system names, then close it before logging in. */
     private suspend fun systemNames(gateway: String): List<String> = try {
-        val probe = RithmicPlant("probe", wire.socket(gateway), scope, now, {}, {})
+        val probe = RithmicPlant("probe", wire.socket(gateway), scope, now, {}, {}, api = api)
         probe.start()
         try { withTimeout(10_000) { probe.request(Rt.REQUEST_SYSTEM_INFO) {} }.flatMap { it.strings(Rf.SYSTEM_NAME) }.distinct() }
         finally { probe.close(logout = false) }
@@ -523,6 +526,7 @@ class RithmicBroker(
         maintenance = scope.launch {
             while (isActive && !stopped) {
                 delay(1_000)
+                api.tick()
                 val recover = lock.withLock {
                     val expired = awaiting.filter { (key, wait) -> now() - wait.started >= 30_000 && key !in attemptedRecovery }.keys
                     attemptedRecovery.addAll(expired)
@@ -1770,8 +1774,11 @@ class RithmicBroker(
         fun active() = marketReady && series in watched && joiningBars[series] === bootstrap &&
             intraday[contract] === source && executionSymbol(series.first) == contract
 
+        val attemptedReads = mutableSetOf<Timeframe>()
+        var attemptedTicks = false
         suspend fun read(frame: Timeframe, from: Long, end: Long): List<Candle> =
-            withContext(HistoryRequestContext { historyPriority(series, false) }) {
+            withContext(HistoryRequestContext { historyPriority(series, false) } +
+                RithmicRead(ApiSource.GAP, retry = !attemptedReads.add(frame))) {
                 historicalRange(contract, frame, from, end).also { check(it.cacheable) }.candles
             }
 
@@ -1789,7 +1796,9 @@ class RithmicBroker(
                 }
                 val overlap = lock.withLock { source.recent(now()).filter { it.timeMs >= cutoff } }
                 val witness = overlap.firstOrNull() ?: return
-                val parts = withContext(HistoryRequestContext { historyPriority(series, false) }) {
+                val parts = withContext(HistoryRequestContext { historyPriority(series, false) } +
+                    RithmicRead(ApiSource.GAP, retry = attemptedTicks)) {
+                    attemptedTicks = true
                     plant.request(Rt.REQUEST_TICK_BAR_REPLAY, 15_000L) {
                         tickPrefix(spec, opening, cutoff, witness.timeMs)
                     }
@@ -1867,7 +1876,7 @@ class RithmicBroker(
         suspend fun read(frame: Timeframe, start: Long, end: Long): List<Candle> {
             if (start >= end) return emptyList()
             val optionalSeconds = frame.isSeconds && !series.second.isSeconds
-            val result = withContext(HistoryRequestContext { historyPriority(series, optionalSeconds) }) {
+            val result = withContext(HistoryRequestContext { historyPriority(series, optionalSeconds) } + RithmicRead(ApiSource.GAP)) {
                 historicalRange(execution, frame, start, end)
             }
             check(result.cacheable) { result.warning ?: "历史范围未确认" }
@@ -2140,7 +2149,7 @@ class RithmicBroker(
                 continue
             }
             val (next, deep) = work
-            val reader = async(HistoryRequestContext { historyPriority(next, true) }, start = CoroutineStart.LAZY) {
+            val reader = async(HistoryRequestContext { historyPriority(next, true) } + RithmicRead(ApiSource.PRELOAD), start = CoroutineStart.LAZY) {
                 try { preloadSeries(next, deep) }
                 catch (_: TimeoutCancellationException) { null }
                 catch (cancel: CancellationException) { throw cancel }
@@ -2491,14 +2500,15 @@ class RithmicBroker(
         previous?.cancel()
         closedReplayJobs[series] = scope.launch {
             val delays = if (frame.isSeconds) CLOSED_MINUTE_RETRY_DELAYS_MS.take(1) else CLOSED_MINUTE_RETRY_DELAYS_MS
-            for (wait in delays) {
+            for ((attempt, wait) in delays.withIndex()) {
                 delay(wait)
                 if (!lock.withLock { pending() }) return@launch
                 val closed = try {
                     // Start before the target open so the server can include the full target candle.
                     val from = if (frame.isSeconds) start else (start - frame.millis).coerceAtLeast(0L)
                     val result = withTimeoutOrNull(5_000L) {
-                        withContext(HistoryRequestContext { historyPriority(series, false) }) {
+                        withContext(HistoryRequestContext { historyPriority(series, false) } +
+                            RithmicRead(ApiSource.GAP, retry = attempt > 0)) {
                             historicalRange(contract, frame, from, start + frame.millis)
                         }
                     }

@@ -99,7 +99,7 @@ fun main(args: Array<String>) {
     }
     if (!isMacOs && args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
     if (System.getenv("UNITRADING_TDV_DIAGNOSTICS") == "1") com.unitrading.tradovate.ApiDiagnostics.enable()
-    com.unitrading.tradovate.ApiRequestLog.enable()
+    com.unitrading.broker.diagnostics.ApiRequestLog.enable()
     desktopApplication(args)
 }
 

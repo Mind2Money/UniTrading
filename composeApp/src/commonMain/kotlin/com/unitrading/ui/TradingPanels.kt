@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import com.unitrading.rithmic.RithmicApiUsage
 import com.unitrading.tradovate.ApiUsage
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.unit.dp
@@ -202,7 +203,8 @@ internal fun DesktopFundsBar(tag: String, onFold: () -> Unit, content: @Composab
 /** Desktop status bar: every account figure on one line, scrolling sideways only when the window is too narrow. */
 @Composable
 internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifier, note: String? = null, connected: Boolean = true, compact: Boolean = false,
-    realizedOnly: Boolean = false, apiUsage: StateFlow<ApiUsage>? = null) {
+    realizedOnly: Boolean = false, apiUsage: StateFlow<ApiUsage>? = null,
+    rithmicUsage: StateFlow<RithmicApiUsage>? = null) {
     val figures = AccountFigures(account, TradingColors)
     // The desktop funds row and the tablet terminal each paint the surface once, even for translucent themes.
     Row(modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else 16.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -215,6 +217,8 @@ internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifie
             if (apiUsage != null) {
                 if (compact) figures.others.last().let { (label, value, color) -> Metric(label, value, color = color) }
                 ApiPercent(apiUsage)
+            } else if (rithmicUsage != null) {
+                RithmicApiCount(rithmicUsage)
             }
             if (compact) Column(horizontalAlignment = Alignment.End) {
                 Text(figures.dailySource, Modifier.testTag("daily-pnl-source"), color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)

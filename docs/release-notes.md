@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 桌面和平板资金栏显示 Rithmic 当前登录近一小时的 API 请求次数。桌面端原有的「导出 API 日志」同时导出 Tradovate 和 Rithmic 的脱敏明细、接口和分钟统计，按券商区分。
 - Rithmic 使用自选行情的实时成交在本地合成日内 K 线。多窗口共用行情，首次订阅时尝试通过秒线或逐笔历史补齐当前周期，收到官方收线后同步修正相关周期。
 
 - 社区新增品种筛选、连续浏览、本地草稿、编辑与引用和右侧详情。
@@ -47,6 +48,7 @@
 
 ## English
 
+- The desktop and tablet account strip shows the last hour of Rithmic requests for the current login. The existing desktop API log export now includes redacted Tradovate and Rithmic requests with separate endpoint and minute totals by broker.
 - Rithmic now builds intraday candles from live watchlist trades and shares them across charts. When a subscription starts mid-bar, the client tries to recover earlier trades from second bars or tick history and applies official closing corrections across timeframes.
 
 - Community adds symbol filters, continuous browsing, local drafts, edits, quotes and a desktop detail pane.

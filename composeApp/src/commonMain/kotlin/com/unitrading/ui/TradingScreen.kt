@@ -82,6 +82,7 @@ import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.PineInputAnchor
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
+import com.unitrading.rithmic.RithmicBroker
 import com.unitrading.tradovate.TradovateBroker
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
@@ -3226,7 +3227,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else if (desktop && !tablet && !chartFullscreen) {
                             MainFundsBar(runtime.desktopLayout) {
                                 AccountStrip(mainAccount, note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
-                                    else remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker)
+                                    else remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage,
+                                    rithmicUsage = (plugin as? RithmicBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker)
                             }
                         }
                     },
@@ -3554,7 +3556,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             tablet = tablet,
                             tabletAccountBar = if (tablet) { { m -> AccountStrip(mainAccount, m,
                                 note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
-                                    else remoteAccountNote, connected = statusMarket.connected, compact = true, apiUsage = (plugin as? TradovateBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker) } } else null,
+                                    else remoteAccountNote, connected = statusMarket.connected, compact = true, apiUsage = (plugin as? TradovateBroker)?.apiUsage,
+                                    rithmicUsage = (plugin as? RithmicBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker) } } else null,
                             onCompactOrderOpen = if (desktopStyle && !floatingMode && !wide && !contextOrderSidebar) ({
                                 contextOrderSidebar = true
                                 contextOrderRequest++
@@ -3707,7 +3710,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         }
                                         if (!childFull && childFundsOpen) DesktopFundsBar("detached-funds-$id", onFold = { childFundsOpen = false }) {
                                             AccountStrip(childAccount, Modifier.testTag("detached-account-strip-$id"),
-                                                note = remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker)
+                                                note = remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage,
+                                                rithmicUsage = (plugin as? RithmicBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker)
                                         }
                                     }
                                 }
