@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 软件激活后自动从 UniTrading 同步 24 个 CME Group 期货品种的电子交易日历，无需登录社区。图表、回放和指标识别节假日提前收盘及分段交易。下载失败时保留已验证的本地缓存。
+- TDV 和 Rithmic 优先采用服务器 CME 日历。点击实时图表的开休市标签可查来源、版本和最近完整交易日。TDV 按该交易日核对连续合约与候选月份的日线。无有效覆盖时沿用券商或本地时段。
+
 - 社区新增品种筛选、连续浏览、本地草稿、编辑与引用和右侧详情。
 - 桌面端可从交易历史生成单笔复盘、同合约多笔复盘和每日战报。客户端在确认发布后上传原图与缩略图，初始仅自己可见，默认隐藏价格、数量、手续费和盈亏金额。新动态仅接受交易历史生成的配图，评论仅支持文字。旧图片保留原有访问权限。
 - 指标库新增使用说明、版本关联、评分、授权申请和创作者统计。新增按账户分组的周榜、月榜、稳定性、连胜、复盘榜和累计曲线。新用户公开、参榜默认关闭，跨日记录逐次确认。需同步升级社区服务。
@@ -44,6 +47,9 @@
 - 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
 
 ## English
+
+- After activation, UniTrading syncs electronic trading schedules for 24 CME Group futures products without a community login. Charts, replay and indicators account for early closes and split sessions. Failed updates preserve the last validated local copy.
+- Tradovate and Rithmic now prioritize the server CME calendar. Select the session badge on a live chart to check its source, revision and last completed trade date. Tradovate checks daily bars for that date before matching a contract month. Broker or local schedules remain available outside calendar coverage.
 
 - Community adds symbol filters, continuous browsing, local drafts, edits, quotes and a desktop detail pane.
 - Create single-trade, multi-trade and daily reports from desktop trade history. The app renders both sizes locally and uploads them on confirmation. Reports start private with prices, quantities, fees and cash results hidden. New post images must come from trade history. Replies are text-only. Existing images keep their access controls.

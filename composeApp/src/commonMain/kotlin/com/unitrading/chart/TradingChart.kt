@@ -349,8 +349,9 @@ fun TradingChart(
     val range = plotViewport.range(candles.size)
     val slots = plotViewport.slots(candles.size)
     val visible = if (range.isEmpty()) emptyList() else candles.slice(range)
+    val calendar by CmeTradingCalendars.snapshots.collectAsState()
     val divider = chrome.tradingDayDivider
-    val dividerSlots = remember(candles, range, instrument.symbol, timeframe, chrome.regularSession, chrome.replaySession, rangeBars != null, divider.visible) {
+    val dividerSlots = remember(calendar, candles, range, instrument.symbol, timeframe, chrome.regularSession, chrome.replaySession, rangeBars != null, divider.visible) {
         if (divider.visible && (rangeBars != null || timeframe.seconds < Timeframe.DAY))
             tradingDayDividerSlots(candles, range, instrument.symbol, chrome.regularSession, chrome.replaySession)
         else emptyList()
@@ -387,7 +388,7 @@ fun TradingChart(
     val pineClock = chrome.pineReplayTime ?: quote?.timeMs
     val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime,
         instrument, chrome.regularSession, chrome.pineElectronicSession)
-    val pineFrame = if (rangeBars == null) rememberChartPine(marketDataSource to chrome.pineHistoryRevision, instrument, timeframe, configuredIndicators, activePineIds, candles,
+    val pineFrame = if (rangeBars == null) rememberChartPine(Triple(marketDataSource, chrome.pineHistoryRevision, calendar.revision), instrument, timeframe, configuredIndicators, activePineIds, candles,
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,
@@ -499,6 +500,7 @@ fun TradingChart(
     val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt, chrome.sessionCalendar)
     val countdown = when {
         rangeBars != null || nowMs == null -> null
+        remote && chrome.replayAxisSession == null && marketState == MarketSessionState.CLOSED -> null
         environment.isRithmicChartSource && chrome.replayAxisSession == null && !timeframe.isDaily ->
             if (marketState == MarketSessionState.OPEN) rithmicIntradayCountdown(instrument.symbol, timeframe, chrome.regularSession, nowMs) else null
         chrome.replaySession != null -> candles.lastOrNull()?.let { bar ->
@@ -506,7 +508,13 @@ fun TradingChart(
             val end = if (timeframe == Timeframe.D1) window.closeMs else window.bucketEnd(bar.timeMs, timeframe)
             barCountdown(bar.timeMs, end - bar.timeMs, nowMs)
         }
-        else -> candles.lastOrNull()?.let { barCountdown(it.timeMs, periodMs, nowMs) }
+        else -> candles.lastOrNull()?.let { bar ->
+            val hours = if (!chrome.regularSession && !timeframe.isDaily) calendar.schedule(instrument.symbol) else null
+            if (hours != null && hours.covers(bar.timeMs)) {
+                val segment = hours.at(bar.timeMs) ?: return@let null
+                barCountdown(bar.timeMs, minOf(periodMs, segment.closeMs - bar.timeMs), nowMs)
+            } else barCountdown(bar.timeMs, periodMs, nowMs)
+        }
     }
     // This quote is only painted; order previews, gestures and trading still use `quote`.
     val displayQuote = quote ?: chrome.statusQuote
@@ -1984,6 +1992,9 @@ fun TradingChart(
                                         else -> "按键后确认"
                                     }
                                 }, keysLive = chartFocused, zoneId = chrome.chartTimeZone.zoneId,
+                                calendarContext = if (remote && chrome.replayAxisSession == null && nowMs != null)
+                                    com.unitrading.ui.CalendarContext(nowMs, chrome.marketDataSource?.descriptor?.environment ?: environment,
+                                        chrome.sessionCalendar) else null,
                                 rangeTicks = rangeTicks)
                         }
                         if (showPricePane) {

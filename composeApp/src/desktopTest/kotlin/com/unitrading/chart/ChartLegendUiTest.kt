@@ -26,6 +26,26 @@ class ChartLegendUiTest {
     private val feed = OfflineOrderBroker()
     private val time = Instant.parse("2026-12-16T06:00:00Z").toEpochMilliseconds()
 
+    @Test fun calendarBadgeOpensFeedDetailsWithoutSendingAnOrder() =
+        runDesktopComposeUiTest(width = 540, height = 350) {
+            val spec = Instrument("@MNQ", "Micro Nasdaq", "连续合约", 2, tickValueMicrosPerLot = 1000,
+                isContinuous = true, tradeSymbol = "MNQH7")
+            var action: Side? = null
+            setContent {
+                TradingTheme {
+                    ChartLegend(spec, Timeframe.M5, null, null, null, true, false, {}, { action = it },
+                        marketState = MarketSessionState.CLOSED,
+                        calendarContext = CalendarContext(Instant.parse("2026-12-26T12:31:22Z").toEpochMilliseconds(),
+                            BrokerEnvironment.RITHMIC_PAPER, null))
+                }
+            }
+            onNodeWithTag("chart-market-session").performClick()
+            onNodeWithTag("cme-calendar-info").assertExists()
+            onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertExists()
+            onNodeWithText("备用 · 本地时段规则").assertExists()
+            assertNull(action)
+        }
+
     @Test fun emptyAreasPreserveCandleAndPlotPixelsWhileClockAndControlsRemainUsable() =
         runDesktopComposeUiTest(width = 830, height = 340) {
             val bar = Candle(time, 2628325, 2630675, 2626075, 2627500)

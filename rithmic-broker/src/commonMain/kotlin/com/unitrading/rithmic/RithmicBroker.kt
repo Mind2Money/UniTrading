@@ -133,6 +133,7 @@ class RithmicBroker(
     private val subscribedQuotes = mutableSetOf<String>()
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
     private var electronicSources = emptyMap<Pair<String, Timeframe>, Pair<String, Timeframe>>()
+    private val calendarRevisions = mutableMapOf<Pair<String, Timeframe>, String>()
     private var electronicHistory = emptyMap<Pair<String, Timeframe>, List<Candle>>()
     /** Only completed candles from the broker may become disk checkpoints. */
     private val confirmedHistory = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
@@ -521,10 +522,17 @@ class RithmicBroker(
             while (isActive && !stopped) {
                 delay(1_000)
                 val recover = lock.withLock {
+                    // A calendar can arrive during a holiday. Rebuild from received bars even
+                    // when there are no new ticks to wake the chart. Never resubscribe here.
+                    val snapshot = CmeTradingCalendars.snapshots.value
+                    val stale = electronicSources.filter { (display, source) ->
+                        source in history && calendarRevisions[display] != snapshot.revision
+                    }.values.distinct()
+                    for (source in stale) updateTimeHistory(source, history.getValue(source), snapshot = snapshot)
                     val expired = awaiting.filter { (key, wait) -> now() - wait.started >= 30_000 && key !in attemptedRecovery }.keys
                     attemptedRecovery.addAll(expired)
                     unknownCommands.addAll(expired)
-                    if (expired.isNotEmpty()) publish()
+                    if (expired.isNotEmpty() || stale.isNotEmpty()) publish()
                     expired.isNotEmpty()
                 }
                 if (recover && recoveryJob?.isActive != true) recoveryJob = scope.launch {
@@ -1171,14 +1179,17 @@ class RithmicBroker(
     }
 
     /** Only rebuild the affected display buckets for native corrections and live trades. */
-    private fun updateTimeHistory(series: Pair<String, Timeframe>, bars: List<Candle>, changedAt: Long? = null) {
+    private fun updateTimeHistory(series: Pair<String, Timeframe>, bars: List<Candle>, changedAt: Long? = null,
+        snapshot: CmeSnapshot = CmeTradingCalendars.snapshots.value) {
         history = history + (series to bars)
         for ((display, source) in electronicSources) {
             if (source != series) continue
             val old = electronicHistory[display].orEmpty()
-            val rebuildFrom = changedAt?.takeIf { old.isNotEmpty() }
-                ?.let { cmeElectronicSessionAt(it)?.bucketStart(it, display.second) }
-            val projected = aggregateCmeElectronicBars(bars, display.second, bars.firstOrNull()?.timeMs ?: 0L, old, rebuildFrom)
+            val unchanged = calendarRevisions[display] == snapshot.revision
+            val rebuildFrom = changedAt?.takeIf { old.isNotEmpty() && unchanged }
+                ?.let { snapshot.session(display.first, it)?.bucketStart(it, display.second) }
+            val projected = aggregateCmeElectronicBars(bars, display.second, bars.firstOrNull()?.timeMs ?: 0L, old, rebuildFrom, display.first, snapshot)
+            calendarRevisions[display] = snapshot.revision
             electronicHistory = electronicHistory + (display to projected)
         }
     }
@@ -1217,9 +1228,11 @@ class RithmicBroker(
             if (until <= from) return HistoricalRangeResult(emptyList())
             val native = historicalRange(symbol, input, from, until)
             // A replay page may end mid-bucket. Fetch through its close, then select by its open.
-            val candles = aggregateCmeElectronicBars(completedBars(input, native.candles, asOf), timeframe, from)
+            val snapshot = CmeTradingCalendars.snapshots.value
+            val candles = aggregateCmeElectronicBars(completedBars(input, native.candles, asOf), timeframe, from,
+                symbol = symbol, snapshot = snapshot)
                 .filter { it.timeMs in startMs until endMs &&
-                    cmeElectronicSessionAt(it.timeMs)?.bucketEnd(it.timeMs, timeframe)?.let { end -> end <= asOf } == true }
+                    snapshot.session(symbol, it.timeMs)?.bucketEnd(it.timeMs, timeframe)?.let { end -> end <= asOf } == true }
             return native.copy(candles = candles)
         }
         val (plant, generation) = lock.withLock {
@@ -1597,12 +1610,16 @@ class RithmicBroker(
             lock.withLock {
                 if (electronicSources == projected) {
                     electronicHistory = electronicHistory.filterKeys { it in projected }
+                    calendarRevisions.keys.retainAll(projected.keys)
                     // Existing charts may already have the same native series subscribed.
                     for (display in newlyProjected) {
                         val source = projected.getValue(display)
                         if (source in previous && display !in electronicHistory) {
                             val bars = history[source].orEmpty()
-                            electronicHistory = electronicHistory + (display to aggregateCmeElectronicBars(bars, display.second, bars.firstOrNull()?.timeMs ?: 0L))
+                            val snapshot = CmeTradingCalendars.snapshots.value
+                            electronicHistory = electronicHistory + (display to aggregateCmeElectronicBars(bars, display.second,
+                                bars.firstOrNull()?.timeMs ?: 0L, symbol = display.first, snapshot = snapshot))
+                            calendarRevisions[display] = snapshot.revision
                             publish()
                         }
                     }

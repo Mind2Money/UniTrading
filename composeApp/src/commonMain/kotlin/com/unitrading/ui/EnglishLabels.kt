@@ -150,6 +150,9 @@ private fun populate(addLabels: (String) -> Unit) {
 请手动确认月份|Confirm the month manually
 收盘价和成交量无法唯一匹配|Close and volume do not identify a unique month
 缺少完整交易日历或日线数据|Incomplete trading calendar or daily bars
+已使用 CME 日历|CME calendar applied
+TDV 日线核对未完成|TDV daily bar verification incomplete
+CME 交易日收盘价与成交量匹配（非券商确认）|CME trading date close and volume match (unconfirmed by broker)
 请手动更新|Refresh manually
 行情权限不足|Market data permission required
 实时行情权限不足|Real-time quotes not authorized
