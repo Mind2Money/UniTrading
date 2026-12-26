@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- 桌面端新增软件内「社区」标签页，切换图表可保留社区浏览位置与草稿。手机支持竖屏导航和横屏左右手侧栏。
+- 支持图文动态、话题、个人资料、分享码、收藏、互动通知及消息设置，新增屏蔽、举报与社区管理。交易盈亏仍需单独确认分享。
+- 优化社区分页和盈利日榜查询，增加受限图片分发、缩略图缓存及可选的每日加密备份。新版社区功能需要配套升级服务端。
+
 - 主界面的批量平仓只保留右上角两个账户按钮。移除持仓栏和窄窗口设置中的重复入口，保留单笔平仓与原有确认流程。
 - 桌面交易列表的表头、数据、操作和合计居中。合约列保留明细箭头，去掉首字母圆标，盈亏曲线移到数字下方。
 - 筛选、显示设置及绘图工具的展开菜单与图层菜单共用主题底色、圆角、边框和悬停样式。
@@ -29,6 +33,10 @@
 - 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
 
 ## English
+
+- Open Community in a dedicated desktop tab and keep your place and draft when switching charts. Phone navigation adapts to portrait and left- or right-handed landscape use.
+- Share posts and pictures, follow topics, edit profiles, copy post codes and manage notifications. Blocking, reporting and moderation are supported. Sharing P&L still requires separate confirmation.
+- Batch feed queries, cache public daily ranks and load thumbnails on demand. The matching service upgrade adds private image delivery and optional daily encrypted backups.
 
 - Kept both desktop account close buttons in the top right and removed duplicate batch actions from the positions bar and narrow settings menu. Individual position actions and confirmations remain available.
 - Centered headers, values, actions and totals in the desktop trading lists. The contract column keeps its detail arrow without letter badges. P&L charts now sit below their values.

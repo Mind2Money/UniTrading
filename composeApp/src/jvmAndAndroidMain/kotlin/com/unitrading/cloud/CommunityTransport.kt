@@ -62,7 +62,7 @@ internal class CommunityClient(private val transport: CommunityTransport) {
     val pine = com.unitrading.ui.CommunityPine({ if (session == null) null else epoch }) { expected, op, data ->
         val key = session
         if (key == null || epoch != expected) throw com.unitrading.ui.PineHttpError(401)
-        try { transport.post(op, key, data) }
+        try { resolveMedia(op,transport.post(op, key, data)) }
         catch (failure: CloudFailure) {
             if (failure.status == 401 && session == key) clear()
             throw com.unitrading.ui.PineHttpError(failure.status)

@@ -5,10 +5,13 @@ test "$(id -u)" = 0
 umask 077
 test -f /var/lib/utauth/accounts.db
 test -f /opt/utauth/service.py
-/usr/bin/python3 -c 'import service, time; assert hasattr(service,"layouts") and hasattr(service,"pine") and hasattr(service,"drawing_templates") and hasattr(service,"account_labels") and hasattr(service,"community_social") and service.social_day(int(time.time()))'
+/usr/bin/python3 -c 'import service, time, community_extra, community_media, PIL.Image; assert hasattr(service,"layouts") and hasattr(service,"pine") and hasattr(service,"drawing_templates") and hasattr(service,"account_labels") and hasattr(service,"community_social") and service.social_day(int(time.time()))'
 backup=$(mktemp -d /root/ut-backup.XXXXXXXX)
 echo "Backup: $backup"
 cp /opt/utauth/service.py "$backup/"
+for module in community_extra.py community_media.py; do
+  if [[ -f "/opt/utauth/$module" ]]; then cp "/opt/utauth/$module" "$backup/"; fi
+done
 rollback(){
   trap - ERR
   systemctl stop utauth
@@ -20,6 +23,10 @@ with sqlite3.connect(sys.argv[1]+'/accounts.db') as src,sqlite3.connect('/var/li
 PYRESTORE
   fi
   cp "$backup/service.py" /opt/utauth/service.py
+  for module in community_extra.py community_media.py; do
+    if [[ -f "$backup/$module" ]]; then cp "$backup/$module" /opt/utauth/
+    else rm -f "/opt/utauth/$module"; fi
+  done
   systemctl restart utauth
 }
 trap rollback ERR
@@ -30,7 +37,7 @@ with sqlite3.connect('/var/lib/utauth/accounts.db') as src,sqlite3.connect(sys.a
     src.backup(dst)
 PY
 touch "$backup/complete"
-install -m644 service.py /opt/utauth/service.py
+install -m644 community_extra.py community_media.py service.py /opt/utauth/
 /usr/local/bin/utauth init
 systemctl start utauth
 for i in {1..15}; do
