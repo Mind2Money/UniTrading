@@ -75,6 +75,7 @@ internal class DrawingLayer(val controller: ChartDrawings) {
     var indicatorValuesAt: (Int) -> List<Double> = { emptyList() }
     val focus = FocusRequester()
     var frame: DrawingFrame? = null
+    var barAnchor by mutableStateOf<DrawingBarAnchor?>(null)
     /** Where the mouse rests, for the dot cursor. */
     var hoverPoint by mutableStateOf<Offset?>(null)
 
@@ -150,6 +151,9 @@ internal fun prepareLayerFrame(layer: DrawingLayer, order: (String) -> Long): Dr
     val ctx = layer.ctx ?: return null
     val frame = layer.controller.frame(ctx, order)
     layer.frame = frame
+    // Only the floating bar's layout reads this state. Panning need not recompose the chart.
+    layer.barAnchor = if (frame.selectedIds.isEmpty()) null
+        else DrawingBarAnchor(ctx.coords.plot, frame.selectedBounds(ctx.coords.plot))
     return frame
 }
 

@@ -307,7 +307,8 @@ private fun IconPicker(drawings: ChartDrawings, close: () -> Unit) {
  * then magnet, keep drawing, lock, hide and remove. [onRemoveIndicators] clears the chart's indicators.
  */
 @Composable
-internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemoveIndicators: () -> Unit, modifier: Modifier = Modifier) {
+internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemoveIndicators: () -> Unit, modifier: Modifier = Modifier,
+    historyVisible: Boolean? = null, onHistoryChange: (Boolean) -> Unit = {}) {
     val colors = TradingColors
     Column(modifier.width(DrawingToolbarWidth).fillMaxHeight().guideAnchor(GuideTarget.DRAWINGS)
         .background(colors.Surface).verticalScroll(rememberScrollState()).testTag("drawing-toolbar").padding(vertical = 4.dp)) {
@@ -352,13 +353,16 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
             CheckRow("锁定指标", "drawing-lock-indicators", drawings.lockIndicators) { drawings.lockIndicators = !drawings.lockIndicators; close() }
             CheckRow("锁定所有", "drawing-lock-all", lockAll) { val next = !lockAll; drawings.lockDrawings = next; drawings.lockIndicators = next; close() }
         }
-        val anyHidden = drawings.peek || drawings.anyHidden
+        val layers = drawings.menuLayers(historyVisible)
+        val allHidden = layers.size == OverlayLayer.entries.size
+        val anyHidden = drawings.peek || layers.isNotEmpty()
         ToolbarButton(if (anyHidden) DrawingIcons.EyeOff else DrawingIcons.Eye, "图表可见性", "drawing-hide", anyHidden,
             { drawings.hideDrawings = !drawings.hideDrawings }, eye = drawings) { close ->
             OverlayLayer.entries.forEach { layer ->
-                val hidden = drawings.hidden(layer)
+                val hidden = layer in layers
                 CheckRow(layer.label, "drawing-hide-${layer.tag}", hidden) {
-                    drawings.setHidden(layer, !hidden)
+                    if (layer == OverlayLayer.HISTORY && historyVisible != null) drawings.toggleHistory(historyVisible, onHistoryChange)
+                    else drawings.setHidden(layer, !hidden)
                     close()
                 }
             }
@@ -367,8 +371,8 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
                     "drawing-show-hidden") { drawings.showHidden(); close() }
             }
             ChartToolDivider()
-            CheckRow("隐藏所有", "drawing-hide-all", drawings.allHidden, partial = drawings.anyHidden && !drawings.allHidden) {
-                drawings.toggleHideAll()
+            CheckRow("隐藏所有", "drawing-hide-all", allHidden, partial = layers.isNotEmpty() && !allHidden) {
+                drawings.toggleHideAll(historyVisible, onHistoryChange)
                 close()
             }
         }

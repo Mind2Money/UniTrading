@@ -205,15 +205,12 @@ fun TradingChart(
     val localLayers = remember { ChartLayerState() }
     val layerState = chrome.layerState ?: localLayers
     var localShowHistory by layerState::showHistory
-    // The eye menu only masks overlays on this chart. In particular, it must not write the shared
-    // history preference or replace independent position and pending-order selections.
-    val hideHistory = chrome.drawings?.hideHistory == true
-    val showHistory = !hideHistory && (chrome.showHistory ?: localShowHistory)
+    val showHistory = chrome.showHistory ?: (localShowHistory && chrome.drawings?.hideHistory != true)
     val showPositions = layerState.positionsVisible(chrome.drawings)
     val showOrders = layerState.ordersVisible(chrome.drawings)
     var showData by layerState::showData
     fun setHistory(visible: Boolean) {
-        if (visible) chrome.drawings?.hideHistory = false
+        if (chrome.showHistory == null && visible) chrome.drawings?.hideHistory = false
         if (chrome.layerState != null || chrome.showHistory == null) localShowHistory = visible
         if (chrome.showHistory != null) chrome.onShowHistory(visible)
     }
@@ -2037,10 +2034,10 @@ fun TradingChart(
             selectedPosition?.protectionNote?.takeIf { showPricePane }?.let { note ->
                 Text(note, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
             }
-            selectedTrade?.takeIf { showPricePane && !hideHistory }?.let { trade ->
+            selectedTrade?.takeIf { showPricePane && showHistory }?.let { trade ->
                 Text("选中历史  #${trade.id} · ${if (trade.directionKnown) trade.side.label() else "买卖配对"} ${instrument.formatQuantity(trade.lotsHundredths)} ${instrument.quantityUnit} · ${trade.netPnlMicros?.let { money(it, true) } ?: "毛 " + (trade.grossPnlMicros?.let { money(it, true) } ?: "—") + "（费用未知）"} USD · ${trade.reason}", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
             }
-            selectedExecution?.takeIf { showPricePane && !hideHistory }?.let { fill ->
+            selectedExecution?.takeIf { showPricePane && showHistory }?.let { fill ->
                 Text("选中成交 #${fill.id} · ${chartDateTime(fill.timeMs, zoneId = chrome.chartTimeZone.zoneId)} ${chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label} · ${fill.side.label()} ${instrument.formatQuantity(fill.lotsHundredths)} ${instrument.quantityUnit} · ${instrument.formatPrice(fill.price)}",
                     Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("selected-execution"), style = MaterialTheme.typography.labelSmall)
             }

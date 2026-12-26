@@ -205,7 +205,7 @@ internal class DrawingHistory {
     private fun refresh() { canUndo = undone.isNotEmpty(); canRedo = redone.isNotEmpty() }
 }
 
-/** Temporary per-chart overlays in the order of the eye menu. These never change stored objects or alert rules. */
+/** Overlays in eye-menu order. History follows the shared marker preference or the replay session. */
 internal enum class OverlayLayer(val label: String, val tag: String) {
     DRAWINGS("隐藏绘图", "drawings"),
     INDICATORS("隐藏指标", "indicators"),
@@ -314,14 +314,27 @@ class ChartDrawings internal constructor(
         hiddenLayers = if (hide) hiddenLayers + layer else hiddenLayers - layer
     }
 
-    internal fun toggleHideAll() {
-        if (allHidden) {
-            hiddenLayers = beforeHideAll
-            beforeHideAll = emptySet()
-        } else {
-            beforeHideAll = hiddenLayers
-            hiddenLayers = OverlayLayer.entries.toSet()
-        }
+    // Live charts and replay each supply one source of truth for history. Never keep a
+    // second history mask on a bound chart, even when restoring a partial selection.
+    internal fun menuLayers(historyVisible: Boolean?): Set<OverlayLayer> = when (historyVisible) {
+        true -> hiddenLayers - OverlayLayer.HISTORY
+        false -> hiddenLayers + OverlayLayer.HISTORY
+        null -> hiddenLayers
+    }
+
+    internal fun toggleHideAll(historyVisible: Boolean? = null, setHistory: (Boolean) -> Unit = {}) {
+        val current = menuLayers(historyVisible)
+        val restore = current.size == OverlayLayer.entries.size
+        val next = if (restore) beforeHideAll else OverlayLayer.entries.toSet()
+        beforeHideAll = if (restore) emptySet() else current
+        hiddenLayers = if (historyVisible == null) next else next - OverlayLayer.HISTORY
+        val visible = OverlayLayer.HISTORY !in next
+        if (historyVisible != null && historyVisible != visible) setHistory(visible)
+    }
+
+    internal fun toggleHistory(visible: Boolean, setHistory: (Boolean) -> Unit) {
+        beforeHideAll = emptySet()
+        setHistory(!visible)
     }
 
     var hideDrawings: Boolean

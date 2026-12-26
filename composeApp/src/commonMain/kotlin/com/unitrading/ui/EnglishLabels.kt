@@ -1598,6 +1598,7 @@ SL 盈亏|SL P/L
 拖动回放控制栏|Drag replay controls
 拖动图表平移|Drag to pan
 拖动工具条|Drag toolbar
+取消选择|Deselect
 拖动指标窗口上沿调整高度|Drag the top of an indicator pane to resize
 拖动排序|Drag to reorder
 拖动收藏栏|Drag favorites

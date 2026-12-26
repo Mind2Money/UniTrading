@@ -382,6 +382,7 @@ class DrawingToolbarUiTest {
     }
 
     @Test fun visibilityMenuIndicatesPartialStateAndRestoresTheSelection() {
+        runtime.chartPreferences.selectHistoryVisible(true)
         show()
         fun open() {
             compose.onNodeWithTag("drawing-hide-menu").performScrollTo().performClick()
@@ -410,6 +411,57 @@ class DrawingToolbarUiTest {
         item("trading").assertIsOff()
         item("history").performClick()
         compose.runOnIdle { assertFalse(drawings.anyHidden) }
+    }
+
+    @Test fun historyMenuFollowsTheSettingAndPersistsInBothDirections() {
+        show()
+        val prefs = runtime.chartPreferences
+        fun open() = compose.onNodeWithTag("drawing-hide-menu").performScrollTo().performClick()
+        val history = compose.onNodeWithTag("drawing-hide-history")
+        val all = compose.onNodeWithTag("drawing-hide-all")
+        open()
+        history.assertIsOn().performClick()
+        compose.waitUntil(5000) { prefs.preferences.value.showHistory }
+        open()
+        history.assertIsOff()
+        all.performClick()
+        compose.waitUntil(5000) { !prefs.preferences.value.showHistory }
+        open()
+        history.assertIsOn()
+        all.assertIsOn().performClick()
+        compose.waitUntil(5000) { prefs.preferences.value.showHistory }
+        compose.runOnIdle { prefs.selectHistoryVisible(false) }
+        open()
+        history.assertIsOn()
+        compose.runOnIdle { prefs.selectHistoryVisible(true) }
+        history.assertIsOff().performClick()
+        compose.waitUntil(5000) { !prefs.preferences.value.showHistory }
+        assertFalse(prefs.historyVisible.value)
+    }
+
+    @Test fun drawingBarFollowsSelectionAndSupportsGroupActions() {
+        show()
+        fun line(x: Float, y: Float) {
+            compose.runOnIdle { drawings.chooseTool(DrawingTool.TREND_LINE) }
+            clickChart(x, y)
+            clickChart(x + .16f, y - .12f)
+        }
+        line(.18f, .4f)
+        val chart = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().boundsInRoot
+        fun bar() = compose.onNodeWithTag("drawing-bar").fetchSemanticsNode().boundsInRoot
+        val first = bar()
+        assertTrue(first.center.x < chart.center.x && first.top > chart.top + chart.height * .38f, "$first in $chart")
+        line(.56f, .56f)
+        val second = bar()
+        assertTrue(second.center.x > first.center.x && second.top > first.top, "$first -> $second")
+        compose.runOnIdle { drawings.selectMany(drawings.drawings.map { it.id }.toSet()) }
+        compose.onNodeWithTag("drawing-group").performClick()
+        compose.onNodeWithTag("drawing-ungroup").assertExists()
+        val group = bar()
+        assertTrue(group.center.x in first.center.x..second.center.x)
+        assertTrue(group.left >= chart.left && group.right <= chart.right && group.bottom <= chart.bottom)
+        compose.onNodeWithTag("drawing-deselect").performClick()
+        compose.onNodeWithTag("drawing-bar").assertDoesNotExist()
     }
 
     @Test fun hideAndCursorControlsReachTheChart() {

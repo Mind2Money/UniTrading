@@ -673,6 +673,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         if (showRangeRthNotice) RangeRthNotice { showRangeRthNotice = false }
         val historyVisible by runtime.chartPreferences.historyVisible.collectAsState()
+        fun changeHistory(visible: Boolean) {
+            val preferences = runtime.chartPreferences
+            preferences.selectHistoryVisible(visible)
+            scope.launch { preferences.saveHistoryVisibility() }
+        }
         val selectedPriceAxis by runtime.chartPreferences.priceAxis.collectAsState()
         val lockedCrosshairTime by runtime.chartLockedTime.collectAsState()
         val intervals = IntervalOptions(chartPreferences.favorites, chartPreferences.custom,
@@ -2195,10 +2200,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val chartShort = chartCompact && maxHeight < 550.dp
                     Row(Modifier.fillMaxSize()) {
                     if (!workspaceFullscreen(chartWorkspace) && !shared && !focusedPlot && !cleanLandscape && !(immersive && orderActive)) {
-                        if (tablet && drawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
-                            { scope.launch { indicatorController.apply(com.unitrading.app.IndicatorSettings()) } })
-                        else if (!tablet && (!chartCompact || drawings.toolbarOpen)) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
-                            { scope.launch { indicatorController.apply(com.unitrading.app.IndicatorSettings()) } })
+                        if (drawings.toolbarOpen || (!tablet && !chartCompact)) com.unitrading.chart.drawing.DrawingToolbar(drawings, chartIndicatorSettings.indicators.size,
+                            { scope.launch { indicatorController.apply(IndicatorSettings()) } },
+                            historyVisible = historyVisible, onHistoryChange = ::changeHistory)
                     }
                     val palette = TradingColors
                     val chartColors = remember(palette, appearance.candleColors) {
@@ -2244,10 +2248,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             tabAxis = chartData.axis,
                             chartViewId = if (chartId == MAIN_CHART) null
                                 else "$chartId:${chartPreferences.drawingLayoutEpochs[chartWorkspace] ?: 0L}",
-                            showHistory = historyVisible, onShowHistory = { visible ->
-                                runtime.chartPreferences.selectHistoryVisible(visible)
-                                scope.launch { runtime.chartPreferences.saveHistoryVisibility() }
-                            },
+                            showHistory = historyVisible, onShowHistory = ::changeHistory,
                             sharedToolbar = shared || immersive, layerState = if (shared || phoneSplit || immersive) layersFor(chartId) else null,
                             phoneLayout = if (!shared) phonePicker else null,
                             chartStyle = chartPreferences.styleForChart(chartId),
@@ -2507,7 +2508,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         Row(Modifier.weight(1f).fillMaxWidth()) {
                             if (!workspaceFullscreen(workspace) && !(immersive && (cleanLandscape || orderActive))) {
                                 if ((!tablet && !phoneScreen) || currentDrawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(currentDrawings, indicatorSettings.indicators.size,
-                                    { scope.launch { indicatorController.apply(IndicatorSettings()) } })
+                                    { scope.launch { indicatorController.apply(IndicatorSettings()) } },
+                                    historyVisible = historyVisible, onHistoryChange = ::changeHistory)
                             }
                             key(workspace) {
                                 ChartSplitWorkspace(if (phoneScreen) phoneLayout else layoutOf(workspace), selected, { id, cellModifier -> chartView(id, cellModifier, true) },

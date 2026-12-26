@@ -382,7 +382,6 @@ internal fun SettingsPage(
             trailingContent = { CompactSwitch(historyVisible, onCheckedChange = null) },
             modifier = Modifier.toggleable(historyVisible, role = Role.Switch, onValueChange = { visible ->
                 val controller = runtime.chartPreferences
-                if (visible) runtime.drawingsForChart(activeChartId).hideHistory = false
                 controller.selectHistoryVisible(visible)
                 preferenceScope.launch { controller.saveHistoryVisibility() }
             }).testTag("settings-chart-history"),

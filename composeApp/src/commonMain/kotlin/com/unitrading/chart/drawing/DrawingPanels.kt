@@ -9,6 +9,7 @@ import com.unitrading.chart.ChartPopupDivider
 import com.unitrading.chart.ChartPopupItem
 import com.unitrading.chart.IndicatorVisibility
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
@@ -26,6 +27,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -117,21 +121,35 @@ private fun MenuButton(label: String, tag: String, content: @Composable (close: 
 
 /** Quick edits of the selected drawing; it can be dragged away from what it covers. */
 @Composable
-internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Modifier, onAlert: ((Drawing) -> Unit)? = null) {
+internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Modifier, onAlert: ((Drawing) -> Unit)? = null,
+    layer: DrawingLayer? = null) {
     val d = drawings.selected ?: return
-    var offset by remember { mutableStateOf(IntOffset.Zero) }
+    var offset by remember(drawings.selection) { mutableStateOf(IntOffset.Zero) }
     /** The drawing as it was before an opacity drag, so the whole drag is one undo step. */
     var opacityStart by remember(d.id) { mutableStateOf<Drawing?>(null) }
     val batch = drawings.selection.size > 1
     val locked = d.locked || drawings.lockDrawings
     val button = Modifier.size(32.dp)
     fun style(change: DrawingStyle.() -> DrawingStyle) = drawings.update(d.copy(style = d.style.change()))
-    Surface(modifier.offset { offset }.testTag("drawing-bar"), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp) {
+    val placement = if (layer == null) modifier.offset { offset } else modifier.layout { measurable, constraints ->
+        val anchor = layer.barAnchor
+        val chart = Rect(0f, 0f, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        val plot = anchor?.plot?.intersect(chart)?.takeIf { it.width > 48.dp.toPx() && it.height > 48.dp.toPx() } ?: chart
+        val area = plot.deflate(6.dp.toPx()).takeUnless { it.isEmpty } ?: chart
+        val bar = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0, maxWidth = area.width.toInt()))
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            val point = drawingBarPosition(area, anchor?.selection, IntSize(bar.width, bar.height), 12.dp.toPx(), offset)
+            bar.place(point.x, point.y)
+        }
+    }
+    val colors = MaterialTheme.colorScheme
+    Surface(placement.testTag("drawing-bar"), shape = MaterialTheme.shapes.medium, color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant), shadowElevation = 5.dp) {
         Column(Modifier.widthIn(max = 460.dp)) {
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(width = 16.dp, height = 36.dp).pointerInput(Unit) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(width = 20.dp, height = 32.dp).testTag("drawing-bar-grip").pointerInput(drawings.selection) {
                     detectDragGestures { change, amount -> change.consume(); offset = IntOffset(offset.x + amount.x.roundToInt(), offset.y + amount.y.roundToInt()) }
-                }, contentAlignment = Alignment.Center) { Icon(AppIcons.DragIndicator, contentDescription = "拖动工具条", Modifier.size(14.dp), tint = TradingColors.Muted) }
+                }, contentAlignment = Alignment.Center) { Icon(AppIcons.DragIndicator, contentDescription = "拖动工具条", Modifier.size(17.dp), tint = TradingColors.Muted) }
                 if (batch) {
                     BatchActions(drawings, d)
                 } else if (!locked) {
@@ -159,10 +177,20 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
                     }) { Text(d.style.dash.label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 4.dp)) }
                     if (d.tool.hasText) ActionIcon(AppIcons.Edit, "编辑文字", "drawing-bar-edit", button, iconSize = 18.dp) { drawings.openText(d.id) }
                 }
+                if (!locked || batch) VerticalDivider(Modifier.height(20.dp).padding(horizontal = 4.dp), color = colors.outlineVariant)
                 if (!batch) ActionIcon(AppIcons.Settings, "设置", "drawing-bar-settings", button, iconSize = 18.dp) { drawings.openSettings(d.id) }
                 ActionIcon(if (d.locked) DrawingIcons.Locked else DrawingIcons.Unlocked, if (d.locked) "解锁" else "锁定", "drawing-bar-lock", button, iconSize = 18.dp, enabled = !drawings.lockDrawings) { drawings.toggleLock(d.id) }
                 ActionIcon(WorkspaceIcons.copy, "克隆", "drawing-bar-clone", button, iconSize = 18.dp) { drawings.duplicateSelection() }
-                ActionIcon(AppIcons.Delete, "移除", "drawing-bar-remove", button, iconSize = 18.dp, enabled = !drawings.lockDrawings && (!d.locked || drawings.removeLockedToo)) { drawings.remove(d.id) }
+                val removable = !drawings.lockDrawings && (!d.locked || drawings.removeLockedToo)
+                ActionIcon(AppIcons.Delete, "移除", "drawing-bar-remove", button, iconSize = 18.dp, enabled = removable,
+                    tint = if (removable) colors.error else Color.Unspecified) { drawings.remove(d.id) }
+                if (batch) {
+                    VerticalDivider(Modifier.height(20.dp).padding(horizontal = 4.dp), color = colors.outlineVariant)
+                    ActionIcon(AppIcons.Close, "取消选择", "drawing-deselect", button, iconSize = 17.dp) {
+                        drawings.select(null)
+                        drawings.multiMode = false
+                    }
+                }
                 if (drawings.overlapIds.size > 1 && d.id in drawings.overlapIds)
                     ToolChip("切换 ${drawings.overlapIds.indexOf(d.id) + 1}/${drawings.overlapIds.size}", "drawing-cycle") { drawings.cycleSelection() }
             }
@@ -266,7 +294,10 @@ internal fun BoxScope.DrawingChartOverlays(layer: DrawingLayer, instrument: Inst
     }
     DrawingValuesTooltip(layer)
     // A phone's legend and toolbar leave no room at the top, so the bar sits above the navigation there.
-    if (drawings.inlineText == null && !drawings.peek) DrawingFloatingBar(drawings, if (compact) Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp) else Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 92.dp), onAlert)
+    if (drawings.inlineText == null && !drawings.peek && !drawings.hideDrawings) {
+        if (compact) DrawingFloatingBar(drawings, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp), onAlert)
+        else DrawingFloatingBar(drawings, onAlert = onAlert, layer = layer)
+    }
     if (drawings.pasting.isNotEmpty()) LaunchedEffect(layer) { runCatching { layer.focus.requestFocus() } }
     DrawingModeBanner(drawings)
     if (showFavorites) WorkspaceFavoriteDrawingsBar(drawings)

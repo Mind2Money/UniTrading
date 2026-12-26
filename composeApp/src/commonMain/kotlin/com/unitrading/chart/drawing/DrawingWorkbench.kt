@@ -18,6 +18,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.canAlert
+import com.unitrading.ui.ActionIcon
+import com.unitrading.ui.AppIcons
+import com.unitrading.ui.reviewText
 import com.unitrading.ui.ChartColorButton
 import com.unitrading.ui.ChartSettingsSlider
 import kotlin.math.roundToInt
@@ -99,13 +102,15 @@ internal fun BatchActions(drawings: ChartDrawings, d: Drawing) {
     val members = drawings.drawings.filter { it.id in ids }
     val groups = members.map { it.groupId }.distinct()
     val singleGroup = groups.size == 1 && groups.first() != null
-    Text("已选 ${ids.size}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 4.dp))
+    val colors = MaterialTheme.colorScheme
+    Text(reviewText("已选 ${ids.size}", "${ids.size} selected"), style = MaterialTheme.typography.labelMedium,
+        color = colors.onPrimaryContainer, modifier = Modifier.padding(end = 4.dp).clip(MaterialTheme.shapes.small)
+            .background(colors.primaryContainer).padding(horizontal = 8.dp, vertical = 5.dp))
     if (!drawings.lockDrawings && members.none { it.locked }) {
-        if (!singleGroup) ToolChip("组合", "drawing-group") { drawings.groupSelection(true) }
-        if (groups.any { it != null }) ToolChip("取消组合", "drawing-ungroup") { drawings.groupSelection(false) }
+        if (!singleGroup) ToolChip(reviewText("组合", "Group"), "drawing-group") { drawings.groupSelection(true) }
+        if (groups.any { it != null }) ToolChip(reviewText("取消组合", "Ungroup"), "drawing-ungroup") { drawings.groupSelection(false) }
     }
-    ToolChip("隐藏", "drawing-batch-hide") { drawings.hide(d.id) }
-    ToolChip("取消选择", "drawing-deselect") { drawings.select(null); drawings.multiMode = false }
+    ActionIcon(AppIcons.VisibilityOff, "隐藏", "drawing-batch-hide", Modifier.size(32.dp), iconSize = 18.dp) { drawings.hide(d.id) }
 }
 
 @Composable
