@@ -42,14 +42,16 @@ private class FlowVolume {
     var sell: Long = 0
     var unknown: Long = 0
 
-    fun add(trade: MarketTrade) {
+    fun change(trade: MarketTrade, remove: Boolean) {
+        val amount = if (remove) -trade.size else trade.size
         when (trade.aggressor) {
-            Side.BUY -> buy = checkedAdd(buy, trade.size)
-            Side.SELL -> sell = checkedAdd(sell, trade.size)
-            null -> unknown = checkedAdd(unknown, trade.size)
+            Side.BUY -> buy = checkedAdd(buy, amount)
+            Side.SELL -> sell = checkedAdd(sell, amount)
+            null -> unknown = checkedAdd(unknown, amount)
         }
     }
 
+    val empty get() = buy == 0L && sell == 0L && unknown == 0L
     fun level(price: Long) = ProfileLevel(price, buy, sell, unknown)
 }
 
@@ -58,9 +60,71 @@ private fun floorBucket(value: Long, width: Long): Long {
     return checkedMultiply(quotient, width)
 }
 
+private class PriceProfile {
+    val totals = FlowVolume()
+    private val prices = mutableMapOf<Long, FlowVolume>()
+    private var cached: List<ProfileLevel>? = null
+
+    fun change(price: Long, trade: MarketTrade, remove: Boolean) {
+        val volume = prices.getOrPut(price, ::FlowVolume)
+        volume.change(trade, remove)
+        if (volume.empty) prices.remove(price)
+        totals.change(trade, remove)
+        cached = null
+    }
+
+    fun levels(): List<ProfileLevel> = cached ?: prices.entries.sortedBy { it.key }
+        .map { (price, volume) -> volume.level(price) }.also { cached = it }
+}
+
+/** A single consumer owns these counters. Only touched price buckets and footprints are invalidated. */
+internal class RollingProfile(timeframe: Timeframe, ticksPerLevel: Long, tickSize: Long) {
+    init { require(ticksPerLevel > 0 && tickSize > 0) { "价格分组与最小跳动必须为正数" } }
+    private val levelWidth = checkedMultiply(ticksPerLevel, tickSize)
+    private val barWidth = timeframe.millis
+    private val profile = PriceProfile()
+    private val footprints = mutableMapOf<Long, PriceProfile>()
+    private val times = ArrayDeque<Long>()
+
+    fun change(trade: MarketTrade, remove: Boolean = false) {
+        if (trade.size <= 0) return
+        val price = floorBucket(trade.price, levelWidth)
+        val time = floorBucket(trade.timeMs, barWidth)
+        profile.change(price, trade, remove)
+        val bar = footprints.getOrPut(time) {
+            if (times.isEmpty() || time > times.last()) times.addLast(time)
+            else times.add(-times.binarySearch(time) - 1, time)
+            PriceProfile()
+        }
+        bar.change(price, trade, remove)
+        if (bar.totals.empty) {
+            footprints.remove(time)
+            times.removeAt(times.binarySearch(time))
+        }
+    }
+
+    fun snapshot(): OrderFlowAnalysis {
+        if (times.isEmpty()) return OrderFlowAnalysis()
+        val totals = profile.totals
+        val levels = profile.levels()
+        val totalVolume = checkedAdd(checkedAdd(totals.buy, totals.sell), totals.unknown)
+        val poc = levels.indices.maxBy { levels[it].totalVolume }
+        val area = valueArea(levels, poc, totalVolume)
+        // Walk backwards from the full window delta. Never materialize older bars just to seed CVD.
+        var cvd = totals.buy - totals.sell
+        val bars = times.takeLast(120).asReversed().map { time ->
+            val bar = footprints.getValue(time)
+            val v = bar.totals
+            FootprintBar(time, bar.levels(), v.buy, v.sell, v.unknown, cvd).also { cvd -= it.delta }
+        }.asReversed()
+        return OrderFlowAnalysis(levels, bars, totals.buy, totals.sell, totals.unknown,
+            levels[poc].price, area.first, area.second)
+    }
+}
+
 /**
  * Exact aggregation of at most the most recently received 20,000 prints; no candle-volume allocation or
- * quote-based aggressor estimation. Zero/negative sizes are ignored. Levels contain only occupied prices,
+ * further direction inference. Zero/negative sizes are ignored. Levels contain only occupied prices,
  * sorted ascending, so large gaps do not allocate empty rows. Bars are sorted by time and limited to the
  * latest 120; their CVD still starts at the beginning of the full retained window.
  *
@@ -73,44 +137,10 @@ fun analyzeOrderFlow(
     ticksPerLevel: Long,
     tickSize: Long,
 ): OrderFlowAnalysis {
-    require(ticksPerLevel > 0 && tickSize > 0) { "价格分组与最小跳动必须为正数" }
-    val levelWidth = checkedMultiply(ticksPerLevel, tickSize)
-    val barWidth = timeframe.millis
-    val profile = mutableMapOf<Long, FlowVolume>()
-    val footprints = mutableMapOf<Long, MutableMap<Long, FlowVolume>>()
-    val totals = FlowVolume()
-    for (index in (trades.size - 20_000).coerceAtLeast(0) until trades.size) {
-        val trade = trades[index]
-        if (trade.size <= 0) continue
-        val price = floorBucket(trade.price, levelWidth)
-        val time = floorBucket(trade.timeMs, barWidth)
-        profile.getOrPut(price, ::FlowVolume).add(trade)
-        footprints.getOrPut(time) { mutableMapOf() }.getOrPut(price, ::FlowVolume).add(trade)
-        totals.add(trade)
-    }
-    if (profile.isEmpty()) return OrderFlowAnalysis()
-    val levels = profile.entries.sortedBy { it.key }.map { (price, volume) -> volume.level(price) }
-    val totalVolume = checkedAdd(checkedAdd(totals.buy, totals.sell), totals.unknown)
-    val pocIndex = levels.indices.maxBy { levels[it].totalVolume }
-    val valueArea = valueArea(levels, pocIndex, totalVolume)
-    var cumulativeDelta = 0L
-    val bars = footprints.entries.sortedBy { it.key }.map { (time, prices) ->
-        val barLevels = prices.entries.sortedBy { it.key }.map { (price, volume) -> volume.level(price) }
-        var buy = 0L
-        var sell = 0L
-        var unknown = 0L
-        for (level in barLevels) {
-            buy = checkedAdd(buy, level.buyVolume)
-            sell = checkedAdd(sell, level.sellVolume)
-            unknown = checkedAdd(unknown, level.unknownVolume)
-        }
-        cumulativeDelta = checkedAdd(cumulativeDelta, buy - sell)
-        FootprintBar(time, barLevels, buy, sell, unknown, cumulativeDelta)
-    }.takeLast(120)
-    return OrderFlowAnalysis(
-        levels, bars, totals.buy, totals.sell, totals.unknown,
-        levels[pocIndex].price, valueArea.first, valueArea.second,
-    )
+    val profile = RollingProfile(timeframe, ticksPerLevel, tickSize)
+    for (index in (trades.size - com.unitrading.broker.marketdata.TAPE_CAPACITY).coerceAtLeast(0) until trades.size)
+        profile.change(trades[index])
+    return profile.snapshot()
 }
 
 private fun valueArea(levels: List<ProfileLevel>, pocIndex: Int, totalVolume: Long): Pair<Long, Long> {

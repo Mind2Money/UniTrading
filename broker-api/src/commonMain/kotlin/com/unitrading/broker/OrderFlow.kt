@@ -1,7 +1,24 @@
 package com.unitrading.broker
 
 /** Exchange-reported contracts, independent of this user's account fills. Null side means unknown. */
-data class MarketTrade(val timeMs: Long, val price: Long, val size: Long, val aggressor: Side? = null)
+data class MarketTrade(
+    val timeMs: Long,
+    val price: Long,
+    val size: Long,
+    val aggressor: Side? = null,
+    val tradeId: Long? = null,
+    val bid: Long? = null,
+    val ask: Long? = null,
+    val directionSource: DirectionSource = if (aggressor == null) DirectionSource.UNKNOWN else DirectionSource.NATIVE,
+) {
+    // Keep the original JVM constructor and its default-argument bridge for existing tape readers.
+    constructor(timeMs: Long, price: Long, size: Long, aggressor: Side? = null) :
+        this(timeMs, price, size, aggressor, tradeId = null)
+
+    init { require((aggressor == null) == (directionSource == DirectionSource.UNKNOWN)) }
+}
+
+enum class DirectionSource { NATIVE, BID_ASK_INFERRED, UNKNOWN }
 
 data class DepthLevel(val price: Long, val size: Long)
 

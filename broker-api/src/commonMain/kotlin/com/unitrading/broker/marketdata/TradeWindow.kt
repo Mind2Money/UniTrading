@@ -1,0 +1,60 @@
+package com.unitrading.broker.marketdata
+
+import com.unitrading.broker.MarketTrade
+
+internal val printOrder = compareBy<TapePrint>({ it.trade.timeMs }, { it.trade.tradeId }, { it.sequence })
+
+/** Single writer. Append in O(1) for live prints, merge a late historical page in one pass. */
+internal class TradeWindow(private val contract: TradeContract, private val capacity: Int = TAPE_CAPACITY) {
+    private var rows = ArrayDeque<TapePrint>()
+    private val ids = mutableSetOf<Long>()
+    private var sequence = 0L
+    private var truncated = false
+    private var gap = false
+    private var status = TapeStatus.SUBSCRIBING
+
+    init { require(capacity > 0) }
+
+    fun snapshot() = TradeBatch(contract, status, added = rows.toList(), truncated = truncated, gap = gap)
+
+    fun accept(trades: List<MarketTrade>, next: TapeStatus, incomplete: Boolean = false): TradeBatch? {
+        val previous = sequence
+        val incoming = mutableListOf<TapePrint>()
+        var changed = status != next || incomplete && !gap
+        status = next
+        gap = gap || incomplete
+        for (trade in trades) {
+            if (trade.size <= 0 || trade.size > Long.MAX_VALUE / TAPE_CAPACITY ||
+                trade.timeMs <= 0 || trade.price <= 0 || trade.price % contract.instrument.tickSize != 0L) {
+                changed = changed || !gap
+                gap = true
+                continue
+            }
+            if (trade.tradeId != null && !ids.add(trade.tradeId)) continue
+            incoming.add(TapePrint(++sequence, trade))
+        }
+        if (incoming.isEmpty() && !changed) return null
+        if (incoming.size > 1) incoming.sortWith(printOrder)
+        if (rows.isEmpty() || incoming.isEmpty() || printOrder.compare(rows.last(), incoming.first()) <= 0) {
+            rows.addAll(incoming)
+        } else {
+            val merged = ArrayDeque<TapePrint>(rows.size + incoming.size)
+            var index = 0
+            for (old in rows) {
+                while (index < incoming.size && printOrder.compare(incoming[index], old) < 0) merged.addLast(incoming[index++])
+                merged.addLast(old)
+            }
+            while (index < incoming.size) merged.addLast(incoming[index++])
+            rows = merged
+        }
+        val removed = mutableListOf<TapePrint>()
+        var skipped = 0
+        while (rows.size > capacity) {
+            truncated = true
+            val expired = rows.removeFirst()
+            expired.trade.tradeId?.let(ids::remove)
+            if (expired.sequence <= previous) removed.add(expired) else skipped++
+        }
+        return TradeBatch(contract, status, false, if (skipped == 0) incoming else incoming.drop(skipped), removed, truncated, gap)
+    }
+}

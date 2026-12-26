@@ -1,6 +1,7 @@
 package com.unitrading.rithmic
 
 import com.unitrading.broker.*
+import com.unitrading.broker.marketdata.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -77,6 +78,10 @@ class RithmicBroker(
     override val quoteConnection = alertQuotes.connection
     private val tradeEvents = MutableSharedFlow<TradeFill>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val tradeFills = tradeEvents.asSharedFlow()
+    private val tape: SharedTradeFeed = SharedTradeFeed(MarketProvider.RITHMIC, scope, catalog) {
+        scope.launch { if (marketReady && !stopped) syncQuoteSubscriptions() }
+    }
+    override val marketData: MarketDataSource get() = tape
     private val flowWindow = RithmicOrderFlow()
     private val mutableOrderFlow = MutableStateFlow(OrderFlowSnapshot())
     override val orderFlow: StateFlow<OrderFlowSnapshot> = mutableOrderFlow.asStateFlow()
@@ -253,7 +258,8 @@ class RithmicBroker(
                 lock.withLock { positions.clear(); financials.clear() }
                 for (account in accountInfos) subscribePnl(pnl, account.id)
                 onProgress("正在登录行情服务…")
-                val tick = openPlant("ticker", gateway, ::tickerEvent)
+                val connection = MarketSession(MarketProvider.RITHMIC)
+                val tick = openPlant("ticker", gateway) { tickerEvent(it, connection) }
                 tick.login(credentials, RithmicEnums.INFRA_TICKER, aggregatedQuotes = false)
                 lock.withLock { quoteSides.clear(); quoteTrades.clear(); quotes = emptyMap(); subscribedQuotes.clear() }
                 onProgress("正在登录历史数据服务…")
@@ -269,6 +275,7 @@ class RithmicBroker(
                         "连接期间服务中断，请重试"
                     }
                     connected = true; marketReady = true; connecting = false; liveSince = now()
+                    tape.connected(connection)
                     problem = if (accountInfos.isEmpty()) "当前登录没有可访问的交易账户" else "已连接 · ${descriptor.name} · 净额持仓"
                     rebuild()
                 }
@@ -678,7 +685,7 @@ class RithmicBroker(
         }
     }
 
-    private suspend fun tickerEvent(message: ProtoMessage) = lock.withLock {
+    private suspend fun tickerEvent(message: ProtoMessage, source: MarketSession) = lock.withLock {
         when (message.templateId) {
             Rt.BEST_BID_OFFER -> {
                 val symbol = message.str(Rf.SYMBOL)?.trim() ?: return@withLock
@@ -725,6 +732,10 @@ class RithmicBroker(
             Rt.LAST_TRADE -> {
                 val symbol = message.str(Rf.SYMBOL)?.trim() ?: return@withLock
                 val spec = specs[symbol] ?: return@withLock
+                // The quote path rejects older prices. The independent tape can merge late prints by event time.
+                tape.current(symbol)?.takeIf { it.contract.session === source }?.offer {
+                    rithmicTradePacket(message, spec)
+                }
                 val time = message.timeMs() ?: now()
                 val previous = quoteTrades[symbol]
                 if (previous != null && time < previous.time) return@withLock
@@ -1034,11 +1045,13 @@ class RithmicBroker(
 
     private suspend fun syncQuoteSubscriptions() = quoteSyncLock.withLock {
         val plant = ticker ?: return@withLock
-        val wanted = lock.withLock {
+        val tapeRequests = tape.requested()
+        val primary = lock.withLock {
             val fromAccounts = positions.values.filter { it.net != 0L }.map { it.symbol } + orders.values.filter { it.active }.map { it.symbol }
             val fromWatch = (quoteWatchSymbols + watched.map { it.first } + listOfNotNull(requestedOrderFlow)).mapNotNull { executionSymbol(it) }
             (fromAccounts + fromWatch).filter { it in specs }.toSet()
         }
+        val wanted = primary + tapeRequests.keys
         val (remove, add) = lock.withLock { (subscribedQuotes - wanted).toList() to (wanted - subscribedQuotes).toList() }
         var failure: Exception? = null
         for (symbol in remove) {
@@ -1052,7 +1065,12 @@ class RithmicBroker(
                 plant.request(Rt.REQUEST_MARKET_DATA_UPDATE) { marketData(symbol, spec.exchange, RithmicEnums.REQUEST_SUBSCRIBE) }
                 lock.withLock { subscribedQuotes.add(symbol) }
             } catch (cancel: CancellationException) { throw cancel }
-            catch (error: Exception) { if (failure == null) failure = error }
+            catch (error: Exception) { if (symbol in primary && failure == null) failure = error }
+        }
+        if (tapeRequests.isNotEmpty()) lock.withLock {
+            if (ticker === plant) for ((symbol, stream) in tapeRequests) {
+                if (symbol in subscribedQuotes) stream.offer { TradePacket() } else stream.unavailable()
+            }
         }
         failure?.let { lock.withLock { problem = "部分行情订阅失败：${safeRithmicMessage(it.message ?: "请检查行情权限")}"; publish() } }
         Unit
@@ -1074,6 +1092,7 @@ class RithmicBroker(
 
     /** All callers hold [lock]. Disconnects invalidate both the book and the contiguous tape window. */
     private fun resetOrderFlow(message: String) {
+        tape.disconnected()
         subscribedDepth = null; orderFlowExecution = null; activeFlowRevision = -1L
         flowWindow.reset(null, message)
         publishOrderFlow(immediate = true)

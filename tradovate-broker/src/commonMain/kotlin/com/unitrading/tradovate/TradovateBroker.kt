@@ -1,6 +1,7 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.*
+import com.unitrading.broker.marketdata.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
@@ -64,6 +65,13 @@ class TradovateBroker(
     override val tradeFills = tradeEvents.asSharedFlow()
     private val mutableOrderFlow = MutableStateFlow(OrderFlowSnapshot())
     override val orderFlow: StateFlow<OrderFlowSnapshot> = mutableOrderFlow.asStateFlow()
+    private val tape: SharedTradeFeed = SharedTradeFeed(MarketProvider.TRADOVATE, scope, catalog) {
+        scope.launch { syncTradeCharts() }
+    }
+    override val marketData: MarketDataSource get() = tape
+    private val tapeSyncLock = Mutex()
+    private val tapeChannels = mutableMapOf<String, TradeStream>()
+    private val tapeCharts = mutableMapOf<TradeStream, List<JsonPrimitive>>()
     private val domSyncLock = Mutex()
     private var requestedDom: String? = null
     private var domRevision = 0L
@@ -680,13 +688,17 @@ class TradovateBroker(
             regularRetryAt.clear(); regularSeries.values.forEach { it.restart() }
             quoteSides.clear(); quotes = emptyMap(); realTimeQuoteSymbols.clear()
             displaySessions = emptyMap()
+            tape.disconnected()
+            tapeChannels.clear()
+            tapeCharts.clear()
             activeDom = null; subscribedDom = null; domTimeMs = null
             mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情重连，等待深度订阅")
         }
         try {
             apiBudget.checkRoute("authorize")
             lateinit var socket: TradovateSocket
-            socket = TradovateSocket(wire.socket(credentials.hosts.marketUrl), scope, ::marketEvent) {
+            socket = TradovateSocket(wire.socket(credentials.hosts.marketUrl), scope, { frame -> marketEvent(frame, socket) }) {
+                if (socket !== marketSocket) return@TradovateSocket
                 marketReady = false; problem = "行情已断开，交易已暂停"; publish()
                 mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情已断开，深度已清空")
                 scope.launch { retireHistorySocket(socket); lock.withLock { if (!marketReady) resetRangeCharts() } }
@@ -697,7 +709,7 @@ class TradovateBroker(
             socket.budgetStore = budgetStore
             marketSocket = socket
             socket.authorize(token)
-            lock.withLock { marketReady = true; problem = "已连接 · 服务器行情 · 净额持仓"; publish() }
+            lock.withLock { marketReady = true; tape.connected(); problem = "已连接 · 服务器行情 · 净额持仓"; publish() }
             if (requestedDom != null) scope.launch { syncDom() }
         } catch (_: TimeoutCancellationException) { lock.withLock { marketReady = false; problem = "账户已连接；行情授权超时，账户登录状态仍保留"; publish() } }
         catch (cancel: CancellationException) { throw cancel }
@@ -767,6 +779,8 @@ class TradovateBroker(
         maintenance?.cancel(); quoteWatchJob?.cancel(); continuousJob?.cancel(); reconnectJob?.cancel(); watchJobs.values.toList().forEach { it.cancel() }; metadataJob?.cancel(); balanceJob?.cancel(); recoveryJob?.cancel(); historyDetailsJob?.cancel()
         scope.launch {
             lock.withLock {
+                tapeChannels.clear()
+                tapeCharts.clear()
                 riskReader.beginSync(true)
                 capacityFlights.values.forEach { it.task.cancel() }
                 capacityFlights.clear()
@@ -3411,7 +3425,7 @@ class TradovateBroker(
     private suspend fun requestMarketChart(socket: TradovateSocket, body: JsonObject, historical: Boolean = true,
         priority: (() -> Int)? = null, owner: Job? = null, preacquiredHistoryLease: HistoryReplayScheduler.Lease? = null,
         origin: ApiSource = ApiSource.HISTORY, purpose: ChartPurpose = ChartPurpose.HISTORY, recovery: Boolean = false,
-        demand: HistoryRead? = null): JsonObject {
+        demand: HistoryRead? = null, optionalTape: TradeStream? = null): JsonObject {
         val diagnosticMeter = ApiDiagnostics.meter
         val label = if (diagnosticMeter != null || ApiRequestLog.enabled)
             apiTag(true, "md/getChart", origin, chart = body, purpose = purpose).also { diagnosticMeter?.start(it, true) }
@@ -3445,6 +3459,7 @@ class TradovateBroker(
                 currentCoroutineContext().ensureActive()
                 lock.withLock {
                     if (marketSocket !== socket || !marketReady || stopped ||
+                        optionalTape != null && tape.current(optionalTape.contract.instrument.symbol) !== optionalTape ||
                         matching?.generation != null && (dailyMatchGenerations[matching.symbol] ?: 0L) != matching.generation)
                         throw TradovateRemoteException(NOT_SENT, "图表请求已失效，未发送")
                 }
@@ -3514,7 +3529,8 @@ class TradovateBroker(
         } finally {
             if (leases.isNotEmpty() && !registered) withContext(NonCancellable) {
                 // The request may have reached the server even if its acknowledgement did not.
-                if (sent && !rejected && !penaltyWithoutSubscription && marketSocket === socket) { runCatching { socket.close() }; retireHistorySocket(socket); scheduleReconnect() }
+                // An optional tape may fail, but must never force the active trading session to reconnect.
+                if (optionalTape == null && sent && !rejected && !penaltyWithoutSubscription && marketSocket === socket) { runCatching { socket.close() }; retireHistorySocket(socket); scheduleReconnect() }
                 leases.forEach { it.release() }
             }
         }
@@ -4128,6 +4144,85 @@ class TradovateBroker(
         }
     }
 
+    /** Keep tick IDs separate from time/range/history channels. A refusal is local to this reader. */
+    private suspend fun syncTradeCharts() = tapeSyncLock.withLock sync@ {
+        val socket = marketSocket ?: return@sync
+        if (stopped || !marketReady) return@sync
+        val wanted = tape.requested()
+        val oldIds = lock.withLock {
+            val retired = tapeCharts.keys.filter { wanted[it.contract.instrument.symbol] !== it }
+            val ids = retired.flatMap { tapeCharts.remove(it).orEmpty() }
+            for (key in ids.mapNotNull(::chartSubscriptionKey)) {
+                tapeChannels.remove(key)
+                cancelledChartIds.add(key)
+            }
+            ids
+        }
+        if (oldIds.isNotEmpty() && socket === marketSocket) cancelExtraCharts(socket, oldIds)
+        for ((symbol, stream) in wanted) {
+            val overflow = lock.withLock {
+                if (marketSocket !== socket || stopped || !marketReady) return@sync
+                if (stream in tapeCharts || tape.current(symbol) !== stream) null else {
+                    // Remember denials until a new reader/session, avoiding retries on unrelated changes.
+                    tapeCharts[stream] = emptyList()
+                    earlyChartOverflow
+                }
+            } ?: continue
+            val response = try {
+                requestMarketChart(socket, tradeChartRequest(symbol), origin = ApiSource.MARKET,
+                    purpose = ChartPurpose.LIVE_HISTORY, optionalTape = stream)
+            } catch (_: TimeoutCancellationException) {
+                stream.unavailable()
+                continue
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                stream.unavailable()
+                continue
+            }
+            val history = chartSubscriptionKey(response["historicalId"])
+            val live = chartSubscriptionKey(response["realtimeId"])
+            val ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive)
+                .filter { chartSubscriptionKey(it) != null }.distinctBy(::chartSubscriptionKey)
+            val unused = lock.withLock {
+                if (marketSocket !== socket || stopped || !marketReady) return@sync
+                val safe = ids.filter {
+                    val key = chartSubscriptionKey(it)
+                    key !in charts && key !in volumeCharts && key !in preloadCharts && key !in rangeChannels &&
+                        key !in rangePageChannels && key !in tapeChannels && key !in pendingChartCancellations
+                }
+                val mode = response.str("mode")
+                if (tape.current(symbol) !== stream || live == null || safe.size != ids.size ||
+                    mode != null && mode != "RealTime") {
+                    stream.unavailable()
+                    safe
+                } else {
+                    tapeCharts[stream] = ids
+                    for (key in ids.mapNotNull(::chartSubscriptionKey)) {
+                        discardedCharts.remove(key)
+                        cancelledChartIds.remove(key)
+                        tapeChannels[key] = stream
+                    }
+                    if (history == null) retireHistoryLease(live)
+                    val lost = earlyChartOverflow != overflow
+                    stream.offer { TradePacket(incomplete = lost) }
+                    drainEarlyCharts()
+                    // A missing EOH must not hold the shared history scheduler indefinitely.
+                    if (history != null && history in historyLeases) scope.launch {
+                        delay(30_000)
+                        lock.withLock {
+                            if (marketSocket === socket && tapeChannels[history] === stream && history in historyLeases) {
+                                retireHistoryLease(history)
+                                stream.offer { TradePacket(incomplete = true) }
+                            }
+                        }
+                    }
+                    emptyList()
+                }
+            }
+            if (unused.isNotEmpty() && socket === marketSocket) cancelExtraCharts(socket, unused)
+        }
+    }
+
     override fun watchOrderFlow(symbol: String?) {
         if (stopped) return
         if (requestedDom != symbol) { requestedDom = symbol; domRevision++ }
@@ -4174,7 +4269,8 @@ class TradovateBroker(
         } }
     }
 
-    private suspend fun marketEvent(frame: JsonObject) = lock.withLock {
+    private suspend fun marketEvent(frame: JsonObject, source: TradovateSocket) = lock.withLock {
+        if (source !== marketSocket) return@withLock
         val data = frame["d"] as? JsonObject ?: return@withLock
         if (frame.str("e") == "md") {
             for (q in data.array("quotes")) {
@@ -4233,13 +4329,13 @@ class TradovateBroker(
         }
         if (frame.str("e") == "chart") {
             val packets = data.array("charts")
-            val rangeOnly = packets.isNotEmpty() && packets.all {
+            val independent = packets.isNotEmpty() && packets.all {
                 val key = chartSubscriptionKey(it["id"])
-                key in rangeChannels || key in rangePageChannels
+                key in rangeChannels || key in rangePageChannels || key in tapeChannels || "tks" in it
             }
             packets.forEach(::chartEvent)
-            // Range charts have their own state flow. Their faster snapshots need no account rebuild.
-            if (rangeOnly) return@withLock
+            // Range and tape streams publish independently of accounts and time charts.
+            if (independent) return@withLock
         }
         rebuild()
     }
@@ -4248,6 +4344,10 @@ class TradovateBroker(
         val subscription = chartSubscriptionKey(chart["id"])
         if (chart.bool("eoh") == true) retireHistoryLease(subscription)
         if (subscription in cancelledChartIds) return
+        tapeChannels[subscription]?.let { stream ->
+            stream.offer { parseTradePacket(chart, stream.contract.instrument) }
+            return
+        }
         val rangePage = subscription?.let(rangePageChannels::get)
         if (rangePage != null) {
             rangePage.accept(subscription, chart, now())
@@ -4549,6 +4649,7 @@ class TradovateBroker(
             apiBudget.paused() -> "429 · $BROKER_LIMIT_MESSAGE"
             else -> balancePause.warning(now()) ?: problem
         }
+        if (!marketReady) tape.disconnected()
         alertQuotes.connected(connected && marketReady)
         val wasReady = mutableMarket.value.tradingReady
         mutableMarket.value = MarketSnapshot(quotes, now(), mutableMarket.value.revision + 1, connected,
