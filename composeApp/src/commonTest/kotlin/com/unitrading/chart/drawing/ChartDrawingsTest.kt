@@ -112,6 +112,275 @@ class ChartDrawingsTest {
     }
     private fun c(point: Offset) = ctx.coords.pointAt(point)
 
+    @Test fun lineEndpointsAndOuterSegmentsOnlySelect() {
+        line(at(10, 39_500), at(80, 39_500))
+        val id = drawings.selectedId
+        click(at(10, 39_500))
+        assertNull(drawings.inlineText)
+        click(at(22, 39_500))
+        assertEquals(id, drawings.selectedId)
+        assertNull(drawings.inlineText)
+        click(at(45, 39_500))
+        assertEquals(id, assertNotNull(drawings.inlineText).source.id)
+    }
+
+    @Test fun circleFillAndCaptionAllowPanButStillOpenOnRelease() {
+        line(at(40, 40_000), at(50, 40_000), DrawingTool.CIRCLE)
+        val center = at(40, 40_000)
+        assertFalse(down(center))
+        assertFalse(move(center + Offset(30f, 0f), pressed = true))
+        up(center)
+        assertNull(drawings.inlineText)
+        click(center)
+        drawings.finishText(assertNotNull(drawings.inlineText), "中心")
+        assertFalse(frame().scenes.single().hits(center, 4f))
+    }
+
+    @Test fun emptyRectangleHintAndCursorFollowTheActiveTarget() {
+        line(at(10, 39_000), at(50, 41_000), DrawingTool.RECTANGLE)
+        fun hover(point: Offset) = drawings.pointerHover(info(point, pressed = false), ctx, emptyList())
+        hover(at(30, 40_000))
+        assertTrue(assertNotNull(frame().hint).text.contains("添加文字"))
+        hover(at(23, 39_000))
+        assertNull(frame().hint)
+        assertEquals(PointerShape.MOVE, drawings.pointerShape)
+        hover(at(30, 39_000))
+        assertEquals(PointerShape.NS, drawings.pointerShape)
+        hover(at(10, 40_000))
+        assertEquals(PointerShape.EW, drawings.pointerShape)
+        hover(at(10, 39_000))
+        assertEquals(PointerShape.NESW, drawings.pointerShape)
+        drawings.pointerExit()
+        assertNull(drawings.pointerShape)
+    }
+
+    @Test fun allNineCaptionPositionsRespectInsetsAndStayClickable() {
+        line(at(10, 39_000), at(60, 41_000), DrawingTool.RECTANGLE)
+        val original = drawings.drawings.single()
+        val centers = mutableSetOf<Offset>()
+        for (i in 0..8) {
+            drawings.update(original.copy(text = "区域", style = original.style.copy(captionSlot = i, captionInset = 12,
+                captionBackground = "#CCFFEE", captionWrap = false)))
+            val scene = frame().scenes.single()
+            val text = scene.parts.filterIsInstance<TextPart>().single()
+            assertNotNull(text.background)
+            assertNull(text.maxWidth)
+            assertTrue(centers.add(text.box.center))
+            if (i % 3 == 0) assertEquals(at(10, 39_000).x + 12, text.box.left, .01f)
+            if (i / 3 == 2) assertEquals(at(10, 39_000).y - 12, text.box.bottom, .01f)
+            click(text.box.center)
+            drawings.finishText(assertNotNull(drawings.inlineText), null)
+        }
+    }
+
+    @Test fun zoneDataIgnoresExtensionAndDoesNotChangeEditableText() {
+        line(at(60, 41_000), at(20, 40_000), DrawingTool.RECTANGLE)
+        val d = drawings.drawings.single()
+        assertTrue(zoneValues(d, ctx).isEmpty())
+        val fields = zoneOptions.keys.toSet()
+        val full = d.copy(style = d.style.copy(zoneFields = fields, extendLeft = true, extendRight = true))
+        val values = zoneValues(full, ctx)
+        assertEquals(7, values.size)
+        assertTrue("40 Tick" in values)
+        assertTrue("41 根K线" in values)
+        assertEquals(values, zoneValues(full.copy(points = full.points.reversed()), ctx))
+        drawings.update(full)
+        frame()
+        click(at(50, 40_500))
+        assertEquals("", assertNotNull(drawings.inlineText).initialText)
+    }
+
+    @Test fun aSingleTickZoneShowsAnExactMidpointAndKeepsCenterEntryAfterRealignment() {
+        line(at(10, 39_000), at(50, 41_000), DrawingTool.RECTANGLE)
+        val d = drawings.drawings.single()
+        val style = d.style.copy(captionSlot = 0, zoneFields = setOf("mid"))
+        assertEquals("中 400.125", zoneValues(d.copy(style = style, points = listOf(c(at(10, 40_000)), c(at(50, 40_025)))), ctx).single())
+        drawings.update(d.copy(style = style))
+        frame()
+        click(at(30, 40_000))
+        assertNotNull(drawings.inlineText)
+    }
+
+    @Test fun presetsPersistAndApplyInOneUndoStep() {
+        line(at(10, 39_000), at(50, 40_000), DrawingTool.RECTANGLE)
+        val before = drawings.selected
+        val preset = ZonePreset("观察", "#FFA500", "等待", 30)
+        drawings.setPreset(0, preset)
+        drawings.applyPreset(preset)
+        val next = assertNotNull(drawings.selected)
+        assertEquals(.3f, next.style.fillAlpha, .001f)
+        assertEquals("等待", next.text)
+        assertEquals(preset, ChartDrawings(store, Dispatchers.Unconfined).presets.first())
+        drawings.undo()
+        assertEquals(before, drawings.selected)
+    }
+
+    @Test fun pastePreviewNeverCommitsUntilPlacedAndEscapeIsLossless() {
+        line(at(10, 39_000), at(30, 40_000))
+        val original = drawings.drawings.single()
+        val target = at(45, 39_500)
+        drawings.copySelected()
+        drawings.paste()
+        move(target)
+        assertEquals(c(target), frame().placement.single().drawing.points.first())
+        assertEquals(listOf(original), drawings.drawings)
+        assertTrue(drawings.escape())
+        assertTrue(frame().placement.isEmpty())
+        drawings.paste()
+        click(target)
+        assertEquals(2, drawings.drawings.size)
+        assertEquals(c(target), drawings.drawings.last().points.first())
+        drawings.undo()
+        assertEquals(listOf(original), drawings.drawings)
+    }
+
+    @Test fun cancellingDragRestoresGeometryAndCtrlCopy() {
+        line(at(10, 39_000), at(50, 40_000), DrawingTool.RECTANGLE)
+        val before = drawings.drawings
+        for (ctrl in listOf(false, true)) {
+            frame()
+            down(at(20, 39_000), ctrl = ctrl)
+            move(at(20, 39_500), pressed = true)
+            assertNotEquals(before, drawings.drawings)
+            assertTrue(drawings.escape())
+            up(at(20, 39_500))
+            assertEquals(before, drawings.drawings)
+        }
+        drawings.undo()
+        assertTrue(drawings.drawings.isEmpty())
+    }
+
+    @Test fun selectingAnOverlappingDrawingCyclesWithoutChangingLayers() {
+        line(at(10, 39_000), at(50, 40_000), DrawingTool.RECTANGLE)
+        line(at(10, 39_000), at(50, 40_000), DrawingTool.RECTANGLE)
+        val original = drawings.drawings
+        click(at(20, 39_000))
+        assertEquals(original.last().id, drawings.selectedId)
+        drawings.cycleSelection()
+        assertEquals(original.first().id, drawings.selectedId)
+        drawings.cycleSelection()
+        assertEquals(original.last().id, drawings.selectedId)
+        assertEquals(original, drawings.drawings)
+    }
+
+    @Test fun aGroupDragsAndCopiesAsOneUndoableSelection() {
+        line(at(10, 39_000), at(50, 40_000), DrawingTool.RECTANGLE)
+        line(at(10, 41_000), at(50, 41_000))
+        drawings.toggleMultiMode()
+        click(at(17, 39_000))
+        assertEquals(2, drawings.selection.size)
+        drawings.groupSelection(true)
+        val grouped = drawings.drawings
+        val group = assertNotNull(grouped.first().groupId)
+        assertEquals(group, grouped.last().groupId)
+        frame()
+        down(at(17, 39_000))
+        move(at(22, 39_000), pressed = true)
+        up(at(22, 39_000))
+        assertTrue(drawings.drawings.all { it.points.first().timeMs == START + 15 * HOUR })
+        drawings.undo()
+        assertEquals(grouped, drawings.drawings)
+        drawings.duplicateSelection()
+        click(at(25, 39_000))
+        val clones = drawings.drawings.drop(2)
+        assertEquals(2, clones.size)
+        assertEquals(clones.first().groupId, clones.last().groupId)
+        assertNotEquals(group, clones.first().groupId)
+        drawings.groupSelection(false)
+        assertTrue(drawings.drawings.drop(2).all { it.groupId == null })
+        assertTrue(drawings.drawings.take(2).all { it.groupId == group })
+    }
+
+    @Test fun aGroupLocksHidesAndDeletesTogether() {
+        repeat(2) { drawings.addHorizontalLine(c(at(40, 40_000 + 200L * it))) }
+        val ids = drawings.drawings.map { it.id }.toSet()
+        drawings.selectMany(ids)
+        drawings.groupSelection(true)
+        drawings.toggleLock(ids.first())
+        assertTrue(drawings.drawings.all { it.locked })
+        drawings.removeSelected()
+        assertEquals(2, drawings.drawings.size)
+        drawings.toggleLock(ids.first())
+        drawings.hide(ids.first())
+        assertTrue(frame().scenes.isEmpty())
+        drawings.setGroupHidden(ids.last(), false)
+        assertEquals(2, frame().scenes.size)
+        drawings.remove(ids.last())
+        assertTrue(drawings.drawings.isEmpty())
+        drawings.undo()
+        assertEquals(2, frame().scenes.size)
+    }
+
+    @Test fun lockedDrawingRejectsEditingEvenThroughMenuAndStaleField() {
+        drawings.addHorizontalLine(c(at(40, 40_000)))
+        val d = drawings.drawings.single()
+        drawings.openText(d.id)
+        val edit = assertNotNull(drawings.inlineText)
+        drawings.toggleLock(d.id)
+        drawings.finishText(edit, "unexpected")
+        drawings.openText(d.id)
+        assertNull(drawings.inlineText)
+        drawings.preview(d.copy(text = "preview"))
+        drawings.update(d.copy(text = "new"))
+        assertEquals(d.copy(locked = true), drawings.drawings.single())
+        drawings.openSettings(d.id)
+        assertEquals(d.id, drawings.settingsId)
+    }
+
+    @Test fun peekAndSnapAreTransient() {
+        drawings.addHorizontalLine(c(at(40, 40_000)))
+        drawings.peek = true
+        assertTrue(frame().scenes.isEmpty())
+        drawings.peek = false
+        assertEquals(1, frame().scenes.size)
+        drawings.magnet = MagnetMode.STRONG
+        drawings.chooseTool(DrawingTool.TREND_LINE)
+        drawings.pointerHover(info(at(20, 40_154), pressed = false), ctx, emptyList())
+        assertTrue(assertNotNull(frame().hint).text.contains("高"))
+        drawings.cancelTool()
+        assertNull(frame().hint)
+    }
+
+    @Test fun undoAndRedoStillWorkWithoutWritingVersionFiles() = runTest {
+        repeat(2) { drawings.addHorizontalLine(c(at(40, 40_000 + 200L * it))) }
+        drawings.assignFolder(drawings.drawings.map { it.id }.toSet(), "日线分析")
+        val before = drawings.drawings
+        drawings.removeAllDrawings()
+        assertTrue(drawings.drawings.isEmpty())
+        drawings.undo()
+        assertEquals(before, drawings.drawings)
+        drawings.redo()
+        assertTrue(drawings.drawings.isEmpty())
+        drawings.undo()
+        assertTrue(drawings.flush())
+        assertNull(store.read("chart-drawing-revisions-v1"))
+        val next = ChartDrawings(store, Dispatchers.Unconfined).apply { bind("TEST") }
+        assertEquals(before, next.drawings)
+    }
+
+    @Test fun previousVersionFileIsLeftUntouched() = runTest {
+        val key = "chart-drawing-revisions-v1"
+        store.write(key, "old-file")
+        val next = ChartDrawings(store, Dispatchers.Unconfined).apply { bind("TEST") }
+        next.addHorizontalLine(c(at(40, 40_000)))
+        assertTrue(next.flush())
+        assertEquals("old-file", store.read(key))
+    }
+
+    @Test fun peekRestoresOnlyPreviouslyVisibleDrawingsAndLeavesUndoAlone() {
+        repeat(2) { drawings.addHorizontalLine(c(at(40, 40_000 + 200L * it))) }
+        drawings.hide(drawings.drawings.first().id)
+        val before = drawings.drawings
+        assertEquals(1, frame().scenes.size)
+        drawings.peek = true
+        assertTrue(frame().scenes.isEmpty())
+        drawings.peek = false
+        assertEquals(before, drawings.drawings)
+        assertEquals(1, frame().scenes.size)
+        drawings.undo()
+        assertEquals(2, frame().scenes.size)
+    }
+
     @Test fun pressDragReleaseDrawsTwoAnchorsInOneMotion() {
         drawings.chooseTool(DrawingTool.RECTANGLE)
         val a = at(10, 39_000)
@@ -121,6 +390,190 @@ class ChartDrawingsTest {
         up(b)
         assertEquals(1, drawings.drawings.size)
         assertEquals(c(b), drawings.drawings[0].points[1])
+    }
+
+    @Test fun aSelectedRectangleOnlyMovesFromItsBorder() {
+        line(at(10, 39_000), at(50, 40_000), DrawingTool.RECTANGLE)
+        val original = drawings.drawings.single()
+        drawings.update(original.copy(text = "区域", style = original.style.copy(showMiddle = true)))
+        frame()
+        val center = at(30, 39_500)
+        assertFalse(down(center))
+        assertNull(drawings.selectedId)
+        assertFalse(move(at(35, 39_600), pressed = true))
+        up(at(35, 39_600))
+        assertEquals(original.points, drawings.drawings.single().points)
+        assertFalse(drawings.openMenuAt(center, ctx) { false })
+        val edge = at(20, 40_000)
+        assertTrue(down(edge))
+        assertEquals(original.id, drawings.selectedId)
+        val next = at(25, 40_000)
+        assertTrue(move(next, pressed = true))
+        up(next)
+        assertEquals(listOf(c(at(15, 39_000)), c(at(55, 40_000))), drawings.drawings.single().points)
+    }
+
+    @Test fun rectangleOpensOnCenterReleaseAndNeverOnADragOrBorderClick() {
+        line(at(10, 39_000), at(50, 40_000), DrawingTool.RECTANGLE)
+        val original = drawings.drawings.single()
+        val center = at(30, 39_500)
+        drawings.pointerHover(info(center, pressed = false), ctx, emptyList())
+        assertTrue(drawings.overCaption)
+        assertFalse(down(center), "the down event stays available for panning")
+        assertNull(drawings.inlineText)
+        assertTrue(up(center))
+        val edit = assertNotNull(drawings.inlineText)
+        assertEquals(original.id, edit.source.id)
+        assertNull(drawings.settingsId)
+        drawings.finishText(edit, "测试区")
+        frame()
+        assertFalse(down(center))
+        assertFalse(move(center + Offset(45f, 0f), pressed = true))
+        assertFalse(up(center), "a drag returning to its start must not open an editor")
+        assertNull(drawings.inlineText)
+        click(at(14, 39_500))
+        assertNull(drawings.inlineText)
+        click(at(17, 40_000))
+        assertEquals(original.id, drawings.selectedId)
+        assertNull(drawings.inlineText)
+        assertEquals(original.points, drawings.drawings.single().points)
+        click(center)
+        val second = assertNotNull(drawings.inlineText)
+        assertEquals("测试区", second.initialText)
+        drawings.finishText(second, null)
+        assertEquals("测试区", drawings.drawings.single().text)
+    }
+
+    @Test fun centerTapHonorsLocksOrderLinesTouchCancellationAndStacking() {
+        val a = at(15, 39_000)
+        val b = at(55, 41_000)
+        val center = mid(a, b)
+        line(a, b, DrawingTool.RECTANGLE)
+        line(a, b, DrawingTool.RECTANGLE)
+        val first = drawings.drawings.first().id
+        drawings.frame(ctx) { if (it == first) 10L else 0L }
+        assertFalse(down(center, lines = true))
+        assertFalse(up(center))
+        assertNull(drawings.inlineText)
+        drawings.lockDrawings = true
+        click(center)
+        assertNull(drawings.inlineText)
+        drawings.lockDrawings = false
+        click(center, ctrl = true)
+        assertNull(drawings.inlineText)
+        down(center)
+        drawings.cancelPointerGesture()
+        assertFalse(up(center))
+        assertNull(drawings.inlineText)
+        assertFalse(drawings.pointerDown(info(center, touch = true), ctx, emptyList()) { false })
+        assertTrue(drawings.pointerUp(info(center, pressed = false, touch = true), ctx, emptyList()) { _, _ -> })
+        assertEquals(first, assertNotNull(drawings.inlineText).source.id)
+    }
+
+    @Test fun everyCaptionCanBeEditedByClickingItsPaintedLocation() {
+        val points = listOf(c(at(35, 39_500)), c(at(65, 40_100)), c(at(54, 39_000)))
+        drawings.addHorizontalLine(points.first())
+        val id = drawings.drawings.single().id
+        for (tool in DrawingTool.entries.filter { it.hasText }) {
+            val shape = newDrawing(tool, id, points.take(tool.anchors)).copy(text = "标注", link = "kept")
+            drawings.update(shape)
+            drawings.select(id)
+            val scene = frame().scenes.single()
+            val caption = assertNotNull(scene.captionBox, tool.name)
+            assertTrue(scene.parts.filterIsInstance<TextPart>().any { it.text.contains("标注") }, tool.name)
+            click(caption.center)
+            val edit = assertNotNull(drawings.inlineText, tool.name)
+            assertFalse(edit.isNew)
+            assertNull(drawings.settingsId)
+            assertTrue(frame().scenes.single().parts.filterIsInstance<TextPart>().none { it.text.contains("标注") }, tool.name)
+            drawings.finishText(edit, "替换")
+            assertEquals(shape.copy(text = "替换"), drawings.drawings.single(), tool.name)
+        }
+    }
+
+    @Test fun everyPromptedAnnotationStartsInlineAndCommitsOnlyOnce() {
+        for (tool in DrawingTool.entries.filter { it.promptsForText }) {
+            drawings.chooseTool(tool)
+            click(at(28, 39_500))
+            if (tool.anchors == 2) click(at(69, 40_000))
+            val edit = assertNotNull(drawings.inlineText, tool.name)
+            assertTrue(edit.isNew)
+            assertTrue(drawings.drawings.isEmpty())
+            assertNull(drawings.settingsId)
+            drawings.finishText(edit, "第一行\n第二行")
+            assertEquals("第一行\n第二行", drawings.drawings.single().text)
+            drawings.undo()
+            assertTrue(drawings.drawings.isEmpty())
+            drawings.chooseTool(tool)
+            click(at(28, 39_500))
+            if (tool.anchors == 2) click(at(69, 40_000))
+            drawings.finishText(assertNotNull(drawings.inlineText), null)
+            assertTrue(drawings.drawings.isEmpty())
+        }
+    }
+
+    @Test fun linesAcceptSingleClicksButDragsStillMoveThem() {
+        val start = at(15, 39_000)
+        val end = at(55, 41_000)
+        line(start, end)
+        val center = mid(start, end)
+        click(center)
+        drawings.finishText(assertNotNull(drawings.inlineText), "趋势")
+        frame()
+        down(center)
+        move(center + Offset(30f, 0f), pressed = true)
+        up(center + Offset(30f, 0f))
+        assertNull(drawings.inlineText)
+        assertEquals("趋势", drawings.drawings.single().text)
+        assertNotEquals(c(start), drawings.drawings.single().points.first())
+    }
+
+    @Test fun tableCellsUseTheirMeasuredBoundsAndOnlyCommitOneCell() {
+        drawings.chooseTool(DrawingTool.TABLE)
+        click(at(10, 40_500))
+        val original = drawings.drawings.single()
+        val key = DrawingCell(1, 1)
+        val box = frame().scenes.single().cells.getValue(key)
+        click(box.center)
+        val edit = assertNotNull(drawings.inlineText)
+        assertEquals(key, edit.cell)
+        assertEquals("", edit.initialText)
+        drawings.finishText(edit, "A long string expands the second column")
+        val changed = drawings.drawings.single()
+        assertEquals(1, changed.table.flatten().count { it.isNotBlank() })
+        val wider = frame().scenes.single().cells.getValue(key)
+        assertTrue(wider.width > box.width)
+        click(wider.center)
+        val next = assertNotNull(drawings.inlineText)
+        assertEquals(changed.table[1][1], next.initialText)
+        assertTrue(frame().scenes.single().parts.none { it is TextPart })
+        drawings.finishText(next, "")
+        assertEquals(original, drawings.drawings.single())
+        drawings.undo()
+        assertEquals(changed, drawings.drawings.single())
+    }
+
+    @Test fun rectangleTextEditsKeepTheOutlineAndSaveAsOneChange() {
+        line(at(10, 39_000), at(50, 40_000), DrawingTool.RECTANGLE)
+        val original = drawings.drawings.single()
+        drawings.openText(original.id)
+        val edit = assertNotNull(drawings.inlineText)
+        assertEquals(8, frame().scenes.single().handles.size)
+        drawings.finishText(edit, "支撑区域")
+        val captioned = original.copy(text = "支撑区域")
+        assertEquals(captioned.text, frame().scenes.single().parts.filterIsInstance<TextPart>().single().text)
+        assertEquals(captioned, ChartDrawings(store, Dispatchers.Unconfined).apply { bind("TEST") }.drawings.single())
+        drawings.openText(original.id)
+        assertTrue(frame().scenes.single().parts.none { it is TextPart })
+        drawings.finishText(assertNotNull(drawings.inlineText), null)
+        assertEquals(captioned, drawings.drawings.single())
+        drawings.undo()
+        assertEquals(original, drawings.drawings.single())
+        drawings.redo()
+        assertEquals(captioned, drawings.drawings.single())
+        drawings.openText(original.id)
+        drawings.finishText(assertNotNull(drawings.inlineText), "")
+        assertEquals(original, drawings.drawings.single())
     }
 
     @Test fun threePointToolsTakeThreeClicks() {
@@ -197,6 +650,37 @@ class ChartDrawingsTest {
         assertEquals(4, drawings.drawings.single().points.size)
     }
 
+    @Test fun rightClickSavesOnlyConfirmedPathVerticesAndCanBeUndone() {
+        val vertices = listOf(at(10, 39_000), at(20, 40_000), at(30, 39_000))
+        drawings.chooseTool(DrawingTool.PATH)
+        vertices.forEach { click(it) }
+        move(at(45, 41_000))
+        assertTrue(drawings.openMenuAt(at(46, 41_000), ctx) { false })
+        assertNull(drawings.draft)
+        assertNull(drawings.tool)
+        assertNull(drawings.menuAt)
+        val path = drawings.drawings.single()
+        assertEquals(path.id, drawings.selectedId)
+        assertEquals(vertices.map { c(it) }, path.points)
+        assertEquals(path, ChartDrawings(store, Dispatchers.Unconfined).apply { bind("TEST") }.drawings.single())
+        drawings.undo()
+        assertTrue(drawings.drawings.isEmpty())
+        drawings.redo()
+        assertEquals(path, drawings.drawings.single())
+    }
+
+    @Test fun oneVertexRightClickAndEscapeBothCancelThePath() {
+        drawings.chooseTool(DrawingTool.PATH)
+        click(at(10, 39_000))
+        assertTrue(drawings.openMenuAt(at(20, 40_000), ctx) { false })
+        assertNull(drawings.draft)
+        assertNull(drawings.tool)
+        drawings.chooseTool(DrawingTool.PATH)
+        click(at(10, 39_000)); click(at(20, 40_000))
+        assertTrue(drawings.escape())
+        assertTrue(drawings.drawings.isEmpty())
+    }
+
     @Test fun aPolylineClosesOnItsFirstPoint() {
         drawings.chooseTool(DrawingTool.POLYLINE)
         val first = at(10, 39_000)
@@ -227,7 +711,7 @@ class ChartDrawingsTest {
             drawings.chooseTool(DrawingTool.TEXT)
             click(at(10, 39_000))
             val edit = assertNotNull(drawings.inlineText)
-            assertNull(drawings.textEditId)
+            assertNull(drawings.settingsId)
             assertTrue(drawings.drawings.isEmpty())
             drawings.finishText(edit, text)
             assertFalse(drawings.canUndo)

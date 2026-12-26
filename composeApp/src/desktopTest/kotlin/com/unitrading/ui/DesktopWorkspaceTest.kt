@@ -44,15 +44,18 @@ class DesktopWorkspaceTest {
         DesktopLayoutController(store).preferences.value == runtime.desktopLayout.preferences.value
     }
 
-    /** Every panel names itself at one size and one inset, and says so to screen readers. */
-    @Test fun panelTitlesShareOneSizeAndInset() {
+    /** The expanded terminal uses its tabs in place of the redundant title and counts. */
+    @Test fun terminalUsesOneBarWhileMarketKeepsItsTitle() {
         render()
-        mapOf("行情" to "desktop-sidebar", "交易" to "desktop-terminal").forEach { (title, panel) ->
+        mapOf("行情" to "desktop-sidebar").forEach { (title, panel) ->
             val node = compose.onNode(hasText(title) and hasAnyAncestor(hasTestTag(panel)) and isHeading(), useUnmergedTree = true).fetchSemanticsNode()
             val layout = mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
             assertEquals(16.sp, layout.layoutInput.style.fontSize, title)
             assertEquals(16f * .6f, node.boundsInRoot.left - bounds(panel).left, .6f, "$title starts at the shared inset")
         }
+        compose.onNode(hasText("交易") and hasAnyAncestor(hasTestTag("desktop-terminal")) and isHeading(), useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("desktop-trade-tab-POSITIONS").assertIsSelected()
+        assertEquals(bounds("desktop-terminal").top, bounds("desktop-terminal-bar").top, 1f)
         assertTrue(bounds("desktop-terminal-bar").height >= PANEL_BAR * .6f - .5f)
         assertTrue(bounds("desktop-market-minimize").bottom <= bounds("desktop-sidebar").top + PANEL_BAR * .6f + .5f, "The fold button sits in the title row")
     }

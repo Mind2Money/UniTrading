@@ -43,6 +43,23 @@ class ChartViewMemoryTest {
         assertNull(SavedChartView.of(ChartViewport(), bars(100), null).priceScale())
     }
 
+    @Test fun openPanesKeepSeparateLiveAxesOnlyForTheirCurrentSeries() {
+        val main = ChartTabAxis()
+        val other = ChartTabAxis()
+        val key = chartViewKey("TEST", Timeframe.M5)
+        val zoom = PriceScale(97.0, 110.0, 12f, 400f)
+        main.keep(key, zoom)
+        assertNull(other.restore(key))
+        other.keep(key, zoom.copy(low = 80.0))
+        assertEquals(zoom, main.restore(key))
+        assertNull(main.restore(chartViewKey("OTHER", Timeframe.M5)))
+        main.keep(chartViewKey("TEST", Timeframe.M1), null)
+        assertNull(main.restore(key))
+        assertEquals(80.0, other.restore(key)?.low)
+        other.keep(key, null)
+        assertNull(other.restore(key), "resetting to automatic removes the previous manual scale")
+    }
+
     @Test fun viewsPersistNewestLastAndTheOldestGoPastTheLimit() {
         val store = MemorySnapshotStore()
         val first = memory(store)

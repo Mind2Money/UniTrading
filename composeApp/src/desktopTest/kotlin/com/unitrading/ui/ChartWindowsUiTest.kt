@@ -239,7 +239,9 @@ class ChartWindowsUiTest {
     @Test fun livePanesShareTimeAndDateRangeAcrossIntervalsAndCanHideTheLinkedCrosshair() {
         render()
         compose.onNodeWithTag("chart-layout-menu").performClick()
-        compose.onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
+        compose.onNodeWithTag("chart-sync-crosshair").performScrollTo().assertIsOn()
+        compose.onNodeWithTag("chart-sync-time").performScrollTo().assertIsOff().performClick().assertIsOn()
+        compose.onNodeWithTag("chart-layout-TWO_COLUMNS").performScrollTo().performClick()
         fun plot(chart: String) = compose.onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("chart-view-$chart")))
         fun state(chart: String) = plot(chart).fetchSemanticsNode().config[SemanticsProperties.StateDescription]
             .split(';').associate { it.substringBefore(':') to it.substringAfter(':') }

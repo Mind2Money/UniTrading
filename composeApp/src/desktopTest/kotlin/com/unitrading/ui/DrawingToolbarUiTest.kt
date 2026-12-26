@@ -53,6 +53,40 @@ class DrawingToolbarUiTest {
         compose.waitForIdle()
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun zoneBarOffersIndependentStyleAndExtensionChanges() {
+        show()
+        compose.runOnIdle { drawings.chooseTool(DrawingTool.RECTANGLE) }
+        clickChart(.22f, .42f)
+        clickChart(.66f, .74f)
+        compose.onNodeWithTag("zone-right").performClick()
+        compose.onNodeWithTag("zone-middle").performClick()
+        compose.onNodeWithTag("zone-preset-0").performClick()
+        compose.runOnIdle {
+            val zone = drawings.drawings.single()
+            assertTrue(zone.style.extendRight && !zone.style.extendLeft && zone.style.showMiddle)
+            assertEquals("Demand", zone.text)
+            assertEquals(.15f, zone.style.fillAlpha, .001f)
+        }
+        compose.onNodeWithTag("zone-both").performClick()
+        compose.runOnIdle { assertTrue(drawings.drawings.single().style.extendLeft) }
+        compose.onNodeWithTag("zone-both").performClick()
+        compose.runOnIdle { assertFalse(drawings.drawings.single().style.extendRight) }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun textEditingKeepsDeleteAndBackspaceInsideTheField() {
+        show()
+        compose.runOnIdle { drawings.chooseTool(DrawingTool.RECTANGLE) }
+        clickChart(.24f, .4f)
+        clickChart(.68f, .8f)
+        clickChart(.46f, .6f)
+        val field = compose.onNodeWithTag("drawing-text")
+        field.performTextInput("AB")
+        field.performKeyInput { pressKey(Key.Backspace); pressKey(Key.Delete); pressKey(Key.Enter) }
+        compose.runOnIdle { assertEquals("A", drawings.drawings.single().text) }
+    }
+
     @Test fun drawsATrendLineFromTheToolbarAndRemovesIt() {
         show()
         compose.onNodeWithTag("drawing-group-TREND").performClick()
@@ -87,6 +121,21 @@ class DrawingToolbarUiTest {
         clickChart(.6f, .48f)
         chart.performKeyInput { keyUp(Key.ShiftRight) }
         compose.runOnIdle { assertEquals(free.first().price, drawings.drawings.single().points.last().price) }
+    }
+
+    @Test fun fibonacciFlyoutKeepsFavoritesSeparateFromToolSelection() {
+        show()
+        compose.onNodeWithTag("drawing-group-FIB-menu").performClick()
+        compose.onNodeWithTag("drawing-group-FIB-flyout").assertIsDisplayed()
+        compose.onNodeWithTag("drawing-favorite-FIB_RETRACEMENT").performClick()
+        compose.runOnIdle {
+            assertTrue(drawings.isFavorite(DrawingTool.FIB_RETRACEMENT))
+            assertNull(drawings.tool)
+        }
+        compose.onNodeWithTag("drawing-tool-GANN_FAN").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-group-FIB-flyout").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(DrawingTool.GANN_FAN, drawings.tool) }
+        compose.onNodeWithTag("favorite-FIB_RETRACEMENT").assertExists()
     }
 
     @Test fun flyoutChoosesFibonacciAndDeleteKeyRemovesIt() {
@@ -216,6 +265,120 @@ class DrawingToolbarUiTest {
         clickChart(.2f, .75f)
         field.assertDoesNotExist()
         assertEquals(saved.copy(text = "支撑位"), drawings.drawings.single())
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun rectangleCaptionShowsWhileTypingAndThroughSettings() {
+        show()
+        compose.runOnIdle { drawings.chooseTool(DrawingTool.RECTANGLE) }
+        clickChart(.32f, .35f)
+        clickChart(.75f, .72f)
+        clickChart(.535f, .535f)
+        compose.onNodeWithTag("drawing-settings").assertDoesNotExist()
+        compose.onNodeWithTag("drawing-text-save").assertDoesNotExist()
+        val field = compose.onNodeWithTag("drawing-text")
+        field.assertIsDisplayed().assertIsFocused().performTextInput("突破区域")
+        field.assertTextContains("突破区域").performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertEquals("突破区域", drawings.drawings.single().text)
+        compose.onNodeWithTag("drawing-bar-settings").performClick()
+        compose.onNodeWithTag("drawing-settings-tab-1").performClick()
+        val settings = compose.onNodeWithTag("settings-text").performScrollTo()
+        settings.assertTextContains("突破区域").performTextReplacement("回踩区域")
+        settings.assertTextContains("回踩区域")
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.waitForIdle()
+        assertEquals("回踩区域", drawings.drawings.single().text)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun aNewNoteTakesKeyboardInputWithoutAnyDialog() {
+        show()
+        compose.runOnIdle { drawings.chooseTool(DrawingTool.NOTE) }
+        clickChart(.44f, .53f)
+        val field = compose.onNodeWithTag("drawing-text")
+        field.assertIsDisplayed().assertIsFocused()
+        compose.onNodeWithTag("drawing-text-save").assertDoesNotExist()
+        field.performTextInput("留意此处")
+        field.performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertEquals("留意此处", drawings.drawings.single().text)
+        field.assertDoesNotExist()
+        clickChart(.44f, .53f)
+        field.assertIsFocused().performTextReplacement("不要保存")
+        field.performKeyInput { pressKey(Key.Escape) }
+        compose.waitForIdle()
+        assertEquals("留意此处", drawings.drawings.single().text)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun aPathEndsOnSecondaryClickWithoutAlsoOpeningTheChartMenu() {
+        show()
+        compose.runOnIdle { drawings.chooseTool(DrawingTool.PATH) }
+        clickChart(.30f, .42f)
+        clickChart(.47f, .65f)
+        clickChart(.58f, .42f)
+        val chart = compose.onNodeWithTag("trading-chart")
+        val size = chart.fetchSemanticsNode().size
+        chart.performMouseInput {
+            moveTo(Offset(size.width * .68f, size.height * .6f))
+            press(MouseButton.Secondary)
+            release(MouseButton.Secondary)
+        }
+        compose.waitForIdle()
+        assertEquals(3, drawings.drawings.single().points.size)
+        assertNull(drawings.draft)
+        compose.onNodeWithTag("plot-reset").assertDoesNotExist()
+        compose.onNodeWithTag("drawing-context-menu").assertDoesNotExist()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun eyeClickTogglesButHoldingKeepsTheOriginalVisibility() {
+        show()
+        compose.onNodeWithTag("drawing-peek").assertDoesNotExist()
+        compose.onNodeWithTag("drawing-history").assertDoesNotExist()
+        compose.onNodeWithTag("drawing-undo").assertExists()
+        compose.onNodeWithTag("drawing-redo").assertExists()
+        val eye = compose.onNodeWithTag("drawing-hide").performScrollTo()
+        compose.runOnIdle { drawings.hideTrading = true }
+        for (hidden in listOf(false, true)) {
+            eye.performMouseInput { moveTo(center); press() }
+            compose.mainClock.advanceTimeBy(600L)
+            compose.waitUntil(timeoutMillis = 2_000L) { drawings.peek }
+            compose.onNodeWithTag("drawing-hide-drawings").assertDoesNotExist()
+            compose.runOnIdle {
+                assertEquals(hidden, drawings.hideDrawings)
+                assertFalse(drawings.hideIndicators)
+                assertTrue(drawings.hideTrading)
+            }
+            eye.performMouseInput { release() }
+            compose.runOnIdle {
+                assertFalse(drawings.peek)
+                assertEquals(hidden, drawings.hideDrawings)
+                assertFalse(drawings.hideIndicators)
+                assertTrue(drawings.hideTrading)
+            }
+            eye.performMouseInput { moveTo(center); press(); release() }
+            compose.runOnIdle { assertEquals(!hidden, drawings.hideDrawings) }
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun leavingTheEyeCancelsWithoutToggling() {
+        show()
+        val eye = compose.onNodeWithTag("drawing-hide").performScrollTo()
+        for (hold in listOf(false, true)) {
+            eye.performMouseInput { moveTo(center); press() }
+            if (hold) {
+                compose.mainClock.advanceTimeBy(600L)
+                compose.waitUntil(timeoutMillis = 2_000L) { drawings.peek }
+            }
+            eye.performMouseInput { moveBy(Offset(80f, 0f)); release() }
+            compose.runOnIdle {
+                assertFalse(drawings.peek)
+                assertFalse(drawings.hideDrawings)
+            }
+        }
     }
 
     @Test fun hideAndCursorControlsReachTheChart() {

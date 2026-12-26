@@ -1,3 +1,61 @@
+# Unreleased
+
+## 简体中文
+
+- 主界面的批量平仓只保留右上角两个账户按钮。移除持仓栏和窄窗口设置中的重复入口，保留单笔平仓与原有确认流程。
+- 桌面交易列表的表头、数据、操作和合计居中。合约列保留明细箭头，去掉首字母圆标，盈亏曲线移到数字下方。
+- 筛选、显示设置及绘图工具的展开菜单与图层菜单共用主题底色、圆角、边框和悬停样式。
+
+- 桌面底部资金栏可以单独收起。点击右下角的“资金”重新展开，主窗口的选择随布局保存。
+- 收起交易面板时保留持仓、挂单、成交、平仓记录及工具栏。点击标签可展开对应列表。交易面板和资金栏跟随工作区的面板背景色。
+- 普通图表和回放的价格轴滚轮以鼠标所指的价格为中心，每格放大至 1.2 倍或反向缩小。快速滚动和触控板的小幅滚动均会累积。
+
+- 桌面交易面板合并为持仓、挂单、成交和平仓记录四个标签，支持合约搜索、方向筛选、持仓排序、保护状态核对、盈亏曲线和筛选小计。可切换紧凑显示或放大面板。
+- 本地模拟账户可按数量平仓。剩余仓位沿用原开仓价和保护价位，使用新的模拟仓位编号。券商账户继续使用原有平仓流程。
+- 普通图表和历史回放的分屏布局默认只同步十字线。需要同步时间时可在布局中手动开启。
+
+- 普通行情和历史回放中，双击放大主图后，切换周期或等待指标重新加载时会保持主图放大。再次双击可按原高度还原当前周期的副图。
+- 选中矩形可直接切换延伸方向、中线、六种可编辑预设及区域提醒。文字支持九宫格位置、换行、边距和底色，区域数据可按项开启。绘图警报新增向上突破和向下跌破。
+- 线条中段可输入文字。边框、控制点和吸附价有独立提示。圆形、椭圆和多边形内部可平移图表。拖动可取消，复制后可预览落点。锁定保护和输入焦点覆盖绘图及交易键盘操作。
+- 通过界面多选、组合、切换重叠图形。对象树可整理文件夹。保留原快捷键。
+- 长按眼睛图标约 0.4 秒可临时隐藏绘图，松开恢复原来的显示状态。单击切换绘图显示，右侧箭头打开菜单。
+- 移除独立的“按住看”按钮和绘图历史功能。停止保存历史版本，保留当前绘图、撤销和重做。
+- 单击矩形中央、支持文字的线条中段、图形或已有文字即可在图上编辑。放置笔记等注释后可直接键入，表格支持单击单元格输入。内容、字体样式和帖子链接仍可在设置中修改。
+- 普通矩形部分移出图表时，文字和输入框按可见区域定位，默认居中。
+- 拖动矩形内部可平移图表。点击边框选中矩形，拖动边框移动矩形，拖动控制点调整大小。
+- 绘制路径时，确定至少两个点后右键即可保存，按 Esc 取消。
+- Pine 指标加载和报错提示改为可关闭的浮窗，显示和关闭时图表高度保持不变。
+- 切换标签页再返回时，保留各图表手动调整的价格轴范围。
+- 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
+
+## English
+
+- Kept both desktop account close buttons in the top right and removed duplicate batch actions from the positions bar and narrow settings menu. Individual position actions and confirmations remain available.
+- Centered headers, values, actions and totals in the desktop trading lists. The contract column keeps its detail arrow without letter badges. P&L charts now sit below their values.
+- Filters, display settings and drawing flyouts share the Layers menu background, corners, border and hover treatment.
+
+- The desktop funds bar folds independently. Select Funds at the bottom of the right rail to restore it. The main window saves this choice with the layout.
+- A folded trade panel keeps its tabs, counts and tools. Select a tab to open its list. The terminal and funds bar now use the workspace panel background.
+- In live charts and replay, each price-axis wheel step zooms by a factor of 1.2 around the price under the pointer. Rapid and fractional scroll events accumulate.
+
+- The desktop terminal now has four tabs for positions, orders, fills and closed trades. Search contracts, filter by side, sort positions, check exits, track P&L and see filtered totals. Compact and expanded layouts are available.
+- Local demo positions can be partially closed. The remaining size keeps the entry, stop and target prices under a new demo position ID. Broker close workflows are unchanged.
+- Split charts in live workspaces and replay now link only the crosshair by default. Time synchronization remains optional in Layout.
+
+- In live charts and historical replay, the maximized price pane stays expanded across interval changes and indicator reloads. Double-click again to restore the split for the current interval.
+- Rectangles have quick extension and midpoint controls, six editable presets, optional zone data and alerts for breaks above and below. Captions support nine positions, wrapping, margins and backgrounds.
+- Type on the middle of a line. Pointer and magnet hints clarify targets. Pan through shape interiors, cancel a drag or preview pasted drawings before placing them. Locked drawings and active text fields have additional input guards.
+- Select, group and cycle overlapping drawings on the chart. Organize drawings in folders. Existing shortcuts are unchanged.
+- Hold the eye for 0.4 seconds to hide drawings temporarily. Release to restore their prior visibility. Click to toggle visibility or use the arrow to open the menu.
+- Removed the separate preview button and drawing version history. The app still saves current drawings and supports undo and redo.
+- Click the center of a rectangle, an editable drawing, an existing caption or a table cell to type directly on the chart. New annotations open the inline editor immediately. Drawing settings retain text, styling and link controls.
+- The caption and editor use the visible portion of an axis-aligned rectangle and default to its center.
+- Drag inside a rectangle to pan the chart. Use the border to select or move it and the handles to resize it.
+- Right-click to save a path after placing at least two points. Press Esc to cancel.
+- Pine loading and error messages appear in a dismissible overlay without resizing the chart.
+- Switching tabs preserves each open chart's manual price range.
+- Compile the chart canvas and overlays separately to keep TradingChart within the JVM method size limit.
+
 # v2.0.0
 
 ## 简体中文

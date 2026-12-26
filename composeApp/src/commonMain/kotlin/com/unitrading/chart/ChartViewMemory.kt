@@ -66,6 +66,19 @@ data class SavedChartView(
 /** The key a series' view is kept under: the same symbol and interval share one view in every chart and at every broker. */
 fun chartViewKey(symbol: String, timeframe: Timeframe) = "$symbol|${timeframe.id}"
 
+/** One open pane's last manual axis. Discard it when the pane changes series, closes or changes feed. */
+class ChartTabAxis {
+    private var key: String? = null
+    private var manual: PriceScale? = null
+
+    internal fun restore(viewKey: String): PriceScale? = manual.takeIf { key == viewKey }
+
+    internal fun keep(viewKey: String, scale: PriceScale?) {
+        key = viewKey
+        manual = scale
+    }
+}
+
 @Serializable
 private data class SavedChartViews(val views: List<Entry> = emptyList(), val count: Double? = null) {
     @Serializable data class Entry(val key: String, val view: SavedChartView)

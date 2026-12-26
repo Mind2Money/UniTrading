@@ -27,6 +27,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.unitrading.tradovate.ApiUsage
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import com.unitrading.app.DesktopLayoutController
+import com.unitrading.app.DesktopPanel
 import com.unitrading.app.AccountBrackets
 import com.unitrading.broker.*
 import com.unitrading.chart.dateTime
@@ -169,12 +172,40 @@ private class AccountFigures(account: AccountSnapshot, colors: TradingPalette) {
     )
 }
 
+@Composable
+internal fun MainFundsBar(controller: DesktopLayoutController, content: @Composable () -> Unit) {
+    if (!desktopReview) {
+        DividerLine()
+        Box(Modifier.fillMaxWidth().background(TradingColors.Surface)) { content() }
+        return
+    }
+    val layout by controller.preferences.collectAsState()
+    val scope = rememberCoroutineScope()
+    if (layout.fundsOpen) DesktopFundsBar("desktop-funds", onFold = {
+        controller.setOpen(DesktopPanel.FUNDS, false)
+        scope.launch { controller.save() }
+    }, content = content)
+}
+
+/** The fold action stays visible even if the metrics have to scroll sideways. */
+@Composable
+internal fun DesktopFundsBar(tag: String, onFold: () -> Unit, content: @Composable () -> Unit) {
+    DividerLine()
+    Row(Modifier.fillMaxWidth().background(TradingColors.Surface).testTag(tag).padding(end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { content() }
+        ActionIcon(AppIcons.ExpandMore, reviewText("收起资金栏", "Collapse funds bar"), "$tag-fold",
+            Modifier.size(32.dp), tint = TradingColors.Muted, iconSize = 20.dp, onClick = onFold)
+    }
+}
+
 /** Desktop status bar: every account figure on one line, scrolling sideways only when the window is too narrow. */
 @Composable
 internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifier, note: String? = null, connected: Boolean = true, compact: Boolean = false,
     realizedOnly: Boolean = false, apiUsage: StateFlow<ApiUsage>? = null) {
     val figures = AccountFigures(account, TradingColors)
-    Row(modifier.fillMaxWidth().background(TradingColors.Surface).padding(horizontal = if (compact) 4.dp else 16.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
+    // The desktop funds row and the tablet terminal each paint the surface once, even for translucent themes.
+    Row(modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else 16.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 24.dp)) {
             Metric(if (realizedOnly) "今日已实现盈亏 USD（券商）" else "今日盈亏 USD（券商）", figures.daily, color = figures.dailyColor, valueTag = "daily-pnl-value")
@@ -558,7 +589,7 @@ internal fun TradeTerminal(
  * the button that changes it on its own where it cannot move with its position, and the button that cancels it.
  */
 @Composable
-private fun ProtectionChip(order: PendingOrder, instrument: Instrument, levels: ProtectionDisplay, pnl: Long?, gross: Boolean, busy: Boolean, onCancel: (PendingOrder) -> Unit,
+internal fun ProtectionChip(order: PendingOrder, instrument: Instrument, levels: ProtectionDisplay, pnl: Long?, gross: Boolean, busy: Boolean, onCancel: (PendingOrder) -> Unit,
     onEdit: (PendingOrder) -> Unit) {
     val colors = TradingColors
     val type = MaterialTheme.typography
@@ -588,8 +619,10 @@ private fun TerminalSectionHeader(title: String, count: Int, tag: String) {
 }
 
 @Composable
-private fun PairedTradeLeg(label: String, instrument: Instrument, quantity: Long, price: Long, timeMs: Long) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+internal fun PairedTradeLeg(label: String, instrument: Instrument, quantity: Long, price: Long, timeMs: Long,
+    centered: Boolean = false) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
         Text("$label   ${instrument.formatQuantity(quantity)} ${instrument.quantityUnit}   ${instrument.formatPrice(price)}", style = MaterialTheme.typography.bodyMedium)
         Text("${dateTime(timeMs)} UTC", color = TradingColors.Muted, style = MaterialTheme.typography.bodySmall)
     }

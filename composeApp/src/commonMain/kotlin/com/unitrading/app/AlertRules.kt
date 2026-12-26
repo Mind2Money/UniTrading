@@ -11,8 +11,9 @@ import kotlin.math.roundToLong
 import kotlin.time.Instant
 
 internal enum class AlertCondition(val label: String) {
-    CROSS("穿越"), UP("上穿"), DOWN("下穿"), ABOVE("大于"), BELOW("小于"), ENTER("进入区间"), EXIT("离开区间");
-    val zone get() = this == ENTER || this == EXIT
+    CROSS("穿越"), UP("上穿"), DOWN("下穿"), ABOVE("大于"), BELOW("小于"), ENTER("进入区间"), EXIT("离开区间"),
+    BREAK_HIGH("向上突破上沿"), BREAK_LOW("向下跌破下沿");
+    val zone get() = this == ENTER || this == EXIT || this == BREAK_HIGH || this == BREAK_LOW
 }
 internal enum class AlertPrice(val label: String) {
     AUTO("最新成交价，无成交价时用买价"), LAST("最新成交价"), BID("买价 Bid"), ASK("卖价 Ask");
@@ -160,6 +161,9 @@ internal class AlertEvaluator {
             AlertCondition.BELOW -> value < level
             AlertCondition.ENTER -> prior?.inside() == false && current.inside()
             AlertCondition.EXIT -> prior?.inside() == true && !current.inside()
+            // A direct jump across both bounds is still a breakout. A touch alone is not.
+            AlertCondition.BREAK_HIGH -> prior != null && prior.value <= prior.bounds.high && value > current.bounds.high
+            AlertCondition.BREAK_LOW -> prior != null && prior.value >= prior.bounds.low && value < current.bounds.low
         }
         if (!matches || prior == null && !closed && !confirmed) return null
         // Persistent indicator truth is one transition, even on a fast tick stream.

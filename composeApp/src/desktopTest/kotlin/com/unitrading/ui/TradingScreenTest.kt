@@ -52,6 +52,7 @@ class TradingScreenTest {
         val q = plugin.market.value.quotes.getValue(instrument.symbol)
         runBlocking { assertTrue(session.placeOrder("direct-cancel-fixture", OrderRequest(instrument.symbol, Side.BUY, OrderKind.LIMIT, 10, q.ask - 500)).accepted) }
         val order = session.state.value.orders.single()
+        compose.onNodeWithTag("desktop-trade-tab-ORDERS").performScrollTo().performClick()
         compose.onNodeWithTag("trade-terminal").performScrollToKey("order-${order.id}")
         compose.onNodeWithText("撤单").performClick()
         compose.waitUntil(5_000) { session.state.value.orders.isEmpty() }
@@ -74,6 +75,7 @@ class TradingScreenTest {
         compose.onNodeWithTag("pending-protection-dialog").assertDoesNotExist()
         // Manual editing still needs an input form; merely opening it must not submit.
         val order = session.state.value.orders.single()
+        compose.onNodeWithTag("desktop-trade-tab-ORDERS").performScrollTo().performClick()
         compose.onNodeWithTag("trade-terminal").performScrollToKey("order-${order.id}")
         compose.onNodeWithTag("edit-order-${order.id}").performClick()
         compose.onNodeWithTag("pending-entry-dialog").assertExists()
@@ -146,7 +148,7 @@ class TradingScreenTest {
     @Test fun cancelProtectionAndSwitchAccountDiscardDrafts() {
         render()
         val position = session.state.value.positions.first()
-        compose.onNodeWithText("止损/止盈").performClick()
+        compose.onNodeWithTag("protect-position-${position.id}").performClick()
         compose.onNodeWithTag("protect-sl").performTextReplacement("1.50000")
         compose.onNodeWithText("取消").performClick()
         assertEquals(position, session.state.value.positions.first())
@@ -165,6 +167,7 @@ class TradingScreenTest {
         compose.onNodeWithTag("confirm-action").performClick()
         compose.waitUntil(5_000) { session.state.value.positions.size == before.positions.size - 1 }
         assertEquals(before.trades.size + 1, session.state.value.trades.size)
+        compose.onNodeWithTag("desktop-trade-tab-CLOSED_TRADES").performScrollTo().performClick()
         compose.onNodeWithTag("trade-terminal").performScrollToKey("trade-${session.state.value.trades.last().id}")
         compose.onNodeWithText("${money(requireNotNull(session.state.value.trades.last().netPnlMicros), true)} USD").assertExists()
     }
@@ -301,6 +304,7 @@ class TradingScreenTest {
         runBlocking { assertTrue(session.placeOrder("ui-pending-row", OrderRequest(instrument.symbol, Side.BUY, OrderKind.LIMIT, 10, entry)).accepted) }
         val order = session.state.value.orders.single()
         render()
+        compose.onNodeWithTag("desktop-trade-tab-ORDERS").performScrollTo().performClick()
         compose.onNodeWithTag("trade-terminal").performScrollToKey("order-${order.id}")
         compose.onNodeWithTag("protect-order-${order.id}").performClick()
         compose.onNodeWithTag("pending-protect-tp").performTextReplacement(instrument.formatPrice(entry + 700))

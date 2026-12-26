@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.Instrument
@@ -250,11 +251,12 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
 
 /** Phone rows grow for multiline labels. Tablet and desktop retain their own density. */
 @Composable
-internal fun ChartOrderMenu(onDismiss: () -> Unit, modifier: Modifier, compact: Boolean, phone: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+internal fun ChartOrderMenu(onDismiss: () -> Unit, modifier: Modifier, compact: Boolean, phone: Boolean = false,
+    offset: DpOffset = DpOffset(0.dp, 0.dp), content: @Composable ColumnScope.() -> Unit) {
     val colors = TradingColors
     val density = if (compact) LocalCompactMenuDensity.current ?: LocalDensity.current else LocalDensity.current
     CompositionLocalProvider(LocalDensity provides density, LocalPhonePanel provides phone) {
-        DropdownMenu(true, onDismiss, modifier, shape = RoundedCornerShape(12.dp), containerColor = colors.Surface,
+        DropdownMenu(true, onDismiss, modifier, offset = offset, shape = RoundedCornerShape(12.dp), containerColor = colors.Surface,
             border = BorderStroke(1.dp, colors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp, content = content)
     }
 }

@@ -1,11 +1,27 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.Candle
+import com.unitrading.app.ChartSyncSettings
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class ChartSynchronizationTest {
+    @Test fun theDefaultLinksOnlyTheCursorAndIgnoresExistingTimeWindows() {
+        val settings = ChartSyncSettings()
+        assertEquals(ChartSyncSettings(symbol = false, interval = false, crosshair = true, time = false, dateRange = false), settings)
+        val shared = ChartSyncWorkspace()
+        val pane = ChartPaneSynchronization(shared, "split1", settings)
+        val point = LinkedChartCursor("main", "TEST", 90000L, 123L)
+        val view = ChartTimeWindow(60000L, 120000L, false)
+        shared.point(point)
+        shared.move("main", view)
+        assertEquals(point, pane.remoteCursor)
+        assertNull(pane.remoteView)
+        assertEquals(view, ChartPaneSynchronization(shared, "split1", settings.copy(time = true)).remoteView)
+        assertNull(ChartPaneSynchronization(shared, "split1", settings.copy(crosshair = false)).remoteCursor)
+    }
+
     private fun bars(period: Long, count: Int, start: Long = 0L) =
         List(count) { Candle(start + it * period, 100L, 110L, 95L, 105L) }
 
