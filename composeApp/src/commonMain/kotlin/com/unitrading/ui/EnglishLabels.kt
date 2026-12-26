@@ -83,6 +83,12 @@ private val english by lazy {
 private fun populate(addLabels: (String) -> Unit) {
     addLabels("""
 单笔风险|Risk per trade
+亏损后冷静期|Post-loss cooldown
+剩余|Remaining
+冷静期未能保存|Could not save the cooldown
+已暂停开仓和加仓|New entries and additions paused
+请输入有效的冷静时长|Enter a valid cooldown duration
+硬冻结期间无法修改或停用冷静期|You cannot edit or disable an active hard freeze
 预估盈亏|Est. P&L
 添加止损|Add stop
 添加止盈|Add target

@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 「设置 → 交易与风控 → 子账户风控」增加「亏损后冷静期」，默认关闭。每笔新平仓出现亏损时，从平仓时间起暂停该子账户在本机开仓、加仓、反手和放宽止损，盈利交易不抵消。软冻结可调整时长或停用，硬冻结触发后到期前不可更改。可继续平仓、撤单、收紧止损，已有挂单不会自动撤销。
+
 - 下单面板单独显示“已休市”，风险模式下仍可同时查看止损价和保证金等校验提示。放大主图后切换品种或等待指标重新加载，副图保持收起，双击主图可还原。
 - 修复 Rithmic 实时订阅失败会阻断历史 K 线读取的问题。CME 日历覆盖的休市时段从最近一段交易结束处回查日内行情。历史请求返回代码 14 时，图表和连接状态提示“历史行情服务暂不可用，请稍后重试”。可直接在图表重试。
 
@@ -50,6 +52,8 @@
 - 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
 
 ## English
+
+- Added an optional post-loss cooldown under subaccount risk settings. Each new losing close restarts the timer for that subaccount on this device, even on a profitable day. Soft freezes can be adjusted or disabled. Active hard freezes cannot be changed until expiry. New entries, additions, reversals and looser stops are blocked. You can still close positions, cancel orders and tighten stops. Existing working orders remain in place.
 
 - Order tickets now show the closed market status separately from stop and margin errors. Maximizing the price chart keeps indicator panes collapsed when switching symbols or reloading indicators. Double-click the chart to restore them.
 - Rithmic can load completed bars even when live subscriptions fail. During scheduled CME breaks, intraday history starts at the latest session close. When Rithmic returns code 14, the chart and connection status show that historical data is temporarily unavailable. Retry directly from the chart.

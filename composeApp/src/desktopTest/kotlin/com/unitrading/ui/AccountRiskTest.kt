@@ -17,6 +17,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Test
 import kotlin.test.*
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
@@ -137,6 +138,176 @@ class AccountRiskTest {
     private val exitStop = sell.copy(kind = OrderKind.STOP, lotsHundredths = 200, entryPrice = 548_000)
     private val exitTarget = sell.copy(kind = OrderKind.LIMIT, lotsHundredths = 200, entryPrice = 552_000)
     private val stillAllowed = "；仍可平仓、撤单、收紧止损或挂减仓单。"
+
+    private fun RiskFixture.closed(id: String, net: Long?, gross: Long? = net): ClosedTrade {
+        val now = clock.now().toEpochMilliseconds()
+        return ClosedTrade(id, "position-$id", request.symbol, Side.BUY, 100, 550_000, 550_000,
+            now - 60_000, now, net, "closed", grossPnlMicros = gross)
+    }
+
+    private fun RiskFixture.history(vararg trades: ClosedTrade, account: String = "100") {
+        val state = snapshots.getValue(account)
+        state.value = state.value.copy(trades = trades.toList())
+    }
+
+    @Test fun oneLossAfterAProfitLocksOnlyThatChildEvenOnAProfitableDay() = runTest {
+        val broker = RiskFixture()
+        val store = MemorySnapshotStore()
+        val risk = controller(store, broker.clock)
+        val raw = broker.openSession("100")
+        val session = risk.guard(broker, raw)
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = true))
+        broker.clock.time += 1.minutes
+        val win = broker.closed("win", 200_000_000)
+        broker.history(win)
+        broker.pnl("100", 200_000_000)
+        assertTrue(session.placeOrder("after-win", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.history(win, broker.closed("loss", -50_000_000))
+        broker.pnl("100", 150_000_000)
+        // No monitor tick between the closing fill, the order form and the guarded send.
+        assertNotNull(risk.restriction(broker, raw))
+        assertNotNull(risk.refusal(broker, raw, RiskCheck.Place(broker.request)))
+        assertFalse(session.placeOrder("after-loss", broker.request).accepted)
+        assertEquals(600_000L, risk.cooldownRemainingMs(broker, "100"))
+        assertTrue(risk.guard(broker, broker.openSession("200")).placeOrder("other", broker.request).accepted)
+        broker.history() // reconnect before history has loaded
+        broker.clock.time += 599_999.milliseconds
+        val restored = controller(store, broker.clock)
+        val restarted = restored.guard(broker, raw)
+        assertEquals(1L, restored.cooldownRemainingMs(broker, "100"))
+        assertNotNull(restored.configureCooldown(broker, "100", 1, hard = true))
+        assertNotNull(restored.configureCooldown(broker, "100", 10, hard = false))
+        assertNotNull(restored.configureCooldown(broker, "100", null, hard = false))
+        assertFalse(restarted.placeOrder("too-soon", broker.request).accepted)
+        broker.clock.time += 1.milliseconds
+        assertTrue(restarted.placeOrder("expired", broker.request).accepted)
+        assertNull(restored.configureCooldown(broker, "100", null, hard = false))
+        assertEquals(listOf("place:100", "place:200", "place:100"), broker.events)
+    }
+
+    @Test fun aSoftCooldownUsesTheLatestLossTimeEvenAfterEditingOrReplayingHistory() = runTest {
+        val broker = RiskFixture(tradingDayPnl = false)
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        val historical = broker.closed("old", -100_000_000)
+        broker.clock.time += 1.minutes
+        assertNotNull(risk.configureCooldown(broker, "100", 0, hard = false))
+        assertNotNull(risk.configureCooldown(broker, "100", 10_081, hard = false))
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = false))
+        broker.clock.time += 1.minutes
+        val beforeFees = broker.closed("fees", null, gross = 500_000)
+        broker.history(historical, broker.closed("unknown", null), broker.closed("flat", 0), beforeFees)
+        assertTrue(session.placeOrder("backfill", broker.request).accepted)
+        // TDV can add commission after the same fill pair was reported with only gross P&L.
+        broker.clock.time += 1.minutes
+        val loss = beforeFees.copy(netPnlMicros = -1_000_000, feesMicros = 1_500_000)
+        broker.history(loss, historical)
+        assertFalse(session.placeOrder("net-loss", broker.request).accepted)
+        broker.clock.time += 2.minutes
+        assertNull(risk.configureCooldown(broker, "100", 5, hard = false))
+        assertEquals(120_000L, risk.cooldownRemainingMs(broker, "100"))
+        val second = broker.closed("gross", null, gross = -500_000)
+        broker.history(second, loss)
+        assertFalse(session.placeOrder("another-loss", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.history(loss, broker.closed("win", 200_000_000), second)
+        assertEquals(240_000L, risk.cooldownRemainingMs(broker, "100"))
+        assertNull(risk.configureCooldown(broker, "100", null, hard = false))
+        assertTrue(session.placeOrder("disabled", broker.request).accepted)
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = false))
+        assertNull(risk.restriction(broker, session), "re-enabling cannot count old losses again")
+    }
+
+    @Test fun aHardCooldownAlsoGuardsTheSettingsBeforeTheMonitorRunsAndLeavesExitsAvailable() = runTest {
+        val broker = RiskFixture()
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = true))
+        broker.hold("100", listOf(riskPosition(Side.BUY, 200, stop = 548_000)),
+            listOf(riskOrder("entry", Side.BUY, OrderKind.LIMIT, 100, 549_000)))
+        broker.clock.time += 1.minutes
+        broker.history(broker.closed("loss", -1_000_000))
+        assertNotNull(risk.configureCooldown(broker, "100", null, hard = false))
+        assertFalse(session.placeOrder("add", broker.request).accepted)
+        assertFalse(session.placeOrder("reverse", sell.copy(lotsHundredths = 300)).accepted)
+        assertFalse(session.modifyOrder("move", "entry", 1, 549_500).accepted)
+        assertFalse(session.modifyProtection("loosen", "held", 1, 547_000, null).accepted)
+        assertTrue(session.cancelOrder("cancel", "entry").accepted)
+        assertTrue(session.modifyProtection("tighten", "held", 1, 549_000, null).accepted)
+        assertTrue(session.placeOrder("reduce", sell).accepted)
+        assertTrue(session.closePosition("close", "held").accepted)
+        assertEquals(listOf("cancel:entry", "protect:held:549000:null", "place:100", "close:held"), broker.events)
+    }
+
+    @Test fun replayedLossesWithClockSkewDoNotRestartTheTimer() = runTest {
+        val broker = RiskFixture()
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        broker.history(broker.closed("baseline", -1))
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = true))
+        assertNull(risk.restriction(broker, session))
+        val now = broker.clock.now().toEpochMilliseconds()
+        val a = broker.closed("loss-a", -1).copy(closedAtMs = now + 1_000)
+        val b = broker.closed("loss-b", -2).copy(closedAtMs = now + 2_000)
+        broker.history(a, b)
+        assertFalse(session.placeOrder("first", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.history(b, a)
+        assertFalse(session.placeOrder("again", broker.request).accepted)
+        assertEquals(540_000L, risk.cooldownRemainingMs(broker, "100"))
+        broker.clock.time += 9.minutes
+        assertTrue(session.placeOrder("expired", broker.request).accepted)
+    }
+
+    @Test fun simulatedClosesUseLedgerOrderAndRealElapsedTime() {
+        val broker = RiskFixture()
+        val state = broker.snapshots.getValue("100")
+        val old = broker.closed("old", -1).copy(closedAtMs = 0)
+        val saved = LossCooldown(10, true, 1_000_000, lossId = old.id, simulatedLedger = true)
+        broker.history(old)
+        assertEquals(saved, saved.observe(state.value, 1_100_000))
+        broker.history(old, old.copy(id = "new"), broker.closed("win", 1))
+        val active = saved.observe(state.value, 1_100_000)
+        assertEquals(600_000L, active.remainingMs(1_100_000))
+        assertEquals(0L, active.observe(state.value, 1_700_000).remainingMs(1_700_000))
+    }
+
+    @Test fun aCooldownDoesNotMaskTheDailyLossThreshold() = runTest {
+        val broker = RiskFixture()
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = false))
+        assertNull(risk.configure(broker, "100", RiskLimits(100_000_000)))
+        broker.clock.time += 1.minutes
+        broker.history(broker.closed("loss", -150_000_000))
+        broker.pnl("100", -150_000_000)
+        assertFalse(session.placeOrder("both", broker.request).accepted)
+        assertEquals(600_000L, risk.cooldownRemainingMs(broker, "100"))
+        assertNotNull(trigger(risk, broker, "100"))
+        broker.clock.time += 10.minutes
+        broker.pnl("100", 0)
+        assertFalse(session.placeOrder("daily-lock", broker.request).accepted)
+    }
+
+    @Test fun theMonitorSavesACooldownForAnInactiveChildWithoutABrokerTradingDay() = runTest {
+        val broker = RiskFixture(tradingDayPnl = false)
+        val store = MemorySnapshotStore()
+        val risk = controller(store, broker.clock)
+        val refreshed = mutableListOf<String>()
+        broker.onRefresh = { refreshed += it }
+        assertNull(risk.configureCooldown(broker, "200", 10, hard = true))
+        broker.clock.time += 1.minutes
+        broker.history(broker.closed("loss", -1_000_000), account = "200")
+        broker.clock.time += 2.minutes // delayed delivery of the fill
+        val monitor = backgroundScope.launch { risk.monitor(BrokerRegistry(listOf(broker))) }
+        advanceTimeBy(3_000)
+        monitor.cancelAndJoin()
+        broker.history(account = "200")
+        assertEquals(480_000L, controller(store, broker.clock).cooldownRemainingMs(broker, "200"))
+        assertTrue(refreshed.isEmpty())
+        assertTrue(broker.events.isEmpty())
+    }
 
     @Test fun thresholdLatchesBeforeOrderAndSurvivesRestartUntilNewBrokerDay() = runTest {
         val broker = RiskFixture()

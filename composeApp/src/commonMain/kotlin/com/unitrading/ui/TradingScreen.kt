@@ -376,10 +376,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val riskRules by runtime.accountRisk.rules.collectAsState()
         val riskRule = riskRules[plugin.descriptor.id]?.get(accountId)
         val savedBrackets = riskRule?.brackets ?: AccountBrackets()
-        // Resetting an unreadable rule file leaves the rules as empty as they were, so the notice follows the file's own state too.
-        val riskUnreadable by runtime.accountRisk.storageUnreadable.collectAsState()
-        val riskMessage = key(riskUnreadable) { runtime.accountRisk.restriction(plugin, session) }
-        val riskTrigger = runtime.accountRisk.lockingTrigger(plugin, session)
         val paused by runtime.paused.collectAsState()
         val startupError by runtime.startupError.collectAsState()
         val storageError by runtime.storageError.collectAsState()
@@ -769,9 +765,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val capacity = serverCapacity.copy(reducible = reducible.takeIf { it > 0 }, sizedUnder = request?.takeIf { sizeByRisk && reducible == 0L }?.let {
             brackets.sizingLimit(it, instrument, quote, orderRule.lotRoom(account, hedging, it), managedLimit(it))
         })
-        val preview = remember(session, instrument, request, market.revision, account, capacity, bracketError) {
-            request?.let(session::preview)?.withCapacity(request, capacity)
-                ?: bracketError?.let { OrderPreview(null, errors = listOf(it)) }
+        val cooling = ticketCooling(runtime.accountRisk, plugin, accountId, riskRule?.cooldown)
+        val preview = remember(session, instrument, request, market.revision, account, capacity, bracketError, cooling) {
+            request?.let { order ->
+                val checked = session.preview(order).withCapacity(order, capacity)
+                if (cooling && !newOrderExposure(account, hedging, order).harmless)
+                    checked.copy(errors = listOf("亏损后冷静期，已暂停开仓和加仓。") + checked.errors)
+                else checked
+            } ?: bracketError?.let { OrderPreview(null, errors = listOf(it)) }
         }
         // Pass a Boolean to the mobile workspace. D8 miscompiled the nullable preview check inside its large lambda.
         val canSubmitDraft = request != null && preview?.valid == true
@@ -2937,7 +2938,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 focusedExecution = null; showContract(p.symbol); selectedPositionId = p.id
                                 focusedTrade = null; selectTab(1)
                             } },
-                            riskNotice = { AccountRiskNotice(riskMessage,riskTrigger,session.account.currency,Modifier.padding(horizontal=12.dp)) },
+                            riskNotice = { LiveAccountRiskNotice(runtime.accountRisk, plugin, session, Modifier.padding(horizontal = 12.dp)) },
                             other = details)
                     } else {
                     Column(hubModifier.background(colors.Shell).testTag("account-hub")) {
@@ -2947,7 +2948,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     modifier = Modifier.testTag("account-tab-$index"))
                             }
                         }
-                        AccountRiskNotice(riskMessage, riskTrigger, session.account.currency, Modifier.padding(horizontal = 12.dp))
+                        LiveAccountRiskNotice(runtime.accountRisk, plugin, session, Modifier.padding(horizontal = 12.dp))
                         details()
                     }
                     }
@@ -3456,8 +3457,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     selectedPositionId.takeIf { readyForWorkspace(target) },
                                     busy || targetSession == null || targetSession.account.readOnly || flattening,
                                     callbacks, m) {
-                                    if (targetSession != null) AccountRiskNotice(runtime.accountRisk.restriction(plugin, targetSession),
-                                        runtime.accountRisk.lockingTrigger(plugin, targetSession), targetSession.account.currency,
+                                    if (targetSession != null) LiveAccountRiskNotice(runtime.accountRisk, plugin, targetSession,
                                         Modifier.padding(horizontal = 12.dp))
                                 }
                                 return
@@ -3487,8 +3487,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                             if (desktop) showOverview = true else mobileTab = 4
                                         }, modifier = Modifier.testTag("hyperprop-open-account-details")) { Text("TL 账户与订单") }
                                     }
-                                    if (targetSession != null) AccountRiskNotice(runtime.accountRisk.restriction(plugin, targetSession),
-                                        runtime.accountRisk.lockingTrigger(plugin, targetSession), targetSession.account.currency, Modifier.padding(horizontal = 12.dp))
+                                    if (targetSession != null) LiveAccountRiskNotice(runtime.accountRisk, plugin, targetSession,
+                                        Modifier.padding(horizontal = 12.dp))
                                     if (tablet) {
                                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
                                             .testTag("tablet-terminal-flatten-actions"),

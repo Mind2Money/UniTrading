@@ -30,6 +30,15 @@ internal object AppIcons {
     /** Three rising candles, the brand mark. */
     val Logo by lazy { icon("Logo", paths = LogoCandles) }
 
+    /** A stopwatch with a pause mark, drawn for the post-loss cooldown. */
+    val LossCooldown by lazy {
+        icon("LossCooldown", evenOdd = true, paths = arrayOf(
+            "M9 1h6v2h-2v3h-2V3H9zM17.3 7L20 4.3l1.4 1.4-2.7 2.7z",
+            "M12 5a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 7a7 7 0 1 0 0 14a7 7 0 1 0 0-14z",
+            "M9 10.5h2v7H9zM13 10.5h2v7h-2z",
+        ))
+    }
+
     /** The mark on its tile, for places that cannot tint it: the desktop window and taskbar. */
     val LogoTile by lazy {
         ImageVector.Builder("LogoTile", 64.dp, 64.dp, 24f, 24f).apply {
