@@ -57,6 +57,7 @@ internal class TerminalActions(
     val bracket: (PendingOrder) -> Unit,
     val details: (() -> Unit)? = null,
     val chooseDemoSize: ((Position) -> Unit)? = null,
+    val review: ((ClosedTrade, Instrument) -> Unit)? = null,
 )
 
 internal class TerminalView {

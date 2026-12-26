@@ -48,7 +48,7 @@ internal class SocialImages(private val api:CommunityPine,private val epoch:Long
 }
 
 @Composable
-internal fun CommunityPhoto(feed:CommunityFeed,id:String,modifier:Modifier,full:Boolean=false,open:Boolean=true) {
+internal fun CommunityPhoto(feed:CommunityFeed,id:String,modifier:Modifier,full:Boolean=false,open:Boolean=true,group:List<String> = emptyList()) {
     var retry by remember(id){mutableIntStateOf(0)}
     var failed by remember(feed,id){mutableStateOf(false)}
     var image by remember(feed,id){mutableStateOf<ImageBitmap?>(null)}
@@ -60,7 +60,7 @@ internal fun CommunityPhoto(feed:CommunityFeed,id:String,modifier:Modifier,full:
     }
     Box(modifier.background(TradingColors.Shell).then(when {
         failed -> Modifier.clickable { retry++ }
-        open -> Modifier.clickable { feed.preview=id }
+        open -> Modifier.clickable { feed.gallery=group;feed.preview=id }
         else -> Modifier
     }),contentAlignment=Alignment.Center) {
         val photo=image
@@ -90,7 +90,7 @@ private fun Pictures(feed:CommunityFeed,photos:List<String>,removable:Boolean=fa
             row.forEach { id ->
                 Box(Modifier.weight(1f)) {
                     CommunityPhoto(feed,id,Modifier.fillMaxWidth().heightIn(max=320.dp)
-                        .aspectRatio(if(photos.size==1)1.88f else 1.5f).clip(RoundedCornerShape(11.dp)))
+                        .aspectRatio(if(photos.size==1)1.88f else 1.5f).clip(RoundedCornerShape(11.dp)),group=photos)
                     if(removable)IconButton({feed.photos=feed.photos-id},
                         Modifier.align(Alignment.TopEnd).size(34.dp).background(TradingColors.Surface,CircleShape)) {
                         Icon(AppIcons.Close,"移除图片",Modifier.size(18.dp))
@@ -104,6 +104,10 @@ private fun Pictures(feed:CommunityFeed,photos:List<String>,removable:Boolean=fa
 
 @Composable
 internal fun NoteBody(feed:CommunityFeed,p:SocialPost,expanded:Boolean=false) {
+    CardPreview(p.card)
+    if(p.quote.isNotEmpty())FeedButton("引用动态  ·  "+p.quote,AppIcons.Link,soft=true){
+        feed.go(SocialQuery("item",query=p.quote),true)
+    }
     if(p.body.isNotBlank())Text(p.body,color=TradingColors.Ink,fontSize=15.sp,lineHeight=23.sp,
         maxLines=if(expanded)Int.MAX_VALUE else 6,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     if(p.topics.isNotEmpty())Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -123,16 +127,25 @@ private fun Composer(feed:CommunityFeed) {
     val tags=feed.tags.split(Regex("[#，,、\\s]+")).filter { it.isNotBlank() }.distinct()
     val valid=tags.size<=5 && tags.all { it.length<=20 }
     val close={feed.write=false}
-    FeedDialog("发布动态",close,{
+    var clear by remember { mutableStateOf(false) }
+    val title=when {feed.editId.isNotEmpty()->"编辑动态";feed.card.kind=="review"->"发布复盘";feed.card.kind=="chart"->"分享图表";else->"发布动态"}
+    FeedDialog(title,close,{
+        if(feed.page.studio)FeedButton(if(clear)"确认清空" else "清空",enabled=!feed.uploading&&!feed.sending) {
+            if(clear){feed.restoreDraft();close()} else clear=true
+        }
         FeedButton("保留草稿",enabled=!feed.uploading,click=close)
         FeedButton("发布",AppIcons.Send,primary=true,tag="social-publish",
-            enabled=valid && !feed.uploading && !feed.sending && (feed.draft.isNotBlank()||feed.photos.isNotEmpty())) {
-            feed.change(scope,"post",{
+            enabled=valid && !feed.uploading && !feed.sending && (feed.draft.isNotBlank()||feed.photos.isNotEmpty()||feed.card.kind!="note")) {
+            feed.change(scope,if(feed.editId.isEmpty())"post" else "edit",{
+                if(feed.page.studio){
+                    if(feed.editId.isNotBlank())put("item",feed.editId)
+                    put("card",Json.encodeToJsonElement(feed.card));put("quote",feed.quote)
+                }
                 put("body",feed.draft);put("visibility",feed.privacy)
                 putJsonArray("topics"){tags.forEach{add(it)}}
                 putJsonArray("photos"){feed.photos.forEach{add(it)}}
             }) {
-                feed.draft="";feed.tags="";feed.photos=emptyList();feed.privacy="public"
+                feed.restoreDraft(StudioDraft(privacy=if(feed.page.studio)"self" else "public"))
                 feed.write=false;feed.search="";feed.go(SocialQuery())
             }
         }
@@ -141,8 +154,15 @@ private fun Composer(feed:CommunityFeed) {
             AuthorAvatar(feed,feed.viewer,true)
             CompactOptions(privacyText,privacyChoices.indexOf(feed.privacy),"social-privacy"){feed.privacy=privacyChoices[it]}
         }
+        if(feed.page.studio) {
+            if(feed.quote.isNotEmpty())FeedButton("引用 "+feed.quote+"  ×"){feed.quote=""}
+            if(feed.card.kind=="review")OutlinedTextField(feed.card.strategy,{feed.card=feed.card.copy(strategy=it.take(40))},
+                Modifier.fillMaxWidth(),label={Text("策略标签")},singleLine=true)
+            CaptureOptions(feed)
+            CardPreview(feed.card)
+        }
         OutlinedTextField(feed.draft,{ feed.draft=it.take(1000) },Modifier.fillMaxWidth().testTag("social-body"),
-            placeholder={Text("分享你的交易想法…")},minLines=4,maxLines=10,shape=RoundedCornerShape(14.dp))
+            placeholder={Text(if(feed.card.kind=="review")"入场逻辑、执行偏差、下次如何改进…" else "分享你的交易想法…")},minLines=4,maxLines=10,shape=RoundedCornerShape(14.dp))
         WideLabel("${feed.draft.length} / 1000",size=12,color=TradingColors.Muted)
         Pictures(feed,feed.photos,true)
         FeedButton(if(feed.uploading)"正在上传…" else "添加图片  ${feed.photos.size}/4",AppIcons.Add,soft=true,
@@ -200,7 +220,14 @@ private fun NoteMenu(feed:CommunityFeed,p:SocialPost) {
     var confirm by remember {mutableStateOf(false)}
     val done={feed.modal=null}
     FeedDialog("动态操作",done) {
+        if(feed.page.studio && (p.script || p.notePost && p.visibility=="public"))
+            FeedButton("引用到新动态",AppIcons.Link){
+                done();feed.composeDraft(StudioDraft(quote=p.item))
+            }
         if(own && p.notePost) {
+            if(feed.page.studio)FeedButton("编辑动态",AppIcons.Edit){
+                done();feed.composeDraft(StudioDraft(p.body,p.topics.joinToString(" "),p.photos,p.visibility,p.quote,p.item,p.card))
+            }
             FeedButton(if(p.pinned)"取消主页置顶" else "在主页置顶",AppIcons.Star){
                 feed.change(scope,"pin",{put("item",p.item);put("on",!p.pinned)},done)
             }
@@ -248,7 +275,7 @@ internal fun CommunityOverlays(feed:CommunityFeed) {
     }
     if(feed.preview.isNotEmpty())Dialog({feed.preview=""},properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).safeDrawingPadding()) {
-            CommunityPhoto(feed,feed.preview,Modifier.fillMaxSize(),full=true,open=false)
+            Gallery(feed)
             IconButton({feed.preview=""},Modifier.align(Alignment.TopEnd).padding(12.dp).background(TradingColors.Surface,CircleShape)){
                 Icon(AppIcons.Close,"关闭图片")
             }

@@ -127,6 +127,7 @@ internal fun CommunityPanels(feed:CommunityFeed,runtime:TradingRuntime,account:(
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide=maxWidth>=1010.dp && maxHeight>500.dp
+        SideEffect { feed.inline=wide && feed.page.studio }
         val rail=!wide && maxWidth>maxHeight && maxHeight<560.dp
         val gap=if(wide)18.dp else 9.dp
         Row(Modifier.fillMaxSize()) {
@@ -169,7 +170,9 @@ internal fun CommunityPanels(feed:CommunityFeed,runtime:TradingRuntime,account:(
                     horizontalArrangement=Arrangement.spacedBy(gap)) {
                     if(wide)CommunityNav(feed)
                     Column(Modifier.weight(1f)){FeedBody(feed,!wide,library)}
-                    if(wide)SideFeed(feed,account,library)
+                    val detail=feed.details
+                    if(wide && detail!=null && feed.page.studio)key(detail.item){DetailDialog(feed,detail,library,true)}
+                    else if(wide)SideFeed(feed,account,library)
                 }
                 if(!wide&&!rail)MobileCommunityNav(feed,false)
             }
@@ -226,7 +229,7 @@ internal fun PhaseHeader(feed:CommunityFeed) {
             }
             IconButton({feed.reload++},Modifier.size(32.dp)){Icon(AppIcons.Sync,"刷新",Modifier.size(17.dp),tint=c.Muted)}
         }
-        val choices=when(q.page){
+        val baseChoices=when(q.page){
             "home"->listOf("all" to "最新","recommended" to "推荐","popular" to "热门","photos" to "图片","notes" to "动态","pnl" to "盈亏")
             "profile"->listOf("all" to "动态","scripts" to "脚本","pnl" to "盈亏")+
                 (if(q.author==feed.viewer)listOf("liked" to "赞过") else emptyList())
@@ -237,6 +240,12 @@ internal fun PhaseHeader(feed:CommunityFeed) {
             "inbox"->listOf("all" to "全部")+noticeTypes.toList()
             else->emptyList()
         }
+        val choices=baseChoices+if(feed.page.studio)when(q.page){
+            "home"->listOf("reviews" to "交易复盘","charts" to "图表")
+            "scripts"->listOf("rated" to "高分","creator" to "创作者中心")
+            "profile"->if(q.author==feed.viewer)listOf("journal" to "我的复盘") else listOf("reviews" to "复盘")
+            else->emptyList()
+        } else emptyList()
         if(choices.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             choices.forEachIndexed { i,(id,label)->
@@ -246,6 +255,7 @@ internal fun PhaseHeader(feed:CommunityFeed) {
                 }
             }
         }
+        if(feed.page.studio)StudioHeader(feed)
     }
 }
 
@@ -262,6 +272,11 @@ internal fun ModernProfile(feed:CommunityFeed) {
         else Box(Modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(12.dp)).background(
             Brush.linearGradient(listOf(c.Accent.copy(alpha=.65f),c.Selection,c.Profit.copy(alpha=.28f)))))
         PersonRow(feed,p.name,"@"+p.name,p.following)
+        if(feed.page.studio && feed.page.stats.personal.isNotEmpty()) {
+            WideLabel("本月参榜记录 · "+if(feed.route.board=="live")"实盘" else "模拟考核",bold=true)
+            feed.page.stats.personal.forEach { Performance(it) }
+            FeedButton("切换账户组"){feed.route=feed.route.copy(board=if(feed.route.board=="live")"eval" else "live",offset=0)}
+        } else if(feed.page.studio)FeedButton("查看另一账户组的月度记录"){feed.route=feed.route.copy(board=if(feed.route.board=="live")"eval" else "live",offset=0)}
         if(info.bio.isNotBlank()) Text(info.bio,color=c.Ink,fontSize=14.sp)
         if(info.symbols.isNotBlank()||info.style.isNotBlank())
             Text(listOf(info.symbols,info.style).filter{it.isNotBlank()}.joinToString("  ·  "),color=c.Accent,fontSize=13.sp)

@@ -132,6 +132,7 @@ internal fun ChartToolbar(
     additionalControls: @Composable () -> Unit = {},
     singleRow: Boolean = false,
     onAlerts: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
     phoneWheel: Boolean = false,
     phoneLayout: (@Composable () -> Unit)? = null,
 ) {
@@ -141,6 +142,11 @@ internal fun ChartToolbar(
         if (tight) Spacer(Modifier.width(4.dp))
         IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow, phoneWheel = phoneWheel)
         indicators?.let { Box(slot) { IndicatorChip(it, compact) } }
+        onShare?.let { share -> Box(slot) {
+            androidx.compose.material3.IconButton(share,Modifier.size(32.dp).testTag("share-chart")) {
+                Icon(com.unitrading.ui.AppIcons.Send,"分享图表",Modifier.size(17.dp),tint=com.unitrading.ui.TradingColors.Muted)
+            }
+        } }
         onAlerts?.let { Box(slot) { com.unitrading.ui.AlertButton(it) } }
         // On narrow phones keep the layout picker in sight, with the cloud folder beside chart style.
         if (inlineLayout) Box(slot) { phoneLayout?.invoke() }

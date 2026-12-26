@@ -589,9 +589,11 @@ def pine(db, action, now, owner, sid=None):
         if type(before) != int or not 0 <= before < 2**63:
             return reply('FORMAT',400)
         if data.get('protocol') == 2:
+            exact=data.get('id',0)
+            if type(exact) is not int or not 0<=exact<2**63:return reply('FORMAT',400)
             rows = db.execute("""SELECT id,title,owner,access,access!='invite' OR owner=? OR EXISTS(
                 SELECT 1 FROM pine_members WHERE script=id AND username=? AND (expires=0 OR expires>?))
-                FROM community_pine WHERE (?=0 OR id<?) ORDER BY id DESC LIMIT 31""",(owner,owner,now,before,before)).fetchall()
+                FROM community_pine WHERE (?=0 OR id<?) AND (?=0 OR id=?) ORDER BY id DESC LIMIT 31""",(owner,owner,now,before,before,exact,exact)).fetchall()
             return output(dict(items=[dict(id=i,title=t,mine=a==owner,access=k,author=a,allowed=bool(ok))
                                for i,t,a,k,ok in rows[:30]],more=len(rows)>30))
         rows = db.execute("""SELECT id,title,owner=?,owner FROM community_pine
@@ -727,6 +729,8 @@ def social_schema(db):
 
     import community_extra
     community_extra.schema(db)
+    import community_studio
+    community_studio.schema(db)
     # A committed change invalidates the public ranking in every worker, even
     # when a share is withdrawn, made private or its author is suspended.
     for table in ('social_day', 'access_state', 'users'):
@@ -773,6 +777,16 @@ def community_social(db, now, who, data=None):
     enabled=extra.ENABLED
     if db.execute("SELECT 1 FROM social_muted WHERE name=?",(who,)).fetchone():
         return reply('DENIED',403)
+    import community_studio as studio
+    if op=='forgetStats':
+        db.execute("DELETE FROM community_history WHERE author=?",(who,))
+        return result(ok=True)
+    if op=='edit' or op=='post' and ('card' in data or 'quote' in data):
+        return studio.write_note(db,now,who,data,day,reply)
+    if op in ('scriptInfo','used','rate','requestAccess','decline'):
+        return studio.indicator_action(db,now,who,data,day,reply)
+    if op in ('react','pinReply') or op in ('comment','comments') and data.get('studio') is True:
+        return studio.discussion(db,now,who,data,day,reply)
     if op in ('post','pin','remove','profile','seen','unread','watch','hide','view','report','block',
               'silence','moderate','visibility'):
         return extra.actions(db,now,who,data,day,reply)
@@ -788,9 +802,13 @@ def community_social(db, now, who, data=None):
         return result(ok=True)
     if op=='withdraw':
         if type(data.get('id')) is not int or not 0<data['id']<2**63: return reply('FORMAT',400)
-        db.execute("DELETE FROM social_day WHERE author=? AND day=? AND id=?",(who,day,data['id']))
+        if db.execute("DELETE FROM social_day WHERE author=? AND day=? AND id=?",(who,day,data['id'])).rowcount:
+            db.execute("DELETE FROM community_history WHERE author=? AND day=?",(who,day))
         return result(ok=True)
     if op=='publish':
+        data=data.copy()
+        retain=data.pop('history',False)
+        if type(retain) is not bool:return reply('FORMAT',400)
         if set(data) != {'op','origin','board','key','amount','ccy','asOf','day','alias','note','public','rank'}:
             return reply('FORMAT',400)
         provider,board,k=data['origin'],data['board'],data['key']
@@ -805,6 +823,8 @@ def community_social(db, now, who, data=None):
             return reply('STALE',422)
         if data['rank'] and (not data['public'] or amount<=0 or ccy!='USD' or board=='demo'):
             return reply('INELIGIBLE',400)
+        if retain and (not data['public'] or ccy!='USD' or board=='demo'):
+            return reply('INELIGIBLE',400)
         # account_key is only a deduplication hint, never proof of ownership.
         if db.execute("SELECT 1 FROM social_day WHERE day=? AND account_key=? AND author!=?",(day,k,who)).fetchone():
             return reply('DUPLICATE',409)
@@ -815,6 +835,9 @@ def community_social(db, now, who, data=None):
           reported_day=excluded.reported_day,alias=excluded.alias,note=excluded.note,public=excluded.public,
           ranking=excluded.ranking,updated=excluded.updated,verified=0,fee=NULL""",
           (day,who,provider,k,board,amount,ccy,stamp,data['day'],data['alias'].strip(),data['note'].strip(),data['public'],data['rank'],now))
+        db.execute("DELETE FROM community_history WHERE author=? AND day=?",(who,day))
+        if retain:
+            db.execute("INSERT INTO community_history VALUES(?,?,?,?,?)",(day,who,k,board,amount))
         db.execute("DELETE FROM social_day WHERE day<?",(day,))
         return result(ok=True)
     visible="(public=1 OR author=? OR author IN (SELECT author FROM follows WHERE who=?))"
@@ -843,8 +866,16 @@ def community_social(db, now, who, data=None):
     only=data.get('only',False)
     mode=data.get('filter','all')
     offset=data.get('offset',0)
+    extended=data.get('studio') is True and data.get('phase')==1
+    symbol=data.get('symbol','') if extended else ''
+    period=data.get('period','') if extended else ''
+    ago=data.get('ago',0) if extended else 0
+    extra_modes=('reviews','journal','charts','rated','creator') if extended else ()
+    if (not text_ok(symbol,40) or period not in ('','week','month','stable','streak','reviews')
+        or period and page!='rank' or type(ago) is not int or not 0<=ago<=52):
+        return reply('FORMAT',400)
     if (not text_ok(query,64) or page not in ('home','following','rank','scripts','profile','saved','search','admin','blocked','inbox','item','fans')
-        or mode not in ('all','following','scripts','pnl','popular','people','saved','handled','liked','photos','notes','recommended')
+        or mode not in ('all','following','scripts','pnl','popular','people','saved','handled','liked','photos','notes','recommended')+extra_modes
         or type(only) is not bool or board not in ('eval','live') or type(offset) is not int or not 0<=offset<=100000):
         return reply('FORMAT',400)
     user=data.get('author') or who
@@ -856,7 +887,8 @@ def community_social(db, now, who, data=None):
     limit = data.get('limit',30)
     if type(limit) is not int or limit not in (20,30):
         return reply('FORMAT',400)
-    return social_page(db, now, who, user, day, board, page, mode, query, only, offset, limit, enabled, visible, data.get("phase")==1)
+    return social_page(db, now, who, user, day, board, page, mode, query, only, offset, limit, enabled, visible, data.get("phase")==1,
+                       extended,symbol,period,ago)
 
 
 
@@ -864,8 +896,10 @@ def placeholders(items):
     return ','.join('?' for _ in items)
 
 
-def social_page(db, now, who, user, day, board, page, mode, query, only, offset, limit, enabled, visible, modern):
+def social_page(db, now, who, user, day, board, page, mode, query, only, offset, limit, enabled, visible, modern,
+                extended=False, symbol='', period='', ago=0):
     import community_extra as extra
+    import community_studio as studio
     # Rank before filtering to preserve the member's position in the global board.
     following = {a for a, in db.execute("SELECT author FROM follows WHERE who=?", (who,))}
     hidden = {a for a, in db.execute("SELECT target FROM social_blocks WHERE who=? UNION SELECT who FROM social_blocks WHERE target=?",(who,who))}
@@ -875,7 +909,9 @@ def social_page(db, now, who, user, day, board, page, mode, query, only, offset,
     top = [('d',i,a,'','',0,False,n) for n,(i,a) in enumerate(ranking[:5],1)]
     if page in ('inbox','admin','blocked','fans') or mode=='people':
         feed=[]
-    elif page == 'rank':
+    elif page=='rank' and period and period!='reviews':
+        feed=[]
+    elif page == 'rank' and not period:
         import itertools
         rows = (('d',i,a,'','',0,False,n) for n,(i,a) in enumerate(ranking,1)
                 if not only or a in following)
@@ -886,6 +922,23 @@ def social_page(db, now, who, user, day, board, page, mode, query, only, offset,
         if page=='item':
             filt+=" AND kind||id=?"
             args.append(query)
+        if mode in ('reviews','journal','charts') or period=='reviews':
+            filt+=" AND kind='n' AND id IN (SELECT post FROM note_details WHERE kind=?)"
+            args.append('chart' if mode=='charts' else 'review')
+        if mode=='journal':filt+=" AND author=viewer()"
+        if mode=='creator':filt+=" AND kind='s' AND author=viewer()"
+        if period=='reviews':
+            start,end=studio.interval(day,period,ago)
+            from zoneinfo import ZoneInfo
+            from datetime import timedelta
+            zone=ZoneInfo("America/Chicago")
+            args.extend(int((datetime.fromisoformat(d).replace(tzinfo=zone)-timedelta(hours=7)).timestamp()) for d in (start,end))
+            filt+=" AND stamp>=? AND stamp<? AND id IN (SELECT id FROM social_notes WHERE visibility='public')"
+        if symbol:
+            filt+=""" AND ((kind='n' AND (id IN (SELECT post FROM note_details WHERE symbol=?) OR
+                    id IN (SELECT id FROM social_notes WHERE instr(','||upper(topics)||',',','||?||',')>0)))
+                    OR (kind='s' AND id IN (SELECT script FROM indicator_info WHERE instr(','||symbols||',',','||?||',')>0)))"""
+            args.extend([symbol.lstrip('@').upper()]*3)
         if not modern: filt+=" AND kind!='n'"
         if mode=='liked': filt+=" AND kind||id IN (SELECT item FROM social_marks WHERE who=viewer() AND kind='like')"
         if mode=='notes': filt+=" AND kind='n'"
@@ -903,9 +956,28 @@ def social_page(db, now, who, user, day, board, page, mode, query, only, offset,
             order="(kind='n' AND id IN (SELECT id FROM social_notes WHERE pinned=1)) DESC,"+order
         elif mode=='recommended':
             order="(author IN (SELECT author FROM follows WHERE who=viewer()) OR (kind='n' AND EXISTS (SELECT 1 FROM social_topics WHERE who=viewer() AND instr(lower(title),lower(topic))>0))) DESC,"+order
+        if extended and (mode in ('popular','recommended') or period=='reviews'):
+            score="""(coalesce((SELECT sum(CASE WHEN m.kind='save' THEN 3 ELSE 1 END) FROM social_marks m
+                WHERE m.item=feed.kind||feed.id AND m.who<>feed.author),0)+
+                2*(SELECT count(DISTINCT c.who) FROM social_comments c WHERE c.item=feed.kind||feed.id AND c.who<>feed.author))"""
+            if period!='reviews':
+                score+="*1.0/(1+max(0,?-stamp)/86400.0)"
+                # Append the time parameter after optional search placeholders below.
+            if mode=='recommended':
+                score+="""+5*(author IN (SELECT author FROM follows WHERE who=viewer()))
+                    +4*EXISTS(SELECT 1 FROM social_topics WHERE who=viewer() AND instr(lower(title),lower(topic))>0)"""
+            order=score+" DESC,stamp DESC,id DESC,kind"
+        if mode=='rated':
+            order="(SELECT (sum(score)+9.0)/(count(*)+3) FROM indicator_votes WHERE script=feed.id) DESC,"+order
         if query and page!='item':
             filt+=" AND (instr(lower(author),lower(?)) OR instr(lower(title),lower(?)) OR author IN (SELECT name FROM social_profiles WHERE instr(lower(nick),lower(?))))"
             args.extend([query,query,query])
+            if extended:
+                filt=filt[:-1]+""" OR (kind='s' AND id IN (SELECT script FROM indicator_info WHERE EXISTS (SELECT 1 FROM json_each(details) WHERE instr(lower(value),lower(?)))))
+                    OR (kind='n' AND id IN (SELECT post FROM note_details WHERE instr(lower(symbol),lower(?))
+                    OR instr(lower(json_extract(card,'$.strategy')),lower(?)))))"""
+                args.extend([query,query,query])
+        if extended and mode in ('popular','recommended') and period!='reviews':args.append(now)
         sql="""SELECT *,0 FROM (
             SELECT 's' kind,id,owner author,title,access,created stamp,access!='invite' OR owner=? OR EXISTS(
                 SELECT 1 FROM pine_members WHERE script=community_pine.id AND username=? AND (expires=0 OR expires>?)) allowed
@@ -974,6 +1046,11 @@ def social_page(db, now, who, user, day, board, page, mode, query, only, offset,
         posts=list(map(post,feed)),more=more,top=list(map(post,top)),
         mine=post(personal[0]) if mine else None,day=day,limit=limit)
     if modern: extra.page_fields(db,who,page,offset,limit,result,members,keys,mode,query)
+    if extended:
+        studio.decorate(db,who,day,board,page,user,mode,period,ago,result)
+        if period and period!='reviews':
+            start,end=studio.interval(day,period,ago)
+            result['stats']['rows'],result['more']=studio.standings(db,who,board,start,end,period,only,offset,limit)
     return reply(json.dumps(result,ensure_ascii=False,separators=(',',':')))
 
 
@@ -990,10 +1067,10 @@ def handle(action):
     if social:
         import community_extra
         ip = 'social:' + (ip or '')
-        if (request.content_length or 0)>8192:
+        if (request.content_length or 0)>16384:
             return reply('SIZE',413)
         raw = request.get_data()
-        if len(raw)>8192:
+        if len(raw)>16384:
             return reply('SIZE',413)
         try:
             social_data=json.loads(raw)

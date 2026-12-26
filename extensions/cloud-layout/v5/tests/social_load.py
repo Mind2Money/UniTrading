@@ -63,6 +63,24 @@ class SocialLoad(unittest.TestCase):
                     self.assertEqual(len(json.loads(result.data)['posts']),limit)
             self.assertLessEqual(abs(counts[1]-counts[0]),7)
 
+    def test_studio_reads_batch_cards(self):
+        with closing(s.connect()) as db, db:
+            db.executemany("INSERT INTO social_notes(author,body,topics,visibility,created) VALUES(?,'plan','MES','public',?)",
+                           [('mock0000',self.now+1) for _ in range(30)])
+            db.execute("""INSERT INTO note_details SELECT id,'note','','{}','s1',0 FROM social_notes""")
+            for page in ('scripts','home'):
+                seen=[]
+                with s.app.test_request_context(json={'op':'read','page':page,'limit':20,'phase':1,'studio':True}):
+                    db.set_trace_callback(seen.append)
+                    result=json.loads(s.community_social(db,self.now,'mock0000').data)
+                    db.set_trace_callback(None)
+                count=sum(sql.lstrip().startswith('SELECT') for sql in seen)
+                print('studio',page,len(result['posts']),'cards',count,'SELECTs')
+                self.assertLessEqual(count,25)
+                self.assertEqual(len(result['posts']),20)
+                if page=='home':self.assertEqual(result['posts'][0]['quote'],'s1')
+                else:self.assertIn('indicator',result['posts'][0])
+
     def test_read_transaction_and_paging(self):
         events=[]
         connect=s.connect

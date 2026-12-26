@@ -124,6 +124,7 @@ private fun FeedPost(feed:CommunityFeed,p:SocialPost) {
             p.notePost->(if(p.pinned)"已置顶  ·  " else "")+privacyLabel(p.visibility)
             else->"分享了今日盈亏"
         })+
+            (if(p.edited>0)"  ·  已编辑" else "")+
             (if(p.stamp>0)"  ·  "+moment(p.stamp) else ""),p.following)
         Column(Modifier.fillMaxWidth().clickable {feed.inspect(scope,p)},verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(p.notePost) NoteBody(feed,p) else if(p.script) {
@@ -136,6 +137,7 @@ private fun FeedPost(feed:CommunityFeed,p:SocialPost) {
                         WideLabel("Pine Script  ·  "+accessLabel(p.access),size=13,color=c.Muted)
                     }
                 }
+                if(feed.page.studio)IndicatorInfo(feed,p,false)
             } else {
                 if(p.note.isNotBlank())Text(p.note,fontSize=14.sp,color=c.Ink)
                 ProfitSummary(p)
@@ -157,7 +159,7 @@ private fun FeedPost(feed:CommunityFeed,p:SocialPost) {
                     feed.notice="分享码已复制，可粘贴到社区搜索框"
                 },Modifier.size(32.dp)) { Icon(AppIcons.Link,"复制分享码",Modifier.size(17.dp),tint=c.Muted) }
                 if(p.views>0)WideLabel("${p.views} 浏览",Modifier.weight(.75f),size=12,color=c.Muted,end=true)
-                if(p.notePost || p.author!=feed.viewer) IconButton({feed.modal=p},Modifier.size(34.dp).testTag("post-menu-${p.item}")){
+                if(p.notePost || p.author!=feed.viewer || feed.page.studio) IconButton({feed.modal=p},Modifier.size(34.dp).testTag("post-menu-${p.item}")){
                     Icon(AppIcons.ExpandMore,"更多操作",Modifier.size(19.dp),tint=c.Muted)
                 }
             } else FeedButton(if(p.script)"查看脚本" else "核验详情",soft=true){feed.inspect(scope,p)}
@@ -268,7 +270,8 @@ internal fun FeedSearch(input:String,edit:(String)->Unit,submit:()->Unit,modifie
 
 @Composable
 internal fun CommunityWorkspace(actions:CommunityActions, runtime:TradingRuntime, active:BrokerPlugin,
-    childId:String, modifier:Modifier, close:()->Unit, openLibrary:(String)->Unit, tab:CommunityTabState?=null) {
+    childId:String, modifier:Modifier, close:()->Unit, openLibrary:(String)->Unit, tab:CommunityTabState?=null,
+    bridge:CommunityBridge?=null,watch:List<String> = emptyList(),openChart:((CommunityCard)->Boolean)?=null) {
     val c=TradingColors
     val api=actions.pine ?: return
     var epoch by remember(api) {mutableStateOf(api.session())}
@@ -290,6 +293,8 @@ internal fun CommunityWorkspace(actions:CommunityActions, runtime:TradingRuntime
                 val name=actions.authorName?.invoke().orEmpty()
                 tab?.get(api,current,name) ?: CommunityFeed(api,current,name)
             }
+            SideEffect {feed.openChart=openChart;feed.watch=watch}
+            StudioSession(feed,runtime,bridge)
             val route=feed.route
             var input by remember {mutableStateOf(feed.search)}
             fun search(){if(input.trim().isNotEmpty())feed.go(SocialQuery("search",query=input.trim().removePrefix("@")))}
@@ -344,9 +349,13 @@ internal fun CommunityWorkspace(actions:CommunityActions, runtime:TradingRuntime
                     }
                 }
             }
+            if(bridge?.pending!=null && !feed.loading && feed.page.phase>0 && !feed.page.studio)
+                FeedDialog("社区服务需要升级",{bridge.pending=null}) {
+                    Text("当前服务暂不支持图表和复盘。预览尚未上传，请升级社区服务后重试。")
+                }
             if(feed.sharing) ShareDialog(feed,runtime,active,childId)
             if(feed.rules) RuleDialog { feed.rules=false }
-            feed.details?.let { detail->key(detail.item){ DetailDialog(feed,detail,openLibrary) } }
+            if(!feed.inline || !feed.page.studio)feed.details?.let { detail->key(detail.item){ DetailDialog(feed,detail,openLibrary) } }
             if(feed.modern)CommunityOverlays(feed)
         }
     }
@@ -361,7 +370,8 @@ internal fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Un
     val loading=feed.loading
     val empty=if(q.filter=="people") page.people.isEmpty()
         else page.posts.isEmpty() && (q.page!="search" || page.people.isEmpty())
-    val rank=q.page=="rank"
+    val history=q.page=="rank"&&q.period.isNotEmpty()
+    val rank=q.page=="rank"&&!history
     val filters=when(q.page) {
         "scripts","saved"->listOf("all" to "最新发布","popular" to "热门","saved" to "我的收藏")
         "following"->listOf("all" to "动态","people" to "关注列表")
@@ -400,6 +410,10 @@ internal fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Un
                 FeedCard { PersonRow(feed,u.name,"${u.followers} 粉丝  ·  ${u.scripts} 脚本",u.following) }
             }
         }
+        if(history)item { FeedCard {
+            if(q.period!="reviews")RankSelector(feed)
+            HistoryBoard(feed)
+        } }
         if(rank)item {
             FeedCard {
                 Row(verticalAlignment=Alignment.CenterVertically) {
@@ -417,7 +431,7 @@ internal fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Un
             }
         }
         if(q.filter!="people"&&!rank)items(page.posts,key={it.item}) {p->FeedPost(feed,p)}
-        if(empty && q.page !in listOf("inbox","admin","blocked","fans"))item(key="community-empty") {
+        if(empty && (!history||q.period=="reviews") && q.page !in listOf("inbox","admin","blocked","fans"))item(key="community-empty") {
             if(!loading)FeedCard {
                 WideLabel(when(q.page) {
                     "rank"->"暂无符合条件的日榜记录"
@@ -430,7 +444,13 @@ internal fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Un
                 if(!rank)FeedButton("浏览脚本库",SettingsGlyph.shelf,soft=true){feed.go(SocialQuery("scripts"))}
             }
         }
-        if(q.offset>0||page.more)item {
+        if(feed.autoPage && page.more)item {
+            if(feed.appendFailed) FeedButton("重试加载下一页"){scope.launch{feed.read(q,true)}}
+            else {
+                LaunchedEffect(q,page.posts.size,loading){if(!loading)scope.launch { feed.read(q,true) }}
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        } else if(q.offset>0||page.more)item {
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 if(q.offset>0)FeedButton("上一页",soft=true){feed.route=q.copy(offset=(q.offset-page.limit).coerceAtLeast(0))}
                 if(page.more)FeedButton("下一页",soft=true){feed.route=q.copy(offset=q.offset+page.limit)}
@@ -479,7 +499,7 @@ private fun RuleDialog(close:()->Unit) {
 }
 
 @Composable
-private fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit) {
+internal fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit,inline:Boolean=false) {
     val c=TradingColors
     val scope=rememberCoroutineScope()
     var comment by remember {mutableStateOf("")}
@@ -487,15 +507,34 @@ private fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit)
     var fetching by remember {mutableStateOf(false)}
     val close={feed.details=null}
     val canOpen=!p.script || p.access=="open" || feed.api.protection!=null
-    FeedDialog(if(p.script)"脚本详情" else if(p.notePost)"动态详情" else "盈亏与核验详情",close,{
+    @Composable fun frame(title:String,close:()->Unit,actions:@Composable RowScope.()->Unit,
+                          body:@Composable ColumnScope.()->Unit) {
+        if(!inline)FeedDialog(title,close,actions,body)
+        else Surface(Modifier.width(364.dp).fillMaxHeight(),shape=RoundedCornerShape(14.dp),color=c.Surface) {
+            Column(Modifier.padding(horizontal=14.dp)){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    WideLabel(title,Modifier.weight(1f),bold=true)
+                    IconButton(close){Icon(AppIcons.Close,"关闭详情")}
+                }
+                HorizontalDivider(color=c.Border)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=10.dp),
+                    verticalArrangement=Arrangement.spacedBy(10.dp),content=body)
+                Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.End,content=actions)
+            }
+        }
+    }
+    frame(if(p.script)"脚本详情" else if(p.notePost)"动态详情" else "盈亏与核验详情",close,{
         if(p.script && canOpen)FeedButton(if(p.access=="invite"&&!p.allowed)"查看授权说明" else "在图表中打开",AppIcons.Candlestick,primary=true){
-            close();library(p.title)
+            close();library(if(feed.page.studio)"UT:"+p.item else p.title)
+        } else if(p.card.kind!="note" && feed.openChart!=null)FeedButton("在图表中查看",AppIcons.Candlestick,primary=true){
+            if(feed.openChart?.invoke(p.card)==true) close() else feed.notice="当前行情源不支持该合约或图表暂不可切换"
         } else FeedButton("完成",primary=true,click=close)
     }) {
         WideLabel("@"+p.author+"  ·  "+moment(p.stamp),color=c.Muted)
         if(p.notePost) NoteBody(feed,p,true) else if(p.script) {
             Text(p.title,color=c.Ink,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
             WideLabel(accessLabel(p.access),color=c.Accent)
+            if(feed.page.studio)IndicatorInfo(feed,p,true)
             if(p.access=="open") {
                 if(source==null)FeedButton(if(fetching)"读取中…" else "查看源码",WorkspaceIcons.source,soft=true,enabled=!fetching) {
                     fetching=true
@@ -520,6 +559,7 @@ private fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit)
         }
         if(!feed.legacy) {
             HorizontalDivider(color=c.Border)
+            if(feed.page.studio)Discussion(feed,p) else {
             WideLabel("评论",bold=true)
             feed.replies.forEach { r->
                 Row(verticalAlignment=Alignment.CenterVertically){
@@ -532,6 +572,7 @@ private fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit)
                 placeholder={Text("写下评论")},singleLine=true)
             FeedButton("发送评论",AppIcons.Send,soft=true,enabled=comment.isNotBlank()&&!feed.sending){
                 feed.act(scope,buildJsonObject{put("op","comment");put("item",p.item);put("body",comment)}){comment=""}
+            }
             }
         }
         if(feed.notice.isNotEmpty())Text(feed.notice,color=c.Loss,fontSize=13.sp)
@@ -597,6 +638,8 @@ private fun ShareDialog(feed:CommunityFeed,runtime:TradingRuntime,active:BrokerP
     }
     val draft=preview
     val allowed=draft?.eligible(visible)==true
+    var keep by remember(selectedBroker,selectedId) {mutableStateOf(false)}
+    val retain=feed.page.studio && visible && draft?.ccy=="USD" && !local
     val close={if(!feed.sending)feed.sharing=false}
     FeedDialog(if(mine==null)"分享今日盈亏" else "管理今日分享",close,{
         if(mine!=null && !feed.legacy)FeedButton(if(confirmRemove)"确认撤回" else "撤回分享",enabled=!feed.sending){
@@ -611,7 +654,8 @@ private fun ShareDialog(feed:CommunityFeed,runtime:TradingRuntime,active:BrokerP
                 message="快照已变化，请核对新金额再确认。"
             } else {
                 val posted=options
-                feed.act(scope,next.publish(if(showAlias)alias else "",note.trim(),posted.public,posted.rank)) {
+                val payload=next.publish(if(showAlias)alias else "",note.trim(),posted.public,posted.rank)
+                feed.act(scope,if(retain&&keep)JsonObject(payload+("history" to JsonPrimitive(true))) else payload) {
                     if(edited==null && ownerKey!=null && preferences.communityShares[ownerKey]==null) choose(posted)
                     feed.sharing=false
                     feed.go(SocialQuery(board=next.board.takeUnless {it=="demo"}?:"eval"))
@@ -684,6 +728,8 @@ private fun ShareDialog(feed:CommunityFeed,runtime:TradingRuntime,active:BrokerP
             join && draft!=null->"分享后参与${groupLabel(draft.board)}日榜，标注暂未核验"
             else->"仅分享动态，不参与日榜"
         },join&&allowed,allowed,"social-rank"){choose(options.copy(rank=it))}
+        if(feed.page.studio)option("保留本日记录并参与历史榜单",
+            "每次需主动开启。公开保留本次美元盈亏（含亏损），可在个人主页清除。关闭后重新发布将移除当天历史记录。",keep&&retain,retain){keep=it}
         if(mine!=null) Text("同一天只保留一条，确认后替换原分享。",color=c.Muted,fontSize=13.sp)
         if(feed.legacy||message.isNotBlank()||feed.notice.isNotBlank())Text(
             if(feed.legacy)"社区服务待升级，可预览，尚不能发布。" else message.ifBlank {feed.notice},color=c.Loss,fontSize=13.sp)

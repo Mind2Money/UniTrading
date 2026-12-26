@@ -817,6 +817,32 @@ fun TradingChart(
     }
     val readoutIndex = (displayedCrosshair ?: visible.lastIndex).coerceAtMost(visible.lastIndex).coerceAtLeast(0)
 
+    val capture = LocalCapture.current
+    val shareChart: (() -> Unit)? = capture?.let { (bridge, _) ->
+        {
+            val drawings = chrome.drawings?.takeUnless { it.hideDrawings }?.drawings.orEmpty()
+            bridge.present(captureCard(instrument.symbol,timeframe,visible,range.last,drawings,
+                overlays.filter { it.pine == null }.flatMap { plot -> plot.series.map { it.values } },
+                if(showHistory) trades else emptyList()))
+        }
+    }
+    if (capture != null && shareChart != null) {
+        val (bridge, id) = capture
+        val latest = rememberUpdatedState(shareChart)
+        DisposableEffect(bridge,id) {
+            val share = { latest.value.invoke() }
+            bridge.charts[id] = share
+            onDispose { if (bridge.charts[id] === share) bridge.charts.remove(id) }
+        }
+        val target = bridge.locate
+        LaunchedEffect(target,viewKey,candles.isEmpty()) {
+            if(target != null && target.symbol==instrument.symbol && target.seconds==timeframe.seconds && candles.isNotEmpty()) {
+                val index=candles.indexOfLast { it.timeMs <= target.at*1000 }
+                if(index>=0) navigateTo(viewport.copy(offset=candles.size-index-viewport.count/2).bounded(candles.size))
+                if(bridge.locate==target)bridge.locate=null
+            }
+        }
+    }
     LaunchedEffect(focusedTrade?.id, viewKey) {
         if (focusedTrade != null && focusedTrade.symbol == instrument.executionSymbol) {
             selectedTrade = focusedTrade
@@ -872,7 +898,7 @@ fun TradingChart(
     }
     val toolbar: @Composable (Modifier) -> Unit = { m ->
         ChartToolbar(instrument, pickable, onSymbol, timeframe, onTimeframe, intervals, layers, indicatorToggle, m, compact, chrome.toolbarEnd,
-            onAlerts = chrome.onAlerts, phoneWheel = chrome.phoneContextMenu, phoneLayout = chrome.phoneLayout,
+            onShare = shareChart, onAlerts = chrome.onAlerts, phoneWheel = chrome.phoneContextMenu, phoneLayout = chrome.phoneLayout,
             chartStyleControl = {
                 chrome.onChartStyle?.let { onStyle ->
                     ChartStyleMenu(chrome.chartStyle, framed = !chrome.phoneContextMenu, onStyle = onStyle)
@@ -1892,7 +1918,7 @@ fun TradingChart(
                     plotMenu?.let { menu ->
                         val phoneMenu = chrome.phoneContextMenu && (menu.longPress || menu.desktop)
                         PlotContextMenu(menu, instrument, actions.entryLots, { plotMenu = null }, onReset = ::resetView,
-                            onAlert = chrome.onPriceAlert?.let { open -> { open(menu.price) } },
+                            onShare = shareChart, onAlert = chrome.onPriceAlert?.let { open -> { open(menu.price) } },
                             onLine = drawingLayer?.let { layer -> { layer.addHorizontalLine(menu.at, menu.price) } },
                             // A market order takes no price: it fills at the quote, as the trading keys' does.
                             onOrder = { order -> actions.onEntryOrder(order.side, order.kind, menu.price.takeUnless { order.kind == OrderKind.MARKET }) },

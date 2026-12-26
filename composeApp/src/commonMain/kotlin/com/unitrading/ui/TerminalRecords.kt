@@ -169,6 +169,9 @@ internal fun TerminalClosed(t: ClosedTrade, spec: Instrument?, selected: Boolean
             val opposite = if (t.side == Side.BUY) Side.SELL else Side.BUY
             PairedTradeLeg(if (t.directionKnown) "入场 · ${t.side.label()}" else t.side.label(), spec, t.lotsHundredths, t.entryPrice, t.openedAtMs, centered = true)
             PairedTradeLeg(if (t.directionKnown) "出场 · ${opposite.label()}" else opposite.label(), spec, t.lotsHundredths, t.exitPrice, t.closedAtMs, centered = true)
+            actions.review?.let { review ->
+                TerminalButton(reviewText("发布复盘", "Share review"), "review-trade-${t.id}", true) { review(t,spec) }
+            }
             TerminalButton(reviewText("定位图表", "Locate on chart"), "locate-trade-${t.id}", true) { actions.locate(t) }
         } else TerminalNote(reviewText("合约规格暂不可用", "Contract specifications unavailable"))
     }

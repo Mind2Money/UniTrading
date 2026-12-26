@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 社区新增品种筛选、连续浏览、本地草稿、编辑与引用、图片评论和右侧详情。图表可预览后分享，历史成交可发布仅自己可见的复盘。
+- 指标库新增使用说明、版本关联、评分、授权申请和创作者统计。新增按账户分组的周榜、月榜、稳定性、连胜、复盘榜和累计曲线。新用户公开、参榜默认关闭，跨日记录逐次确认。需同步升级社区服务。
+
 - 「隐藏交易记录」与设置中的「历史成交标记」双向同步，重启后保留选择。回放使用独立的显示开关。
 - 双击桌面窗口标题栏的非标签空白区域可最大化窗口，再次双击恢复原大小。修复 Windows 托盘菜单中文显示为方框的问题。
 - 绘图工具条默认固定在图表底部正中。拖动左侧手柄可调整位置，切换绘图和重启后保留位置，与收藏工具栏分别保存。优化多选计数、组合和快捷操作的布局。
@@ -40,6 +43,9 @@
 - 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
 
 ## English
+
+- Community adds symbol filters, continuous browsing, local drafts, edits, quotes, image replies and a desktop detail pane. Preview chart snapshots and create private reviews from closed trades.
+- Indicators gain guides, version links, ratings, access requests and creator statistics. New views cover weekly and monthly results, consistency, streaks, reviews and cumulative performance by account. Public sharing and ranking start off for new users. History requires explicit consent per snapshot. Update the community service alongside the client.
 
 - Hide trade history and Trade execution markers now control the same saved preference. Replay keeps its own visibility setting.
 - Double-click an empty part of the desktop title bar to maximize or restore the window. Fixed missing Chinese glyphs in the Windows tray menu.

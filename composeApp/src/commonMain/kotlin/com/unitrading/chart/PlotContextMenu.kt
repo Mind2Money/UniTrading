@@ -133,7 +133,8 @@ internal fun BreakEvenMenuItem(modifier: Modifier, phone: Boolean, compact: Bool
 internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundredths: Long?, onDismiss: () -> Unit,
     onReset: () -> Unit, onLine: (() -> Unit)?, onOrder: (PlotOrder) -> Unit,
     stopRequiredForSizing: Boolean = false, attached: String? = null, desktopActions: PlotMenuActions? = null,
-    phone: Boolean = false, compact: Boolean = false, moveStopToEntry: (() -> Unit)? = null, onAlert: (() -> Unit)? = null) {
+    phone: Boolean = false, compact: Boolean = false, moveStopToEntry: (() -> Unit)? = null, onAlert: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null) {
     val colors = TradingColors
     val extended = menu.desktop || phone
     val shortcut = menu.desktop && !phone
@@ -189,6 +190,10 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                     onClick = { onDismiss(); onReset() }, modifier = itemSize.testTag("plot-reset"))
                 if (menu.desktop) OrderDivider(compactVisual)
             }
+            if (onShare != null) OrderAction(compactVisual,
+                text = { Text("分享图表", style = itemText) },
+                leadingIcon = { PlotMenuIcon(AppIcons.Send, "share", colors.Muted, compactVisual) },
+                onClick = { onDismiss(); onShare() }, modifier = itemSize.testTag("plot-menu-share"))
             if (onAlert != null) OrderAction(compactVisual,
                 text = { Text(LocalLanguage.current.render("创建价格警报") + " · " + instrument.formatPrice(menu.price), style = itemText) },
                 leadingIcon = { PlotMenuIcon(AppIcons.Notifications, "alert", colors.Muted, compactVisual) },

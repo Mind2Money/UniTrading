@@ -107,6 +107,14 @@ def send(db,raw,who,now,db_path,reply):
         if post is not None:
             if not db.execute("SELECT 1 FROM social_notes WHERE id=? AND "+social.NOTE_VISIBLE,(post,)).fetchone():
                 return reply('UNKNOWN',404)
+        elif slot in ('reply','indicator'):
+            from service import social_day
+            if slot=='reply':
+                ref=db.execute("SELECT c.item FROM reply_info r JOIN social_comments c ON c.id=r.id WHERE r.photo=?",(ident,)).fetchone()
+            else:
+                ref=db.execute("SELECT 's'||script FROM indicator_info WHERE cover=?",(ident,)).fetchone()
+            if not ref or not social.owner_of(db,ref[0],social_day(now)):
+                return reply('UNKNOWN',404)
         elif slot not in ('avatar','cover') and (owner!=who or slot is not None):
             return reply('UNKNOWN',404)
         db.commit()
