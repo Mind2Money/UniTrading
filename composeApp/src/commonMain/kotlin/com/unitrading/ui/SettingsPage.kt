@@ -259,6 +259,7 @@ internal fun SettingsPage(
                 if (riskUnreadable) feature("reset-account-risk", "重置风控设置 reset risk")
                 if (tradingChild != null) {
                     feature("edit-account-risk", "交易锁定 风控 亏损上限 盈利目标 冻结 自动平仓 risk lock daily loss profit")
+                    feature("edit-loss-cooldown", "亏损后冷静期 平仓后余额降幅 余额减少 余额下降 减仓 金额 阈值 门槛 冷静时长 止损 软冻结 硬冻结 暂停开仓 balance drop partial close loss threshold cooldown freeze")
                     feature("edit-account-order-limits", "手数与品种限制 手数与品控限制 手数上限 单笔上限 最大持仓 品种限制 禁止交易品种 数量限制 风控 lots size quantity symbol limits")
                 }
             }
@@ -496,8 +497,8 @@ internal fun SettingsPage(
                 if ((phone || desktopReview) && showFeature("open-community")) LocalCommunity.current?.let { community ->
                     SettingsSection("社区", GuideTarget.SETTINGS_ACCOUNT, anchor = false) {
                         if (onCommunityFeed!=null && community.pine!=null) SettingsRow("社区动态", "搜索与关注 · 脚本库 · 分享盈亏 · 日榜",
-                            AppIcons.TrendingUp, "community-feed-entry", onCommunityFeed, navigates = true)
-                        SettingsRow("社区账户", "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
+                            WorkspaceIcons.feed, "community-feed-entry", onCommunityFeed, navigates = true)
+                        SettingsRow("社区账户", if(community.socialOnly)"登录社区 · 管理本次会话" else "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
                             "open-community", community.account, navigates = true)
                     }
                 }
@@ -563,7 +564,7 @@ internal fun SettingsPage(
                                 onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
                                 .testTag("settings-keyboard-trading"),
                         )
-                        SettingsRow("自定义快捷键", "下单、持仓、数量预设与图表定位", AppIcons.Tune, "settings-shortcuts",
+                        SettingsRow("自定义快捷键", "下单、持仓、数量预设与图表定位", WorkspaceIcons.shortcuts, "settings-shortcuts",
                             { navigation.detail = SettingsDetail.SHORTCUTS }, enabled = !savingTradingPreferences, navigates = true)
                     }
                     DisplaySetting("盈亏显示", AppIcons.TrendingUp,
@@ -582,6 +583,7 @@ internal fun SettingsPage(
                         if (!phone) RiskAccountHeader(names.account(plugin.descriptor.id, tradingChild), tradingChild, loginName)
                         CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
                             if (showFeature("edit-account-risk")) AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                            if (showFeature("edit-loss-cooldown")) LossCooldownSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                             if (showFeature("edit-account-order-limits")) AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                         }
                     }
@@ -701,13 +703,14 @@ internal fun SettingsPage(
                         Box(Modifier.weight(1f)) { ShortcutEditor(runtime.tradingPreferences, navigation) }
                     }
                 }
-                SettingsDetail.RISK, SettingsDetail.LIMITS -> {
+                SettingsDetail.RISK, SettingsDetail.LIMITS, SettingsDetail.COOLDOWN -> {
                     val original = remember { plugin to accountId }
                     if (tradingChild == null || plugin !== original.first || accountId != original.second) {
                         LaunchedEffect(Unit) { navigation.finish() }
                     } else CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
                         when (detail) {
                             SettingsDetail.RISK -> AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
+                            SettingsDetail.COOLDOWN -> LossCooldownSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                             SettingsDetail.LIMITS -> AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                         }
                     }

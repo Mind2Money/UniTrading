@@ -190,9 +190,9 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
                 tab(reviewText("日志", "Log"), "alert-history", book.history.size, true)
             }
             if (compact) {
-                ActionIcon(AppIcons.Tune, "通知渠道", "alert-settings", iconSize = 20.dp) { channels = true }
+                ActionIcon(WorkspaceIcons.channels, "通知渠道", "alert-settings", iconSize = 20.dp) { channels = true }
             } else TextButton({ channels = true }, Modifier.testTag("alert-settings"), shape = AlertShape) {
-                Icon(AppIcons.Tune, null, Modifier.size(17.dp))
+                Icon(WorkspaceIcons.channels, null, Modifier.size(17.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("通知渠道")
             }

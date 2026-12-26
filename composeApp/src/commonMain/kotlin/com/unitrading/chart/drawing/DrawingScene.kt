@@ -62,7 +62,29 @@ internal sealed interface AxisMark { val color: Color; val always: Boolean }
 internal data class PriceMark(val price: Double, override val color: Color, override val always: Boolean) : AxisMark
 internal data class TimeMark(val point: DrawingPoint, override val color: Color, override val always: Boolean) : AxisMark
 
-internal class DrawingScene(val drawing: Drawing, val parts: List<ScenePart>, val handles: List<DrawingHandle>, val marks: List<AxisMark>)
+internal data class DrawingCell(val row: Int, val column: Int)
+
+internal class DrawingScene(
+    val drawing: Drawing, val parts: List<ScenePart>, val handles: List<DrawingHandle>, val marks: List<AxisMark>,
+    /** A blank caption has a zero-sized box at its insertion point. Generated price and statistic labels are excluded. */
+    val captionBox: Rect? = null,
+    val cells: Map<DrawingCell, Rect> = emptyMap(),
+    val captionCenter: Offset? = null,
+) {
+    fun cellAt(point: Offset) = cells.entries.firstOrNull { it.value.contains(point) }?.key
+
+    /** These targets must allow a chart drag to start, including on top of a rectangle's caption. */
+    fun captionAt(point: Offset, density: Float): Boolean {
+        val box = captionBox ?: return false
+        fun near(p: Offset) = abs(point.x - p.x) <= 34f * density && abs(point.y - p.y) <= 14f * density
+        if (!box.contains(point) && !near(box.center) && captionCenter?.let { near(it) } != true) return false
+        when (drawing.tool) {
+            DrawingTool.RECTANGLE, DrawingTool.ROTATED_RECTANGLE, DrawingTool.CIRCLE, DrawingTool.ELLIPSE ->
+                return parts.any { it is PolyPart && it.closed && it.stroke != null && insidePolygon(point, it.points) }
+            else -> return false
+        }
+    }
+}
 
 /** Everything a drawing needs to know about the chart it sits on. */
 internal class DrawingContext(
@@ -79,6 +101,7 @@ internal class DrawingContext(
     val images: Map<String, Size> = emptyMap(),
     val zoneId: String = "Asia/Shanghai",
     val english: Boolean = false,
+    val chart: Color = surface,
 ) {
     fun price(value: Double): String {
         val tick = instrument.tickSize.toDouble()
@@ -160,7 +183,13 @@ internal fun cubicPoints(a: Offset, c1: Offset, c2: Offset, b: Offset, steps: In
 /** Screen angle of a→b in radians, y down. */
 internal fun angleOf(a: Offset, b: Offset): Double = atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())
 
-internal class SceneBuilder(val ctx: DrawingContext, val d: Drawing, val expanded: Boolean = false) {
+internal class SceneBuilder(
+    val ctx: DrawingContext, val d: Drawing, val expanded: Boolean = false,
+    private val editingText: Boolean = false, val editingCell: DrawingCell? = null,
+) {
+    private var captionBox: Rect? = null
+    var captionCenter: Offset? = null
+    var cells: Map<DrawingCell, Rect> = emptyMap()
     private val parts = ArrayList<ScenePart>()
     private val handleList = ArrayList<DrawingHandle>()
     private val markList = ArrayList<AxisMark>()
@@ -206,14 +235,17 @@ internal class SceneBuilder(val ctx: DrawingContext, val d: Drawing, val expande
     fun label(
         text: String, at: Offset, color: Color = ink, h: HAlign = HAlign.CENTER, v: VAlign = VAlign.MIDDLE, sizeSp: Float = 12f, bold: Boolean = false, italic: Boolean = false,
         background: Color? = null, border: Color? = null, corner: Float = 2f * px, padding: Float = 0f, angle: Float = 0f, maxWidth: Float? = null, hit: Boolean = true,
+        editable: Boolean = false,
     ): Rect {
+        if (editable && text.isBlank()) return Rect(at, Size.Zero).also { captionBox = it }
         val size = ctx.measure(text, sizeSp, bold, italic, maxWidth)
         val w = size.width + padding * 2
         val tall = size.height + padding * 2
         val left = when (h) { HAlign.LEFT -> at.x; HAlign.CENTER -> at.x - w / 2; HAlign.RIGHT -> at.x - w }
         val top = when (v) { VAlign.TOP -> at.y; VAlign.MIDDLE -> at.y - tall / 2; VAlign.BOTTOM -> at.y - tall }
         val box = Rect(left, top, left + w, top + tall)
-        parts += TextPart(text, box, color, sizeSp, bold, italic, background, border, corner, padding, angle, maxWidth, hit)
+        if (editable) captionBox = box
+        if (!editingText || !editable) parts += TextPart(text, box, color, sizeSp, bold, italic, background, border, corner, padding, angle, maxWidth, hit)
         return box
     }
 
@@ -221,16 +253,15 @@ internal class SceneBuilder(val ctx: DrawingContext, val d: Drawing, val expande
 
     /** The drawing's caption, centred above the a→b line and turned along it. */
     fun captionAlong(a: Offset, b: Offset) {
-        if (d.text.isBlank()) return
         val center = mid(a, b)
         var angle = angleOf(a, b) * 180 / PI
         if (angle > 90) angle -= 180 else if (angle < -90) angle += 180
-        label(d.text, center, h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = angle.toFloat())
+        label(d.text, center, editable = true, h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = angle.toFloat())
     }
 
     /** The drawing's caption centred in [box]. */
     fun captionIn(box: Rect) {
-        if (d.text.isNotBlank()) label(d.text, box.center, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, maxWidth = max(box.width, 80f * px))
+        label(d.text, box.center, editable = true, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, maxWidth = max(box.width, 80f * px), hit = false)
     }
 
     fun handle(id: Int, position: Offset) { handleList += DrawingHandle(id, position) }
@@ -243,11 +274,13 @@ internal class SceneBuilder(val ctx: DrawingContext, val d: Drawing, val expande
 
     fun fullHeightLine(x: Float, spec: StrokeSpec = stroke, hit: Boolean = true) = line(Offset(x, plot.top - 2f), Offset(x, c.chartBottom), spec, hit, fullHeight = true)
 
-    fun build() = DrawingScene(d, parts, handleList, markList)
+    fun build() = DrawingScene(d, parts, handleList, markList, captionBox, cells, captionCenter)
 }
 
 /** Builds what [d] looks like now. A drawing still being placed has fewer points, and each tool draws what it has so far. */
-internal fun buildScene(d: Drawing, ctx: DrawingContext, expanded: Boolean = false): DrawingScene = SceneBuilder(ctx, d, expanded).apply {
+internal fun buildScene(
+    d: Drawing, ctx: DrawingContext, expanded: Boolean = false, editingText: Boolean = false, editingCell: DrawingCell? = null,
+): DrawingScene = SceneBuilder(ctx, d, expanded, editingText, editingCell).apply {
     if (ctx.coords.candles.isEmpty()) return@apply
     when (d.tool) {
         DrawingTool.TREND_LINE, DrawingTool.RAY, DrawingTool.INFO_LINE, DrawingTool.EXTENDED_LINE, DrawingTool.ARROW -> trendLine()

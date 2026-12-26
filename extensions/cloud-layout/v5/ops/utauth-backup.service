@@ -1,0 +1,14 @@
+[Unit]
+Description=Encrypted off-site snapshot of the UniTrading community database
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/utauth/backup.env
+ExecStart=/opt/utauth/community-backup
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=2h
+Nice=10

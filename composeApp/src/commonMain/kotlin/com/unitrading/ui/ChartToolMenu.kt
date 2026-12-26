@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.unitrading.chart.ChartOrderMenu
 import com.unitrading.chart.OrderAction
@@ -23,24 +24,29 @@ internal fun ChartPanelIcon(icon: ImageVector, tint: androidx.compose.ui.graphic
 
 /** Share the chart context menu surface, focus handling and hover styling. */
 @Composable
-internal fun ChartToolMenu(open: Boolean, dismiss: () -> Unit, title: String, icon: ImageVector,
-    modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun ChartToolMenu(open: Boolean, dismiss: () -> Unit, title: String, icon: ImageVector?,
+    modifier: Modifier, offset: DpOffset = DpOffset(0.dp, 0.dp), content: @Composable ColumnScope.() -> Unit) {
     if (!open) return
-    ChartOrderMenu(dismiss, modifier, false) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+    ChartOrderMenu(dismiss, modifier, false, offset = offset) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = if (icon == null) 16.dp else 12.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-            ChartPanelIcon(icon)
+            if (icon != null) ChartPanelIcon(icon)
             LocalizedText(title, style = MaterialTheme.typography.titleSmall, color = TradingColors.Ink)
         }
-        HorizontalDivider(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), color = TradingColors.Border)
+        ChartToolDivider()
         content()
     }
 }
 
 @Composable
+internal fun ChartToolDivider() {
+    HorizontalDivider(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), color = TradingColors.Border)
+}
+
+@Composable
 internal fun ChartToolItem(text: @Composable () -> Unit, onClick: () -> Unit, modifier: Modifier,
-    leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null) {
-    OrderAction(false, text, onClick, modifier.heightIn(min = 38.dp, max = 48.dp), leadingIcon, trailingIcon)
+    leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null, enabled: Boolean = true) {
+    OrderAction(false, text, onClick, modifier.heightIn(min = 38.dp, max = 48.dp), leadingIcon, trailingIcon, enabled = enabled)
 }
 
 @Composable

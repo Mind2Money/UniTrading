@@ -95,7 +95,10 @@ class TradingRuntimeModel(application: Application) : AndroidViewModel(applicati
     /** Held here so a running download survives configuration changes. */
     val updates = ReleaseUpdater(application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty(), ApkUpdateTarget(application), blocked = { runtime.registry.updateBlock() })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    init { scope.launch { runtime.livePnl.run(notifier) } }
+    init {
+        scope.launch { runtime.livePnl.run(notifier) }
+        scope.launch { com.unitrading.cloud.syncCmeCalendar(license, application.filesDir) }
+    }
     override fun onCleared() {
         scope.cancel()
         // A later model clears the download folder, so this one must not keep writing there or open the installer.

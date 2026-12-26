@@ -108,6 +108,27 @@ class AlertCenterUiTest {
         node("alert-save").assertIsEnabled()
     }
 
+    @Test fun chartEyeHidesOnlyAlertMarksAndLeavesTheRuleArmed() {
+        val rule = AlertRule("eye", broker.descriptor.id, broker.spec.symbol, 2, 25, Timeframe.M1,
+            "Price", AlertCondition.UP, 550100, channels = setOf(AlertChannel.POPUP))
+        runBlocking { assertTrue(runtime.alerts.save(rule)) }
+        show()
+        val saved = list().single()
+        node("chart-alert-550100").assertExists()
+        fun toggle() {
+            node("drawing-hide-menu").performScrollTo().performClick()
+            tap("drawing-hide-alerts")
+            compose.waitForIdle()
+        }
+        toggle()
+        node("chart-alert-550100").assertDoesNotExist()
+        assertTrue(runtime.alerts.book.value.hiddenChartIds.isEmpty())
+        assertEquals(saved, list().single())
+        assertTrue(list().single().enabled)
+        toggle()
+        node("chart-alert-550100").assertExists()
+    }
+
     @Test fun desktopEyeOnlyHidesItsOwnRuleAndKeepsBothArmed() {
         val first = AlertRule("low", broker.descriptor.id, broker.spec.symbol, 2, 25, Timeframe.M1,
             "First level", AlertCondition.UP, 550100, channels = setOf(AlertChannel.POPUP))

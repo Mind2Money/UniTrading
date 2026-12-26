@@ -196,6 +196,9 @@ private fun desktopApplication(args: Array<String>) = application {
     }
     // One activation per OS user, shared by both modes; the local demo is gated like the real terminal.
     val license = remember { LicenseController(DesktopCredentialStore(fileName = DesktopCredentialStore.LICENSE_FILE)) }
+    if (!localDemo) LaunchedEffect(license) {
+        com.unitrading.cloud.syncCmeCalendar(license, defaultDataDirectory().toFile())
+    }
     val scope = rememberCoroutineScope()
     var inTray by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
@@ -250,12 +253,11 @@ private fun desktopApplication(args: Array<String>) = application {
             Separator()
             Item(style.labels[2], onClick = ::requestClose)
         }
-        if (windows) LaunchedEffect(windowTitle, style) {
-            // Compose attaches its AWT popup during composition. Update it on the
-            // next event loop turn, including after an in-app language change.
-            java.awt.EventQueue.invokeLater {
-                java.awt.SystemTray.getSystemTray().trayIcons.firstOrNull { it.toolTip == windowTitle }
-                    ?.popupMenu?.let { applyTrayFont(it, style.font) }
+        if (windows && style.usesChineseFont) {
+            val actions by rememberUpdatedState(listOf<() -> Unit>(::restore, { inTray = true }, ::requestClose))
+            DisposableEffect(windowTitle, style) {
+                val popup = WindowsTrayPopup(windowTitle, style) { index -> actions[index]() }
+                onDispose { popup.close() }
             }
         }
     }

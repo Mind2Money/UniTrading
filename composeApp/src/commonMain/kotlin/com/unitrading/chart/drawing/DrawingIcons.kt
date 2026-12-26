@@ -44,7 +44,8 @@ internal object DrawingIcons {
     val Remove get() = cached("remove", "M4 8H24M10 8V6Q10 4 12 4H16Q18 4 18 6V8M7 8L8 22Q8 24 10 24H18Q20 24 20 22L21 8M12 12V20M16 12V20")
     val Undo get() = cached("undo", "M10 5L4 11L10 17M4 11H15Q23 11 23 21")
     val Redo get() = cached("redo", "M18 5L24 11L18 17M24 11H13Q5 11 5 21")
-    val Clone get() = cached("clone", "M9 9H23V23H9ZM5 19V5H19")
+    val MultiSelect get() = cached("multi-select", "M4 8V4H8M12 4H15M19 4H23V8M23 12V14M4 12V15M4 19V23H8M12 23H14",
+        "M13 12L24 17L19.3 18.8L17.5 24Z")
     val LayerFront get() = cached("layerFront", "M5 5H23M14 23V9M9 14L14 9L19 14")
     val LayerBack get() = cached("layerBack", "M5 23H23M14 5V19M9 14L14 19L19 14")
     val LayerForward get() = cached("layerForward", "M14 22V7M9 12L14 7L19 12")

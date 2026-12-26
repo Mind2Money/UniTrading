@@ -63,7 +63,7 @@ private val TradingVBase = BasePalette(0xFF222222, 0xFF444444, accentTone = 72f,
     LOSS to 0xFFF7525F, PROFIT to 0xFF22AB94, STOP to 0xFFF23645, TARGET to 0xFF089981,
 ))
 
-// Only Settings and the desktop order ticket opt in. Global themes, charts and the watchlist keep their defaults.
+// Settings and order tickets use these desktop presets. The terminal and funds bar inherit the workspace palette.
 private val DesktopNight = BasePalette(0xFF1A212E, 0xFF293343, 76f, 19f, true, mapOf(
     PAGE to 0xFF0E131C, SURFACE to 0xFF121721, CHART to 0xFF0C1017, GRID to 0xFF1B2431,
     TEXT to 0xFFE2E9F4, MUTED to 0xFFA1B0C7, ACCENT to 0xFF447EF3, UP to 0xFF5599FC, DOWN to 0xFFED8151,

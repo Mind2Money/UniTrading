@@ -114,7 +114,7 @@ class DesktopPanelGeometryTest {
         val layout = desktopPanelGeometry(900f, viewportHeight, false, preferred, orderFlowOpen = true)
         assertTrue(viewportHeight - PANEL_DIVIDER - layout.terminal.value >= 320f)
         assertTrue(layout.terminal.value >= 160f, "The trading header and section tabs remain usable")
-        assertEquals(220f, preferred.terminalHeight, "The saved preference remains unchanged")
+        assertEquals(396f, preferred.terminalHeight, "The saved preference remains unchanged")
     }
 
     @Test fun smallWindowsClampWithoutOverwritingPreferredDimensions() {

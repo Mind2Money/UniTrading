@@ -92,7 +92,10 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                 AlertSignalFields(rule, initial, choices, pine) { rule = it; error = null }
             } else {
                 AlertSelect("价格来源", "alert-source", rule.source, AlertPrice.entries, { it.label }) { rule = rule.copy(source = it) }
-                val choices = AlertCondition.entries.filter { linked == null || it.zone == (linked.tool == DrawingTool.RECTANGLE) }
+                val choices = AlertCondition.entries.filter {
+                    if (linked == null) it != AlertCondition.BREAK_HIGH && it != AlertCondition.BREAK_LOW
+                    else it.zone == (linked.tool == DrawingTool.RECTANGLE)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AlertSelect("触发条件", "alert-condition", rule.condition, choices, { it.label }, Modifier.weight(1f)) {
                         rule = rule.copy(condition = it)

@@ -123,6 +123,49 @@ class RithmicBrokerTest {
         }
     }
 
+    @Test fun cmeRevisionRegroupsExistingRithmicBarsDuringSilenceWithoutResubscribing() = runTest {
+        val original = CmeTradingCalendars.snapshots.value
+        val symbol = "MESZ6"
+        val fourHours = Timeframe.ofMinutes(240)
+        val hour = Timeframe.H1.millis
+        val open = Instant.parse("2026-12-01T23:00:00Z").toEpochMilliseconds()
+        val source = (0..3).map { Candle(open + it * hour, 550000, 550100, 549900, 550050, 10) }
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                val from = request.int(Rf.START_INDEX)!!.toLong() * 1_000L
+                val until = request.int(Rf.FINISH_INDEX)!!.toLong() * 1_000L
+                source.filter { it.timeMs + hour in from..until }
+            }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { open + 5 * hour })
+        try {
+            broker.connect()
+            broker.watchAll(listOf(symbol to fourHours, symbol to Timeframe.H1))
+            runCurrent()
+            assertEquals(40L, broker.history(symbol, fourHours).last().volume)
+            val requests = server.requests(Rt.REQUEST_TIME_BAR_UPDATE).size
+            // Test a change from a 17:00 to an 18:00 CT opening on the same chart.
+            val products = """["CME:ES","CME:MES","CME:NQ","CME:MNQ","CME:RTY","CME:M2K","CME:6A","CME:6B","CME:6C","CME:6E","CME:6J","CME:6N","CME:6S","CBOT:YM","CBOT:MYM","CBOT:ZC","CBOT:ZN","NYMEX:CL","NYMEX:QM","NYMEX:MCL","COMEX:GC","COMEX:MGC","COMEX:SI","COMEX:SIL"]"""
+            val days = (0..150).mapNotNull { i ->
+                if (i % 7 >= 5) return@mapNotNull null
+                val midnight = Instant.parse("2026-08-31T00:00:00Z").toEpochMilliseconds() + i * 86_400_000L
+                val label = Instant.fromEpochMilliseconds(midnight).toString().take(10).replace("-", "")
+                "[$label,$midnight,${midnight + 22 * hour}]"
+            }
+            CmeTradingCalendars.install(CmeTradingCalendars.parse("b".repeat(64),
+                """{"schema":1,"groups":[{"products":$products,"days":$days}]}"""))
+            advanceTimeBy(1500)
+            runCurrent()
+            assertEquals(open + hour, broker.history(symbol, fourHours).last().timeMs)
+            assertEquals(30L, broker.history(symbol, fourHours).last().volume)
+            assertEquals(4, broker.history(symbol, Timeframe.H1).size)
+            assertEquals(requests, server.requests(Rt.REQUEST_TIME_BAR_UPDATE).size)
+        } finally {
+            CmeTradingCalendars.install(original)
+            broker.disconnect()
+        }
+    }
+
     @Test fun electronicChartsShareHourlyQuotesAndRestartAtTheExchangeOpen() = runTest {
         val symbol = "MESZ6"
         val twoHours = Timeframe.ofMinutes(120)

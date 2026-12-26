@@ -39,7 +39,7 @@ import com.unitrading.app.AccountBrackets
 import com.unitrading.app.ORDER_SIZE_LIMIT
 import com.unitrading.broker.*
 
-internal data class OrderMessages(val error: String?, val closedMessage: Boolean, val visibleErrors: List<String>)
+internal data class OrderMessages(val error: String?, val closed: Boolean, val visibleErrors: List<String>)
 
 internal fun orderMessages(instrument: Instrument, quote: Quote?, preview: OrderPreview?, marketSession: MarketSessionState?): OrderMessages {
     val unresolvedContract = instrument.isContinuous && instrument.executionSymbol == null
@@ -50,16 +50,14 @@ internal fun orderMessages(instrument: Instrument, quote: Quote?, preview: Order
         it == "买价或卖价超过 15 秒未更新，请检查行情连接和系统时间" ||
             it == "正在等待匹配月份的双边报价" || it == "无可用实时 Bid/Ask 或报价超过 15 秒"
     }
-    val closedMessage = closed && visibleErrors.isEmpty() &&
-        (unresolvedContract || (preview == null && quote == null) || errors.isNotEmpty())
+    // The market status has its own line, even with a matched month and a cached bid/ask.
     val error = when {
-        closedMessage -> MarketSessionState.CLOSED.label
-        closed && visibleErrors.isNotEmpty() -> visibleErrors.first()
+        closed && (unresolvedContract || quote == null) -> visibleErrors.firstOrNull()
         unresolvedContract -> "${instrument.executionLabel}，暂不可下单"
         preview == null -> "请输入有效数量与价格"
         else -> visibleErrors.firstOrNull()
     }
-    return OrderMessages(error, closedMessage, visibleErrors)
+    return OrderMessages(error, closed, visibleErrors)
 }
 
 /**
@@ -106,7 +104,7 @@ internal fun OrderForm(
     val focus = LocalFocusManager.current
     val editor = LocalTicketEditor.current
     var details by remember(instrument.symbol) { mutableStateOf(detailsOpen && editor == null) }
-    val (error, closedMessage, visibleErrors) = orderMessages(instrument, quote, preview, marketSession)
+    val (error, closed, visibleErrors) = orderMessages(instrument, quote, preview, marketSession)
     val sizingRisk = brackets.sizingRisk
     val docked = onDockAdvanced != null
     val landscape = LocalLandscapeTicket.current
@@ -322,10 +320,10 @@ internal fun OrderForm(
         orderNotice()
         DividerLine()
         Column(Modifier.fillMaxWidth().testTag("order-actions").padding(horizontal = if (landscape) 10.dp else 16.dp, vertical = if (docked) 2.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (error != null) Text(error, color = colors.Loss, style = type.bodySmall,
-                textAlign = if (closedMessage) TextAlign.Center else TextAlign.Start,
-                modifier = (if (closedMessage) Modifier.fillMaxWidth() else Modifier).testTag("order-error"))
-            else if (!docked || dockAdvanced) Row(Modifier.fillMaxWidth().testTag("order-summary"), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            if (closed) Text(MarketSessionState.CLOSED.label, Modifier.fillMaxWidth().testTag("order-market-closed"),
+                color = colors.Loss, style = type.bodySmall, textAlign = TextAlign.Center)
+            if (error != null) Text(error, Modifier.testTag("order-error"), color = colors.Loss, style = type.bodySmall)
+            else if ((!closed || preview?.valid == true) && (!docked || dockAdvanced)) Row(Modifier.fillMaxWidth().testTag("order-summary"), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("${draft.side.label()} · ${draft.kind.label()} · ${if (sizingRisk == null) draft.quantity else bracketOrder?.lotsHundredths?.let(instrument::formatQuantity) ?: "—"} ${instrument.quantityUnit}", style = type.bodySmall, color = colors.Muted)
                 Text(preview?.entryPrice?.let(instrument::formatPrice) ?: "—", style = type.titleSmall)
             }

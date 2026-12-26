@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.*
@@ -59,6 +60,38 @@ class DesktopWorkspaceTabsUiTest {
         compose.onNodeWithTag("chart-layout-$name").performClick()
         compose.waitForIdle()
     }
+    @Test fun switchingTabsPreservesEachManualPriceAxisOnTheLatestBar() {
+        render()
+        addTab()
+        fun switchTo(id: String) {
+            compose.onNodeWithTag("workspace-tab-$id").performClick()
+            compose.waitForIdle()
+        }
+        fun axis(): Pair<Double, Double> {
+            val values = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+                .split(';').associate { it.substringBefore(':') to it.substringAfter(':') }
+            assertEquals("false", values["auto"])
+            assertTrue(values.getValue("offset").toDouble() <= 0.0)
+            return values.getValue("low").toDouble() to values.getValue("high").toDouble()
+        }
+        fun zoom(ticks: Float): Pair<Double, Double> {
+            val plot = compose.onNodeWithTag("trading-chart")
+            val size = plot.fetchSemanticsNode().size
+            plot.performMouseInput { moveTo(Offset(size.width - 10f, size.height * .4f)); scroll(ticks) }
+            compose.waitForIdle()
+            return axis()
+        }
+        switchTo("main")
+        val first = zoom(-3f)
+        switchTo("c1")
+        val second = zoom(4f)
+        assertTrue(first != second)
+        switchTo("main")
+        assertEquals(first, axis())
+        switchTo("c1")
+        assertEquals(second, axis())
+    }
+
     @Test fun chartStylesStayIndependentAcrossTabsAndRestart() {
         render()
         fun select(style: ChartStyle) {

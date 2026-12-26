@@ -7,10 +7,12 @@ import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ceil
 import kotlin.math.ln
+import kotlin.math.pow
 import kotlinx.serialization.Serializable
 
-/** How much one wheel notch scales the visible range, as the exponent of e: about 13%. */
+/** Keep the time zoom independent of price-axis wheel sensitivity. */
 private const val WHEEL_ZOOM = .12
+private const val PRICE_WHEEL_FACTOR = 1.20
 internal const val MAX_VISIBLE_CANDLES = 2400.0
 
 /** Body and wick remain within one bar slot, with extra separation at high zoom. */
@@ -101,10 +103,18 @@ data class PriceScale(val low: Double, val high: Double, val top: Float, val bot
         val oldFraction = if (inverted) previousAnchor.coerceIn(0f, 1f) else 1f - previousAnchor.coerceIn(0f, 1f)
         val nextFraction = if (inverted) anchor.coerceIn(0f, 1f) else 1f - anchor.coerceIn(0f, 1f)
         val nextLow = a + oldFraction * (b - a) - nextFraction * span
-        return copy(low = untransform(nextLow), high = untransform(nextLow + span))
+        val lower = untransform(nextLow)
+        val upper = untransform(nextLow + span)
+        // At the numeric limits two distinct transformed prices may round to the same value.
+        return if (lower.isFinite() && upper.isFinite() && lower < upper) copy(low = lower, high = upper) else this
     }
-    /** The wheel over the price axis: [ticks] are notches, positive when rolling towards the user, which zooms out. */
-    fun zoomWheel(ticks: Float, minimumSpan: Double): PriceScale = zoom((ticks * WHEEL_ZOOM / 3.0).toFloat() * (bottom - top), minimumSpan)
+    /** One notch away magnifies prices by 20%. Keep fractional trackpad deltas and the price under the pointer. */
+    fun zoomWheel(ticks: Float, minimumSpan: Double, y: Float = (top + bottom) * .5f): PriceScale {
+        if (!ticks.isFinite() || ticks == 0f || !y.isFinite()) return this
+        val anchor = ((y - top) / (bottom - top)).coerceIn(0f, 1f)
+        val factor = PRICE_WHEEL_FACTOR.pow(-ticks.toDouble().coerceIn(-256.0, 256.0))
+        return pinch(factor, anchor, anchor, minimumSpan)
+    }
     /** Price-axis units per bar, accounting for plot shape; logarithmic charts use log-price units. */
     fun barRatio(barCount: Double, width: Float): Double =
         (transform(high) - transform(low)) * width.coerceAtLeast(1f) / ((bottom - top) * barCount.coerceAtLeast(1.0))

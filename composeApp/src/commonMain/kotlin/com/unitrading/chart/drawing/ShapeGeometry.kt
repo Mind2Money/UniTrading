@@ -3,6 +3,9 @@ package com.unitrading.chart.drawing
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import com.unitrading.ui.contentOn
+import com.unitrading.ui.contrast
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -47,10 +50,8 @@ internal fun SceneBuilder.arrowMarker() {
     val neck = tip - dir * headLength
     val outline = listOf(tail + normal * shaftHalf, neck + normal * shaftHalf, neck + normal * headHalf, tip, neck - normal * headHalf, neck - normal * shaftHalf, tail - normal * shaftHalf)
     polyline(outline, null, base, closed = true)
-    if (d.text.isNotBlank()) {
-        val before = tail - dir * (6f * px)
-        label(d.text, before, color = ink, h = if (dir.x >= 0) HAlign.RIGHT else HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic)
-    }
+    val before = tail - dir * (6f * px)
+    label(d.text, before, editable = true, color = ink, h = if (dir.x >= 0) HAlign.RIGHT else HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic)
 }
 
 internal fun SceneBuilder.arrowMark() {
@@ -64,25 +65,78 @@ internal fun SceneBuilder.arrowMark() {
     val tall = 20f * px
     fun p(dx: Float, dy: Float) = Offset(tip.x + dx, tip.y + sign * dy)
     polyline(listOf(p(0f, 0f), p(head, head + 2f * px), p(shaft, head + 2f * px), p(shaft, tall), p(-shaft, tall), p(-shaft, head + 2f * px), p(-head, head + 2f * px)), null, base, closed = true)
-    if (d.text.isNotBlank()) label(d.text, Offset(tip.x, tip.y + sign * (tall + 3f * px)), color = ink, h = HAlign.CENTER, v = if (up) VAlign.TOP else VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
+    label(d.text, editable = true, at = Offset(tip.x, tip.y + sign * (tall + 3f * px)), color = ink, h = HAlign.CENTER, v = if (up) VAlign.TOP else VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
 }
+
+internal fun rectangleBounds(a: Offset, b: Offset, style: DrawingStyle, view: Rect) = Rect(
+    if (style.extendLeft) view.left else min(a.x, b.x),
+    min(a.y, b.y),
+    if (style.extendRight) view.right else max(a.x, b.x),
+    max(a.y, b.y),
+)
 
 internal fun SceneBuilder.rectangle() {
     anchorMarks()
     if (pts.size < 2) { anchorHandles(); return }
     val a = pts[0]
     val b = pts[1]
-    val left = if (s.extendLeft) view.left else min(a.x, b.x)
-    val right = if (s.extendRight) view.right else max(a.x, b.x)
-    val top = min(a.y, b.y)
-    val bottom = max(a.y, b.y)
-    polyline(listOf(Offset(left, top), Offset(right, top), Offset(right, bottom), Offset(left, bottom)), stroke, area, closed = true)
-    if (s.showMiddle) line(Offset(left, (top + bottom) / 2), Offset(right, (top + bottom) / 2), stroke.copy(width = px, dash = DrawingDash.DASHED), hit = false)
-    captionIn(Rect(left, top, right, bottom))
+    val box = rectangleBounds(a, b, s, view)
+    val outline = rectPoints(box.topLeft, box.bottomRight)
+    // Only the border and handles grab the pointer. Panning also works over the caption and midline.
+    fillArea(outline, area, hit = false)
+    polyline(outline, stroke, closed = true)
+    if (s.showMiddle) line(box.centerLeft, box.centerRight, stroke.copy(width = px, dash = DrawingDash.DASHED), hit = false)
+    // The original midpoint may be thousands of bars outside the plot after zooming.
+    val visible = box.intersect(plot)
+    if (visible.width > 0f && visible.height > 0f) {
+        captionCenter = visible.center
+        val field = s.captionSlot.coerceIn(0, 8)
+        val inset = s.captionInset.coerceIn(0, 36) * px
+        val ix = min(inset, visible.width / 3)
+        val iy = min(inset, visible.height / 3)
+        val anchor = Offset(when (field % 3) {
+            0 -> visible.left + ix
+            1 -> visible.center.x
+            else -> visible.right - ix
+        }, when (field / 3) {
+            0 -> visible.top + iy
+            1 -> visible.center.y
+            else -> visible.bottom - iy
+        })
+        rectangleCaption(anchor, visible.width - ix * 2, field)
+        val values = zoneValues(d, ctx)
+        if (values.isNotEmpty()) {
+            val topSide = field / 3 == 2
+            val y = if (topSide) visible.top + 2f * px else visible.bottom - 2f * px
+            val width = (visible.width - 12f * px).coerceAtLeast(80f * px)
+            val content = values.joinToString("  ·  ")
+            val height = ctx.measure(content, 11f, false, false, width).height + 8f * px
+            val outside = visible.height < height + (if (d.text.isBlank()) 0f else textSize * px * 2.2f)
+            val above = outside && visible.top - plot.top > height
+            val below = outside && !above && plot.bottom - visible.bottom > height
+            val atY = if (above) visible.top - 3f * px else if (below) visible.bottom + 3f * px else y
+            label(content, Offset(visible.center.x, atY), ctx.ink,
+                v = if (below || !above && topSide) VAlign.TOP else VAlign.BOTTOM,
+                sizeSp = 11f, background = ctx.surface.copy(alpha = .9f), padding = 3f * px, maxWidth = width, hit = false)
+        }
+    }
     handle(0, a); handle(1, b)
     handle(2, Offset(b.x, a.y)); handle(3, Offset(a.x, b.y))
     handle(4, Offset((a.x + b.x) / 2, a.y)); handle(5, Offset((a.x + b.x) / 2, b.y))
     handle(6, Offset(a.x, (a.y + b.y) / 2)); handle(7, Offset(b.x, (a.y + b.y) / 2))
+}
+
+private fun SceneBuilder.rectangleCaption(center: Offset, width: Float, slot: Int = 4) {
+    val color = if (s.textColor != null || d.text.isBlank()) ink else {
+        val fill = area?.compositeOver(ctx.chart) ?: ctx.chart
+        val background = s.captionBackground?.let { colorOf(it).compositeOver(fill) } ?: fill
+        val opaque = base.copy(alpha = 1f)
+        if (contrast(opaque, background) >= 4.5f) opaque else contentOn(background)
+    }
+    label(d.text, center, editable = true, color = color, sizeSp = textSize, bold = s.bold, italic = s.italic,
+        h = HAlign.entries[slot % 3], v = VAlign.entries[slot / 3],
+        background = s.captionBackground?.let { colorOf(it) }, padding = if (s.captionBackground == null) 0f else 3f * px,
+        maxWidth = if (s.captionWrap) min(plot.width, max(width - 6f * px, 40f * px)) else null, hit = false)
 }
 
 internal fun SceneBuilder.rotatedRectangle() {
@@ -95,7 +149,10 @@ internal fun SceneBuilder.rotatedRectangle() {
     if (length < 1f) { anchorHandles(); return }
     val normal = Offset(-(b.y - a.y) / length, (b.x - a.x) / length)
     val half = (pts[2] - a).let { it.x * normal.x + it.y * normal.y }
-    polyline(listOf(a + normal * half, b + normal * half, b - normal * half, a - normal * half), stroke, area, closed = true)
+    val outline = listOf(a + normal * half, b + normal * half, b - normal * half, a - normal * half)
+    fillArea(outline, area, hit = false)
+    polyline(outline, stroke, closed = true)
+    rectangleCaption(mid(a, b), length)
     handle(0, a); handle(1, b); handle(2, mid(a, b) + normal * half); handle(3, mid(a, b) - normal * half)
 }
 
@@ -108,8 +165,10 @@ internal fun SceneBuilder.pathShape() {
 }
 
 internal fun SceneBuilder.circleShape() {
-    anchorHandles(); anchorMarks()
-    if (pts.size < 2) return
+    anchorMarks()
+    if (pts.size < 2) { anchorHandles(); return }
+    // Leave the centre free for typing and panning. Resize from the circumference.
+    handle(1, pts[1])
     val radius = distance(pts[0], pts[1])
     polyline(ellipsePoints(pts[0], radius, radius), stroke, area, closed = true)
     captionIn(Rect(pts[0], radius))
@@ -193,7 +252,7 @@ internal fun SceneBuilder.textNote() {
     if (pts.isEmpty()) return
     handle(0, pts[0]); anchorMarks()
     val fill = area
-    label(d.text.ifBlank { "文字" }, pts[0], color = base, h = HAlign.LEFT, v = VAlign.TOP, sizeSp = textSize, bold = s.bold, italic = s.italic,
+    label(d.text.ifBlank { "文字" }, pts[0], editable = true, color = ink, h = HAlign.LEFT, v = VAlign.TOP, sizeSp = textSize, bold = s.bold, italic = s.italic,
         background = fill, padding = if (fill != null) 4f * px else 0f, maxWidth = 320f * px)
 }
 
@@ -206,9 +265,9 @@ internal fun SceneBuilder.markerNote() {
     val center = Offset(at.x, at.y - radius * 1.8f)
     polyline(listOf(at, Offset(center.x - radius * .75f, center.y + radius * .55f), Offset(center.x + radius * .75f, center.y + radius * .55f)), null, base, closed = true)
     polyline(ellipsePoints(center, radius, radius, steps = 32), null, base, closed = true)
-    if (expanded && d.text.isNotBlank()) {
-        label(d.text, Offset(center.x + radius + 4f * px, center.y), color = ink, h = HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic,
-            background = area, padding = 6f * px, corner = 4f * px, maxWidth = 280f * px, hit = false)
+    if (expanded) {
+        label(d.text, Offset(center.x + radius + 4f * px, center.y), editable = true, color = ink, h = HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic,
+            background = area, padding = 6f * px, corner = 4f * px, maxWidth = 280f * px, hit = true)
     }
 }
 
@@ -220,7 +279,7 @@ internal fun SceneBuilder.priceNote() {
     if (pts.size < 2) return
     line(at, pts[1])
     dot(at, 3f * px)
-    if (d.text.isNotBlank()) label(d.text, Offset(pts[1].x + 4f * px, pts[1].y), color = ink, h = HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic)
+    label(d.text, editable = true, at = Offset(pts[1].x + 4f * px, pts[1].y), color = ink, h = HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic)
 }
 
 internal fun SceneBuilder.tableShape() {
@@ -242,11 +301,15 @@ internal fun SceneBuilder.tableShape() {
     val totalHeight = heights.sum() + cellPadding * 2 * d.table.size
     val fill = area
     polyline(listOf(origin, origin + Offset(totalWidth, 0f), origin + Offset(totalWidth, totalHeight), origin + Offset(0f, totalHeight)), stroke, fill, closed = true)
+    val bounds = mutableMapOf<DrawingCell, Rect>()
+    cells = bounds
     var y = origin.y
     d.table.forEachIndexed { r, row ->
         var x = origin.x
         row.forEachIndexed { col, text ->
-            if (text.isNotEmpty()) label(text, Offset(x + cellPadding, y + cellPadding), color = ink, h = HAlign.LEFT, v = VAlign.TOP, sizeSp = textSize, bold = s.bold, italic = s.italic, hit = false)
+            val cell = DrawingCell(r, col)
+            bounds[cell] = Rect(x, y, x + widths[col] + cellPadding * 2, y + heights[r] + cellPadding * 2)
+            if (text.isNotEmpty() && editingCell != cell) label(text, Offset(x + cellPadding, y + cellPadding), color = ink, h = HAlign.LEFT, v = VAlign.TOP, sizeSp = textSize, bold = s.bold, italic = s.italic, hit = false)
             x += widths[col] + cellPadding * 2
             if (col < columns - 1) line(Offset(x, origin.y), Offset(x, origin.y + totalHeight), stroke.copy(width = px), hit = false)
         }
@@ -260,7 +323,7 @@ internal fun SceneBuilder.callout() {
     if (pts.size < 2) return
     val at = pts[0]
     val text = d.text.ifBlank { "文字" }
-    val box = label(text, pts[1], color = ink, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, background = area, border = base, padding = 8f * px, corner = 6f * px, maxWidth = 280f * px)
+    val box = label(text, pts[1], editable = true, color = ink, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, background = area, border = base, padding = 8f * px, corner = 6f * px, maxWidth = 280f * px)
     val center = box.center
     val direction = at - center
     val length = direction.getDistance()
@@ -277,7 +340,7 @@ internal fun SceneBuilder.comment() {
     handle(0, pts[0]); anchorMarks()
     val at = pts[0]
     val gap = 12f * px
-    val box = label(d.text.ifBlank { "评论" }, Offset(at.x + gap * .5f, at.y - gap), color = ink, h = HAlign.LEFT, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic,
+    val box = label(d.text.ifBlank { "评论" }, Offset(at.x + gap * .5f, at.y - gap), editable = true, color = ink, h = HAlign.LEFT, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic,
         background = area, padding = 8f * px, corner = 8f * px, maxWidth = 280f * px)
     polyline(listOf(at, Offset(box.left + 10f * px, box.bottom - 1f), Offset(box.left + 24f * px, box.bottom - 1f)), null, area, closed = true)
 }
@@ -300,7 +363,7 @@ internal fun SceneBuilder.signpost() {
     line(at, Offset(at.x, plateY), stroke.copy(width = stroke.width / 2))
     val prefix = when (d.tool) { DrawingTool.POST -> "帖子"; DrawingTool.IDEA -> "观点"; else -> null }
     val body = listOfNotNull(prefix, d.glyph, d.text.ifBlank { d.link.ifBlank { null } }).joinToString(" ").ifEmpty { "指示牌" }
-    val box = label(body, Offset(at.x, plateY), color = ink, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, background = area ?: base, padding = 5f * px, corner = 4f * px, maxWidth = 240f * px)
+    val box = label(body, Offset(at.x, plateY), editable = true, color = ink, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, background = area ?: base, padding = 5f * px, corner = 4f * px, maxWidth = 240f * px)
     handle(0, at)
     handle(1, box.center)
 }

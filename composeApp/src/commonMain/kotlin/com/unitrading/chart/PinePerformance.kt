@@ -61,25 +61,34 @@ internal fun PineChartNotice(configs: List<IndicatorConfig>, active: Set<String>
     val run = runs[config.id]
     val error = run?.error
     if (error == null) {
-        // Avoid flickering and shifting the chart when a local script resolves within a few frames.
+        // Avoid flashing a notice when a local script resolves within a few frames.
         var delayed by remember(config.id, config.pineSource) { mutableStateOf(false) }
         LaunchedEffect(config.id, config.pineSource) { delay(300); delayed = true }
         if (!delayed) return
     }
+    var dismissed by remember(config.id, config.pineSource, failed.map { it.id to runs[it.id]?.error }) { mutableStateOf(false) }
+    if (dismissed) return
     val name = pineName(config, run)
     val ink = if (error == null) TradingColors.Accent else MaterialTheme.colorScheme.error
     val more = if (failed.size > 1) "  +${failed.size - 1}" else ""
     val message = LocalLanguage.current.render(error ?: run?.pending ?: "编译中")
-    Row(Modifier.fillMaxWidth().background(ink.copy(alpha = .065f)).clickable(onClick = onOpen)
-        .testTag(if (error == null) "chart-pine-pending" else "chart-pine-error")
-        .semantics { liveRegion = LiveRegionMode.Polite }
-        .padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        Icon(if (error == null) AppIcons.Info else AppIcons.ErrorOutline, null, Modifier.size(16.dp), tint = ink)
-        androidx.compose.material3.Text("$name · $message$more", Modifier.weight(1f),
-            color = ink, style = MaterialTheme.typography.labelMedium,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Icon(AppIcons.Analytics, "Pine 性能", Modifier.size(16.dp), tint = ink)
+    Surface(Modifier.widthIn(max = 420.dp).fillMaxWidth(), shape = MaterialTheme.shapes.medium,
+        color = TradingColors.Surface, border = BorderStroke(1.dp, ink.copy(alpha = .45f)), shadowElevation = 4.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).clickable(onClick = onOpen)
+                .testTag(if (error == null) "chart-pine-pending" else "chart-pine-error")
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .padding(start = 12.dp, top = 9.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Icon(if (error == null) AppIcons.Info else AppIcons.ErrorOutline, null, Modifier.size(16.dp), tint = ink)
+                androidx.compose.material3.Text("$name · $message$more", Modifier.weight(1f),
+                    color = ink, style = MaterialTheme.typography.labelMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Icon(AppIcons.Analytics, "Pine 性能", Modifier.size(16.dp), tint = ink)
+            }
+            ActionIcon(AppIcons.Close, "关闭", "chart-pine-dismiss", Modifier.size(40.dp), iconSize = 18.dp,
+                tint = TradingColors.Muted) { dismissed = true }
+        }
     }
 }
 

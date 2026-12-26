@@ -92,6 +92,26 @@ class DesktopLayoutTest {
         assertTrue(controller.preferences.value.marketOpen && controller.preferences.value.terminalOpen)
     }
 
+    @Test fun fundsAndPositionsFoldIndependentlyAndSurviveRestart() = runTest {
+        val store = MemorySnapshotStore()
+        store.write("desktop-layout-v1", """{"terminalOpen":false,"terminalHeight":258.0}""")
+        val layout = DesktopLayoutController(store)
+        assertTrue(layout.preferences.value.fundsOpen)
+        assertFalse(layout.preferences.value.terminalOpen)
+        for (funds in listOf(false, true)) for (terminal in listOf(true, false)) {
+            layout.setOpen(DesktopPanel.FUNDS, funds)
+            layout.setOpen(DesktopPanel.TERMINAL, terminal)
+            assertTrue(layout.save())
+            val restored = DesktopLayoutController(store).preferences.value
+            assertEquals(funds, restored.fundsOpen)
+            assertEquals(terminal, restored.terminalOpen)
+            assertEquals(258f, restored.terminalHeight)
+        }
+        layout.setOpen(DesktopPanel.FUNDS, false)
+        layout.reset()
+        assertTrue(layout.preferences.value.fundsOpen && layout.preferences.value.terminalOpen)
+    }
+
     @Test fun corruptionFallsBackAndFailedSavesKeepTheCurrentLayoutForRetry() = runTest {
         var disk = "{bad"
         var fail = true

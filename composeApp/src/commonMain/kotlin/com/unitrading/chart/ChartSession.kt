@@ -2,6 +2,7 @@ package com.unitrading.chart
 
 import com.unitrading.broker.BrokerEnvironment
 import com.unitrading.broker.Candle
+import com.unitrading.broker.CmeTradingCalendars
 import com.unitrading.broker.Quote
 import com.unitrading.broker.RegularChartDay
 import com.unitrading.broker.Timeframe
@@ -50,8 +51,9 @@ internal fun isRegularWarmTime(timeMs: Long): Boolean = isRegularSessionTime(tim
 internal fun rithmicIntradayCountdown(symbol: String, timeframe: Timeframe, regular: Boolean, nowMs: Long): String? {
     if (timeframe.isDaily) return null
     if (!regular) {
-        if (usesCmeElectronicSession(symbol) && timeframe.seconds in Timeframe.HOUR until Timeframe.DAY) {
-            val session = cmeElectronicSessionAt(nowMs) ?: return null
+        if (CmeTradingCalendars.schedule(symbol)?.covers(nowMs) == true ||
+            usesCmeElectronicSession(symbol) && timeframe.seconds in Timeframe.HOUR until Timeframe.DAY) {
+            val session = cmeElectronicSessionAt(symbol, nowMs) ?: return null
             val start = session.bucketStart(nowMs, timeframe)
             return barCountdown(start, session.bucketEnd(start, timeframe) - start, nowMs)
         }
@@ -70,8 +72,11 @@ internal fun tradingDayDividerSlots(candles: List<Candle>, range: IntRange, symb
     if (range.isEmpty() || !regular && !usesCmeElectronicSession(symbol)) return emptyList()
     val first = range.first.coerceAtLeast(1)
     if (first > range.last) return emptyList()
+    val schedule = CmeTradingCalendars.schedule(symbol)
     fun window(timeMs: Long): LongRange? = if (regular) {
         regularChartSession(symbol, timeMs, custom)?.let { it.openMs until it.closeMs }
+    } else if (schedule != null && schedule.covers(timeMs)) {
+        schedule.dayAtOrBefore(timeMs)?.takeIf { it.segment(timeMs) != null }?.let { it.start until it.end }
     } else cmeElectronicSessionAt(timeMs)?.let { it.openMs until it.closeMs }
     return buildList {
         var previous = window(candles[first - 1].timeMs)

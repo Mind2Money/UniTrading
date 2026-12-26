@@ -32,10 +32,15 @@ internal fun replayChartBars(source: List<Candle>, through: Int, sourceFrame: Ti
     require(!regular || chartFrame.seconds <= Timeframe.DAY) { "多日周期暂不支持常规时段" }
     if (sourceFrame == chartFrame) return visible
     require(chartFrame.seconds < Timeframe.DAY) { "日线及以上需券商结算数据，暂不能从分钟线安全合成" }
-    if (electronic) return aggregateCmeElectronicBars(visible, chartFrame, visible.first().timeMs)
+    if (electronic) return aggregateCmeElectronicBars(visible, chartFrame, visible.first().timeMs, symbol = symbol)
     val result = ArrayList<Candle>()
+    val schedule = com.unitrading.broker.CmeTradingCalendars.schedule(symbol)
     for (bar in visible) {
-        val bucket = MathFloorDiv.floor(bar.timeMs, chartFrame.millis) * chartFrame.millis
+        val grid = MathFloorDiv.floor(bar.timeMs, chartFrame.millis) * chartFrame.millis
+        val bucket = if (schedule != null && schedule.covers(bar.timeMs)) {
+            val segment = schedule.at(bar.timeMs) ?: continue
+            maxOf(segment.openMs, grid)
+        } else grid
         val previous = result.lastOrNull()
         if (previous == null || previous.timeMs != bucket) result.add(bar.copy(timeMs = bucket))
         else {
@@ -66,7 +71,7 @@ internal fun replaySecurityDailyBars(native: List<Candle>, revealed: List<Candle
     val openMs = holiday?.daily?.start ?: session.openMs
     val closeMs = holiday?.daily?.end ?: session.closeMs
     if (replayEnd >= closeMs) return completed
-    val today = revealed.filter { it.timeMs >= openMs && it.timeMs < replayEnd }
+    val today = revealed.filter { it.timeMs >= openMs && it.timeMs < replayEnd && (holiday == null || holiday.sessionAt(it.timeMs) != null) }
     if (today.isEmpty()) return completed
     // A partial input beginning after the session open cannot establish the true daily high/low/open.
     if (revealed.first().timeMs > openMs) return null

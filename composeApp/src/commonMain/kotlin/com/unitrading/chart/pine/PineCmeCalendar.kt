@@ -1,6 +1,12 @@
 package com.unitrading.chart.pine
 
 import com.unitrading.broker.CmeElectronicSession
+import com.unitrading.broker.CmeSchedule
+import com.unitrading.broker.CmeSnapshot
+import com.unitrading.broker.CmeTradingCalendars
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.plus
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.cmeFuturesProduct
 import kotlinx.datetime.LocalDate
@@ -38,6 +44,8 @@ internal class PineCmeSchedule(overrides: List<PineCmeHoliday>, val zone: TimeZo
         require(byTradingDate.size == overrides.size && skippedDates.none(byTradingDate::containsKey))
         require(chronological.zipWithNext().none { (left, right) -> left.affected.end > right.affected.start })
     }
+
+    fun outside(start: Long, end: Long) = chronological.filter { it.affected.end <= start || it.affected.start >= end }
 
     fun affectedAt(time: Long): PineCmeHoliday? {
         val index = chronological.binarySearchBy(time) { it.affected.start }.let { if (it >= 0) it else -it - 2 }
@@ -104,8 +112,42 @@ internal class PineCmeCalendar private constructor(val revision: String, val upd
 
 internal val pineCmeCalendar by lazy { PineCmeCalendar.parse(bundledPineCmeCalendar) }
 
-internal fun pineCmeSchedule(symbol: String, regular: Boolean = false): PineCmeSchedule? =
-    cmeFuturesProduct(symbol)?.let { pineCmeCalendar.schedule(it.code, regular) }
+// Keep the app's RTH definition separate from the exchange's electronic hours.
+private class PublishedPineSchedules(val snapshot: CmeSnapshot, val values: Map<String, PineCmeSchedule>)
+private val published = MutableStateFlow<PublishedPineSchedules?>(null)
+
+private fun CmeSchedule.forPine(bundled: PineCmeSchedule?): PineCmeSchedule {
+    val first = days.first()
+    val last = days.last()
+    val outside = bundled?.outside(first.start, last.end).orEmpty().filter {
+        it.tradeDate !in first.date..last.date && it.skippedDates.none { d -> d in first.date..last.date }
+    }
+    val entries = days.mapIndexed { i, day ->
+        val skipped = mutableSetOf<LocalDate>()
+        var date = days.getOrNull(i - 1)?.date?.plus(1, DateTimeUnit.DAY) ?: day.date
+        while (date < day.date) {
+            if (date.dayOfWeek.ordinal < 5) skipped += date
+            date = date.plus(1, DateTimeUnit.DAY)
+        }
+        val window = PineSecurityWindow(day.start, days.getOrNull(i + 1)?.start ?: day.end)
+        PineCmeHoliday(day.date, skipped, window, day.intervals)
+    }
+    return PineCmeSchedule(outside + entries, TimeZone.of("America/Chicago"))
+}
+
+internal fun pineCmeSchedule(symbol: String, regular: Boolean = false): PineCmeSchedule? {
+    val code = cmeFuturesProduct(symbol)?.code ?: return null
+    val bundled = pineCmeCalendar.schedule(code, regular)
+    if (regular) return bundled
+    val current = CmeTradingCalendars.snapshots.value
+    val remote = current.schedule(code) ?: return bundled
+    val cached = published.value
+    val values = cached?.takeIf { it.snapshot === current }?.values.orEmpty()
+    values[code]?.let { return it }
+    val result = remote.forPine(bundled)
+    published.compareAndSet(cached, PublishedPineSchedules(current, values + (code to result)))
+    return result
+}
 
 internal fun pineCmeSessionAt(symbol: String, time: Long): CmeElectronicSession? {
     val schedule = pineCmeSchedule(symbol)
