@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -81,19 +80,19 @@ private object SavedTrigger : JsonTransformingSerializer<RiskTrigger>(RiskTrigge
     }
 }
 
-/** A local timer per login and child. The broker's closing time, never the time a refresh arrived, anchors the lock. */
+/** A local timer per login and child, latched when a post-close balance drop is confirmed. */
 @Serializable
 internal data class LossCooldown(
     val minutes: Int,
     val hard: Boolean,
     val enabledAtMs: Long,
     val lossAtMs: Long? = null,
+    // Read prior cooldown files without invalidating an active hard freeze. New timers need no trade ids.
     val lossId: String? = null,
     val lastCloseMs: Long? = null,
     val simulatedLedger: Boolean = false,
-    // Ignore closes already visible when saving, even on a broker whose clock is slightly ahead.
     val alreadyClosed: Set<String> = emptySet(),
-    /** Zero preserves the original rule for saved accounts: any negative realized result. */
+    /** Zero accepts any strictly negative change in confirmed balance following a reduction. */
     val minLossMicros: Long = 0L,
 ) {
     init {
@@ -104,35 +103,59 @@ internal data class LossCooldown(
     fun remainingMs(now: Long): Long = lossAtMs?.let {
         (minutes * 60_000L - (now - it).coerceAtLeast(0L)).coerceAtLeast(0L)
     } ?: 0L
+}
 
-    /** Histories can be reordered or backfilled. A later winner must never clear an earlier loss. */
-    fun observe(snapshot: AccountSnapshot, now: Long): LossCooldown {
-        // The built-in simulator appends closed lots in order on its own simulated clock.
-        // Use a trade id cursor there and still count elapsed minutes on the device clock.
-        if (simulatedLedger) {
-            val loss = snapshot.trades.lastOrNull { it.triggersLoss(minLossMicros) } ?: return this
-            return if (loss.id == lossId) this else copy(lossId = loss.id, lossAtMs = now)
+/** Only position quantities and confirmed cash are relevant. Quote, equity, order and history changes are ignored. */
+private data class BalanceReading(
+    val lots: Map<Pair<String, Side>, Long>,
+    val cash: Long?,
+)
+
+private fun AccountSnapshot.balanceReading(): BalanceReading? {
+    if (!holdingsComplete) return null
+    val lots = mutableMapOf<Pair<String, Side>, Long>()
+    for (position in positions) {
+        val key = position.symbol to position.side
+        lots[key] = (lots[key] ?: 0L) + position.lotsHundredths
+    }
+    return BalanceReading(lots, balanceMicros.takeIf { balanceKnown && balanceConfirmed })
+}
+
+private fun dropped(before: Long, after: Long, threshold: Long): Boolean =
+    after < before && after <= Long.MAX_VALUE - threshold && before >= after + threshold
+
+/** Per connected child, in memory only. Never compare balances across disconnected sessions. */
+private data class BalanceWatch(
+    val broker: BrokerPlugin,
+    val reading: BalanceReading,
+    val baseline: Long? = reading.cash,
+    val pendingSince: Long? = null,
+    val earlyDebitAt: Long? = null,
+) {
+    fun advance(next: BalanceReading, now: Long, threshold: Long): Pair<BalanceWatch, Boolean> {
+        if (next == reading) return this to false
+        val before = baseline ?: return BalanceWatch(broker, next) to false
+        val after = next.cash
+        val reduced = reading.lots.any { (key, qty) -> (next.lots[key] ?: 0L) < qty }
+        val sameSize = reading.lots == next.lots
+        // TDV may invalidate the cash snapshot first. Keep its last confirmed value until the existing
+        // event refresh arrives. A new entry or an unrelated, much later cash movement cannot settle it.
+        val pending = when {
+            reduced -> now
+            sameSize -> pendingSince?.takeIf { now - it in 0L..30_000L }
+            else -> null
         }
-        val after = maxOf(lastCloseMs ?: Long.MIN_VALUE, now - minutes * 60_000L)
-        // One closing order may consume several entry lots or execute in multiple fills. Include all
-        // of its pairs, even if the first partial execution preceded the start of the current window.
-        val candidates = snapshot.trades.asSequence()
-            .filter { it.closingOrderComplete && it.closedAtMs >= enabledAtMs && it.closedAtMs > after }
-            .map { it.cooldownKey() }.filter { it != lossId && it !in alreadyClosed }.toSet()
-        if (candidates.isEmpty()) return this
-        val groups = snapshot.trades.asSequence().filter { it.cooldownKey() in candidates }.groupBy { it.cooldownKey() }
-        var latest: Long? = null
-        var latestId: String? = null
-        for ((id, rows) in groups) {
-            val time = rows.maxOf { it.closedAtMs }
-            if (time <= (latest ?: after)) continue
-            val result = rows.realizedResult() ?: continue
-            if (result < 0L && result <= -minLossMicros) {
-                latest = time
-                latestId = id
-            }
-        }
-        return latest?.let { copy(lossAtMs = minOf(now, it), lossId = latestId, lastCloseMs = it) } ?: this
+        val settled = after != null && (after != before || reading.cash == null)
+        val loss = after != null && dropped(before, after, threshold)
+        // Rithmic publishes account and instrument updates independently. Pair a cash-first notification
+        // only with the immediately following size reduction in the same short delivery window.
+        val early = sameSize && pending == null && loss && reading.lots.isNotEmpty() &&
+            broker.descriptor.id.startsWith("rithmic-")
+        val pairedEarly = reduced && after == before && earlyDebitAt?.let { now - it in 0L..2_000L } == true
+        val triggered = (pending != null && loss) || pairedEarly
+        return BalanceWatch(broker, next, after ?: before,
+            pendingSince = pending.takeUnless { settled || triggered },
+            earlyDebitAt = now.takeIf { early }) to triggered
     }
 }
 
@@ -140,23 +163,6 @@ private fun validLossThreshold(value: Long) = value in 0L..999_999_999_990_000L 
 
 internal fun cooldownAmount(text: String): Long? =
     parseFixed(text, 2)?.takeIf { it in 0..99_999_999_999L && !text.trim().startsWith('-') }?.times(10_000L)
-
-private fun ClosedTrade.cooldownKey(): String = closingOrderId?.let { "order:$symbol:$it" } ?: id
-
-private fun ClosedTrade.triggersLoss(threshold: Long): Boolean {
-    val result = netPnlMicros ?: grossPnlMicros ?: return false
-    return closingOrderComplete && result < 0L && result <= -threshold
-}
-
-private fun List<ClosedTrade>.realizedResult(): Long? {
-    var result = 0L
-    for (row in this) {
-        if (!row.closingOrderComplete) return null
-        val amount = row.netPnlMicros ?: row.grossPnlMicros ?: return null
-        result = runCatching { checkedAdd(result, amount) }.getOrNull() ?: return null
-    }
-    return result
-}
 
 internal fun cooldownClock(ms: Long): String {
     val seconds = (ms + 999L) / 1_000L
@@ -379,6 +385,7 @@ internal class AccountRiskController(
             result
         }
     }
+    private val balanceWatches = MutableStateFlow<Map<Pair<String, String>, BalanceWatch>>(emptyMap())
     // Each successful write saves the complete rule map, including any earlier in-memory loss latches.
     private val unsavedCooldowns = MutableStateFlow<Set<Pair<String, String>>>(emptySet())
     private val mutableRules = MutableStateFlow(initial.getOrDefault(emptyMap()))
@@ -460,21 +467,33 @@ internal class AccountRiskController(
     /** The visible countdown reads only the latched time, never a session or a remote endpoint. */
     fun savedRemainingMs(saved: LossCooldown): Long = saved.remainingMs(clock.now().toEpochMilliseconds())
 
-    /** No daily P&L capability or balance request is needed. Only the child's live trade history counts. */
-    fun cooldownRemainingMs(broker: BrokerPlugin, id: String): Long {
-        val current = rules.value[broker.descriptor.id]?.get(id)?.cooldown ?: return 0L
-        val snapshot = runCatching { broker.openSession(id).state.value }.getOrNull()
-        val now = clock.now().toEpochMilliseconds()
-        return (if (snapshot?.accountId == id) current.observe(snapshot, now) else current).remainingMs(now)
+    fun cooldownRemainingMs(broker: BrokerPlugin, id: String): Long =
+        rules.value[broker.descriptor.id]?.get(id)?.cooldown?.let(::savedRemainingMs) ?: 0L
+
+    private fun nextBalance(
+        broker: BrokerPlugin, id: String, reading: BalanceReading, now: Long, rule: LossCooldown,
+    ): Pair<BalanceWatch, Boolean> {
+        val prior = balanceWatches.value[broker.descriptor.id to id]
+        if (prior == null || prior.broker !== broker) return BalanceWatch(broker, reading) to false
+        return prior.advance(reading, now, rule.minLossMicros)
     }
 
-    /** Under storageMutex. Save a new loss before accepting a settings edit or another trade command. */
+    /** Under storageMutex. Recheck the current local snapshot when an edit or submit beats the observer. */
     private suspend fun latchLoss(broker: BrokerPlugin, id: String, snapshot: AccountSnapshot): LossCooldown? {
         val login = broker.descriptor.id
         val saved = rules.value[login]?.get(id) ?: return null
         val current = saved.cooldown ?: return null
+        val key = login to id
+        if (!broker.market.value.connected) {
+            balanceWatches.value = balanceWatches.value - key
+            return current
+        }
         if (snapshot.accountId != id) return current
-        val observed = current.observe(snapshot, clock.now().toEpochMilliseconds())
+        val reading = snapshot.balanceReading() ?: return current
+        val now = clock.now().toEpochMilliseconds()
+        val (watch, triggered) = nextBalance(broker, id, reading, now, current)
+        if (balanceWatches.value[key] !== watch) balanceWatches.value = balanceWatches.value + (key to watch)
+        val observed = if (triggered) current.copy(lossAtMs = now) else current
         if (observed != current || (login to id) in unsavedCooldowns.value) {
             val updated = saved.copy(cooldown = observed)
             if (!persist(broker, id, updated)) {
@@ -492,7 +511,7 @@ internal class AccountRiskController(
         commands(broker, id).withLock {
             storageMutex.withLock save@{
                 if (unreadable.value) return@save "无法读取风控设置，请检查本机存储。"
-                if (minutes != null && !validLossThreshold(minLossMicros)) return@save "请输入有效的单笔亏损金额。"
+                if (minutes != null && !validLossThreshold(minLossMicros)) return@save "请输入有效的余额降幅。"
                 if (minutes != null && minutes !in 1..10_080) return@save "请输入有效的冷静时长。"
                 val snapshot = runCatching { broker.openSession(id).state.value }.getOrNull()
                 if (snapshot == null || snapshot.accountId != id) return@save "账户已更新，请重新选择。"
@@ -500,21 +519,21 @@ internal class AccountRiskController(
                 val now = clock.now().toEpochMilliseconds()
                 val active = current?.takeIf { it.remainingMs(now) > 0 }
                 if (active?.hard == true) return@save "硬冻结期间无法修改或停用冷静期。"
-                val cooldown = when {
-                    minutes == null -> null
-                    active != null && active.minLossMicros == minLossMicros -> active.copy(minutes = minutes, hard = hard)
-                    // An edited threshold is prospective. Retain the original soft timer without
-                    // reconsidering trades closed under the previous threshold.
-                    broker is com.unitrading.demo.DemoBroker -> LossCooldown(minutes, hard, now,
-                        lossAtMs = active?.lossAtMs, minLossMicros = minLossMicros, simulatedLedger = true,
-                        lossId = snapshot.trades.lastOrNull { it.triggersLoss(minLossMicros) }?.id)
-                    else -> LossCooldown(minutes, hard, now, lossAtMs = active?.lossAtMs, minLossMicros = minLossMicros,
-                        alreadyClosed = snapshot.trades.filter { it.closingOrderComplete && it.closedAtMs >= now }
-                            .mapTo(mutableSetOf()) { it.cooldownKey() })
+                val cooldown = minutes?.let {
+                    LossCooldown(it, hard, now, lossAtMs = active?.lossAtMs, minLossMicros = minLossMicros)
                 }
                 // Preserve dormant daily settings too. A cooldown never opts a broker into those rules.
                 val saved = rules.value[broker.descriptor.id]?.get(id) ?: AccountRiskRule()
-                if (persist(broker, id, saved.copy(cooldown = cooldown))) null else "风控设置保存失败，请重试。"
+                if (!persist(broker, id, saved.copy(cooldown = cooldown))) return@save "风控设置保存失败，请重试。"
+                val key = broker.descriptor.id to id
+                val reading = snapshot.balanceReading()
+                balanceWatches.value = when {
+                    cooldown == null || !broker.market.value.connected -> balanceWatches.value - key
+                    current != null && current.minLossMicros == minLossMicros -> balanceWatches.value
+                    reading == null -> balanceWatches.value - key
+                    else -> balanceWatches.value + (key to BalanceWatch(broker, reading))
+                }
+                null
             }
         }
 
@@ -607,8 +626,9 @@ internal class AccountRiskController(
         val current = rules.value[broker.descriptor.id]?.get(session.account.id)?.cooldown ?: return null
         val now = clock.now().toEpochMilliseconds()
         val snapshot = session.state.value
-        val observed = if (snapshot.accountId == session.account.id) current.observe(snapshot, now) else current
-        return cooldownMessage(broker, session, observed.remainingMs(now))
+        val reading = snapshot.takeIf { broker.market.value.connected && it.accountId == session.account.id }?.balanceReading()
+        val triggered = reading != null && nextBalance(broker, session.account.id, reading, now, current).second
+        return cooldownMessage(broker, session, if (triggered) current.minutes * 60_000L else current.remainingMs(now))
     }
 
     fun displayRestriction(broker: BrokerPlugin, session: AccountSession, remaining: Long): String? =
@@ -986,18 +1006,31 @@ internal class AccountRiskController(
                 if (ids.isEmpty()) null else broker to ids
             }
         }.distinctUntilChanged().collectLatest { targets ->
+            storageMutex.withLock {
+                balanceWatches.value = balanceWatches.value.filter { (key, watch) ->
+                    targets.any { (broker, ids) -> broker === watch.broker && key.second in ids }
+                }
+            }
             coroutineScope {
                 for ((broker, ids) in targets) launch {
                     broker.catalog.map { catalog -> catalog.accounts.map { it.id }.filter { it in ids } }
                         .distinctUntilChanged().collectLatest { children ->
+                            storageMutex.withLock {
+                                balanceWatches.value = balanceWatches.value.filter { (key, watch) ->
+                                    watch.broker !== broker || key.second in children
+                                }
+                            }
                             coroutineScope {
                                 for (id in children) launch {
                                     // Authorization and the session map may be replacing one another during reconnect.
                                     while (isActive) {
                                         val raw = runCatching { broker.openSession(id) }.getOrNull()
                                         if (raw == null) { delay(1_000); continue }
-                                        raw.state.distinctUntilChangedBy { it.trades }.collect { snapshot ->
-                                            storageMutex.withLock { latchLoss(broker, id, snapshot) }
+                                        combine(raw.state.map { it.balanceReading() }.distinctUntilChanged(),
+                                            broker.market.map { it.connected }.distinctUntilChanged()) { reading, connected ->
+                                            if (connected) reading else null
+                                        }.distinctUntilChanged().collect {
+                                            storageMutex.withLock { latchLoss(broker, id, raw.state.value) }
                                         }
                                     }
                                 }

@@ -2516,7 +2516,8 @@ class RithmicBroker(
                 balanceKnown = balance != null, equityKnown = equity != null, marginKnown = margin != null, equityEstimated = false, dailyPnl = dailyPnl,
                 drawdown = accountDrawdown(rithmicDrawdownRule(risks[aid], money), rithmicAccountValue(money, rawPositions)),
                 orderCapacityRevision = rmsBooks.value[aid]?.revision?.toString(),
-                holdingsComplete = mappedPositions.size == rawPositions.size && pending.size == accountOrders.size)
+                holdingsComplete = mappedPositions.size == rawPositions.size && pending.size == accountOrders.size,
+                balanceConfirmed = money?.balanceMicros != null)
             nextFlows.getOrPut(aid) { MutableStateFlow(snapshot) }.value = snapshot
         }
         accountFlows = nextFlows.toMap()

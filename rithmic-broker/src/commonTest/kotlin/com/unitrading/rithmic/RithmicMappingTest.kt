@@ -160,27 +160,6 @@ class RithmicMappingTest {
         assertEquals(listOf("平仓", "平仓"), trades.map { it.reason })
         assertEquals(listOf(5_000_000L, 20_000_000L), trades.map { it.grossPnlMicros })
         assertEquals(listOf<Long?>(null, null), trades.map { it.netPnlMicros })
-        assertEquals(listOf("B", "C"), trades.map { it.closingOrderId })
-        assertTrue(trades.all { it.closingOrderComplete })
-    }
-
-    @Test fun aClosingBasketWaitsForBothTheTerminalStatusAndItsFills() {
-        val fills = listOf(fill("1", "A", Side.BUY, 2, 100.0, 10),
-            fill("2", "S", Side.SELL, 1, 88.0, 20), fill("3", "S", Side.SELL, 1, 91.0, 30))
-        val partial = child("S", "A", RithmicEnums.PRICE_STOP_MARKET).copy(
-            status = "partially filled", quantity = 2, filled = 1, unfilled = 1)
-        val done = partial.copy(status = "complete", completionReason = "F", filled = 2, unfilled = 0)
-        fun paired(order: RithmicOrder, count: Int) =
-            pairFills(fills.take(count), mapOf("S" to order), mes, null, "p", 3L - count)
-        assertFalse(paired(partial, 2).single().closingOrderComplete)
-        assertFalse(paired(done, 2).single().closingOrderComplete)
-        assertFalse(paired(partial, 3).any { it.closingOrderComplete })
-        val closed = paired(done, 3)
-        assertEquals(2, closed.size)
-        assertTrue(closed.all { it.closingOrderComplete && it.closingOrderId == "S" })
-        assertEquals(-105_000_000L, closed.sumOf { it.grossPnlMicros!! })
-        assertTrue(paired(partial.copy(status = "complete", completionReason = "C"), 2).single().closingOrderComplete)
-        assertTrue(paired(partial.copy(status = "cancelled"), 2).single().closingOrderComplete)
     }
 
     @Test fun aBracketChildClosesItsOwnEntryBeforeOlderLots() {

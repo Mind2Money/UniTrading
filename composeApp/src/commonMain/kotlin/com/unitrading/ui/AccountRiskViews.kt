@@ -172,7 +172,7 @@ private fun cooldownCountdown(
     controller: AccountRiskController, plugin: BrokerPlugin, id: String, saved: LossCooldown?,
 ): State<Long> {
     if (saved?.lossAtMs == null) return remember { mutableStateOf(0L) }
-    // Only tick while a cooldown is active. The controller publishes the next loss through rules.
+    // Only tick while a cooldown is active. The controller publishes new triggers through rules.
     return key(controller, plugin, id, saved) {
         produceState(remember { controller.savedRemainingMs(saved) }) {
             while (value > 0) {
@@ -205,9 +205,9 @@ internal fun LossCooldownSettings(
     val softLabel = reviewText("软冻结", "Soft freeze")
     val hardLabel = reviewText("硬冻结", "Hard freeze")
     val unit = reviewText("分钟", "min")
-    val thresholdTitle = reviewText("单笔亏损达到", "Loss per closing order")
-    val anyLoss = reviewText("任意亏损", "Any loss")
-    fun thresholdLabel(amount: Long) = if (amount == 0L) anyLoss else "≥ ${money(amount)} ${account.currency}"
+    val thresholdTitle = reviewText("平仓后余额降幅", "Balance drop after close")
+    val anyDrop = reviewText("任意余额下降", "Any balance drop")
+    fun thresholdLabel(amount: Long) = if (amount == 0L) anyDrop else "≥ ${money(amount)} ${account.currency}"
     val countdown = reviewText("冷静期剩余", "Time left") + " " + cooldownClock(remaining)
     if (navigation.detail != SettingsDetail.COOLDOWN) {
         val detail = when {
@@ -218,7 +218,7 @@ internal fun LossCooldownSettings(
         }
         RiskSettingRow(title, detail, AppIcons.LossCooldown, "edit-loss-cooldown", { navigation.detail = SettingsDetail.COOLDOWN },
             enabled = !busy && !unreadable, active = saved != null, unavailable = unreadable, frozen = remaining > 0,
-            summary = reviewText("单笔平仓亏损达到设定金额后，暂停开仓和加仓", "Pause entries and additions when a closing order reaches the loss threshold"))
+            summary = reviewText("平仓或减仓后余额降幅达到设定金额，暂停开仓和加仓", "Pause new entries and additions when the balance drops by the set amount after a full or partial close"))
         return
     }
 
@@ -253,8 +253,8 @@ internal fun LossCooldownSettings(
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             RiskIntro(accountName, account, LocalAccountAliases.current.login(plugin.descriptor),
-                reviewText("平仓订单完成后，合并这笔订单的成交盈亏。单笔亏损达到设定金额时从平仓时刻开始冷静。浮亏和不同订单的亏损不累加。",
-                    "When a closing order finishes, its fills are combined. A loss at or above the threshold starts the timer at the close. Floating losses and other orders do not count."))
+                reviewText("仅比较该子账户平仓或减仓前后的余额。余额减少达到设定金额时开始冷静，再次达到时重新计时。",
+                    "Only this subaccount’s balance before and after a full or partial close is compared. Each drop at or above the threshold starts or restarts the timer."))
             RiskGroup(reviewText("触发条件与时长", "Trigger and duration"), AppIcons.LossCooldown) {
                 if (remaining > 0) Text(countdown, Modifier.testTag("cooldown-remaining"), color = TradingColors.Accent,
                     style = MaterialTheme.typography.titleMedium)
@@ -262,20 +262,20 @@ internal fun LossCooldownSettings(
                     RiskField(thresholdInput, { thresholdInput = it }, "cooldown-loss", thresholdTitle, account.currency,
                         editable, threshold == null, hint = if (threshold == null)
                             reviewText("请输入非负金额，最多两位小数", "Enter a non-negative amount with up to two decimals")
-                        else reviewText("填 0 表示任意单笔亏损", "Use 0 for any losing order"))
+                        else reviewText("填 0 表示余额只要下降就触发", "Enter 0 for any balance drop"))
                 }, {
                     RiskField(input, { input = it }, "cooldown-minutes", durationTitle, unit, editable,
                         minutes == null, keyboard = KeyboardType.Number, hint = reviewText("请输入 1 至 10080 的整数", "Enter 1 to 10,080 whole minutes"))
                 })
-                Text(reviewText("优先使用净盈亏，缺少净额时使用毛盈亏。再次达到门槛会重新计时。",
-                    "Net P&L is used when available, otherwise gross P&L. Each qualifying loss restarts the timer."),
+                Text(reviewText("不看浮亏、订单盈亏或当日累计盈亏。券商合并回报多笔平仓时，按一次余额变化判断。",
+                    "Unrealized losses, order P&L and daily P&L are excluded. If the broker reports several closes together, they count as one balance change."),
                     style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
             }
             RiskGroup(reviewText("冻结模式", "Freeze mode"), AppIcons.Lock, phoneTitle = true) {
                 SegmentedChoice(listOf(false, true), hard, { if (it) hardLabel else softLabel },
                     { if (it) "cooldown-hard" else "cooldown-soft" }, { hard = it }, Modifier.fillMaxWidth(), enabled = editable)
-                Text(if (hard) hardNote else reviewText("软冻结可随时停用或调整时长，调整后从原平仓时间重新计算。",
-                    "Change or disable a soft freeze at any time. The new duration runs from the original close."),
+                Text(if (hard) hardNote else reviewText("软冻结可随时停用或调整时长，调整后从原触发时刻重新计算。",
+                    "Change or disable a soft freeze at any time. The new duration runs from the original trigger."),
                     style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
             }
             Text(reviewText("冷静期间，本应用暂停开仓、加仓、反手和放宽止损。仍可平仓、撤单和收紧止损。已有挂单不会自动撤销。",

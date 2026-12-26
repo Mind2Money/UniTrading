@@ -306,9 +306,6 @@ data class ClosedTrade(
     val grossPnlMicros: Long? = null,
     val feesMicros: Long? = null,
     val directionKnown: Boolean = true,
-    /** Live broker evidence for grouping matched lots by their closing order. Keep cached history unchanged. */
-    @kotlinx.serialization.Transient val closingOrderId: String? = null,
-    @kotlinx.serialization.Transient val closingOrderComplete: Boolean = true,
 )
 @Serializable
 data class ActivityEvent(val timeMs: Long, val message: String)
@@ -346,6 +343,8 @@ data class AccountSnapshot(
     val orderCapacityRevision: String? = null,
     /** A broker row lacking a price or instrument must not make the account appear flat for post-close cleanup. */
     val holdingsComplete: Boolean = true,
+    /** False when balanceMicros is only a display fallback pending the broker's account balance update. */
+    @kotlinx.serialization.Transient val balanceConfirmed: Boolean = true,
 ) {
     val freeMarginMicros: Long get() = equityMicros - marginMicros
     val floatingPnlMicros: Long get() = equityMicros - balanceMicros

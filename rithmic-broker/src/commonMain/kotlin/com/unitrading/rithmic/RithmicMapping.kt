@@ -172,17 +172,6 @@ internal fun parseFill(data: ProtoMessage, fallbackTime: Long): RithmicFill? {
     return RithmicFill(id, basket, account, symbol, side, size, price, data.timeMs() ?: fallbackTime)
 }
 
-private val ENDED_REMAINDERS = setOf("cancelled", "canceled", "rejected", "expired")
-
-/** A terminal order update can arrive before its last fill. A cancelled remainder never contributes P&L. */
-private fun RithmicOrder.closingFillsComplete(received: Long): Boolean {
-    if (received < filled) return false
-    if (active) return status.isBlank() && quantity > 0L && received >= quantity
-    if (received >= quantity) return true
-    val reason = completionReason?.trim()?.lowercase().orEmpty()
-    return status.trim().lowercase() in ENDED_REMAINDERS || reason == "c" || reason in ENDED_REMAINDERS
-}
-
 /**
  * Closed trades of one account and contract. Rithmic has no fill-pair record, so pairing rests on two server facts: a
  * bracket child names its entry through original_basket_id, and a net account closes its oldest lots first. A replay
@@ -193,15 +182,8 @@ internal fun pairFills(fills: List<RithmicFill>, orders: Map<String, RithmicOrde
     class Lot(val fill: RithmicFill, var open: Long)
     val lots = mutableListOf<Lot>()
     val trades = mutableListOf<ClosedTrade>()
-    // The broker deduplicates executions by fill id. Count all fills in a basket, including any reversal remainder.
-    val quantities = mutableMapOf<String, Long>()
-    for (fill in fills) if (fill.basketId in orders) {
-        quantities[fill.basketId] = checkedAdd(quantities[fill.basketId] ?: 0L, fill.quantity)
-    }
     for (fill in fills.sortedWith(compareBy({ it.timeMs }, { it.id }))) {
         val order = orders[fill.basketId]
-        // Replayed fills may have no order record because ShowOrders only lists working orders.
-        val complete = order?.closingFillsComplete(quantities.getValue(fill.basketId)) ?: true
         val entryBasket = order?.originalBasketId?.takeIf { order.isBracketChild }
         var left = fill.quantity
         for (lot in lots.filter { it.fill.side != fill.side }.sortedBy { it.fill.basketId != entryBasket }) {
@@ -214,8 +196,7 @@ internal fun pairFills(fills: List<RithmicFill>, orders: Map<String, RithmicOrde
             val fees = commissionMicros?.let { checkedMultiply(checkedMultiply(it, 2), quantity) }
             val reason = when { order?.isProtectionLeg != true -> "平仓"; order.isStop -> "止损"; else -> "止盈" }
             trades += ClosedTrade("fill-${lot.fill.id}-${fill.id}", positionId, fill.symbol, lot.fill.side, lotsHundredths, entry, exit,
-                lot.fill.timeMs, fill.timeMs, fees?.let { checkedAdd(gross, -it) }, reason, gross, fees,
-                closingOrderId = fill.basketId, closingOrderComplete = complete)
+                lot.fill.timeMs, fill.timeMs, fees?.let { checkedAdd(gross, -it) }, reason, gross, fees)
             lot.open -= quantity
             left -= quantity
         }

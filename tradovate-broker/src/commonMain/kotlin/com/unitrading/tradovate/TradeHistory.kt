@@ -40,52 +40,18 @@ internal fun pairedTrades(book: EntityBook, accountId: Long, specs: Map<Long, In
         // Cumulative integer allocation preserves every micro-unit across partial closes.
         return checkedAdd(multiplyDivide(fee, prior + qty, 1, fill.long("qty")!!), -multiplyDivide(fee, prior, 1, fill.long("qty")!!))
     }
-    val pairedByExit = mutableMapOf<Long, Long>()
-    val trades = rows.filter { it.buy.long("id") !in invalid && it.sell.long("id") !in invalid }.mapNotNull { row -> runCatching {
+    return rows.filter { it.buy.long("id") !in invalid && it.sell.long("id") !in invalid }.mapNotNull { row -> runCatching {
         val buyFee = allocation(row.buy, row.qty)
         val sellFee = allocation(row.sell, row.qty)
         val fee = if (buyFee != null && sellFee != null) checkedAdd(buyFee, sellFee) else null
         val quantity = checkedMultiply(row.qty, 100)
         val gross = grossPnl(row.spec, Side.BUY, quantity, row.buyPrice, row.sellPrice)
         val long = row.buyTime <= row.sellTime
-        // Do not infer an exit side from fill ids when the server timestamps tie.
-        val exit = when {
-            row.buyTime < row.sellTime -> row.sell.long("orderId")
-            row.sellTime < row.buyTime -> row.buy.long("orderId")
-            else -> null
-        }
-        val net = fee?.let { checkedAdd(gross, -it) }
-        if (exit != null) pairedByExit[exit] = checkedAdd(pairedByExit[exit] ?: 0L, row.qty)
         ClosedTrade("pair-${row.id}", row.position.toString(), row.spec.symbol, if (long) Side.BUY else Side.SELL, quantity,
             if (long) row.buyPrice else row.sellPrice, if (long) row.sellPrice else row.buyPrice,
-            minOf(row.buyTime, row.sellTime), maxOf(row.buyTime, row.sellTime), net,
-            "服务器成交配对", gross, fee, directionKnown = row.buyTime != row.sellTime,
-            closingOrderId = exit?.toString(), closingOrderComplete = exit != null)
+            minOf(row.buyTime, row.sellTime), maxOf(row.buyTime, row.sellTime), fee?.let { checkedAdd(gross, -it) },
+            "服务器成交配对", gross, fee, directionKnown = row.buyTime != row.sellTime)
     }.getOrNull() }.sortedBy { it.closedAtMs }
-    if (pairedByExit.isEmpty()) return trades
-
-    // Order updates can precede fill or fillPair updates. A cancelled remainder only
-    // requires coverage of actual fills, not the unfilled portion of the order.
-    val filled = mutableMapOf<Long, Long>()
-    for (fill in book.list("fill")) {
-        val order = fill.long("orderId") ?: continue
-        if (order !in pairedByExit || fill.bool("active") != true) continue
-        val qty = fill.long("qty") ?: 0L
-        val prior = filled[order] ?: 0L
-        filled[order] = if (qty > 0L && prior >= 0L && qty <= Long.MAX_VALUE - prior) prior + qty else -1L
-    }
-    val incomplete = mutableSetOf<String>()
-    for ((order, paired) in pairedByExit) {
-        val complete = filled[order] == paired && when (book.item("order", order)?.str("ordStatus")) {
-            "Filled", "Completed" -> book.orderVersion(order)?.long("orderQty")?.let { it == paired } ?: true
-            "Canceled", "Cancelled", "Expired" -> true
-            else -> false
-        }
-        if (!complete) incomplete += order.toString()
-    }
-    return if (incomplete.isEmpty()) trades else trades.map {
-        if (it.closingOrderId in incomplete) it.copy(closingOrderComplete = false) else it
-    }
 }
 
 internal val feeFields = listOf(

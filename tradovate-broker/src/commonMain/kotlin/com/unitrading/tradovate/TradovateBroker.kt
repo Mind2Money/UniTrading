@@ -1721,7 +1721,7 @@ class TradovateBroker(
         if (financials.remove(id) != null) balanceCount(BalanceMetric.InvalidatedAccounts)
         // A view may still hold the old session after it disappears from the catalog.
         accountFlows[id.toString()]?.let { flow ->
-            flow.value = flow.value.copy(balanceKnown = false, equityKnown = false, marginKnown = false,
+            flow.value = flow.value.copy(balanceKnown = false, balanceConfirmed = false, equityKnown = false, marginKnown = false,
                 equityEstimated = false, dailyPnl = null, drawdown = null)
         }
         balanceStatus()
@@ -4521,7 +4521,8 @@ class TradovateBroker(
             }.sortedBy { it.timeMs }
             val finance = financials[aid]?.values
             val cash = latestUsdCashBalance(aid)
-            val balance = finance?.moneyValue("totalCashValue") ?: cash?.moneyValue("amount")
+            val confirmedBalance = finance?.moneyValue("totalCashValue")
+            val balance = confirmedBalance ?: cash?.moneyValue("amount")
             val pnlKnown = positions.size == rawPositions.size && positions.all { fresh(quotes[it.symbol]) }
             val floating = if (pnlKnown) runCatching { positions.sumOf { p -> positionPnl(contractSpecs.values.first { it.symbol == p.symbol }, p, quotes.getValue(p.symbol)) } }.getOrNull() else null
             val estimatedEquity = if (balance != null && floating != null) checkedAdd(balance, floating) else null
@@ -4533,7 +4534,8 @@ class TradovateBroker(
                 trades = pairedTrades(book, aid, contractSpecs, fillFees), events = localEvents[account.id] ?: emptyList(), executions = fills,
                 balanceKnown = balance != null, equityKnown = equity != null, marginKnown = margin != null, equityEstimated = estimatedEquity != null && positions.isNotEmpty(),
                 dailyPnl = financials[aid]?.dailyPnl, drawdown = drawdown,
-                holdingsComplete = positions.size == rawPositions.size && pending.size == active.size)
+                holdingsComplete = positions.size == rawPositions.size && pending.size == active.size,
+                balanceConfirmed = confirmedBalance != null)
             nextFlows.getOrPut(account.id) { MutableStateFlow(snapshot) }.value = snapshot
         }
         incompleteAccounts = incomplete.toSet()
