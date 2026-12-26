@@ -2488,6 +2488,12 @@ SL 盈亏|SL P/L
 等待中|Waiting
 等待主力合约确认|Awaiting contract confirmation
 等待交易商提供历史 K 线|Waiting for broker history
+交易商未返回历史 K 线|The broker returned no historical bars
+历史行情请求超时|The history request timed out
+历史行情服务暂不可用，请稍后重试|Historical data is temporarily unavailable. Please try again later.
+交易商拒绝了历史行情请求，请检查行情权限|The broker rejected the history request. Check your market data permissions.
+历史行情加载失败，请检查连接|Could not load history. Check your connection.
+实时 K 线订阅失败，图表仅显示历史数据|Live bar subscription failed. Showing history only.
 等待券商交易日数据|Waiting for broker trade date
 等待券商当日盈亏数据|Waiting for broker daily P&L
 等待券商数据|Awaiting broker data

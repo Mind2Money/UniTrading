@@ -2049,6 +2049,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val regularSession = rangeTicks == null && chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
                     val sessionResult = if (rangeBars == null) displayedChartHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, sourceMarket.revision)
                     else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
+                    val recovery = if (rangeBars == null && sourceMarket.connected) chartFeed as? ChartHistoryRecovery else null
+                    val historyFrame = chartSessionSource(shownInstrument.symbol, shownTimeframe, regularSession)
+                    val historyIssue = recovery?.chartHistoryIssue(shownInstrument.symbol, historyFrame)
+                    val issueText = historyIssue?.message
                     val pineSecurityFeeds = pineSecurityRequests[chartId].orEmpty().sortedBy { it.seconds }.associateWith { frame ->
                         key(frame) { displayedChartHistory(chartFeed, shownInstrument.symbol, frame, regularSession, sourceMarket.revision).candles }
                     }
@@ -2264,8 +2268,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             sessionCalendar = market.sessionCalendar,
                             showWatermark = appearance.showChartWatermark,
                             tradingDayDivider = appearance.tradingDayDivider,
-                            chartTimeZone = appearance.chartTimeZone, sessionNotice = sessionResult.notice,
-                            historyNotice = rangeNotice ?: olderHistory?.notice,
+                            chartTimeZone = appearance.chartTimeZone, sessionNotice = issueText ?: sessionResult.notice,
+                            historyNotice = issueText ?: rangeNotice ?: olderHistory?.notice,
+                            onHistoryRetry = if (historyIssue != null && recovery != null) {
+                                { recovery.retryChartHistory(shownInstrument.symbol, historyFrame) }
+                            } else null,
                             onNeedEarlierHistory = requestOlder,
                             onEarlierHistoryDrag = if (requestOlder != null) (olderHistory?.dragAction() ?: olderRange?.dragAction(recentRange)) else null,
                             onEarlierHistoryWheel = if (requestOlder != null) (olderHistory?.wheelAction() ?: olderRange?.dragAction(recentRange)) else null,

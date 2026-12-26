@@ -228,10 +228,13 @@ fun TradingChart(
     var pineTableTap by remember(accountKey, viewKey) { mutableStateOf<Offset?>(null) }
     val chartTaps = remember(accountKey, viewKey, size) { ChartTapSequence() }
     var pineClickRequest by remember(accountKey, viewKey) { mutableStateOf<PineClickRequest?>(null) }
-    // Price-only mode belongs to the chart and symbol across intervals. A focused indicator still
-    // belongs to its series. A new replay run or a different chart must start with its own layout.
-    var priceMaximized by remember(marketDataSource, chrome.chartViewId, instrument.symbol, replayRunKey) { mutableStateOf(false) }
-    var maximizedIndicator by remember(marketDataSource, viewKey, replayRunKey) { mutableStateOf<ChartPaneTarget.Indicator?>(null) }
+    // Keep price-only mode across symbol and interval changes, including frames without candles.
+    // The live tab can leave composition. A focused indicator still belongs to just its series.
+    val layoutId = chrome.chartViewId.orEmpty()
+    var priceMaximized by remember(tabAxis, marketDataSource, layoutId, replayRunKey) {
+        mutableStateOf(tabAxis?.priceOnlyChartId == layoutId)
+    }
+    var maximizedIndicator by remember(tabAxis, marketDataSource, viewKey, replayRunKey) { mutableStateOf<ChartPaneTarget.Indicator?>(null) }
     var lastChartPressWasTouch by remember { mutableStateOf(false) }
     var lineMenu by remember(accountKey, instrument.symbol) { mutableStateOf<LineMenu?>(null) }
     var plotMenu by remember(accountKey, instrument.symbol) { mutableStateOf<PlotMenu?>(null) }
@@ -436,7 +439,8 @@ fun TradingChart(
     } else {
         maximizedIndicator?.takeIf { pane -> splitPanes.any { it.config.id == pane.id } }
     }
-    // A second double-click can restore the split even before the new interval's indicators arrive.
+    SideEffect { tabAxis?.priceOnlyChartId = layoutId.takeIf { focusedPane == ChartPaneTarget.Price } }
+    // A second double-click can restore the split even before the new series' indicators arrive.
     val canMaximizePane by rememberUpdatedState(splitPanes.isNotEmpty() || focusedPane != null)
     LaunchedEffect(priceMaximized, maximizedIndicator, focusedPane) {
         if (focusedPane == null) {
@@ -1821,6 +1825,11 @@ fun TradingChart(
                     }
                     Text(if (chinese) "预览" else "Preview", Modifier.align(Alignment.TopEnd).padding(8.dp),
                         color = colors.Muted, style = MaterialTheme.typography.labelSmall)
+                } else if (chrome.onHistoryRetry != null) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        EmptyState("暂无行情", waiting, icon = com.unitrading.ui.AppIcons.Candlestick)
+                        OutlinedButton(chrome.onHistoryRetry, Modifier.testTag("chart-history-retry")) { Text("重试") }
+                    }
                 } else EmptyState("暂无行情", message, icon = com.unitrading.ui.AppIcons.Candlestick)
                 ChartIndicatorControls(configuredIndicators, emptyList(), 0, instrument, chrome, compact || chrome.tabletCompactAxis,
                     timeframe, indicatorListCollapsed, 80.dp, Modifier.align(Alignment.TopStart).padding(8.dp), moveIndicator, openPerformance, toggleIndicatorList)
@@ -1959,7 +1968,12 @@ fun TradingChart(
                     Surface((if (chrome.phoneContextMenu) Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp, start = 8.dp, end = 8.dp)
                         else Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp)).testTag("older-history-notice"),
                         shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Text(message, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                        if (chrome.onHistoryRetry == null) {
+                            Text(message, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                        } else Row(Modifier.widthIn(max = 320.dp).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(message, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall)
+                            TextButton(chrome.onHistoryRetry, Modifier.testTag("chart-history-retry")) { Text("重试") }
+                        }
                     }
                 }
                 if (if (showPricePane) legendShown || configuredIndicators.isNotEmpty() else !compact && !chrome.sharedToolbar) {
@@ -2196,6 +2210,7 @@ class ChartChrome(
     val showWatermark: Boolean = false,
     val sessionNotice: String? = null,
     val historyNotice: String? = null,
+    val onHistoryRetry: (() -> Unit)? = null,
     val regularSession: Boolean = false,
     val chartTimeZone: com.unitrading.app.ChartTimeZone = com.unitrading.app.ChartTimeZone.SHANGHAI,
     val chartTimeZoneLabel: String? = null,

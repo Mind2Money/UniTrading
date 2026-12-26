@@ -26,6 +26,38 @@ class ChartLegendUiTest {
     private val feed = OfflineOrderBroker()
     private val time = Instant.parse("2026-12-16T06:00:00Z").toEpochMilliseconds()
 
+    @Test fun anEmptyChartCanRetryAndKeepRecoveredBarsVisibleWhileLiveUpdatesAreUnavailable() =
+        runDesktopComposeUiTest(width = 720, height = 460) {
+            val actions = ChartOrderActions({ it to OrderPreview(null) }, {}, { _, _ -> }, false,
+                { _, _ -> OrderPreview(null) }, { _, _ -> }, false, { _, _, _ -> OrderPreview(null) },
+                { _, _, _ -> }, { _, _, _ -> })
+            val attempts = androidx.compose.runtime.mutableStateOf(0)
+            setContent {
+                TradingTheme {
+                    val step = attempts.value
+                    val bars = if (step == 0) emptyList() else listOf(Candle(time, 10000, 10050, 9975, 10025))
+                    val notice = when (step) {
+                        0 -> ChartHistoryIssue.UNAVAILABLE.message
+                        1 -> ChartHistoryIssue.LIVE_UNAVAILABLE.message
+                        else -> null
+                    }
+                    TradingChart("history", feed.spec, null, bars, Timeframe.M1, {}, emptyList(), emptyList(),
+                        null, null, null, null, emptyList(), actions, modifier = Modifier.fillMaxSize(),
+                        chrome = ChartChrome(sharedToolbar = true, sessionNotice = notice, historyNotice = notice,
+                            onHistoryRetry = if (notice != null) ({ attempts.value++ }) else null))
+                }
+            }
+            onNodeWithText("历史行情服务暂不可用，请稍后重试").assertIsDisplayed()
+            onNodeWithText("交易商拒绝了历史行情请求，请检查行情权限").assertDoesNotExist()
+            onNodeWithTag("chart-history-retry").performClick()
+            onNodeWithTag("trading-chart").assertExists()
+            onNodeWithTag("older-history-notice").assertExists()
+            onNodeWithTag("chart-history-retry").performClick()
+            onNodeWithTag("chart-history-retry").assertDoesNotExist()
+            onNodeWithTag("trading-chart").assertExists()
+            assertEquals(2, attempts.value)
+        }
+
     @Test fun calendarBadgeOpensFeedDetailsWithoutSendingAnOrder() =
         runDesktopComposeUiTest(width = 540, height = 350) {
             val spec = Instrument("@MNQ", "Micro Nasdaq", "连续合约", 2, tickValueMicrosPerLot = 1000,
