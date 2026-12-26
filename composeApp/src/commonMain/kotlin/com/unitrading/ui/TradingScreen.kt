@@ -1977,6 +1977,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 fun openAlertsFor(target: String, spec: Instrument, frame: Timeframe) {
                     alertEntry = AlertEntry(chartSourceId, target, spec, frame, chartFeed.market.value.quotes[spec.executionSymbol])
                 }
+                @Composable fun workspaceOrderFlow(modifier: Modifier) {
+                    val candles = chartPreferences.displayFor(workspaceOf(workingChart)).candleColors
+                    CompositionLocalProvider(LocalTradingPalette provides rememberChartPalette(candles)) {
+                        OrderFlowPanel(chartFeed, instrument, timeframe, modifier) { showOrderFlow = false }
+                    }
+                }
                 @Composable fun chartToolbarEnd(rangeChart: String?, narrowCloud: Boolean) {
                     val endSlot = if (narrowCloud) Modifier.widthIn(max = 32.dp) else Modifier
                     Row(verticalAlignment = Alignment.CenterVertically,
@@ -2212,13 +2218,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             { scope.launch { indicatorController.apply(IndicatorSettings()) } },
                             historyVisible = historyVisible, onHistoryChange = ::changeHistory)
                     }
-                    val palette = TradingColors
-                    val chartColors = remember(palette, appearance.candleColors) {
-                        fun part(role: ThemeColor) = com.unitrading.chart.parseHexColor(appearance.candleColors[role.name]) ?: palette.color(role)
-                        palette.copy(UpBody = part(ThemeColor.UP), DownBody = part(ThemeColor.DOWN),
-                            UpBorder = part(ThemeColor.UP_BORDER), DownBorder = part(ThemeColor.DOWN_BORDER),
-                            UpWick = part(ThemeColor.UP_WICK), DownWick = part(ThemeColor.DOWN_WICK))
-                    }
+                    val chartColors = rememberChartPalette(appearance.candleColors)
                     CompositionLocalProvider(LocalChartPineState provides chartData.pine,
                         LocalCapture provides null,
                         LocalTradingPalette provides chartColors,
@@ -3577,7 +3577,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             order = { m, minimize -> workspaceOrder(mainTarget, m, minimize) },
                             terminal = { m -> workspaceTerminal(mainTarget, m) },
                             terminalSummary = if (nativeDesktop) "" else "持仓 ${mainAccount.positions.size} · 挂单 ${terminalOrders(mainAccount).rows.size}",
-                            orderFlow = if (flowAvailable) { { m -> OrderFlowPanel(chartFeed, instrument, timeframe, m) { showOrderFlow = false } } } else null,
+                            orderFlow = if (flowAvailable) { { m -> workspaceOrderFlow(m) } } else null,
                             orderFlowOpen = flowVisible, onOrderFlowOpenChange = { showOrderFlow = it }, windowOverlay = windowOverlay,
                             analytics = if (desktopStyle) { { m, close ->
                                 Column(m.background(colors.Shell)) {
@@ -3730,7 +3730,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     },
                     mobileContent = {
                     if (flowVisible) {
-                        OrderFlowPanel(chartFeed, instrument, timeframe, Modifier.weight(1f).fillMaxWidth()) { showOrderFlow = false }
+                        workspaceOrderFlow(Modifier.weight(1f).fillMaxWidth())
                     } else {
                         when (mobileTab) {
                             4 -> accountHub(Modifier.weight(1f).fillMaxWidth())

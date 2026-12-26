@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
@@ -16,6 +17,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.DesktopLayoutController
+import com.unitrading.app.ThemePreset
+import com.unitrading.app.ThemeSettings
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
 import com.unitrading.broker.marketdata.*
@@ -95,6 +98,41 @@ class OrderFlowUiTest {
             val button = bounds(tag)
             assertTrue(button.width >= 48f && button.height >= 48f, "$label keeps a 48dp touch target")
         }
+    }
+
+    @Test fun themeChangesKeepTheActiveViewAndSubscription() = runDesktopComposeUiTest(width = 1000, height = 800) {
+        val watched = CopyOnWriteArrayList<String?>()
+        val broker = plugin(MutableStateFlow(snapshot())) { watched += it }
+        var theme by mutableStateOf(ThemeSettings(ThemePreset.LIGHT))
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                TradingTheme(theme) {
+                    Box(Modifier.requiredSize(1000.dp, 800.dp)) {
+                        OrderFlowPanel(broker, mes, Timeframe.M1, onClose = {})
+                    }
+                }
+            }
+        }
+        loaded("orderflow-footprint-bars")
+        onNodeWithTag("flow-tab-BUBBLES").performClick()
+        loaded("flow-bubble-plot")
+        val custom = ThemeSettings(ThemePreset.LIGHT, mapOf("SURFACE" to "#F3F0EB", "CHART" to "#FFF9F1",
+            "RISE" to "#01539B", "FALL" to "#9C380E", "PROFIT" to "#008842", "LOSS" to "#DD0022"))
+        for (next in listOf(ThemeSettings(ThemePreset.LIGHT), ThemeSettings(ThemePreset.DARK),
+            ThemeSettings(ThemePreset.TRADINGV), custom)) {
+            runOnIdle { theme = next }
+            waitForIdle()
+            val palette = themePalette(next)
+            val panel = onNodeWithTag("order-flow-panel").captureToImage().toAwtImage()
+            assertEquals(palette.Surface.toArgb(), panel.getRGB(2, 2))
+            val chart = onNodeWithTag("flow-bubble-plot").captureToImage().toAwtImage()
+            assertTrue((2..20).any { chart.getRGB(it, 2) == palette.Chart.toArgb() })
+            assertEquals(palette.UpText, palette.sideColor(Side.BUY))
+            assertEquals(palette.DownText, palette.flowColor(-1L))
+            assertEquals(palette.Muted, palette.sideColor(null))
+            capture("theme-${next.preset.name}-${next.colors.size}")
+        }
+        assertEquals(listOf(mes.symbol), watched.toList())
     }
 
     private fun panelTest(width: Int, height: Int, name: String) = runDesktopComposeUiTest(width = width, height = height) {

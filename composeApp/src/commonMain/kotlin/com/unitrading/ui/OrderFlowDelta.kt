@@ -33,13 +33,13 @@ internal fun CvdLine(bars: List<FootprintBar>, modifier: Modifier, highlight: In
         bars.forEachIndexed { i, bar ->
             if (i == 0) line.moveTo(x(i), y(bar.cumulativeDelta)) else line.lineTo(x(i), y(bar.cumulativeDelta))
         }
-        drawPath(line, c.Brand, style = Stroke(2.dp.toPx()))
+        drawPath(line, c.Accent, style = Stroke(2.dp.toPx()))
         line.lineTo(x(bars.lastIndex), size.height)
         line.lineTo(x(0), size.height)
         line.close()
-        drawPath(line, Brush.verticalGradient(listOf(c.Brand.copy(.26f), Color.Transparent)))
+        drawPath(line, Brush.verticalGradient(listOf(c.Accent.copy(.26f), Color.Transparent)))
         val i = if (highlight in bars.indices) highlight else bars.lastIndex
-        drawCircle(c.Brand, 3.dp.toPx(), Offset(x(i), y(bars[i].cumulativeDelta)))
+        drawCircle(c.Accent, 3.dp.toPx(), Offset(x(i), y(bars[i].cumulativeDelta)))
     }
 }
 
@@ -61,7 +61,7 @@ internal fun DeltaChart(data: FlowView) {
                     horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     FlowText(quoteTime(focus.timeMs) + " UTC", color = c.Muted, size = 11)
                     FlowText("CVD  ${signedFlow(focus.cumulativeDelta)}", color = c.Accent, strong = true)
-                    FlowText("Delta  ${signedFlow(focus.delta)}", color = c.pnl(focus.delta), strong = true)
+                    FlowText("Delta  ${signedFlow(focus.delta)}", color = c.flowColor(focus.delta), strong = true)
                     FlowText("成交量  ${focus.totalVolume}", color = c.Muted)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().testTag("flow-delta-chart").pointerInput(Unit) {
@@ -90,7 +90,7 @@ internal fun DeltaChart(data: FlowView) {
                             bars.forEachIndexed { i, b ->
                                 val x = step * (i + .5f)
                                 val y = center.y * (1f - .9f * b.delta / peak)
-                                drawLine(c.pnl(b.delta).copy(if (index == i) 1f else .77f), Offset(x, center.y),
+                                drawLine(c.flowColor(b.delta).copy(if (index == i) 1f else .77f), Offset(x, center.y),
                                     Offset(x, y), (step * .65f).coerceAtMost(30.dp.toPx()))
                             }
                         }
@@ -115,7 +115,7 @@ internal fun DeltaChart(data: FlowView) {
                             Row(Modifier.fillMaxWidth().height(32.dp).background(if (b.timeMs == focus.timeMs) c.Selection else c.Surface)
                                 .clickable { time = if (time == b.timeMs) null else b.timeMs }, verticalAlignment = Alignment.CenterVertically) {
                                 FlowText(quoteTime(b.timeMs), Modifier.weight(1f), c.Muted, 11)
-                                FlowText(signedFlow(b.delta), Modifier.weight(1f), c.pnl(b.delta))
+                                FlowText(signedFlow(b.delta), Modifier.weight(1f), c.flowColor(b.delta))
                                 FlowText(signedFlow(b.cumulativeDelta), Modifier.weight(1f), c.Accent)
                             }
                         }

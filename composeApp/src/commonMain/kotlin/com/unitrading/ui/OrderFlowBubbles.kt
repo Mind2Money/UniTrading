@@ -82,11 +82,11 @@ internal fun BubbleChart(
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     FlowText("  达标 ${rows.size} " + if (data.query.bubble?.window == BubbleWindow.SINGLE) "笔" else "组", color = c.Ink, strong = true)
-                    FlowText("卖 ${shortVolume(data.sell)}", color = c.Loss)
+                    FlowText("卖 ${shortVolume(data.sell)}", color = c.DownText)
                     VolumeTrack(data.buy, data.sell, data.unknown, Modifier.width(74.dp).height(5.dp))
-                    FlowText("买 ${shortVolume(data.buy)}", color = c.Profit)
+                    FlowText("买 ${shortVolume(data.buy)}", color = c.UpText)
                     if (data.unknown > 0L) FlowText("未知 ${shortVolume(data.unknown)}", color = c.Muted)
-                    FlowText("Δ ${signedFlow(data.buy - data.sell)}", color = c.pnl(data.buy - data.sell), strong = true)
+                    FlowText("Δ ${signedFlow(data.buy - data.sell)}", color = c.flowColor(data.buy - data.sell), strong = true)
                 }
                 if (latest > 0 && !sheet) {
                     Icon(AppIcons.ChevronLeft, "上一段", Modifier.size(30.dp).clickable(start > 0) { pan(start - count) },
@@ -240,12 +240,15 @@ private fun BubblePlot(
         val bodyWidth = ((right - 2 * padX) * period / duration * .57f).coerceIn(1f, 23.dp.toPx())
         if (style.candle) bars.forEach { bar ->
             val px = x(bar.time + period / 2)
-            val tint = if (bar.close >= bar.open) c.Up else c.Down
-            drawLine(tint.copy(.6f), Offset(px, y(bar.high)), Offset(px, y(bar.low)), 1.dp.toPx())
+            val up = bar.close >= bar.open
+            val wick = if (up) c.UpWick else c.DownWick
+            val body = if (up) c.UpBody else c.DownBody
+            val border = if (up) c.UpBorder else c.DownBorder
+            drawLine(wick.copy(alpha = wick.alpha * .6f), Offset(px, y(bar.high)), Offset(px, y(bar.low)), 1.dp.toPx())
             val corner = Offset(px - bodyWidth / 2, minOf(y(bar.open), y(bar.close)))
             val box = Size(bodyWidth, abs(y(bar.open) - y(bar.close)).coerceAtLeast(1.dp.toPx()))
-            drawRect(tint.copy(.22f), corner, box)
-            drawRect(tint.copy(.64f), corner, box, style = Stroke(1.dp.toPx()))
+            drawRect(body.copy(alpha = body.alpha * .22f), corner, box)
+            drawRect(border.copy(alpha = border.alpha * .64f), corner, box, style = Stroke(1.dp.toPx()))
         }
         if (style.trace) {
             val path = Path()
@@ -256,7 +259,7 @@ private fun BubblePlot(
             } }
             drawPath(path, c.Muted.copy(.52f), style = Stroke(1.2.dp.toPx()))
         }
-        drawLine(c.Up.copy(.78f), Offset(0f, y(last)), Offset(right, y(last)), 1.dp.toPx(), pathEffect = dash)
+        drawLine(c.Accent.copy(.78f), Offset(0f, y(last)), Offset(right, y(last)), 1.dp.toPx(), pathEffect = dash)
         drawRect(c.Selection, Offset(right, y(last) - 10.dp.toPx()), Size(size.width - right, 20.dp.toPx()))
         caption(spec.formatPrice(last), Offset(right + 33.dp.toPx(), y(last)), c.Accent, true)
 

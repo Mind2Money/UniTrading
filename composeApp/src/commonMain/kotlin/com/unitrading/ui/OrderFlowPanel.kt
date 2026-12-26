@@ -86,7 +86,9 @@ private class Controls {
 internal fun signedFlow(value: Long) = if (value > 0) "+$value" else value.toString()
 internal fun printTime(ms: Long) = quoteTime(ms) + "." + (ms % 1000L).toString().padStart(3, '0')
 internal fun sideName(side: Side?) = when (side) { Side.BUY -> "主动买"; Side.SELL -> "主动卖"; null -> "未知" }
-internal fun TradingPalette.sideColor(side: Side?) = when (side) { Side.BUY -> Profit; Side.SELL -> Loss; null -> Muted }
+// Trade direction follows the market colours, independently of the account's profit and loss colours.
+internal fun TradingPalette.sideColor(side: Side?) = when (side) { Side.BUY -> UpText; Side.SELL -> DownText; null -> Muted }
+internal fun TradingPalette.flowColor(delta: Long) = when { delta > 0 -> UpText; delta < 0 -> DownText; else -> Ink }
 internal fun shortVolume(volume: Long): String {
     val v = kotlin.math.abs(volume)
     val scale = when {
@@ -153,50 +155,48 @@ internal fun OrderFlowPanel(
         // A paused display must not carry any rows across a reconnect, contract change or session boundary.
         val contract = data.frame.contract
         LaunchedEffect(contract) { controls.frozen = null }
-        DesktopPanelTheme {
-            val c = TradingColors
-            BoxWithConstraints(modifier.fillMaxSize().background(c.Surface).testTag("order-flow-panel")) {
-                val compact = maxHeight < 430.dp
-                val narrow = maxWidth < 720.dp
-                val veryShort = maxHeight < 305.dp
-                val tight = maxWidth < 670.dp
-                val tiny = maxWidth < 355.dp
-                val spec = contract?.instrument ?: instrument
-                CompositionLocalProvider(LocalContentColor provides c.Ink) {
-                    Column(Modifier.fillMaxSize()) {
-                        FlowHeader(controls, data, narrow, veryShort, onClose)
+        val c = TradingColors
+        BoxWithConstraints(modifier.fillMaxSize().background(c.Surface).testTag("order-flow-panel")) {
+            val compact = maxHeight < 430.dp
+            val narrow = maxWidth < 720.dp
+            val veryShort = maxHeight < 305.dp
+            val tight = maxWidth < 670.dp
+            val tiny = maxWidth < 355.dp
+            val spec = contract?.instrument ?: instrument
+            CompositionLocalProvider(LocalContentColor provides c.Ink) {
+                Column(Modifier.fillMaxSize()) {
+                    FlowHeader(controls, data, narrow, veryShort, onClose)
+                    DividerLine()
+                    if (!veryShort) {
+                        FlowSummary(data, spec, compact, tight, tiny)
                         DividerLine()
-                        if (!veryShort) {
-                            FlowSummary(data, spec, compact, tight, tiny)
-                            DividerLine()
-                        }
-                        FlowTools(controls, query, data, tight)
-                        DividerLine()
-                        Box(Modifier.weight(1f).fillMaxWidth().background(c.Chart)) {
-                            key(contract, query.period, query.ticks) {
-                                when {
-                                    data.analysis.bars.isEmpty() -> Waiting(data.frame.status)
-                                    data.query.copy(bySize = query.bySize) != query -> FlowText("正在更新…", Modifier.align(Alignment.Center), c.Muted)
-                                    controls.tab == Tool.TAPE -> TapeTable(data, spec, controls.frozen)
-                                    controls.tab == Tool.PROFILE -> VolumeProfile(data, spec, controls.net)
-                                    controls.tab == Tool.DELTA -> DeltaChart(data)
-                                    controls.tab == Tool.BUBBLES && !controls.grid ->
-                                        BubbleChart(data, spec, controls.bubble, controls.details, data.query.bySize,
-                                            { controls.bySize = it }, { controls.details = false })
-                                    else -> Footprint(data, spec, controls.metric, controls.footprint, controls.tab == Tool.BUBBLES)
-                                }
+                    }
+                    FlowTools(controls, query, data, tight)
+                    DividerLine()
+                    Box(Modifier.weight(1f).fillMaxWidth().background(c.Chart)) {
+                        key(contract, query.period, query.ticks) {
+                            when {
+                                data.analysis.bars.isEmpty() -> Waiting(data.frame.status)
+                                data.query.copy(bySize = query.bySize) != query -> FlowText("正在更新…", Modifier.align(Alignment.Center), c.Muted)
+                                controls.tab == Tool.TAPE -> TapeTable(data, spec, controls.frozen)
+                                controls.tab == Tool.PROFILE -> VolumeProfile(data, spec, controls.net)
+                                controls.tab == Tool.DELTA -> DeltaChart(data)
+                                controls.tab == Tool.BUBBLES && !controls.grid ->
+                                    BubbleChart(data, spec, controls.bubble, controls.details, data.query.bySize,
+                                        { controls.bySize = it }, { controls.details = false })
+                                else -> Footprint(data, spec, controls.metric, controls.footprint, controls.tab == Tool.BUBBLES)
                             }
                         }
-                        if (!veryShort) {
-                            DividerLine()
-                            Row(Modifier.fillMaxWidth().height(26.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                FlowText(if (source.provider == MarketProvider.TRADOVATE) "TDV" else "Rithmic", color = c.Accent, size = 11, strong = true)
-                                if (data.frame.gap || data.frame.truncated) FlowText("数据不完整", color = c.Caution, size = 11)
-                                contract?.let { FlowText("交易日开盘 ${dateTime(it.tradingDay.openMs)} UTC", color = c.Muted, size = 11) }
-                                FlowText("${data.prints} 笔", color = c.Muted, size = 11)
-                                if (!tight) FlowText("数量为张 · 未知方向不计入 Delta", color = c.Muted, size = 11)
-                            }
+                    }
+                    if (!veryShort) {
+                        DividerLine()
+                        Row(Modifier.fillMaxWidth().height(26.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            FlowText(if (source.provider == MarketProvider.TRADOVATE) "TDV" else "Rithmic", color = c.Accent, size = 11, strong = true)
+                            if (data.frame.gap || data.frame.truncated) FlowText("数据不完整", color = c.Caution, size = 11)
+                            contract?.let { FlowText("交易日开盘 ${dateTime(it.tradingDay.openMs)} UTC", color = c.Muted, size = 11) }
+                            FlowText("${data.prints} 笔", color = c.Muted, size = 11)
+                            if (!tight) FlowText("数量为张 · 未知方向不计入 Delta", color = c.Muted, size = 11)
                         }
                     }
                 }
@@ -305,7 +305,7 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
             option("气泡内显示张数", b.labels) { s.bubble = b.copy(labels = it) }
         } else {
             option("K 线轮廓", f.candle) { s.footprint = f.copy(candle = it) }
-            option("单柱 POC 蓝框", f.poc) { s.footprint = f.copy(poc = it) }
+            option("单柱 POC 边框", f.poc) { s.footprint = f.copy(poc = it) }
             option("右侧成交量分布", f.profile) { s.footprint = f.copy(profile = it) }
             option("底部 CVD 曲线", f.cvd) { s.footprint = f.copy(cvd = it) }
         }
@@ -336,9 +336,9 @@ internal fun VolumeTrack(buy: Long, sell: Long, unknown: Long, modifier: Modifie
     Canvas(modifier.clip(RoundedCornerShape(3.dp)).background(c.Grid)) {
         val left = size.width * sell / total
         val right = size.width * buy / total
-        drawRect(c.Loss, size = size.copy(width = left))
+        drawRect(c.Down, size = size.copy(width = left))
         if (unknown > 0) drawRect(c.Muted.copy(.55f), Offset(left, 0f), size.copy(width = (size.width - left - right).coerceAtLeast(0f)))
-        drawRect(c.Profit, Offset(size.width - right, 0f), size.copy(width = right))
+        drawRect(c.Up, Offset(size.width - right, 0f), size.copy(width = right))
     }
 }
 
@@ -356,10 +356,10 @@ private fun FlowSummary(data: FlowView, spec: Instrument, compact: Boolean, tigh
                     FlowText(if (compact && weight == 1f) "$label $value" else value, color = color, size = 12, strong = true)
                 }
             }
-            metric(spec.symbol, data.last?.let { spec.formatPrice(it) } ?: "—", c.pnl(change), 1.45f)
-            metric("卖", shortVolume(a.totalSell), c.Loss)
-            metric("买", shortVolume(a.totalBuy), c.Profit)
-            metric("Δ", signedFlow(a.delta), c.pnl(a.delta))
+            metric(spec.symbol, data.last?.let { spec.formatPrice(it) } ?: "—", c.flowColor(change), 1.45f)
+            metric("卖", shortVolume(a.totalSell), c.DownText)
+            metric("买", shortVolume(a.totalBuy), c.UpText)
+            metric("Δ", signedFlow(a.delta), c.flowColor(a.delta))
             if (!tiny) metric("总量", shortVolume(a.totalVolume), c.Ink)
         }
         return
@@ -375,13 +375,13 @@ private fun FlowSummary(data: FlowView, spec: Instrument, compact: Boolean, tigh
                 FlowText(value, color = color, size = 15, strong = true)
             }
         }
-        stat(spec.symbol, data.last?.let { spec.formatPrice(it) } ?: "—", c.pnl(change))
-        if (!compact && data.last != null) stat("较首笔", (if (change > 0) "+" else "") + spec.formatPrice(change), c.pnl(change))
+        stat(spec.symbol, data.last?.let { spec.formatPrice(it) } ?: "—", c.flowColor(change))
+        if (!compact && data.last != null) stat("较首笔", (if (change > 0) "+" else "") + spec.formatPrice(change), c.flowColor(change))
         stat("成交量", a.totalVolume.toString())
-        stat("主动卖", a.totalSell.toString(), c.Loss)
-        stat("主动买", a.totalBuy.toString(), c.Profit)
+        stat("主动卖", a.totalSell.toString(), c.DownText)
+        stat("主动买", a.totalBuy.toString(), c.UpText)
         if (a.totalUnknown > 0) stat("未知", a.totalUnknown.toString(), c.Muted)
-        stat("Delta", signedFlow(a.delta), c.pnl(a.delta))
+        stat("Delta", signedFlow(a.delta), c.flowColor(a.delta))
         if (!compact) {
             val bars = a.bars.takeLast(24)
             Canvas(Modifier.size(78.dp, 32.dp)) {
@@ -389,14 +389,14 @@ private fun FlowSummary(data: FlowView, spec: Instrument, compact: Boolean, tigh
                 val step = size.width / bars.size.coerceAtLeast(1)
                 bars.forEachIndexed { i, bar ->
                     val x = (i + .5f) * step
-                    drawLine(c.pnl(bar.delta), Offset(x, center.y), Offset(x, center.y * (1 - bar.delta.toFloat() / peak)), step * .68f)
+                    drawLine(c.flowColor(bar.delta), Offset(x, center.y), Offset(x, center.y * (1 - bar.delta.toFloat() / peak)), step * .68f)
                 }
             }
         }
         Column(Modifier.width(140.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (!compact) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                FlowText(if (known > 0) "卖 ${100 - pct}%" else "卖 —", color = c.Loss, size = 11)
-                FlowText(if (known > 0) "买 $pct%" else "买 —", color = c.Profit, size = 11)
+                FlowText(if (known > 0) "卖 ${100 - pct}%" else "卖 —", color = c.DownText, size = 11)
+                FlowText(if (known > 0) "买 $pct%" else "买 —", color = c.UpText, size = 11)
             }
             VolumeTrack(a.totalBuy, a.totalSell, 0L, Modifier.fillMaxWidth().height(5.dp))
         }
@@ -427,8 +427,8 @@ private fun FlowTools(s: Controls, query: FlowQuery, data: FlowView, tight: Bool
                     period()
                     ticks()
                     FlowMetric.entries.forEach { m -> FlowChip(m.label, s.metric == m, "flow-metric-$m") { s.metric = m } }
-                    FlowText("   ● Bid 主动卖", color = c.Loss, size = 11)
-                    FlowText("  ● Ask 主动买", color = c.Profit, size = 11)
+                    FlowText("   ● Bid 主动卖", color = c.DownText, size = 11)
+                    FlowText("  ● Ask 主动买", color = c.UpText, size = 11)
                     if (s.footprint.poc) FlowText("  □ 单柱 POC", color = c.Accent, size = 11)
                 }
                 Tool.PROFILE -> {
@@ -446,8 +446,8 @@ private fun FlowTools(s: Controls, query: FlowQuery, data: FlowView, tight: Bool
                     period()
                     FlowText("   本交易日累计   ", color = c.Muted)
                     FlowText("━ CVD  ", color = c.Accent)
-                    FlowText("● 负 Delta  ", color = c.Loss)
-                    FlowText("● 正 Delta", color = c.Profit)
+                    FlowText("● 负 Delta  ", color = c.DownText)
+                    FlowText("● 正 Delta", color = c.UpText)
                 }
                 Tool.TAPE -> {
                     FlowChip(if (s.frozen == null) "Ⅱ  暂停" else "▶  继续", s.frozen != null, "flow-tape-pause") {

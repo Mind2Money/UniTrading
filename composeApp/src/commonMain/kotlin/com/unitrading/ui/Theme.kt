@@ -12,6 +12,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unitrading.app.ThemeColor
 import com.unitrading.app.ThemeColor.*
 
 data class TradingPalette(
@@ -125,6 +126,19 @@ fun themePalette(settings: com.unitrading.app.ThemeSettings, systemDark: Boolean
 
 internal val LocalTradingPalette = androidx.compose.runtime.staticCompositionLocalOf { themePalette(com.unitrading.app.ThemeSettings()) }
 val TradingColors: TradingPalette @Composable get() = LocalTradingPalette.current
+
+/** The active chart and its order flow share the workspace's candle overrides. */
+@Composable
+internal fun rememberChartPalette(candleColors: Map<String, String>): TradingPalette {
+    val palette = TradingColors
+    return remember(palette, candleColors) {
+        if (candleColors.isEmpty()) return@remember palette
+        fun part(role: ThemeColor) = com.unitrading.chart.parseHexColor(candleColors[role.name]) ?: palette.color(role)
+        palette.copy(UpBody = part(ThemeColor.UP), DownBody = part(ThemeColor.DOWN),
+            UpBorder = part(ThemeColor.UP_BORDER), DownBorder = part(ThemeColor.DOWN_BORDER),
+            UpWick = part(ThemeColor.UP_WICK), DownWick = part(ThemeColor.DOWN_WICK))
+    }
+}
 
 fun TradingPalette.pnl(value: Long?): Color = when { value == null || value == 0L -> Ink; value > 0 -> Profit; else -> Loss }
 

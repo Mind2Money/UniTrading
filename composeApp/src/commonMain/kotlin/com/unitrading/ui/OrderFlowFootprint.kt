@@ -128,10 +128,10 @@ internal fun Footprint(data: FlowView, spec: Instrument, metric: FlowMetric, sty
                     FlowText(if (net) "Delta" else "成交量", Modifier.width(priceWidth), c.Muted, 11)
                     displayed.forEach { bar ->
                         FlowText(if (net) signedFlow(bar.delta) else shortVolume(bar.totalVolume), Modifier.weight(1f),
-                            if (net) c.pnl(bar.delta) else c.Ink, 12, true)
+                            if (net) c.flowColor(bar.delta) else c.Ink, 12, true)
                     }
                     if (profile > 0.dp) FlowText(if (net) "Delta  ${signedFlow(a.delta)}" else "全日  ${a.totalVolume}",
-                        Modifier.width(profile), if (net) c.pnl(a.delta) else c.Muted, 12)
+                        Modifier.width(profile), if (net) c.flowColor(a.delta) else c.Muted, 12)
                 }
                 if (style.cvd && this@BoxWithConstraints.maxHeight > 285.dp) Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                     FlowText("CVD", Modifier.width(priceWidth), c.Accent, 11, true)
@@ -152,7 +152,7 @@ internal fun Footprint(data: FlowView, spec: Instrument, metric: FlowMetric, sty
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FlowText("${quoteTime(cell.time)} UTC   ·   ${spec.formatPrice(cell.price)}    ×", strong = true)
                     FlowText("卖 ${level.sellVolume}    买 ${level.buyVolume}    未知 ${level.unknownVolume}    Δ ${signedFlow(level.delta)}",
-                        color = c.pnl(level.delta))
+                        color = c.flowColor(level.delta))
                     if (bubbles) {
                         FlowText("达标 ${group.size} 组    共 ${group.sumOf { it.size }} 张", color = c.Muted)
                         if (lead != null) FlowText("最大 ${sideName(lead.side)} ${lead.size} 张 · ${printTime(lead.firstMs)}", color = c.sideColor(lead.side))
@@ -170,25 +170,31 @@ private fun FootCell(
 ) {
     val c = TradingColors
     val strength = abs(item.delta).toFloat() / peak
-    val color = c.pnl(item.delta)
+    val color = c.flowColor(item.delta)
     val poc = style.poc && col.poc == item.price
     val bg = if (selected) c.Selection else color.copy(if (item.delta == 0L) .025f else (.045f + .24f * strength) * style.heat)
     Row(modifier.background(bg).border(if (selected || poc) 1.5.dp else .5.dp,
-        if (selected) c.Accent else if (poc) c.Brand else c.Grid).clickable(onClick = click)
+        if (selected) c.Accent else if (poc) c.Accent else c.Grid).clickable(onClick = click)
         .padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
         val open = col.open
         val close = col.close
         if (style.candle && open != null && close != null) {
             val body = item.price in minOf(open, close)..maxOf(open, close)
             Box(Modifier.width(5.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                Box(Modifier.width(if (body) 4.dp else 1.dp).fillMaxHeight().background(if (close >= open) c.Up else c.Down))
+                val up = close >= open
+                val tint = if (body) {
+                    if (up) c.UpBody else c.DownBody
+                } else {
+                    if (up) c.UpWick else c.DownWick
+                }
+                Box(Modifier.width(if (body) 4.dp else 1.dp).fillMaxHeight().background(tint))
             }
         }
         when (mode) {
             FlowMetric.PAIR -> {
-                FlowText(shortVolume(item.sellVolume), Modifier.weight(1f), if (item.sellVolume == 0L) c.Muted else c.Loss, 12, true)
+                FlowText(shortVolume(item.sellVolume), Modifier.weight(1f), if (item.sellVolume == 0L) c.Muted else c.DownText, 12, true)
                 FlowText("×", color = c.Muted.copy(.7f), size = 10)
-                FlowText(shortVolume(item.buyVolume), Modifier.weight(1f), if (item.buyVolume == 0L) c.Muted else c.Profit, 12, true)
+                FlowText(shortVolume(item.buyVolume), Modifier.weight(1f), if (item.buyVolume == 0L) c.Muted else c.UpText, 12, true)
             }
             FlowMetric.NET -> FlowText(signedFlow(item.delta), Modifier.weight(1f), color, strong = true)
             FlowMetric.TOTAL -> FlowText(shortVolume(item.totalVolume), Modifier.weight(1f), strong = true)
@@ -212,9 +218,9 @@ internal fun VolumeProfile(data: FlowView, spec: Instrument, net: Boolean) {
         Column {
             Row(Modifier.fillMaxWidth().height(33.dp).background(c.Surface), verticalAlignment = Alignment.CenterVertically) {
                 FlowText("价格", Modifier.width(axis), c.Muted, 11)
-                if (wide) FlowText("主动卖", Modifier.width(number), c.Loss, 11)
+                if (wide) FlowText("主动卖", Modifier.width(number), c.DownText, 11)
                 FlowText(if (net) "净卖   ·   净买" else "成交量分布", Modifier.weight(1f), c.Muted, 11)
-                if (wide) FlowText("主动买", Modifier.width(number), c.Profit, 11)
+                if (wide) FlowText("主动买", Modifier.width(number), c.UpText, 11)
                 FlowText("总量", Modifier.width(number), c.Muted, 11)
                 FlowText("Delta", Modifier.width(number), c.Muted, 11)
             }
@@ -229,21 +235,21 @@ internal fun VolumeProfile(data: FlowView, spec: Instrument, net: Boolean) {
                         else -> c.Chart
                     }), verticalAlignment = Alignment.CenterVertically) {
                         FlowText(spec.formatPrice(l.price), Modifier.width(axis), if (poc) c.Accent else c.Ink, strong = poc)
-                        if (wide) FlowText(l.sellVolume.toString(), Modifier.width(number), c.Loss)
+                        if (wide) FlowText(l.sellVolume.toString(), Modifier.width(number), c.DownText)
                         Box(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             if (net) Canvas(Modifier.fillMaxWidth().height(22.dp)) {
                                 val w = center.x * l.delta / max
                                 drawLine(c.Border, Offset(center.x, 0f), Offset(center.x, size.height))
-                                drawRect(c.pnl(l.delta).copy(.8f), Offset(center.x + minOf(w, 0f), 3f), Size(abs(w), (size.height - 6f).coerceAtLeast(1f)))
+                                drawRect(c.flowColor(l.delta).copy(.8f), Offset(center.x + minOf(w, 0f), 3f), Size(abs(w), (size.height - 6f).coerceAtLeast(1f)))
                             } else VolumeTrack(l.buyVolume, l.sellVolume, l.unknownVolume,
                                 Modifier.fillMaxWidth(l.totalVolume.toFloat() / max).height(15.dp))
                         }
-                        if (wide) FlowText(l.buyVolume.toString(), Modifier.width(number), c.Profit)
+                        if (wide) FlowText(l.buyVolume.toString(), Modifier.width(number), c.UpText)
                         Column(Modifier.width(number), horizontalAlignment = Alignment.CenterHorizontally) {
                             FlowText(shortVolume(l.totalVolume), strong = poc)
                             if (mark.isNotBlank()) FlowText(mark, color = c.Accent, size = 10, strong = true)
                         }
-                        FlowText(signedFlow(l.delta), Modifier.width(number), c.pnl(l.delta))
+                        FlowText(signedFlow(l.delta), Modifier.width(number), c.flowColor(l.delta))
                     }
                     DividerLine()
                 }
