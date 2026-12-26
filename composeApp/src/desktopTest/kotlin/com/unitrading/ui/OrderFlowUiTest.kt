@@ -396,9 +396,13 @@ class OrderFlowUiTest {
         onNodeWithTag("rail-terminal").assertIsOn()
         assertTrue(bounds("desktop-chart").width > 0f)
         assertEquals(listOf(spec.symbol, null, spec.symbol), watched.toList())
-        onNodeWithTag("close-order-flow").performTouchInput { click() }
+        // Also resize from split view while the toggle would otherwise have a tooltip open.
+        mainClock.advanceTimeBy(1_200)
+        waitForIdle()
+        runOnIdle { width = 412.dp }
+        onNodeWithTag("open-order-flow").assertDoesNotExist()
+        onNodeWithTag("order-flow-panel").assertDoesNotExist()
         waitUntil(timeoutMillis = 15_000L) { watched.last() == null }
-        onNodeWithTag("rail-terminal").assertIsOn()
     }
 
     @Test fun backfillFiltersAndSessionResetUseOneConsistentTape() {

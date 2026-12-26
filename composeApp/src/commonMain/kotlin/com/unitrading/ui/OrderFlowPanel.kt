@@ -243,8 +243,13 @@ private fun FlowHeader(s: Controls, data: FlowView, narrow: Boolean, short: Bool
             FlowText(status, Modifier.testTag("orderflow-status").padding(horizontal = 6.dp), c.Muted, 11)
         }
         split?.let {
-            ActionIcon(if (it.expanded) AppIcons.FullscreenExit else AppIcons.Fullscreen,
-                if (it.expanded) "主图并排" else "独立查看", "flow-expand", iconSize = 20.dp, onClick = it.toggle)
+            val icon = if (it.expanded) AppIcons.FullscreenExit else AppIcons.Fullscreen
+            val label = if (it.expanded) "主图并排" else "独立查看"
+            if (LocalChartPlatform.current == ChartPlatform.DESKTOP) {
+                ActionIcon(icon, label, "flow-expand", iconSize = 20.dp, onClick = it.toggle)
+            } else {
+                IconButton(it.toggle, Modifier.testTag("flow-expand")) { Icon(icon, label, Modifier.size(20.dp)) }
+            }
         }
         if (settings) Box {
             var show by remember { mutableStateOf(false) }
