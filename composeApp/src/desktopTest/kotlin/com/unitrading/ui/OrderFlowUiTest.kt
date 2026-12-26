@@ -3,6 +3,7 @@ package com.unitrading.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -98,6 +99,38 @@ class OrderFlowUiTest {
             val button = bounds(tag)
             assertTrue(button.width >= 48f && button.height >= 48f, "$label keeps a 48dp touch target")
         }
+    }
+
+    @Test fun activeChartCandleOverridesAreIndependentAndResetWithTheWorkspace() = runDesktopComposeUiTest(width = 800, height = 600) {
+        val theme = ThemeSettings(ThemePreset.LIGHT)
+        val base = themePalette(theme)
+        var overrides by mutableStateOf(emptyMap<String, String>())
+        var rendered: TradingPalette? = null
+        setContent {
+            TradingTheme(theme) {
+                val palette = rememberChartPalette(overrides)
+                SideEffect { rendered = palette }
+            }
+        }
+        runOnIdle {
+            assertEquals(base, rendered)
+            overrides = mapOf("UP" to "#123456", "DOWN" to "#654321", "UP_BORDER" to "#2468AC",
+                "DOWN_BORDER" to "#CA8642", "UP_WICK" to "#432156", "DOWN_WICK" to "#214365")
+        }
+        runOnIdle {
+            val current = checkNotNull(rendered)
+            assertEquals(listOf("#123456", "#654321", "#2468AC", "#CA8642", "#432156", "#214365"),
+                listOf(current.UpBody, current.DownBody, current.UpBorder, current.DownBorder,
+                    current.UpWick, current.DownWick).map { colorHex(it) })
+            assertEquals(base.sideColor(Side.BUY), current.sideColor(Side.BUY))
+            assertEquals(base.sideColor(Side.SELL), current.sideColor(Side.SELL))
+            overrides = mapOf("UP_WICK" to "#432156", "DOWN" to "invalid")
+        }
+        runOnIdle {
+            assertEquals(base.copy(UpWick = checkNotNull(com.unitrading.chart.parseHexColor("#432156"))), rendered)
+            overrides = emptyMap()
+        }
+        runOnIdle { assertEquals(base, rendered) }
     }
 
     @Test fun themeChangesKeepTheActiveViewAndSubscription() = runDesktopComposeUiTest(width = 1000, height = 800) {
