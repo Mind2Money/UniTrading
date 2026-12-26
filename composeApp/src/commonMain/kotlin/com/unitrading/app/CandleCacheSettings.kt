@@ -28,7 +28,7 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
         store.read(key)?.toIntOrNull()?.coerceIn(minimum, maximum) ?: minimum
     } catch (_: Exception) { minimum })
     val size = limit(KEY)
-    private val rithmicSize = limit(RITHMIC_KEY)
+    private val rithmicSize by lazy { limit(RITHMIC_KEY) }
     fun sizeFor(provider: CandleCacheProvider) = if (provider == CandleCacheProvider.RITHMIC) rithmicSize else size
     val error = MutableStateFlow<String?>(null)
     val usage = MutableStateFlow<Map<String, Long>>(emptyMap())
