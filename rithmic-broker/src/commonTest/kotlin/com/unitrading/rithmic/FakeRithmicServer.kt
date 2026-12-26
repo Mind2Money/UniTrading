@@ -22,6 +22,10 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var productSides = emptyMap<String, Pair<Int?, Int?>>()
     var rejectProductRms = false
     var rejectAccountRms = false
+    var rejectQuoteSubscription = false
+    var rejectTimeBarSubscription = false
+    var rejectTimeReplay: ((ProtoMessage) -> Boolean)? = null
+    var rejectTimeReplayCode = "13"
     var quote: Pair<Double, Double>? = 5500.0 to 5500.25
     var bars = 3
     var filterHistoryRange = false
@@ -225,6 +229,10 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 productCommission[code]?.let { double(Rf.COMMISSION_FILL_RATE, it) }
             } })
             Rt.REQUEST_MARKET_DATA_UPDATE -> {
+                if (rejectQuoteSubscription && m.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE &&
+                    (m.long(Rf.UPDATE_BITS) ?: 0L) and RithmicEnums.UPDATE_BBO.toLong() != 0L) {
+                    reply(Rt.RESPONSE_MARKET_DATA_UPDATE, codes = listOf("13", "quote permission denied")); return
+                }
                 if (silentDepth && m.long(Rf.UPDATE_BITS) == RithmicEnums.UPDATE_ORDER_BOOK.toLong() && m.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE) return
                 if (denyDepth && m.long(Rf.UPDATE_BITS) == RithmicEnums.UPDATE_ORDER_BOOK.toLong() && m.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE) {
                     reply(Rt.RESPONSE_MARKET_DATA_UPDATE, codes = listOf("13", "level 2 permission denied")); return
@@ -237,7 +245,9 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                     int32(Rf.SSBOE, (FAKE_TIME / 1_000).toInt()); int32(Rf.USECS, 250_000)
                 }
             }
-            Rt.REQUEST_TIME_BAR_UPDATE -> reply(Rt.RESPONSE_TIME_BAR_UPDATE)
+            Rt.REQUEST_TIME_BAR_UPDATE -> if (rejectTimeBarSubscription && m.int(Rf.REQUEST) == RithmicEnums.REQUEST_SUBSCRIBE)
+                reply(Rt.RESPONSE_TIME_BAR_UPDATE, codes = listOf("13", "bar subscription denied"))
+            else reply(Rt.RESPONSE_TIME_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_REPLAY -> {
                 if (m.int(Rf.BAR_TYPE) == 1) {
@@ -268,6 +278,10 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 reply(Rt.RESPONSE_TICK_BAR_REPLAY)
             }
             Rt.REQUEST_TIME_BAR_REPLAY -> {
+                if (rejectTimeReplay?.invoke(m) == true) {
+                    val reason = if (rejectTimeReplayCode == "14") "unknown request" else "history permission denied"
+                    reply(Rt.RESPONSE_TIME_BAR_REPLAY, codes = listOf(rejectTimeReplayCode, reason)); return
+                }
                 if (silentTimeReplay?.invoke(m) == true) { heldReplays.add(socket to m); return }
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val alias = frontMonthAlias && symbol == "MES"

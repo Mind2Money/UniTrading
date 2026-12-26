@@ -343,6 +343,8 @@ data class AccountSnapshot(
     val orderCapacityRevision: String? = null,
     /** A broker row lacking a price or instrument must not make the account appear flat for post-close cleanup. */
     val holdingsComplete: Boolean = true,
+    /** False when balanceMicros is only a display fallback pending the broker's account balance update. */
+    @kotlinx.serialization.Transient val balanceConfirmed: Boolean = true,
 ) {
     val freeMarginMicros: Long get() = equityMicros - marginMicros
     val floatingPnlMicros: Long get() = equityMicros - balanceMicros

@@ -415,6 +415,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     val activePane = panes.forSlot(activeChart)
     val indicatorController = activePane.indicators
+    val cmeSnapshot by com.unitrading.broker.CmeTradingCalendars.snapshots.collectAsState()
     val indicatorLibrarySettings by localIndicatorLibrary.settings.collectAsState()
     val pineLibraries = indicatorLibrarySettings.pineLibraries
     val indicatorSettings by key(activeChart) { indicatorController.settings.collectAsState() }
@@ -785,13 +786,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         }
         val first = playhead?.plus(1) ?: startTime
         val electronic = !stepRegular && selectedStep.seconds in Timeframe.HOUR until Timeframe.DAY &&
-            historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(spec.symbol)
+            historyBroker?.descriptor?.environment?.isRithmicChartSource == true
         // Respect the earliest bucket boundary even if the active instrument has no bar or
         // another product closes earlier. Matching below uses the same per-product cursor.
         val targetTime = products.mapNotNull { product ->
             product.next(first, executionRegular)?.let { next ->
                 replayStepThrough(next.timeMs, selectedStep, sourceFrame,
-                    if (stepRegular) product.instrument.symbol else spec.symbol, stepRegular, electronic, session)
+                    product.instrument.symbol, stepRegular, electronic && usesCmeElectronicSession(product.instrument.symbol), session)
             }
         }.minOrNull()
         val waiting = products.filter { it.moreAhead && (targetTime == null || it.bars.last().timeMs < targetTime) }
@@ -1558,7 +1559,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     .onFailure { pineUnavailable[target] = it.message ?: "无法计算回放跨周期数据" }
                             } else pineUnavailable[target] = "回放数据周期不能生成所请求的跨周期 K 线"
                         }
-                        val visible = remember(revealed, instrument.symbol, sourceFrame, frame, cellRegular, session, electronic, brokerBars, replayEnd, useSource) {
+                        val visible = remember(cmeSnapshot, revealed, instrument.symbol, sourceFrame, frame, cellRegular, session, electronic, brokerBars, replayEnd, useSource) {
                             if (useSource) runCatching {
                                 replayChartBars(revealed, revealed.lastIndex, sourceFrame, frame, instrument.symbol, cellRegular, electronic, session)
                             }.getOrElse { emptyList() }

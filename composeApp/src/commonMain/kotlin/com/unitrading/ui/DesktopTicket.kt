@@ -403,7 +403,7 @@ internal fun DesktopTicket(
     }
     val paint = TicketPaint(TradingColors)
     val focus = LocalFocusManager.current
-    val (error,_,extra) = orderMessages(spec,quote,preview,market)
+    val (error,closed,extra) = orderMessages(spec,quote,preview,market)
     val risk = editor.terms.risk != null && cap.reducible == null
     val entry = preview?.entryPrice ?: order?.entryPrice ?: if (draft.kind == OrderKind.MARKET)
         (if (draft.side == Side.BUY) quote?.ask else quote?.bid) else spec.parsePrice(draft.entry)
@@ -491,6 +491,8 @@ internal fun DesktopTicket(
                         preview?.warnings?.forEach { Text(it,color = grey,fontSize = 15.sp) }
                         extra.drop(1).forEach { Text(it,color = red,fontSize = 15.sp) }
                     }
+                    if (closed) Text(MarketSessionState.CLOSED.label,Modifier.fillMaxWidth().testTag("order-market-closed"),
+                        color = red,fontSize = 16.sp,textAlign = TextAlign.Center)
                     if (error != null) Text(error,Modifier.fillMaxWidth().heightIn(max = 76.dp)
                         .verticalScroll(rememberScrollState()).testTag("order-error"),color = red,fontSize = 16.sp)
                     val checked = cap.checkedMaximum

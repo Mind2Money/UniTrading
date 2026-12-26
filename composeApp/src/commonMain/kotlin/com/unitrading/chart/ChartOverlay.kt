@@ -494,6 +494,7 @@ internal fun ChartLegend(
     keysLive: Boolean = false,
     zoneId: String = "Asia/Shanghai",
     rangeTicks: Int? = null,
+    calendarContext: com.unitrading.ui.CalendarContext? = null,
 ) {
     val language = LocalLanguage.current
     val colors = TradingColors
@@ -509,7 +510,7 @@ internal fun ChartLegend(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = titleStyle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             StatusDot(if (connected) colors.Profit else colors.Loss, Modifier.semantics { contentDescription = language.render(if (connected) "行情已连接" else "行情未连接") })
-            MarketSessionBadge(marketState)
+            MarketSessionBadge(marketState, instrument, calendarContext, zoneId)
             ActionIcon(if (collapsed) AppIcons.ExpandMore else AppIcons.ExpandLess, if (collapsed) "展开图例" else "收起图例", "legend-toggle", Modifier.size(28.dp), tint = colors.Muted, iconSize = 20.dp, onClick = onToggleCollapsed)
         }
         // A line drag's estimate shows even when the legend is folded: it is the only live feedback until the drag ends.

@@ -4,6 +4,14 @@
 
 - 桌面和平板的「订单流」支持足迹、成交量分布、Delta / CVD、逐笔和大单气泡。气泡可按单笔或同价同向聚合，点击可查看明细。Tradovate 和 Rithmic 按需分批加载本交易日开盘以来的成交，跨交易日自动重置。手机端不显示此入口。
 
+- 「设置 → 交易与风控 → 子账户风控」增加「亏损后冷静期」，默认关闭。首次设置预填余额降幅 100、冷静 10 分钟。平仓或减仓后，子账户确认余额的降幅达到设定值时，本机暂停开仓、加仓、反手和放宽止损。使用已有余额回报，不额外轮询，不看浮亏或订单盈亏。券商合并回报时按一次余额变化判断。填 0 表示任意降幅。软冻结可调整时长或停用，硬冻结触发后到期前不可更改。可继续平仓、撤单、收紧止损，已有挂单不会自动撤销。
+
+- 下单面板单独显示“已休市”，风险模式下仍可同时查看止损价和保证金等校验提示。放大主图后切换品种或等待指标重新加载，副图保持收起，双击主图可还原。
+- 修复 Rithmic 实时订阅失败会阻断历史 K 线读取的问题。CME 日历覆盖的休市时段从最近一段交易结束处回查日内行情。历史请求返回代码 14 时，图表和连接状态提示“历史行情服务暂不可用，请稍后重试”。可直接在图表重试。
+
+- 软件激活后自动从 UniTrading 同步 24 个 CME Group 期货品种的电子交易日历，无需登录社区。图表、回放和指标识别节假日提前收盘及分段交易。下载失败时保留已验证的本地缓存。
+- TDV 和 Rithmic 优先采用服务器 CME 日历。点击实时图表的开休市标签可查来源、版本和最近完整交易日。TDV 按该交易日核对连续合约与候选月份的日线。无有效覆盖时沿用券商或本地时段。
+
 - 社区新增品种筛选、连续浏览、本地草稿、编辑与引用和右侧详情。
 - 桌面端可从交易历史生成单笔复盘、同合约多笔复盘和每日战报。客户端在确认发布后上传原图与缩略图，初始仅自己可见，默认隐藏价格、数量、手续费和盈亏金额。新动态仅接受交易历史生成的配图，评论仅支持文字。旧图片保留原有访问权限。
 - 指标库新增使用说明、版本关联、评分、授权申请和创作者统计。新增按账户分组的周榜、月榜、稳定性、连胜、复盘榜和累计曲线。新用户公开、参榜默认关闭，跨日记录逐次确认。需同步升级社区服务。
@@ -48,6 +56,14 @@
 ## English
 
 - Order flow on desktop and tablets now includes footprints, volume profiles, Delta / CVD, time and sales, and interactive trade bubbles. Inspect individual trades or group trades at the same price and side within a time window. Tradovate and Rithmic load prints in batches from the current session open and reset at rollover. The panel stays hidden on phones.
+
+- Added an optional post-loss cooldown under subaccount risk settings. The initial values are a balance drop of 100 in account currency and a 10-minute cooldown. After a full or partial close, the device compares confirmed balances from existing broker updates. A drop at or above the threshold starts or restarts the timer. Batched updates count as one change. Zero means any decrease. No additional polling is needed. Soft freezes can be adjusted or disabled. Active hard freezes cannot be changed until expiry. New entries, additions, reversals and looser stops are blocked. You can still close positions, cancel orders and tighten stops. Existing working orders remain in place.
+
+- Order tickets now show the closed market status separately from stop and margin errors. Maximizing the price chart keeps indicator panes collapsed when switching symbols or reloading indicators. Double-click the chart to restore them.
+- Rithmic can load completed bars even when live subscriptions fail. During scheduled CME breaks, intraday history starts at the latest session close. When Rithmic returns code 14, the chart and connection status show that historical data is temporarily unavailable. Retry directly from the chart.
+
+- After activation, UniTrading syncs electronic trading schedules for 24 CME Group futures products without a community login. Charts, replay and indicators account for early closes and split sessions. Failed updates preserve the last validated local copy.
+- Tradovate and Rithmic now prioritize the server CME calendar. Select the session badge on a live chart to check its source, revision and last completed trade date. Tradovate checks daily bars for that date before matching a contract month. Broker or local schedules remain available outside calendar coverage.
 
 - Community adds symbol filters, continuous browsing, local drafts, edits, quotes and a desktop detail pane.
 - Create single-trade, multi-trade and daily reports from desktop trade history. The app renders both sizes locally and uploads them on confirmation. Reports start private with prices, quantities, fees and cash results hidden. New post images must come from trade history. Replies are text-only. Existing images keep their access controls.

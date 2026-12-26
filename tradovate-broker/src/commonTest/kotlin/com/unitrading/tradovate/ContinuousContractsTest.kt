@@ -54,6 +54,7 @@ class ContinuousContractsTest {
         var olderBarSymbols = emptySet<String>()
         val dailyIds = mutableListOf<Long>()
         val cancelledCharts = mutableListOf<Long>()
+        var sessionRequests = 0
         var mappingRequests = 0
         var maturityBatchRequests = 0
         private var channelId = 1000
@@ -96,7 +97,10 @@ class ContinuousContractsTest {
             path.startsWith("contractMaturity/item?id=") -> maturities.firstOrNull { it.long("id") == path.substringAfter("id=").toLongOrNull() }
                 ?: error("maturity not found")
             path.startsWith("contractMaturity/items") -> { maturityBatchRequests++; JsonArray(maturities) }
-            path.startsWith("tradingSession/ldeps") -> JsonArray(sessions.filter { !omitFutureSessions || timestamp(it.str("endTime")!!)!! <= clock })
+            path.startsWith("tradingSession/ldeps") -> {
+                sessionRequests++
+                JsonArray(sessions.filter { !omitFutureSessions || timestamp(it.str("endTime")!!)!! <= clock })
+            }
             else -> delegate.request(hosts, token, method, path, body)
         }
         override suspend fun socket(url: String): TradovateWireSocket {
@@ -431,6 +435,109 @@ class ContinuousContractsTest {
         assertNull(b.instruments.single { it.symbol == "@MES" }.executionSymbol)
         assertFalse(b.openSession("100").preview(request()).valid)
         assertTrue(b.apiUsage.value.routeWaitMs.getValue("md/getChart") > 0)
+    }
+
+    // Synthetic publication for testing the calendar decision independently of the broker wire.
+    private fun christmas(): CmeSnapshot {
+        val venues = listOf("CME" to "ES MES NQ MNQ RTY M2K 6A 6B 6C 6E 6J 6N 6S",
+            "NYMEX" to "CL QM MCL", "CBOT" to "YM MYM ZN ZC", "COMEX" to "GC MGC SI SIL")
+        val products = venues.flatMap { (venue, codes) -> codes.split(' ').map { JsonPrimitive("$venue:$it") } }
+        val days = (0..155).mapNotNull { i ->
+            if (i % 7 >= 5) return@mapNotNull null
+            val time = timestamp("2026-08-03T00:00:00Z")!! + i * 86_400_000L
+            val label = kotlin.time.Instant.fromEpochMilliseconds(time).toString().take(10).replace("-", "")
+            when (label) {
+                "20261126", "20261225" -> null
+                "20261127" -> listOf(label, time - 25 * 3600000, time - 6 * 3600000, time - 3600000,
+                    time + 18 * 3600000 + 900000).joinToString(",", "[", "]")
+                else -> {
+                    val end = if (label == "20261224") time + 18 * 3600000 + 900000 else time + 22 * 3600000
+                    "[$label,${time - 3600000},$end]"
+                }
+            }
+        }
+        return CmeTradingCalendars.parse("a".repeat(64), """{"schema":1,"groups":[{"products":$products,"days":$days}]}""")
+    }
+
+    @Test fun cmeCalendarUsesLastSegmentAndNextCompleteCloseAcrossHolidays() {
+        val previous = CmeTradingCalendars.snapshots.value
+        try {
+            val snapshot = christmas()
+            CmeTradingCalendars.install(snapshot)
+            fun days(t: String) = publishedCompletedSessions("@MNQ", timestamp(t)!!)!!
+            assertEquals(20261125L, days("2026-11-26T19:30Z").first().day)
+            assertEquals(20261125L, days("2026-11-27T18:14:59Z").first().day)
+            val holiday = days("2026-11-27T18:15Z")
+            assertEquals(listOf(20261127L, 20261125L), holiday.map { it.day })
+            assertEquals(timestamp("2026-11-25T23:00Z"), holiday.first().start)
+            val saturday = days("2026-12-26T12:31:22Z")
+            assertEquals(listOf(20261224L, 20261223L), saturday.map { it.day })
+            assertEquals(timestamp("2026-12-28T22:00Z"), saturday.first().validUntil)
+            assertFalse(saturday.first().refreshCompletedVolume)
+            assertEquals(20261224L, days("2026-12-27T23:00Z").first().day)
+            assertEquals(20261228L, days("2026-12-28T22:00Z").first().day)
+            val schedule = snapshot.schedule("@MNQ")!!
+            assertNull(publishedCompletedSessions("@MNQ", schedule.days.first().start - 1))
+            assertTrue(publishedCompletedSessions("@MNQ", schedule.days.first().start)!!.isEmpty())
+            assertNull(publishedCompletedSessions("@MNQ", schedule.days.last().end))
+            assertNull(publishedCompletedSessions("@ABC", timestamp("2026-12-26T12:00Z")!!))
+        } finally { CmeTradingCalendars.install(previous) }
+    }
+
+    @Test fun cmeSkipsBrokerCalendarButRequiresMatchingDailyDataOnSaturday() = runTest {
+        val previous = CmeTradingCalendars.snapshots.value
+        try {
+            CmeTradingCalendars.install(christmas())
+            val wire = Wire().apply {
+                clock = timestamp("2026-12-26T12:31:22Z")!!
+                sessionRows = emptyList()
+                fingerprintValues = mapOf("MESH7" to (5500 to 1000), "MESZ6" to (5400 to 10))
+            }
+            val b = ready(wire)
+            advanceTimeBy(20_000); runCurrent()
+            val alias = b.instruments.single { it.symbol == "@MES" }
+            assertEquals("MESH7", alias.executionSymbol, alias.tradeSymbolStatus)
+            assertTrue("MESH7" in wire.quoteSubscriptions)
+            assertEquals(0, wire.sessionRequests)
+            assertTrue(wire.dailyRequests.any { it.str("symbol") == "@MES" })
+            assertTrue(wire.dailyRequests.all { it["timeRange"]!!.jsonObject.str("asFarAsTimestamp")!!.startsWith("2026-12-24") })
+            assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+        } finally { CmeTradingCalendars.install(previous) }
+    }
+
+    @Test fun cmeDoesNotAuthorizeAMonthWhenTheDailyBarIsMissing() = runTest {
+        val previous = CmeTradingCalendars.snapshots.value
+        try {
+            CmeTradingCalendars.install(christmas())
+            val wire = Wire().apply { currentOnlySymbols = setOf("@MES") }
+            val b = ready(wire)
+            advanceTimeBy(45_000); runCurrent()
+            val alias = b.instruments.single { it.symbol == "@MES" }
+            assertNull(alias.executionSymbol)
+            assertTrue("TDV 日线" in alias.tradeSymbolStatus.orEmpty(), alias.tradeSymbolStatus)
+            assertEquals(0, wire.sessionRequests)
+            assertEquals(1, wire.mappingRequests)
+            assertFalse(b.openSession("100").preview(request()).valid)
+        } finally { CmeTradingCalendars.install(previous) }
+    }
+
+    @Test fun cmeRecoveryAfterBrokerCalendarFailureRetriesOnceAndKeepsConfirmedBinding() = runTest {
+        val previous = CmeTradingCalendars.snapshots.value
+        try {
+            val wire = Wire().apply { sessionRows = emptyList() }
+            val b = ready(wire)
+            advanceTimeBy(10_000); runCurrent()
+            assertEquals(1, wire.sessionRequests)
+            assertNull(b.instruments.single { it.symbol == "@MES" }.executionSymbol)
+            CmeTradingCalendars.install(christmas())
+            advanceTimeBy(25_000); runCurrent()
+            assertEquals("MESZ6", b.instruments.single { it.symbol == "@MES" }.executionSymbol)
+            assertEquals(1, wire.sessionRequests)
+            assertEquals(2, wire.mappingRequests)
+            CmeTradingCalendars.install(christmas())
+            advanceTimeBy(90_000); runCurrent()
+            assertEquals(2, wire.mappingRequests)
+        } finally { CmeTradingCalendars.install(previous) }
     }
 
     @Test fun loginDailyMatchEnablesDatedQuotesWithoutIntradayReads() = runTest {

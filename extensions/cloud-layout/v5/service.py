@@ -1058,6 +1058,38 @@ def social_page(db, now, who, user, day, board, page, mode, query, only, offset,
     return reply(json.dumps(result,ensure_ascii=False,separators=(',',':')))
 
 
+# BEGIN UNITRADING CME CALENDAR V1
+# Public, fixed file only. No database session, cloud login, product query or upstream I/O.
+@app.post(prefix+'cme-calendar')
+def cme_calendar_v1():
+    def packet(body, status=200):
+        response = Response(body, status=status, content_type='application/octet-stream')
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        return response
+
+    if request.content_length not in (None, 0, 64):
+        return packet(b'FORMAT', 400)
+    revision = request.stream.read(65)
+    if revision and not re.fullmatch(b'[0-9a-f]{64}', revision):
+        return packet(b'FORMAT', 400)
+    try:
+        with open('/var/lib/unitrading-cme/active.bin', 'rb') as f:
+            header = f.read(65)
+            size = os.fstat(f.fileno()).st_size
+            if not re.fullmatch(b'[0-9a-f]{64}\n', header) or not 85 < size <= 2097152:
+                return packet(b'UNAVAILABLE', 503)
+            if revision == header[:64]:
+                return packet(b'SAME')
+            data = f.read(size - 65)
+            if len(data) != size - 65 or not data.startswith(b'\x1f\x8b'):
+                return packet(b'UNAVAILABLE', 503)
+            return packet(header + data)
+    except OSError:
+        return packet(b'UNAVAILABLE', 503)
+# END UNITRADING CME CALENDAR V1
+
+
 @app.post(prefix+'<action>')
 def handle(action):
     now = int(time.time())

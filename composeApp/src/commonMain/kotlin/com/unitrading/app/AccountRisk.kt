@@ -9,6 +9,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -75,6 +80,97 @@ private object SavedTrigger : JsonTransformingSerializer<RiskTrigger>(RiskTrigge
     }
 }
 
+/** A local timer per login and child, latched when a post-close balance drop is confirmed. */
+@Serializable
+internal data class LossCooldown(
+    val minutes: Int,
+    val hard: Boolean,
+    val enabledAtMs: Long,
+    val lossAtMs: Long? = null,
+    // Read prior cooldown files without invalidating an active hard freeze. New timers need no trade ids.
+    val lossId: String? = null,
+    val lastCloseMs: Long? = null,
+    val simulatedLedger: Boolean = false,
+    val alreadyClosed: Set<String> = emptySet(),
+    /** Zero accepts any strictly negative change in confirmed balance following a reduction. */
+    val minLossMicros: Long = 0L,
+) {
+    init {
+        require(minutes in 1..10_080)
+        require(validLossThreshold(minLossMicros))
+    }
+
+    fun remainingMs(now: Long): Long = lossAtMs?.let {
+        (minutes * 60_000L - (now - it).coerceAtLeast(0L)).coerceAtLeast(0L)
+    } ?: 0L
+}
+
+/** Only position quantities and confirmed cash are relevant. Quote, equity, order and history changes are ignored. */
+private data class BalanceReading(
+    val lots: Map<Pair<String, Side>, Long>,
+    val cash: Long?,
+)
+
+private fun AccountSnapshot.balanceReading(): BalanceReading? {
+    if (!holdingsComplete) return null
+    val lots = mutableMapOf<Pair<String, Side>, Long>()
+    for (position in positions) {
+        val key = position.symbol to position.side
+        lots[key] = (lots[key] ?: 0L) + position.lotsHundredths
+    }
+    return BalanceReading(lots, balanceMicros.takeIf { balanceKnown && balanceConfirmed })
+}
+
+private fun dropped(before: Long, after: Long, threshold: Long): Boolean =
+    after < before && after <= Long.MAX_VALUE - threshold && before >= after + threshold
+
+/** Per connected child, in memory only. Never compare balances across disconnected sessions. */
+private data class BalanceWatch(
+    val broker: BrokerPlugin,
+    val reading: BalanceReading,
+    val baseline: Long? = reading.cash,
+    val pendingSince: Long? = null,
+    val earlyDebitAt: Long? = null,
+) {
+    fun advance(next: BalanceReading, now: Long, threshold: Long): Pair<BalanceWatch, Boolean> {
+        if (next == reading) return this to false
+        val before = baseline ?: return BalanceWatch(broker, next) to false
+        val after = next.cash
+        val reduced = reading.lots.any { (key, qty) -> (next.lots[key] ?: 0L) < qty }
+        val sameSize = reading.lots == next.lots
+        // TDV may invalidate the cash snapshot first. Keep its last confirmed value until the existing
+        // event refresh arrives. A new entry or an unrelated, much later cash movement cannot settle it.
+        val pending = when {
+            reduced -> now
+            sameSize -> pendingSince?.takeIf { now - it in 0L..30_000L }
+            else -> null
+        }
+        val settled = after != null && (after != before || reading.cash == null)
+        val loss = after != null && dropped(before, after, threshold)
+        // Rithmic publishes account and instrument updates independently. Pair a cash-first notification
+        // only with the immediately following size reduction in the same short delivery window.
+        val early = sameSize && pending == null && loss && reading.lots.isNotEmpty() &&
+            broker.descriptor.id.startsWith("rithmic-")
+        val pairedEarly = reduced && after == before && earlyDebitAt?.let { now - it in 0L..2_000L } == true
+        val triggered = (pending != null && loss) || pairedEarly
+        return BalanceWatch(broker, next, after ?: before,
+            pendingSince = pending.takeUnless { settled || triggered },
+            earlyDebitAt = now.takeIf { early }) to triggered
+    }
+}
+
+private fun validLossThreshold(value: Long) = value in 0L..999_999_999_990_000L && value % 10_000L == 0L
+
+internal fun cooldownAmount(text: String): Long? =
+    parseFixed(text, 2)?.takeIf { it in 0..99_999_999_999L && !text.trim().startsWith('-') }?.times(10_000L)
+
+internal fun cooldownClock(ms: Long): String {
+    val seconds = (ms + 999L) / 1_000L
+    val hours = seconds / 3_600
+    fun two(n: Long) = n.toString().padStart(2, '0')
+    return (if (hours > 0) "$hours:" else "") + two(seconds / 60 % 60) + ":" + two(seconds % 60)
+}
+
 @Serializable
 internal data class AccountRiskRule(
     val limits: RiskLimits? = null,
@@ -86,6 +182,7 @@ internal data class AccountRiskRule(
     @Serializable(with = SavedTrigger::class) val trigger: RiskTrigger? = null,
     val orderLimits: AccountOrderLimits = AccountOrderLimits(),
     val brackets: AccountBrackets = AccountBrackets(),
+    val cooldown: LossCooldown? = null,
 ) {
     /**
      * Whether the P&L limits are frozen on the broker's [tradingDay]. A freeze follows the trading day the lock itself
@@ -288,6 +385,9 @@ internal class AccountRiskController(
             result
         }
     }
+    private val balanceWatches = MutableStateFlow<Map<Pair<String, String>, BalanceWatch>>(emptyMap())
+    // Each successful write saves the complete rule map, including any earlier in-memory loss latches.
+    private val unsavedCooldowns = MutableStateFlow<Set<Pair<String, String>>>(emptySet())
     private val mutableRules = MutableStateFlow(initial.getOrDefault(emptyMap()))
     val rules = mutableRules.asStateFlow()
     private val unreadable = MutableStateFlow(initial.isFailure)
@@ -364,6 +464,79 @@ internal class AccountRiskController(
         }
     }
 
+    /** The visible countdown reads only the latched time, never a session or a remote endpoint. */
+    fun savedRemainingMs(saved: LossCooldown): Long = saved.remainingMs(clock.now().toEpochMilliseconds())
+
+    fun cooldownRemainingMs(broker: BrokerPlugin, id: String): Long =
+        rules.value[broker.descriptor.id]?.get(id)?.cooldown?.let(::savedRemainingMs) ?: 0L
+
+    private fun nextBalance(
+        broker: BrokerPlugin, id: String, reading: BalanceReading, now: Long, rule: LossCooldown,
+    ): Pair<BalanceWatch, Boolean> {
+        val prior = balanceWatches.value[broker.descriptor.id to id]
+        if (prior == null || prior.broker !== broker) return BalanceWatch(broker, reading) to false
+        return prior.advance(reading, now, rule.minLossMicros)
+    }
+
+    /** Under storageMutex. Recheck the current local snapshot when an edit or submit beats the observer. */
+    private suspend fun latchLoss(broker: BrokerPlugin, id: String, snapshot: AccountSnapshot): LossCooldown? {
+        val login = broker.descriptor.id
+        val saved = rules.value[login]?.get(id) ?: return null
+        val current = saved.cooldown ?: return null
+        val key = login to id
+        if (!broker.market.value.connected) {
+            balanceWatches.value = balanceWatches.value - key
+            return current
+        }
+        if (snapshot.accountId != id) return current
+        val reading = snapshot.balanceReading() ?: return current
+        val now = clock.now().toEpochMilliseconds()
+        val (watch, triggered) = nextBalance(broker, id, reading, now, current)
+        if (balanceWatches.value[key] !== watch) balanceWatches.value = balanceWatches.value + (key to watch)
+        val observed = if (triggered) current.copy(lossAtMs = now) else current
+        if (observed != current || (login to id) in unsavedCooldowns.value) {
+            val updated = saved.copy(cooldown = observed)
+            if (!persist(broker, id, updated)) {
+                // Keep enforcing the freeze in memory even when the local store has failed.
+                unsavedCooldowns.value = unsavedCooldowns.value + (login to id)
+                mutableRules.value = rules.value + (login to (rules.value[login].orEmpty() + (id to updated)))
+            }
+        }
+        return observed
+    }
+
+    suspend fun configureCooldown(
+        broker: BrokerPlugin, id: String, minutes: Int?, hard: Boolean, minLossMicros: Long = 0L,
+    ): String? =
+        commands(broker, id).withLock {
+            storageMutex.withLock save@{
+                if (unreadable.value) return@save "无法读取风控设置，请检查本机存储。"
+                if (minutes != null && !validLossThreshold(minLossMicros)) return@save "请输入有效的余额降幅。"
+                if (minutes != null && minutes !in 1..10_080) return@save "请输入有效的冷静时长。"
+                val snapshot = runCatching { broker.openSession(id).state.value }.getOrNull()
+                if (snapshot == null || snapshot.accountId != id) return@save "账户已更新，请重新选择。"
+                val current = latchLoss(broker, id, snapshot)
+                val now = clock.now().toEpochMilliseconds()
+                val active = current?.takeIf { it.remainingMs(now) > 0 }
+                if (active?.hard == true) return@save "硬冻结期间无法修改或停用冷静期。"
+                val cooldown = minutes?.let {
+                    LossCooldown(it, hard, now, lossAtMs = active?.lossAtMs, minLossMicros = minLossMicros)
+                }
+                // Preserve dormant daily settings too. A cooldown never opts a broker into those rules.
+                val saved = rules.value[broker.descriptor.id]?.get(id) ?: AccountRiskRule()
+                if (!persist(broker, id, saved.copy(cooldown = cooldown))) return@save "风控设置保存失败，请重试。"
+                val key = broker.descriptor.id to id
+                val reading = snapshot.balanceReading()
+                balanceWatches.value = when {
+                    cooldown == null || !broker.market.value.connected -> balanceWatches.value - key
+                    current != null && current.minLossMicros == minLossMicros -> balanceWatches.value
+                    reading == null -> balanceWatches.value - key
+                    else -> balanceWatches.value + (key to BalanceWatch(broker, reading))
+                }
+                null
+            }
+        }
+
     suspend fun configureOrders(broker: BrokerPlugin, id: String, limits: AccountOrderLimits): String? =
         commands(broker, id).withLock {
             storageMutex.withLock {
@@ -415,6 +588,7 @@ internal class AccountRiskController(
         return withContext(NonCancellable) {
             try {
                 withContext(io) { store.write(STORE_KEY, Json.encodeToString(updated)) }
+                unsavedCooldowns.value = emptySet()
                 mutableRules.value = updated
                 true
             } catch (_: Exception) {
@@ -445,7 +619,29 @@ internal class AccountRiskController(
     }
 
     /** Why this account may not add exposure right now, or null. What only reduces it stays possible: see [refusal]. */
-    fun restriction(broker: BrokerPlugin, session: AccountSession): String? {
+    fun restriction(broker: BrokerPlugin, session: AccountSession): String? =
+        dailyRestriction(broker, session) ?: cooldownRestriction(broker, session)
+
+    private fun cooldownRestriction(broker: BrokerPlugin, session: AccountSession): String? {
+        val current = rules.value[broker.descriptor.id]?.get(session.account.id)?.cooldown ?: return null
+        val now = clock.now().toEpochMilliseconds()
+        val snapshot = session.state.value
+        val reading = snapshot.takeIf { broker.market.value.connected && it.accountId == session.account.id }?.balanceReading()
+        val triggered = reading != null && nextBalance(broker, session.account.id, reading, now, current).second
+        return cooldownMessage(broker, session, if (triggered) current.minutes * 60_000L else current.remainingMs(now))
+    }
+
+    fun displayRestriction(broker: BrokerPlugin, session: AccountSession, remaining: Long): String? =
+        dailyRestriction(broker, session) ?: cooldownMessage(broker, session, remaining)
+
+    private fun cooldownMessage(broker: BrokerPlugin, session: AccountSession, remaining: Long): String? {
+        if (remaining <= 0) return null
+        val warning = if ((broker.descriptor.id to session.account.id) in unsavedCooldowns.value)
+            " · 冷静期未能保存，请检查本机存储" else ""
+        return "亏损后冷静期 · 剩余 ${cooldownClock(remaining)} · 已暂停开仓和加仓$warning"
+    }
+
+    private fun dailyRestriction(broker: BrokerPlugin, session: AccountSession): String? {
         if (unreadable.value) return "本机风控记录无法读取，已暂停开仓和改单。"
         lockingTrigger(broker, session)?.let {
             return "${it.day} 交易日已锁定 · ${if (it.pnl < 0) "达到亏损额度" else "达到盈利额度"}"
@@ -571,23 +767,30 @@ internal class AccountRiskController(
      * why exposure may not grow right now, or null.
      */
     private suspend fun evaluate(broker: BrokerPlugin, session: AccountSession): String? = storageMutex.withLock {
-        if (!broker.capabilities.allowLocalPnlRules) return@withLock restriction(broker, session)
+        val id = session.account.id
+        latchLoss(broker, id, session.state.value)
+        evaluateDaily(broker, session) ?: cooldownRestriction(broker, session)
+    }
+
+    /** A cooling-off period must never mask another independently configured restriction. Under storageMutex. */
+    private suspend fun evaluateDaily(broker: BrokerPlugin, session: AccountSession): String? {
+        if (!broker.capabilities.allowLocalPnlRules) return dailyRestriction(broker, session)
         val id = session.account.id
         val fresh = freshPnl(broker, session)
         // A freeze is over once a fresh broker day reaches its end. That is saved at once: a snapshot that goes stale
         // later counts as frozen again, and would bring back a freeze that ended long ago.
         rule(broker, id).let { if (it.frozenUntil != null && fresh != null && fresh.first >= it.frozenUntil) persist(broker, id, it.copy(frozenUntil = null)) }
-        restriction(broker, session)?.let { return@withLock it }
-        val previous = pnlRule(broker, id) ?: return@withLock null
+        dailyRestriction(broker, session)?.let { return it }
+        val previous = pnlRule(broker, id) ?: return null
         val limits = previous.limits
-        val (day, pnl) = fresh ?: return@withLock "等待券商当日盈亏数据。"
+        val (day, pnl) = fresh ?: return "等待券商当日盈亏数据。"
         val lossReached = limits?.loss?.let { pnl <= -it } == true
         val profitReached = limits?.profit?.let { pnl >= it } == true
         if (limits == null || (!lossReached && !profitReached)) {
             if (previous.trigger != null && !persist(broker, id, previous.copy(trigger = null))) {
-                return@withLock "新交易日的解锁记录保存失败，请检查本机存储。"
+                return "新交易日的解锁记录保存失败，请检查本机存储。"
             }
-            return@withLock null
+            return null
         }
         val trigger = RiskTrigger(day, pnl, FlattenStatus.WAITING.takeIf { limits.action == RiskAction.FLATTEN })
         if (!persist(broker, id, previous.copy(trigger = trigger))) {
@@ -596,7 +799,7 @@ internal class AccountRiskController(
             val brokerId = broker.descriptor.id
             mutableRules.value = rules.value + (brokerId to (rules.value[brokerId].orEmpty() + (id to locked)))
         }
-        restriction(broker, session) ?: "子账户已触发交易锁定。"
+        return dailyRestriction(broker, session) ?: "子账户已触发交易锁定。"
     }
 
     private suspend fun commands(broker: BrokerPlugin, id: String): Mutex =
@@ -795,8 +998,52 @@ internal class AccountRiskController(
         }
     }
 
+    /** Observe configured children even when another account is selected. No network requests or per-child polling. */
+    private suspend fun monitorCooldowns(registry: BrokerRegistry) {
+        combine(registry.state, rules) { plugins, saved ->
+            plugins.mapNotNull { broker ->
+                val ids = saved[broker.descriptor.id]?.filterValues { it.cooldown != null }?.keys.orEmpty()
+                if (ids.isEmpty()) null else broker to ids
+            }
+        }.distinctUntilChanged().collectLatest { targets ->
+            storageMutex.withLock {
+                balanceWatches.value = balanceWatches.value.filter { (key, watch) ->
+                    targets.any { (broker, ids) -> broker === watch.broker && key.second in ids }
+                }
+            }
+            coroutineScope {
+                for ((broker, ids) in targets) launch {
+                    broker.catalog.map { catalog -> catalog.accounts.map { it.id }.filter { it in ids } }
+                        .distinctUntilChanged().collectLatest { children ->
+                            storageMutex.withLock {
+                                balanceWatches.value = balanceWatches.value.filter { (key, watch) ->
+                                    watch.broker !== broker || key.second in children
+                                }
+                            }
+                            coroutineScope {
+                                for (id in children) launch {
+                                    // Authorization and the session map may be replacing one another during reconnect.
+                                    while (isActive) {
+                                        val raw = runCatching { broker.openSession(id) }.getOrNull()
+                                        if (raw == null) { delay(1_000); continue }
+                                        combine(raw.state.map { it.balanceReading() }.distinctUntilChanged(),
+                                            broker.market.map { it.connected }.distinctUntilChanged()) { reading, connected ->
+                                            if (connected) reading else null
+                                        }.distinctUntilChanged().collect {
+                                            storageMutex.withLock { latchLoss(broker, id, raw.state.value) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
+        }
+    }
+
     /** Monitor every configured child on connected logins, including accounts not selected in the UI. */
     suspend fun monitor(registry: BrokerRegistry) = coroutineScope {
+        launch { monitorCooldowns(registry) }
         val active = mutableMapOf<Pair<String, String>, Job>()
         val lastRefresh = mutableMapOf<Pair<String, String>, Long>()
         while (isActive) {

@@ -1,6 +1,7 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.CmeTradingCalendars
 import com.unitrading.broker.Timeframe
 
 internal typealias IntradayKey = Pair<String, Timeframe>
@@ -19,6 +20,7 @@ internal class IntradayProjection private constructor(
     private val limit: Int,
     var bars: List<Candle>,
     private var lastMinute: Long,
+    private val symbol: String,
 ) {
     var changedClosed = false
         private set
@@ -47,18 +49,19 @@ internal class IntradayProjection private constructor(
             return Candle(start, open, high, low, minutes[at + count - 1].close, size)
         }
 
-        fun attach(frame: Timeframe, native: List<Candle>, minutes: List<Candle>, limit: Int): IntradayProjection? {
+        fun attach(frame: Timeframe, native: List<Candle>, minutes: List<Candle>, limit: Int, symbol: String = ""): IntradayProjection? {
             if (!frame.canProjectMinutes() || native.size < 2) return null
             val end = minutes.lastOrNull()?.timeMs ?: return null
             val current = native.last()
             val start = current.timeMs
             val width = frame.millis
+            if (CmeTradingCalendars.schedule(symbol)?.permits(start, start + width) == false) return null
             if (start % width != 0L || end !in start until start + width) return null
             // Require an exact closed-bar cross-check and equality of the in-progress snapshot.
             // This also checks that a mid-minute subscription included the earlier prints.
             if (native[native.lastIndex - 1] != fold(minutes, start - width, start - STEP)) return null
             if (current != fold(minutes, start, end)) return null
-            return IntradayProjection(width, start, limit, native, end)
+            return IntradayProjection(width, start, limit, native, end, symbol)
         }
     }
 
@@ -80,7 +83,9 @@ internal class IntradayProjection private constructor(
             affected += m.timeMs - m.timeMs % width
         }
         val revised = mutableListOf<Candle>()
+        val schedule = CmeTradingCalendars.schedule(symbol)
         for (start in affected) {
+            if (schedule?.permits(start, start + width) == false) return false
             val value = fold(minutes, start, minOf(end, start + width - STEP)) ?: return false
             val i = bars.binarySearchBy(start) { it.timeMs }
             if (i < 0 && start != previous + width) return false

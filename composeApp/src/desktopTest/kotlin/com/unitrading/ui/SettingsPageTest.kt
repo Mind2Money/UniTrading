@@ -39,6 +39,28 @@ class SettingsPageTest {
         return runtime
     }
 
+    @Test fun cooldownIsSearchableAndHardModeRequiresConfirmation() {
+        render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
+        compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-search").performTextReplacement("冷静期")
+        compose.onNodeWithTag("edit-loss-cooldown").assertIsDisplayed().performClick()
+        val threshold = compose.onNodeWithTag("cooldown-loss")
+        threshold.assertTextContains("100").performTextReplacement("-10")
+        compose.onNodeWithTag("save-cooldown-settings").assertIsNotEnabled()
+        threshold.performTextReplacement("1.125")
+        compose.onNodeWithTag("save-cooldown-settings").assertIsNotEnabled()
+        threshold.performTextReplacement("0")
+        compose.onNodeWithTag("save-cooldown-settings").assertIsEnabled()
+        threshold.performTextReplacement("100.25")
+        compose.onNodeWithTag("cooldown-minutes").performTextReplacement("0")
+        compose.onNodeWithTag("save-cooldown-settings").assertIsNotEnabled()
+        compose.onNodeWithTag("cooldown-minutes").performTextReplacement("10")
+        compose.onNodeWithTag("cooldown-hard").performScrollTo().performClick()
+        compose.onNodeWithTag("save-cooldown-settings").assertIsEnabled().performClick()
+        compose.onNodeWithText("≥ 100.25", substring = true, useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("confirm-hard-cooldown").assertIsDisplayed()
+    }
+
     @Test fun desktopSearchReturnsUsableRowsAcrossCategories() {
         render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
         compose.onNodeWithTag("open-settings").performClick()
@@ -165,6 +187,10 @@ class SettingsPageTest {
             compose.onNodeWithTag("nav-3").performClick()
             compose.onNodeWithTag("settings-font-STANDARD").assertDoesNotExist()
             compose.onNodeWithTag("settings-nav-SETTINGS_RISK").assertDoesNotExist()
+            compose.onNodeWithTag("edit-loss-cooldown").performScrollTo().performClick()
+            compose.onNodeWithTag("cooldown-loss").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("cooldown-minutes").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("cancel-cooldown-settings").performClick()
             compose.onNodeWithTag("edit-account-order-limits").performScrollTo().performClick()
             compose.onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
             compose.onNodeWithTag("cancel-account-order-limits").performClick()
