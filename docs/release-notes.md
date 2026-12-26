@@ -2,7 +2,8 @@
 
 ## 简体中文
 
-- 社区新增品种筛选、连续浏览、本地草稿、编辑与引用、图片评论和右侧详情。图表可预览后分享，历史成交可发布仅自己可见的复盘。
+- 社区新增品种筛选、连续浏览、本地草稿、编辑与引用和右侧详情。
+- 桌面端可从交易历史生成单笔复盘、同合约多笔复盘和每日战报。客户端在确认发布后上传原图与缩略图，初始仅自己可见，默认隐藏价格、数量、手续费和盈亏金额。新动态仅接受交易历史生成的配图，评论仅支持文字。旧图片保留原有访问权限。
 - 指标库新增使用说明、版本关联、评分、授权申请和创作者统计。新增按账户分组的周榜、月榜、稳定性、连胜、复盘榜和累计曲线。新用户公开、参榜默认关闭，跨日记录逐次确认。需同步升级社区服务。
 
 - 「隐藏交易记录」与设置中的「历史成交标记」双向同步，重启后保留选择。回放使用独立的显示开关。
@@ -44,7 +45,8 @@
 
 ## English
 
-- Community adds symbol filters, continuous browsing, local drafts, edits, quotes, image replies and a desktop detail pane. Preview chart snapshots and create private reviews from closed trades.
+- Community adds symbol filters, continuous browsing, local drafts, edits, quotes and a desktop detail pane.
+- Create single-trade, multi-trade and daily reports from desktop trade history. The app renders both sizes locally and uploads them on confirmation. Reports start private with prices, quantities, fees and cash results hidden. New post images must come from trade history. Replies are text-only. Existing images keep their access controls.
 - Indicators gain guides, version links, ratings, access requests and creator statistics. New views cover weekly and monthly results, consistency, streaks, reviews and cumulative performance by account. Public sharing and ranking start off for new users. History requires explicit consent per snapshot. Update the community service alongside the client.
 
 - Hide trade history and Trade execution markers now control the same saved preference. Replay keeps its own visibility setting.

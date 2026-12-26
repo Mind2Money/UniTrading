@@ -17,7 +17,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
-import com.unitrading.chart.drawing.rememberDrawingImagePicker
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -30,7 +29,9 @@ internal data class StudioDraft(val body:String="",val tags:String="",val photos
 
 internal fun CommunityFeed.snapshot()=StudioDraft(draft,tags,photos,privacy,quote,editId,card)
 internal fun CommunityFeed.restoreDraft(d:StudioDraft=StudioDraft()) {
-    draft=d.body;tags=d.tags;photos=d.photos;privacy=d.privacy;quote=d.quote;editId=d.edit;card=d.card;original=null
+    tradeReport=null;disclosure=ReportPrivacy()
+    draft=d.body;tags=d.tags;photos=if(d.edit.isEmpty())emptyList() else d.photos
+    privacy=d.privacy;quote=d.quote;editId=d.edit;card=d.card;original=null
 }
 
 internal fun CommunityFeed.composeDraft(value:StudioDraft,raw:CommunityCard?=null) {
@@ -51,7 +52,10 @@ internal fun StudioSession(feed:CommunityFeed,runtime:TradingRuntime,bridge:Comm
     DisposableEffect(feed,owner) {
         if(!feed.draftsLoaded) {
             if(feed.snapshot().empty)runCatching {
-                runtime.communityDraft(owner)?.let { feed.restoreDraft(Json.decodeFromString<StudioDraft>(it)) }
+                runtime.communityDraft(owner)?.let {
+                    val saved=Json.decodeFromString<StudioDraft>(it)
+                    feed.restoreDraft(if(saved.edit.isNotEmpty())saved else saved.copy(card=CommunityCard(),photos=emptyList()))
+                }
             }.onFailure { feed.notice="本机草稿读取失败" }
             feed.draftsLoaded=true
         }
@@ -61,6 +65,26 @@ internal fun StudioSession(feed:CommunityFeed,runtime:TradingRuntime,bridge:Comm
     LaunchedEffect(state,feed.write) {
         if(feed.write)delay(550)
         saveDraft(feed,runtime,owner)
+    }
+    val request=bridge?.historyRequest
+    LaunchedEffect(request,feed.write,feed.page.tradeImages) {
+        if(request!=null && !feed.write) {
+            bridge.historyRequest=null
+            if(!feed.snapshot().empty) {
+                feed.notice="请先处理当前草稿，可在草稿中重新选择交易历史"
+                feed.write=true
+            } else {
+                runCatching {
+                    require(feed.page.tradeImages==1)
+                    val book=requireNotNull(reportBook(runtime,request.broker,request.account))
+                    val row=request.trade
+                    require(book.rows.contains(row))
+                    feed.attach(book.select(ReportMode.SINGLE,reportDay(row.closedAtMs),setOf(row.id),
+                        request.frame.takeIf { it in reportFrames }?:Timeframe.M5))
+                    feed.write=true
+                }.onFailure { feed.notice=if(feed.page.tradeImages!=1)"请先升级交易复盘服务" else "无法匹配该笔平仓，检查账户、方向及合约规格" }
+            }
+        }
     }
     val raw=bridge?.pending
     LaunchedEffect(raw,feed.write) {
@@ -89,7 +113,8 @@ private fun saveDraft(feed:CommunityFeed,runtime:TradingRuntime,owner:String) {
     val d=feed.snapshot()
     // Explicitly revealed review fields and overlays are never retained across restarts.
     runCatching {
-        runtime.communityDraft(owner,if(d.empty)"" else Json.encodeToString(d.copy(card=d.card.redacted())))
+        val safe=if(d.edit.isEmpty())d.copy(photos=emptyList(),card=CommunityCard()) else d.copy(card=d.card.redacted())
+        runtime.communityDraft(owner,if(safe.empty)"" else Json.encodeToString(safe))
     }.onFailure { if(!d.empty)feed.notice="未能保存本机草稿" }
 }
 
@@ -168,8 +193,6 @@ internal fun Discussion(feed:CommunityFeed,p:SocialPost) {
     val c=TradingColors
     var comment by remember { mutableStateOf("") }
     var parent by remember { mutableStateOf<SocialReply?>(null) }
-    var photo by remember {mutableStateOf("")}
-    val picker=rememberDrawingImagePicker { bytes->if(bytes!=null)feed.upload(scope,bytes){photo=it} }
     Row(verticalAlignment=Alignment.CenterVertically) {
         WideLabel("评论 ${p.replies}",Modifier.weight(1f),bold=true)
         listOf(false,true).forEach { hot->FeedButton(if(hot)"热门" else "最新",soft=feed.hotReplies==hot,enabled=!feed.sending){
@@ -199,14 +222,10 @@ internal fun Discussion(feed:CommunityFeed,p:SocialPost) {
     parent?.let { FeedButton("回复 @"+it.author+"  ×",soft=true){parent=null} }
     OutlinedTextField(comment,{comment=it.take(200)},Modifier.fillMaxWidth(),placeholder={Text("写下评论，可 @ 用户名")},singleLine=true)
     Row {
-        FeedButton(if(photo.isBlank())"添加图片" else "移除图片",enabled=!feed.uploading&&!feed.sending){
-            if(photo.isEmpty())picker() else photo=""
-        }
-        FeedButton("发送评论",AppIcons.Send,soft=true,enabled=!feed.sending&&!feed.uploading&&(comment.isNotBlank()||photo.isNotEmpty())){
+        FeedButton("发送评论",AppIcons.Send,soft=true,enabled=!feed.sending&&!feed.uploading&&comment.isNotBlank()){
             feed.discussion(scope,p.item,"comment",fields={
-                put("body",comment.trim());put("photo",photo);put("parent",parent?.id?:0L)
-            }){ comment="";parent=null;photo="" }
+                put("body",comment.trim());put("parent",parent?.id?:0L)
+            }){ comment="";parent=null }
         }
     }
-    if(photo.isNotBlank())CommunityPhoto(feed,photo,Modifier.size(92.dp))
 }

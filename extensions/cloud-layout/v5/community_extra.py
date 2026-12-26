@@ -164,15 +164,14 @@ def actions(db,now,who,data,day,reply):
         return send()
     if op=='post':
         body,topics,photos,privacy=(data.get('body',''),data.get('topics',[]),data.get('photos',[]),data.get('visibility'))
-        if (not valid_text(body,1000) or not (body.strip() or photos) or privacy not in ('public','followers','self')
+        if (not valid_text(body,1000) or not body.strip() or privacy not in ('public','followers','self')
                 or not isinstance(topics,list) or len(topics)>5 or not all(valid_text(t,20) and t.strip()
-                and not re.search(r'[,#\s]',t) for t in topics) or not media_ready(db,who,photos)):
+                and not re.search(r'[,#\s]',t) for t in topics) or photos!=[]):
             return bad()
         if db.execute("SELECT count(*) FROM social_notes WHERE author=? AND created>?",(who,now-86400)).fetchone()[0]>=50:
             return reply('QUOTA',429)
         i=db.execute("INSERT INTO social_notes(author,body,topics,visibility,created) VALUES(?,?,?,?,?)",
                      (who,body.strip(),','.join(dict.fromkeys(topics)),privacy,now)).lastrowid
-        db.executemany("UPDATE social_media SET post=?,position=? WHERE id=?",[(i,n,v) for n,v in enumerate(photos)])
         return send(item='n'+str(i))
     if op=='moderate':
         if not admin(who): return reply('DENIED',403)

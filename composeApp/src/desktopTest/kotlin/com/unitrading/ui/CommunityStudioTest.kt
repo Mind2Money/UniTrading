@@ -84,15 +84,24 @@ class CommunityStudioTest {
         val runtime=TradingRuntime(MemorySnapshotStore(),listOf(broker),includeDemoBrokers=false).apply { paused.value=true }
         val requests=java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
         val bridge=CommunityBridge {}
-        bridge.present(reviewCard(trade,spec,frame))
+        val uploads=java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+        val now=kotlin.time.Clock.System.now().toEpochMilliseconds()
+        val closed=trade.copy(symbol=broker.spec.symbol,openedAtMs=now-360000,closedAtMs=now-60000)
+        runBlocking { runtime.analyticsCache.update(broker.descriptor.id,"100",listOf(closed)) }
+        bridge.review(HistoryRequest(broker,"100",closed,frame))
         val client=CommunityActions({},{}).also { a->
             a.authorName={"tester"}
+            a.reportRenderer=::renderTradeImage
             a.pine=CommunityPine({7L}) { _,op,payload->
+                if(op=="pine-media") {
+                    uploads.add(payload)
+                    return@CommunityPine "a".repeat(32).encodeToByteArray()
+                }
                 check(op=="pine-social")
                 val req=Json.parseToJsonElement(payload.decodeToString()).jsonObject
                 requests.add(req)
                 when(req.getValue("op").jsonPrimitive.content) {
-                    "read"->"""{"phase":1,"studio":true,"limit":20,"me":{"name":"tester"},"posts":[{"item":"n2","author":"mike","body":"review demo"}]}"""
+                    "read"->"""{"phase":1,"studio":true,"tradeImages":1,"limit":20,"me":{"name":"tester"},"posts":[{"item":"n2","author":"mike","body":"review demo"}]}"""
                     "unread"->"""{"unread":0}"""
                     "comments"->"""{"comments":[{"id":7,"author":"mike","body":"test thread","stamp":1700000000}]}"""
                     else->"""{"ok":true}"""
@@ -101,16 +110,20 @@ class CommunityStudioTest {
         }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f),LocalChartPlatform provides ChartPlatform.DESKTOP){
-                TradingTheme { CommunityWorkspace(client,runtime,broker,"one",Modifier.fillMaxSize(),{},{},bridge=bridge) }
+                TradingTheme { CommunityWorkspace(client,runtime,broker,"100",Modifier.fillMaxSize(),{},{},bridge=bridge) }
             }
         }
         waitUntil(timeoutMillis=15000){onAllNodesWithTag("social-publish").fetchSemanticsNodes().isNotEmpty()}
         fun posts()=requests.filter { it["op"]?.jsonPrimitive?.content=="post" }
-        assertTrue(posts().isEmpty())
+        waitUntil(timeoutMillis=20000){onAllNodesWithTag("report-preview").fetchSemanticsNodes().isNotEmpty()}
+        assertTrue(uploads.isEmpty() && posts().isEmpty())
         onNodeWithTag("social-body").performScrollTo().performTextInput("复盘记录")
         onNodeWithTag("social-publish").performClick()
         waitUntil(timeoutMillis=10000){posts().isNotEmpty()}
         val post=posts().single()
+        assertEquals("UTR1\n",uploads.single().decodeToString(0,5))
+        assertEquals("a".repeat(32),post.getValue("photos").jsonArray.single().jsonPrimitive.content)
+        assertFalse("private" in post.toString())
         assertEquals("self",post.getValue("visibility").jsonPrimitive.content)
         assertEquals("review",post["card"]!!.jsonObject.getValue("kind").jsonPrimitive.content)
         assertFalse("quantity" in post.toString() || "prices" in post.toString() || "pnl" in post.toString())

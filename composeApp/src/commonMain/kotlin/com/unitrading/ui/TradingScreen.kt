@@ -584,7 +584,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             showCommunity = value
         }
         val communityBridge = remember(accountKey) { CommunityBridge { showSocialTab(true) } }
-        val shareCharts = LocalCommunity.current?.pine != null
+        val reviewsEnabled = LocalCommunity.current?.reportRenderer != null && reportEligible(plugin.descriptor.environment)
         var communityQuery by remember { mutableStateOf<String?>(null) }
         var settingsWorkspace by remember { mutableStateOf("main") }
         var settingsChart by remember { mutableStateOf("main") }
@@ -2214,7 +2214,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             UpWick = part(ThemeColor.UP_WICK), DownWick = part(ThemeColor.DOWN_WICK))
                     }
                     CompositionLocalProvider(LocalChartPineState provides chartData.pine,
-                        LocalCapture provides if (shareCharts && rangeBars == null) communityBridge to chartId else null,
+                        LocalCapture provides null,
                         LocalTradingPalette provides chartColors,
                         LocalLandscapePlot provides if (!immersive) null else LandscapePlot(
                             interactive = active && !focusedPlot && !orderActive,
@@ -2420,7 +2420,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         modifier, compact = compact && !singleLine, trailing = {
                             if (phoneScreen) chartToolbarEnd(target.takeIf { rangeTicksFor(it) != null }, narrowPhoneCloud)
                         }, phoneLayout = phonePicker,
-                        onShare = if (shareCharts && rangeTicksFor(target)==null) ({ communityBridge.charts[target]?.invoke() }) else null,
+                        onShare = null,
                         onAlerts = if (hasAlertRail(workspace)) null else ({ openAlertsFor(target, selectedInstrument, selectedFrame) }),
                         chartStyleControl = {
                             ChartStyleMenu(chartPreferences.styleForChart(target), framed = !phoneScreen) { style ->
@@ -3429,8 +3429,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 val callbacks = TerminalActions(
                                     select = { selectWorkspacePosition.value(target, it) },
                                     locate = { selectWorkspaceTrade.value(target, it) },
-                                    review = if (shareCharts) ({ trade, spec ->
-                                        communityBridge.present(reviewCard(trade, spec, timeframe))
+                                    review = if (reviewsEnabled && targetSession!=null) ({ trade, _ ->
+                                        communityBridge.review(HistoryRequest(plugin, targetSession.account.id, trade, timeframe))
                                     }) else null,
                                     navigate = { name, fill -> locateWorkspaceRecord.value(target, name, fill) },
                                     close = { closeWorkspacePosition.value(target, it, false) },

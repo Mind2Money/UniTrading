@@ -27,6 +27,8 @@ internal data class CommunityCard(
 )
 internal class CommunityBridge(val publish:()->Unit) {
     val charts=mutableMapOf<String,()->Unit>()
+    var historyRequest by mutableStateOf<HistoryRequest?>(null)
+    fun review(request:HistoryRequest) { historyRequest=request; publish() }
     var pending by mutableStateOf<CommunityCard?>(null)
     var locate by mutableStateOf<CommunityCard?>(null)
     fun present(card:CommunityCard) { pending=card;publish() }

@@ -5,6 +5,10 @@ test "$(id -u)" = 0
 umask 077
 test -f /var/lib/utauth/accounts.db
 test -f /opt/utauth/service.py
+if [[ -e /opt/utauth/community_hub.py ]]; then
+  echo "Custom Hub service found. Use the Hub-aware upgrade package to preserve the installed extensions." >&2
+  exit 1
+fi
 /usr/bin/python3 -c 'import service, time, community_extra, community_media, community_studio, PIL.Image; assert hasattr(service,"layouts") and hasattr(service,"pine") and hasattr(service,"drawing_templates") and hasattr(service,"account_labels") and hasattr(service,"community_social") and service.social_day(int(time.time()))'
 backup=$(mktemp -d /root/ut-backup.XXXXXXXX)
 echo "Backup: $backup"

@@ -772,6 +772,10 @@ def community_social(db, now, who, data=None):
         return type(v) is str and len(v)<=limit and not re.search(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]',v)
     day=social_day(now)
     op=data.get('op')
+    if ((op in ('post','edit','comment') and data.get('photo','')!='') or
+            (op=='comment' and data.get('photos',[])!=[]) or
+            (isinstance(op,str) and op.startswith('hub-') and (data.get('photos') or data.get('photo')))):
+        return reply('FORMAT',400)
     import community_extra as extra
     extra.bind(db,who)
     enabled=extra.ENABLED

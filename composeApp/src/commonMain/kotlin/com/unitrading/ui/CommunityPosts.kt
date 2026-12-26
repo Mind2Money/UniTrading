@@ -84,17 +84,13 @@ private val privacyText=listOf("公开","仅关注者","仅自己")
 internal fun privacyLabel(key:String)=privacyText.getOrNull(privacyChoices.indexOf(key)) ?: ""
 
 @Composable
-private fun Pictures(feed:CommunityFeed,photos:List<String>,removable:Boolean=false) {
+private fun Pictures(feed:CommunityFeed,photos:List<String>) {
     photos.chunked(2).forEach { row ->
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             row.forEach { id ->
                 Box(Modifier.weight(1f)) {
                     CommunityPhoto(feed,id,Modifier.fillMaxWidth().heightIn(max=320.dp)
                         .aspectRatio(if(photos.size==1)1.88f else 1.5f).clip(RoundedCornerShape(11.dp)),group=photos)
-                    if(removable)IconButton({feed.photos=feed.photos-id},
-                        Modifier.align(Alignment.TopEnd).size(34.dp).background(TradingColors.Surface,CircleShape)) {
-                        Icon(AppIcons.Close,"移除图片",Modifier.size(18.dp))
-                    }
                 }
             }
             if(row.size==1 && photos.size>1)Spacer(Modifier.weight(1f))
@@ -104,7 +100,14 @@ private fun Pictures(feed:CommunityFeed,photos:List<String>,removable:Boolean=fa
 
 @Composable
 internal fun NoteBody(feed:CommunityFeed,p:SocialPost,expanded:Boolean=false) {
-    CardPreview(p.card)
+    if(p.card.kind=="review" && p.photos.isNotEmpty() && p.card.prices.isEmpty() && p.card.pnl.isEmpty()) {
+        val label=when(p.card.side) {
+            "每日战报"->"每日战报"
+            "多笔复盘"->p.card.symbol+" · 多笔复盘"
+            else->p.card.symbol+" · 单笔复盘"
+        }
+        WideLabel(listOf(label,p.card.strategy,"未经券商核验").filter { it.isNotBlank() }.joinToString(" · "),size=13)
+    } else CardPreview(p.card)
     if(p.quote.isNotEmpty())FeedButton("引用动态  ·  "+p.quote,AppIcons.Link,soft=true){
         feed.go(SocialQuery("item",query=p.quote),true)
     }
@@ -121,12 +124,12 @@ internal fun NoteBody(feed:CommunityFeed,p:SocialPost,expanded:Boolean=false) {
 @Composable
 private fun Composer(feed:CommunityFeed) {
     val scope=rememberCoroutineScope()
-    val picker=rememberDrawingImagePicker { bytes ->
-        if(bytes!=null && feed.photos.size<4) feed.upload(scope,bytes){feed.photos=feed.photos+it}
-    }
+    var picking by remember(feed.reportContext) { mutableStateOf<ReportBook?>(null) }
+    val preview=reportPreview(feed)
+    picking?.let { book-> TradePicker(feed,book){picking=null}; return }
     val tags=feed.tags.split(Regex("[#，,、\\s]+")).filter { it.isNotBlank() }.distinct()
     val valid=tags.size<=5 && tags.all { it.length<=20 }
-    val close={feed.write=false}
+    val close={if(!feed.uploading && !feed.sending)feed.write=false}
     var clear by remember { mutableStateOf(false) }
     val title=when {feed.editId.isNotEmpty()->"编辑动态";feed.card.kind=="review"->"发布复盘";feed.card.kind=="chart"->"分享图表";else->"发布动态"}
     FeedDialog(title,close,{
@@ -135,8 +138,9 @@ private fun Composer(feed:CommunityFeed) {
         }
         FeedButton("保留草稿",enabled=!feed.uploading,click=close)
         FeedButton("发布",AppIcons.Send,primary=true,tag="social-publish",
-            enabled=valid && !feed.uploading && !feed.sending && (feed.draft.isNotBlank()||feed.photos.isNotEmpty()||feed.card.kind!="note")) {
-            feed.change(scope,if(feed.editId.isEmpty())"post" else "edit",{
+            enabled=valid && (feed.tradeReport==null || preview!=null) && !feed.uploading && !feed.sending && (feed.draft.isNotBlank()||feed.photos.isNotEmpty()||feed.card.kind!="note")) {
+            val request=buildJsonObject {
+                put("op",if(feed.editId.isEmpty())"post" else "edit")
                 if(feed.page.studio){
                     if(feed.editId.isNotBlank())put("item",feed.editId)
                     put("card",Json.encodeToJsonElement(feed.card));put("quote",feed.quote)
@@ -144,7 +148,8 @@ private fun Composer(feed:CommunityFeed) {
                 put("body",feed.draft);put("visibility",feed.privacy)
                 putJsonArray("topics"){tags.forEach{add(it)}}
                 putJsonArray("photos"){feed.photos.forEach{add(it)}}
-            }) {
+            }
+            feed.publish(scope,request,preview) {
                 feed.restoreDraft(StudioDraft(privacy=if(feed.page.studio)"self" else "public"))
                 feed.write=false;feed.search="";feed.go(SocialQuery())
             }
@@ -156,21 +161,29 @@ private fun Composer(feed:CommunityFeed) {
         }
         if(feed.page.studio) {
             if(feed.quote.isNotEmpty())FeedButton("引用 "+feed.quote+"  ×"){feed.quote=""}
-            if(feed.card.kind=="review")OutlinedTextField(feed.card.strategy,{feed.card=feed.card.copy(strategy=it.take(40))},
+            if(feed.tradeReport!=null)OutlinedTextField(feed.card.strategy,{feed.card=feed.card.copy(strategy=it.take(40))},
                 Modifier.fillMaxWidth(),label={Text("策略标签")},singleLine=true)
-            CaptureOptions(feed)
-            CardPreview(feed.card)
+            if(feed.tradeReport!=null) ReportOptions(feed,preview)
+            else if(feed.photos.isEmpty())CardPreview(feed.card)
         }
         OutlinedTextField(feed.draft,{ feed.draft=it.take(1000) },Modifier.fillMaxWidth().testTag("social-body"),
             placeholder={Text(if(feed.card.kind=="review")"入场逻辑、执行偏差、下次如何改进…" else "分享你的交易想法…")},minLines=4,maxLines=10,shape=RoundedCornerShape(14.dp))
         WideLabel("${feed.draft.length} / 1000",size=12,color=TradingColors.Muted)
-        Pictures(feed,feed.photos,true)
-        FeedButton(if(feed.uploading)"正在上传…" else "添加图片  ${feed.photos.size}/4",AppIcons.Add,soft=true,
-            enabled=!feed.uploading && !feed.sending && feed.photos.size<4,click=picker)
+        Pictures(feed,feed.photos)
+        if(feed.editId.isEmpty() && feed.renderer!=null)FeedButton(if(feed.uploading)"正在上传…" else "从交易历史添加图片",
+            AppIcons.Add,soft=true,enabled=!feed.uploading && !feed.sending,tag="report-history") {
+            val book=runCatching { feed.reportBookSource() }.getOrNull()
+            when {
+                feed.page.tradeImages!=1 -> feed.notice="请先升级交易复盘服务"
+                book==null -> feed.notice="仅支持 Tradovate 或 Rithmic 子账户的美元平仓记录"
+                book.rows.isEmpty() -> feed.notice="当前子账户暂无平仓记录"
+                else -> picking=book
+            }
+        }
         OutlinedTextField(feed.tags,{feed.tags=it.take(110)},Modifier.fillMaxWidth(),singleLine=true,
             placeholder={Text("#话题，例如 MNQ、交易心理")},isError=!valid)
         if(!valid)Text("最多 5 个话题，每个不超过 20 个字",color=TradingColors.Loss)
-        Text("图片选中后会暂存到社区服务。请遮挡账号和余额，单张上限 8 MB。",fontSize=12.sp,color=TradingColors.Muted)
+        if(feed.tradeReport!=null)Text("仅在确认发布时上传预览图。重启后需重新选择交易记录。",fontSize=12.sp,color=TradingColors.Muted)
         if(feed.notice.isNotBlank())Text(feed.notice,color=TradingColors.Loss)
     }
 }

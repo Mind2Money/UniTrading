@@ -26,6 +26,49 @@ def variants(raw):
             yield size,out.getvalue()
 
 
+def report_parts(raw,now):
+    """Validate a client-rendered pair. This is a format check, never broker verification."""
+    import community_studio as studio
+    from service import social_day
+    from PIL import Image
+    cut=raw.find(b'\n',5,2054)
+    if cut<0: raise ValueError('header')
+    info=json.loads(raw[5:cut].decode('utf-8'))
+    if (type(info) is not dict or set(info)!={'version','source','board','kind','day','count','card','bytes'}
+            or type(info['version']) is not int or info['version']!=1
+            or info['source'] not in ('Tradovate','Rithmic') or info['board'] not in ('live','eval')
+            or type(info['count']) is not int or type(info['bytes']) is not int):
+        raise ValueError('header')
+    card=info['card']
+    if (not studio.valid_card(card,now) or set(card)!={'kind','symbol','at','start','side','seconds'}
+            or card['kind']!='review' or card['at']>now+180 or info['day']!=social_day(card['at'])):
+        raise ValueError('card')
+    kind,count=info['kind'],info['count']
+    if kind=='DAY':
+        valid=card['symbol']=='DAY' and card['seconds']==86400 and card['side']=='每日战报' and 1<=count<=100000
+    else:
+        valid=(card['symbol']!='DAY' and card['seconds'] in (60,300,900) and (
+            kind=='SINGLE' and count==1 and card['side'] in ('多单','空单') or
+            kind=='MULTI' and 2<=count<=12 and card['side']=='多笔复盘'))
+    if not valid: raise ValueError('kind')
+    split=cut+1+info['bytes']
+    if not (0<info['bytes']<=2097152 and 0<len(raw)-split<=409600):
+        raise ValueError('size')
+    parts=[('full',raw[cut+1:split]),('thumb',raw[split:])]
+    for (_,data),shape in zip(parts,[(1692,900),(752,400)]):
+        # Only baseline, single-scan JFIF from the renderer. No EXIF, comments, trailers or extra frames.
+        if (not data.startswith(b'\xff\xd8\xff\xe0\x00\x10JFIF\x00') or not data.endswith(b'\xff\xd9')
+                or re.search(b'\xff[\xe1-\xef\xfe\xc2]',data) or data.count(b'\xff\xda')!=1
+                or data.count(b'\xff\xd9')!=1 or data.count(b'\xff\xd8')!=1):
+            raise ValueError('jpeg')
+        with Image.open(BytesIO(data),formats=['JPEG']) as image:
+            if (image.size!=shape or image.mode!='RGB' or len(image.applist)!=1
+                    or image.applist[0][0]!='APP0' or image.applist[0][1][-2:]!=b'\0\0'):
+                raise ValueError('shape')
+            image.load()  # bounded decode only, no raster creation from trading data, resize or encoding
+    return info,parts
+
+
 class Media:
     def __init__(self,db_path):
         self.bucket=os.getenv('UT_MEDIA_BUCKET')
@@ -78,11 +121,11 @@ class Media:
 def cleanup(db,path,now):
     store=Media(path)
     rows=db.execute("""SELECT id FROM social_media WHERE post IS NULL AND
-        (slot='discard' OR ((slot IS NULL OR slot='uploading') AND created<?)) LIMIT 1000""",(now-86400,)).fetchall()
+        (slot='discard' OR ((slot IS NULL OR slot IN ('uploading','trade')) AND created<?)) LIMIT 1000""",(now-86400,)).fetchall()
     for ident, in rows:
         # Reserve stale uploads before external I/O so they cannot be attached mid-cleanup.
         n=db.execute("""UPDATE social_media SET slot='discard' WHERE id=? AND post IS NULL
-                        AND (slot IN ('discard','uploading') OR slot IS NULL)""",(ident,)).rowcount
+                        AND (slot IN ('discard','uploading','trade') OR slot IS NULL)""",(ident,)).rowcount
         db.commit()
         if n:
             store.discard(ident)
@@ -126,9 +169,13 @@ def send(db,raw,who,now,db_path,reply):
     ident=secrets.token_hex(16)
     db.execute('INSERT INTO social_media(id,owner,created,slot) VALUES(?,?,?,?)',(ident,who,now,'uploading'))
     db.commit()
-    # Decode, remove metadata and persist outside any SQLite transaction.
+    # Validate and persist outside any SQLite transaction. Only profile/cover uploads need transcoding.
+    info=None
     try:
-        parts=list(variants(raw))
+        if raw.startswith(b'UTR1\n'):
+            info,parts=report_parts(raw,now)
+        else:
+            parts=list(variants(raw))
     except ImportError:
         return reply('UNAVAILABLE',503)
     except Exception:
@@ -139,5 +186,9 @@ def send(db,raw,who,now,db_path,reply):
             store.write(ident+'-'+size+'.jpg',body)
     except Exception:
         return reply('UNAVAILABLE',503)
-    db.execute("UPDATE social_media SET slot=NULL WHERE id=?",(ident,))
+    if not db.execute("UPDATE social_media SET slot=? WHERE id=? AND slot='uploading'",
+                      ('trade' if info else None,ident)).rowcount:
+        return reply('UNAVAILABLE',503)
+    if info:
+        db.execute("INSERT INTO trade_images(id,meta) VALUES(?,?)",(ident,json.dumps(info)))
     return reply(ident)

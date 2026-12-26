@@ -31,8 +31,70 @@ class Studio(unittest.TestCase):
         return dict(kind='review',symbol='MES',seconds=60,at=self.now,start=self.now-180,
                     strategy='回踩',side='多单')
 
+    def packet(self,kind='SINGLE',**overrides):
+        import io
+        from PIL import Image
+        def jpeg(shape):
+            raw=io.BytesIO()
+            Image.new('RGB',shape,'white').save(raw,'JPEG')
+            return raw.getvalue()
+        full,thumb=jpeg((1692,900)),jpeg((752,400))
+        card=self.review()
+        del card['strategy']
+        if kind=='MULTI':card.update(side='多笔复盘')
+        if kind=='DAY':card.update(symbol='DAY',seconds=86400,side='每日战报')
+        info=dict(version=1,source='Tradovate',board='eval',count=1 if kind=='SINGLE' else 3,
+                  day=s.social_day(self.now),kind=kind,card=card,bytes=len(full))
+        return b'UTR1\n'+json.dumps(dict(info,**overrides)).encode()+b'\n'+full+thumb,card,full,thumb
+
+    def test_report_attachment(self):
+        self.assertEqual(self.page()['tradeImages'],1)
+        for kind in ['SINGLE','MULTI','DAY']:
+            raw,card,full,thumb=self.packet(kind)
+            image=self.file('luna',raw).decode()
+            args=dict(photos=[image],visibility='followers',card=card)
+            self.call('alex','post',400,**args)
+            self.call(op='post',code=400,**dict(args,card=dict(card,symbol='FAKE')))
+            self.call(op='profile',code=400,avatar=image)
+            key=self.note(**args)
+            self.call(op='post',code=400,**args)
+            self.call(op='edit',code=400,item=key,body='change',**dict(args,photos=[]))
+            self.call(op='edit',item=key,body='keep',**args)
+            for size,expected in [('full',full),('thumb',thumb)]:
+                req=json.dumps(dict(id=image,size=size)).encode()
+                self.file('alex',req,404)
+                self.assertEqual(self.file('luna',req),expected)
+            self.call(op='remove',item=key)
+            self.file('luna',req,404)
+
+    def test_rejected_uploads(self):
+        for bad in (dict(source='Demo'),dict(board='demo'),dict(count=2),dict(user='abc'),dict(day='2000-01-01'),
+                    dict(count=True),dict(card=self.chart()),dict(bytes=-1),dict(card=dict(self.review(),prices='x'))):
+            self.file('luna',self.packet(**bad)[0],400)
+        raw,card,full,thumb=self.packet()
+        for bad in [raw[:-1],raw+b'xx',raw.replace(thumb,full),raw.replace(b'JFIF',b'Exif'),b'UTR1\n{}\n']:
+            self.file('luna',bad,400)
+        image=self.upload()
+        self.call(op='post',code=400,visibility='public',card=card,photos=[image])
+        self.call(op='post',code=400,visibility='public',card=card)
+        self.call(op='post',code=400,visibility='public',card={},photos=[image])
+        self.call(op='edit',code=400,item=self.note(),visibility='public',card={},photos=[image])
+        image=self.file('luna',raw).decode()
+        with closing(s.connect()) as db,db:
+            db.execute("UPDATE social_media SET created=created-90000 WHERE id=?",(image,))
+        self.call(op='post',code=400,visibility='public',card=card,photos=[image])
+        import community_media
+        with closing(s.connect()) as db,db:
+            community_media.cleanup(db,s.db_path,self.now)
+            self.assertFalse(db.execute('SELECT * FROM trade_images').fetchall())
+
     def test_new_db_and_note_privacy(self):
-        first=self.note(card=self.chart(),body='')
+        self.call(op='post',code=400,visibility='public',card=self.chart())
+        # Simulate the pre-upgrade row without allowing new standalone chart submissions.
+        first=self.note()
+        with closing(s.connect()) as db, db:
+            db.execute("INSERT INTO note_details VALUES(?,?,?,?,?,?)",
+                       (int(first[1:]),'chart','MNQ',json.dumps(self.chart()),'',0))
         second=self.note('alex',quote=first)
         self.assertEqual(self.page('alex',page='item',query=second)['posts'][0]['quote'],first)
         self.assertEqual(self.page(filter='charts',symbol='MNQ')['posts'][0]['card'],self.chart())
@@ -49,8 +111,9 @@ class Studio(unittest.TestCase):
         self.call(op='post',code=400,card=dict(self.review(),start=self.now+1),visibility='public')
 
     def test_empty_body_review_and_filters(self):
-        key=self.note(body='',card=self.review(),topics=['MES'])
-        self.note('alex',card=self.review(),visibility='self')
+        raw=self.packet()[0]
+        key=self.note(body='',card=self.review(),topics=['MES'],photos=[self.file('luna',raw).decode()])
+        self.note('alex',card=self.review(),visibility='self',photos=[self.file('alex',raw).decode()])
         for k in (dict(page='profile',author='luna',filter='journal'),dict(filter='reviews',symbol='MES'),
                   dict(page='rank',period='reviews'),dict(page='search',query='回踩')):
             self.assertEqual([p['item'] for p in self.page(**k)['posts']],[key])
@@ -69,7 +132,13 @@ class Studio(unittest.TestCase):
             return self.call(who,op,code,item=key,studio=True,**kw)
         parent=talk('mike','comment',body='@alex Test')['comments'][0]['id']
         self.assertTrue(self.page('alex',page='inbox')['messages'])
-        answer=talk(op='comment',parent=parent,photo=photo,body='reply')['comments'][0]
+        talk(op='comment',code=400,parent=parent,photo=photo,body='reply')
+        self.call(op='comment',code=400,item=key,body='legacy',photo=photo)
+        answer=talk(op='comment',parent=parent,body='reply')['comments'][0]
+        # Retain access to an old photo reply.
+        with closing(s.connect()) as db,db:
+            db.execute("UPDATE reply_info SET photo=? WHERE id=?",(photo,answer['id']))
+            db.execute("UPDATE social_media SET slot='reply' WHERE id=?",(photo,))
         self.assertEqual(answer['target'],'mike')
         self.file('mike',raw)
         talk('alex','pinReply',403,id=parent,on=True)

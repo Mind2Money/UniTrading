@@ -9,6 +9,9 @@ import community_extra as social
 
 def schema(db):
     for stmt in (
+        "CREATE TABLE IF NOT EXISTS trade_images(id TEXT PRIMARY KEY,meta TEXT NOT NULL)",
+        """CREATE TRIGGER IF NOT EXISTS remove_trade_images AFTER DELETE ON social_media BEGIN
+            DELETE FROM trade_images WHERE id=OLD.id; END""",
         """CREATE TABLE IF NOT EXISTS note_details(
             post INTEGER PRIMARY KEY,kind TEXT,symbol TEXT,card TEXT,quote TEXT,edited INTEGER)""",
         "CREATE INDEX IF NOT EXISTS by_symbol ON note_details(symbol,kind,post)",
@@ -97,16 +100,29 @@ def write_note(db,now,who,data,day,reply):
         return reply('FORMAT',400)
     if edit and (social.owner_of(db,key,day)!=who or key[0]!='n'):
         return reply('DENIED',403)
-    old=set()
+    # Existing images and legacy chart cards remain readable. Edits cannot replace them.
     if edit:
         i=int(key[1:])
-        old={p for p, in db.execute("SELECT id FROM social_media WHERE post=? AND owner=?",(i,who))}
-    if not social.media_ready(db,who,[p for p in photos if p not in old]):
+        old=[p for p, in db.execute("SELECT id FROM social_media WHERE post=? AND owner=? ORDER BY position",(i,who))]
+        previous=db.execute("SELECT card FROM note_details WHERE post=?",(i,)).fetchone()
+        prior=json.loads(previous[0]) if previous else {}
+        def identity(c):
+            defaults={'kind':'note','lines':[],'markers':[],'studies':[],'prices':'','quantity':'','pnl':'','strategy':''}
+            return {**defaults,**c}
+        if old!=photos or identity(prior)!=identity(card):
+            return reply('FORMAT',400)
+    elif card.get('kind')=='review':
+        if len(photos)!=1:return reply('FORMAT',400)
+        row=db.execute("""SELECT t.meta FROM trade_images t JOIN social_media m ON t.id=m.id
+            WHERE m.id=? AND m.owner=? AND m.slot='trade' AND m.post IS NULL AND m.created>=?""",
+            (photos[0],who,now-3600)).fetchone()
+        if not row or {k:v for k,v in card.items() if k!='strategy'}!=json.loads(row[0])['card']:
+            return reply('FORMAT',400)
+    elif photos or card.get('kind','note')!='note':
         return reply('FORMAT',400)
     fields=(body.strip(),','.join(dict.fromkeys(tags)),privacy)
     if edit:
         db.execute("UPDATE social_notes SET body=?,topics=?,visibility=? WHERE id=?",(*fields,i))
-        db.executemany("UPDATE social_media SET slot='discard',post=NULL WHERE id=?",[(p,) for p in old-set(photos)])
     else:
         if db.execute("SELECT count(*) FROM social_notes WHERE author=? AND created>?",(who,now-86400)).fetchone()[0]>=50:
             return reply('QUOTA',429)
@@ -151,14 +167,12 @@ def discussion(db,now,who,data,day,reply):
     if op=='comment':
         body,photo,parent=data.get('body',''),data.get('photo',''),data.get('parent',0)
         target=author_of(parent)
-        if (not social.valid_text(body,200) or type(photo) is not str or not (body.strip() or photo)
-                or photo and not social.media_ready(db,who,[photo]) or type(parent) is not int or parent and not target):
+        if (not social.valid_text(body,200) or photo!='' or not body.strip()
+                or type(parent) is not int or parent and not target):
             return reply('FORMAT',400)
         i=db.execute("INSERT INTO social_comments(item,who,body,created) VALUES(?,?,?,?)",
                      (key,who,body.strip(),now)).lastrowid
         db.execute("INSERT INTO reply_info VALUES(?,?,?,0)",(i,parent,photo))
-        if photo:
-            db.execute("UPDATE social_media SET slot='reply' WHERE id=?",(photo,))
         recipients={owner}
         if target:recipients.add(target)
         for name in set(re.findall(r'@([A-Za-z0-9_]{1,32})',body)[:5]):
@@ -302,7 +316,7 @@ def standings(db,who,board,start,end,period,only,offset,limit):
 
 def decorate(db,who,day,board,page,user,mode,period,ago,result):
     stats={}
-    result.update(studio=True,stats=stats)
+    result.update(studio=True,tradeImages=1,stats=stats)
     if page=='home':
         topics=Counter()
         for tags, in db.execute("""SELECT topics FROM social_notes WHERE removed=0 AND visibility='public'

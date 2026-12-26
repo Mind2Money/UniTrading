@@ -6,6 +6,7 @@ import com.unitrading.license.Live
 import com.unitrading.license.LayoutTabs
 import com.unitrading.ui.LayoutCatalog
 import com.unitrading.ui.LayoutEntry
+import com.unitrading.ui.renderTradeImage
 import kotlinx.coroutines.withContext
 import com.unitrading.ui.CommunityActions
 import java.io.IOException
@@ -41,6 +42,7 @@ internal class WindowsCommunity(
         runCatching { links.forget(tab) }.onFailure { actions.linkWarning = true }
     }
     val actions = CommunityActions(Live::openCommunity, Live::openLayouts).apply {
+        reportRenderer = ::renderTradeImage
         saveLayout = Live::saveLayout
         authorName = { LayoutTabs.owner() }
         aliasSync = { epoch, save, select ->

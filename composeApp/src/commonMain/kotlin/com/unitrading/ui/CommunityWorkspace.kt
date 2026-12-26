@@ -293,7 +293,17 @@ internal fun CommunityWorkspace(actions:CommunityActions, runtime:TradingRuntime
                 val name=actions.authorName?.invoke().orEmpty()
                 tab?.get(api,current,name) ?: CommunityFeed(api,current,name)
             }
-            SideEffect {feed.openChart=openChart;feed.watch=watch}
+            SideEffect {
+                feed.openChart=openChart;feed.watch=watch
+                feed.renderer=actions.reportRenderer
+                val context=active to childId
+                if(feed.reportContext!=null && feed.reportContext!=context && feed.tradeReport!=null) {
+                    feed.detachReport()
+                    feed.notice="子账户已切换，请重新选择交易历史"
+                }
+                feed.reportContext=context
+                feed.reportBookSource={reportBook(runtime,active,childId)}
+            }
             StudioSession(feed,runtime,bridge)
             val route=feed.route
             var input by remember {mutableStateOf(feed.search)}
@@ -349,9 +359,9 @@ internal fun CommunityWorkspace(actions:CommunityActions, runtime:TradingRuntime
                     }
                 }
             }
-            if(bridge?.pending!=null && !feed.loading && feed.page.phase>0 && !feed.page.studio)
-                FeedDialog("社区服务需要升级",{bridge.pending=null}) {
-                    Text("当前服务暂不支持图表和复盘。预览尚未上传，请升级社区服务后重试。")
+            if(bridge?.historyRequest!=null && !feed.loading && feed.page.phase>0 && !feed.page.studio)
+                FeedDialog("社区服务需要升级",{bridge.historyRequest=null}) {
+                    Text("请先升级交易复盘服务。尚未上传任何交易记录。")
                 }
             if(feed.sharing) ShareDialog(feed,runtime,active,childId)
             if(feed.rules) RuleDialog { feed.rules=false }
@@ -526,7 +536,7 @@ internal fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit
     frame(if(p.script)"脚本详情" else if(p.notePost)"动态详情" else "盈亏与核验详情",close,{
         if(p.script && canOpen)FeedButton(if(p.access=="invite"&&!p.allowed)"查看授权说明" else "在图表中打开",AppIcons.Candlestick,primary=true){
             close();library(if(feed.page.studio)"UT:"+p.item else p.title)
-        } else if(p.card.kind!="note" && feed.openChart!=null)FeedButton("在图表中查看",AppIcons.Candlestick,primary=true){
+        } else if(p.card.kind!="note" && p.card.symbol!="DAY" && feed.openChart!=null)FeedButton("在图表中查看",AppIcons.Candlestick,primary=true){
             if(feed.openChart?.invoke(p.card)==true) close() else feed.notice="当前行情源不支持该合约或图表暂不可切换"
         } else FeedButton("完成",primary=true,click=close)
     }) {

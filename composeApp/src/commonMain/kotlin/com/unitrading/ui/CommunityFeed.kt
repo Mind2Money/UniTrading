@@ -38,7 +38,7 @@ internal data class SocialPost(
     val stamp:Long,val decision:String,val body:String)
 @Serializable
 internal data class SocialPage(
-    val studio:Boolean=false,val hot:List<String> = emptyList(),val stats:CommunityStats=CommunityStats(),
+    val tradeImages:Int=0,val studio:Boolean=false,val hot:List<String> = emptyList(),val stats:CommunityStats=CommunityStats(),
     val phase:Int=0, val limit:Int=30, val admin:Boolean=false,val unread:Int=0,
     val profiles:Map<String,SocialProfile> = emptyMap(), val messages:List<SocialMessage> = emptyList(),
     val reports:List<SocialReport> = emptyList(),val blocked:List<String> = emptyList(),
@@ -114,6 +114,11 @@ internal class CommunityFeed(val api:CommunityPine,val epoch:Long,val viewer:Str
     var unread by mutableIntStateOf(0)
     var hidden by mutableStateOf("")
     var card by mutableStateOf(CommunityCard())
+    var renderer by mutableStateOf<ReportRenderer?>(null)
+    var reportBookSource:()->ReportBook?={null}
+    var reportContext by mutableStateOf<Pair<BrokerPlugin,String>?>(null)
+    var tradeReport by mutableStateOf<TradeReport?>(null)
+    var disclosure by mutableStateOf(ReportPrivacy())
     var original by mutableStateOf<CommunityCard?>(null)
     var editId by mutableStateOf("")
     var quote by mutableStateOf("")
@@ -206,6 +211,29 @@ internal class CommunityFeed(val api:CommunityPine,val epoch:Long,val viewer:Str
             } catch(e:CancellationException){throw e}
             catch(e:Exception){notice="图片上传失败，请检查图片格式、大小和网络连接"}
             finally{uploading=false}
+        }
+    }
+    fun publish(scope:CoroutineScope,request:JsonObject,rendered:RenderedTrade?,done:()->Unit) {
+        val report=tradeReport
+        if(report==null) {
+            if(editId.isEmpty() && (photos.isNotEmpty() || card.kind!="note")) {
+                notice="请从交易历史重新导入复盘图"
+                return
+            }
+            act(scope,request,done)
+            return
+        }
+        if(rendered==null || sending || uploading || api.session()!=epoch)return
+        val cardSnapshot=card
+        val privacySnapshot=disclosure
+        if(page.tradeImages!=1 || !report.book.current(report)) {
+            notice="交易记录已变化或服务尚未升级，请重新导入"
+            return
+        }
+        upload(scope,report.packet(rendered)) { id->
+            if(tradeReport===report && cardSnapshot==card && privacySnapshot==disclosure && report.book.current(report)) {
+                act(scope,JsonObject(request + ("photos" to JsonArray(listOf(JsonPrimitive(id))))),done)
+            } else notice="交易历史已变化，请重新确认"
         }
     }
     fun change(scope:CoroutineScope,op:String,fields:JsonObjectBuilder.()->Unit={},success:()->Unit={}) =

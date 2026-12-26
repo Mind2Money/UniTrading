@@ -40,7 +40,11 @@ class PhaseOne(unittest.TestCase):
         self.file('unknown',req,401)
         self.file('mike',b'no-image',400)
         self.call('mike','post',400,body='x',visibility='public',photos=[image])
-        key=self.note('followers',[image])
+        self.call(op='post',code=400,body='x',visibility='public',photos=[image])
+        key=self.note('followers')
+        # Existing photo posts keep their original access checks after an upgrade.
+        with closing(s.connect()) as db, db:
+            db.execute("UPDATE social_media SET post=?,position=0 WHERE id=?",(int(key[1:]),image))
         self.assertFalse(any(p['item']==key for p in self.call()['posts']))
         self.assertFalse(self.page('mike',filter='notes')['posts'])
         self.file('mike',req,404)
