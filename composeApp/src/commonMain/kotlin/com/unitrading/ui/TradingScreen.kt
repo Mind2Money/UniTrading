@@ -596,8 +596,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             showSettings = true
         }
         var showOrder by remember { mutableStateOf(false) }
-        val orderFlowSupported = plugin.orderFlow != null && chartFeed.descriptor.environment !in setOf(BrokerEnvironment.REMOTE_DEMO, BrokerEnvironment.LIVE)
-        var showOrderFlow by remember(plugin) { mutableStateOf(false) }
+        var showOrderFlow by remember(chartFeed) { mutableStateOf(false) }
         val detachedOrderRequests = remember(plugin) { mutableStateMapOf<String, Int>() }
         var orderPanelState by orderSession.panelState
         // The docked order bar's "更多设置" fold. It opens at once and is saved, so the next order and the next start find it as it was left.
@@ -884,11 +883,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 regularHistory.watchRegularHistory(regularTargets, regularPreload)
             }
         }
-        val focusedDetached = detachedWorkspaces.firstOrNull { chartWindowKey(it) == activeWindow }
-        val flowActive = focusedDetached == null && showOrderFlow
+        // Pine owns the legacy snapshot. The analysis panel collects its own read-only tape.
         val pineActiveTape = pineFootprintCharts[activeChart] == true
-        LaunchedEffect(chartFeed, symbol, executionSymbol, flowActive, mobileTab, pineActiveTape) {
-            chartFeed.watchOrderFlow(symbol.takeIf { flowActive || pineActiveTape })
+        LaunchedEffect(chartFeed, symbol, executionSymbol, mobileTab, pineActiveTape) {
+            chartFeed.watchOrderFlow(symbol.takeIf { pineActiveTape })
         }
         DisposableEffect(chartFeed) { onDispose { chartFeed.watchOrderFlow(null) } }
         LaunchedEffect(symbol, executionSymbol) {
@@ -1510,6 +1508,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val tablet = !nativeDesktop && minOf(sizeWithBars.width, sizeWithBars.height) >= 600.dp
                 val desktop = tablet || (maxWidth >= 900.dp && layoutHeight >= 600.dp)
                 val desktopStyle = nativeDesktop || tablet
+                val flowAvailable = desktopStyle && chartFeed.marketData != null
+                val flowVisible = flowAvailable && showOrderFlow
+                LaunchedEffect(flowAvailable) { if (!flowAvailable) showOrderFlow = false }
                 val panelMode by runtime.tradingPreferences.desktopOrderMode.collectAsState()
                 val floatingMode = desktopStyle && panelMode == com.unitrading.app.DesktopOrderMode.FLOATING
                 val phoneScreen = !nativeDesktop && !tablet && !desktop
@@ -1607,7 +1608,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 // The order page of compact screens is the one chosen in the settings: the sheet over the chart, which shares
                 // the chart surface and never dims it, the dock measured alongside the chart, or a dialog.
-                val chartFirst = compact && mobileTab == 1 && !showOrderFlow
+                val chartFirst = compact && mobileTab == 1 && !flowVisible
                 val unifiedChartBar = desktop || (tablet && chartFirst)
                 val immersive = chartFirst && phoneLandscape
                 if (phoneScreen) ChartFullscreenEffect(phoneLandscape)
@@ -1949,7 +1950,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
                     isBackEnabled = compact && mobileTab == 3 && showActivity, onBackCompleted = { showActivity = false })
                 NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
-                    isBackEnabled = compact && showOrderFlow, onBackCompleted = { showOrderFlow = false })
+                    isBackEnabled = compact && flowVisible, onBackCompleted = { showOrderFlow = false })
                 NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
                     isBackEnabled = tablet && chartFullscreen && !keyboardOpen,
                     onBackCompleted = { chartFullscreen = false; fullscreenTicket = false })
@@ -1981,7 +1982,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         horizontalArrangement = Arrangement.spacedBy(if (narrowCloud) 0.dp else 4.dp)) {
                         if (rangeChart != null) ChartSessionControls(ChartSession.ELECTRONIC,
                             onSession = { value -> selectChartSession(rangeChart, value) })
-                        if (compact && orderFlowSupported) ActionIcon(WorkspaceIcons.orderFlow, "订单流分析", "open-order-flow") {
+                        if (compact && flowAvailable) ActionIcon(WorkspaceIcons.orderFlow, "订单流分析", "open-order-flow") {
                             closeOrder(); showOrderFlow = true
                         }
                         if (!localDemo) Box(if (tradingWarning == null) endSlot else Modifier) {
@@ -3569,8 +3570,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             order = { m, minimize -> workspaceOrder(mainTarget, m, minimize) },
                             terminal = { m -> workspaceTerminal(mainTarget, m) },
                             terminalSummary = if (nativeDesktop) "" else "持仓 ${mainAccount.positions.size} · 挂单 ${terminalOrders(mainAccount).rows.size}",
-                            orderFlow = if (orderFlowSupported) { { m -> OrderFlowPanel(plugin, instrument, timeframe, m) { showOrderFlow = false } } } else null,
-                            orderFlowOpen = showOrderFlow, onOrderFlowOpenChange = { showOrderFlow = it }, windowOverlay = windowOverlay,
+                            orderFlow = if (flowAvailable) { { m -> OrderFlowPanel(chartFeed, instrument, timeframe, m) { showOrderFlow = false } } } else null,
+                            orderFlowOpen = flowVisible, onOrderFlowOpenChange = { showOrderFlow = it }, windowOverlay = windowOverlay,
                             analytics = if (desktopStyle) { { m, close ->
                                 Column(m.background(colors.Shell)) {
                                     PanelHeader("交易分析", Modifier.background(colors.Surface), subtitle = aliases.account(plugin.descriptor.id, mainSession.account),
@@ -3721,8 +3722,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                     },
                     mobileContent = {
-                    if (showOrderFlow) {
-                        OrderFlowPanel(plugin, instrument, timeframe, Modifier.weight(1f).fillMaxWidth()) { showOrderFlow = false }
+                    if (flowVisible) {
+                        OrderFlowPanel(chartFeed, instrument, timeframe, Modifier.weight(1f).fillMaxWidth()) { showOrderFlow = false }
                     } else {
                         when (mobileTab) {
                             4 -> accountHub(Modifier.weight(1f).fillMaxWidth())

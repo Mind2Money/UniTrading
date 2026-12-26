@@ -18,6 +18,9 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.DesktopLayoutController
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
+import com.unitrading.broker.marketdata.*
+import com.unitrading.broker.orderflow.*
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Test
 import java.io.File
@@ -38,7 +41,7 @@ class OrderFlowUiTest {
         val base = if (spec == mes) 550_000L else source.market.value.quotes.getValue(spec.symbol).bid
         val trades = (0..149).map { index ->
             MarketTrade(at + index * 6_000L, base + (index % 9 - 4) * spec.tickSize,
-                (index % 12 + 1).toLong(), when (index % 5) { 0 -> null; 1, 2 -> Side.SELL; else -> Side.BUY })
+                if (index % 7 == 0) (index % 60 + 30L) else (index % 12 + 1).toLong(), when (index % 5) { 0 -> null; 1, 2 -> Side.SELL; else -> Side.BUY })
         }
         return OrderFlowSnapshot(spec.executionSymbol, trades,
             bids = (0..9).map { DepthLevel(base - it * spec.tickSize, (it * 13 + 7).toLong()) },
@@ -48,8 +51,25 @@ class OrderFlowUiTest {
     }
 
     private fun plugin(flow: MutableStateFlow<OrderFlowSnapshot>, onWatch: (String?) -> Unit = {}) = object : BrokerPlugin by source {
-        override val orderFlow = flow
-        override fun watchOrderFlow(symbol: String?) = onWatch(symbol)
+        override val marketData = object : MarketDataSource {
+            override val provider = MarketProvider.RITHMIC
+            override fun trades(symbol: String) = kotlinx.coroutines.flow.flow {
+                val spec = if (symbol == mes.symbol) mes else source.instruments.first { it.symbol == symbol }
+                val contract = TradeContract(MarketSession(provider), spec, CmeElectronicSession(at - 1000, at + 4_000_000))
+                onWatch(symbol)
+                try {
+                    flow.collect { update ->
+                        emit(if (update.connected) TradeBatch(contract, TapeStatus.LIVE,
+                            added = update.trades.mapIndexed { i, trade -> TapePrint(i + 1L, trade) },
+                            truncated = update.truncated) else TradeBatch(null, TapeStatus.DISCONNECTED))
+                    }
+                } finally { onWatch(null) }
+            }
+        }
+    }
+
+    private fun ComposeUiTest.loaded(tag: String) {
+        waitUntil(timeoutMillis = 15_000L) { onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun ComposeUiTest.capture(name: String) {
@@ -85,22 +105,51 @@ class OrderFlowUiTest {
         } }
         onNodeWithTag("order-flow-panel").assertIsDisplayed()
         onNodeWithTag("close-order-flow").assertIsDisplayed()
-        for (tool in listOf("FOOTPRINT", "PROFILE", "DELTA", "TAPE")) {
+        loaded("orderflow-footprint-bars")
+        for (tool in listOf("FOOTPRINT", "PROFILE", "DELTA", "TAPE", "BUBBLES")) {
             onNodeWithTag("flow-tab-$tool").performScrollTo().performClick()
             if (tool == "FOOTPRINT") {
+                val fixed = bounds("orderflow-price-header")
                 onNodeWithTag("orderflow-footprint-bars").performTouchInput { swipeLeft() }
+                assertEquals(fixed, bounds("orderflow-price-header"))
                 onNodeWithTag("orderflow-price-header").assertIsDisplayed()
-                onNodeWithTag("orderflow-footprint-price-550100").assertIsDisplayed()
+                onNodeWithTag("orderflow-footprint-price-550025").assertIsDisplayed()
+            }
+            if (tool == "BUBBLES") {
+                loaded("flow-bubble-plot")
+                if (width > 670) {
+                    loaded("flow-large-0")
+                    onNodeWithTag("flow-large-0").performClick()
+                    onNodeWithTag("flow-bubble-detail").assertIsDisplayed()
+                    capture("$name-selected-bubble")
+                    onNodeWithTag("flow-bubble-detail").performClick()
+                    onNodeWithTag("flow-sort-size").performClick()
+                    loaded("flow-large-0")
+                }
+                capture("$name-bubbles")
+                if (width == 1000) {
+                    // Tap the first print at the lowest price, 20 seconds into the first minute.
+                    onNodeWithTag("flow-bubble-plot").performTouchInput { click(Offset(42f, this.height - 60f)) }
+                    onNodeWithTag("flow-bubble-detail").assertIsDisplayed().performClick()
+                }
+                onNodeWithTag("flow-merge").performScrollTo().performClick()
+                loaded("flow-bubble-plot")
+                onNodeWithTag("flow-bubble-grid").performScrollTo().performClick()
+                loaded("flow-footprint-dot")
+                onAllNodesWithTag("flow-footprint-dot", useUnmergedTree = true).onFirst().assertIsDisplayed()
+                capture("$name-bubble-grid")
             }
             onNodeWithTag("close-order-flow").assertIsDisplayed()
             val panel = onNodeWithTag("order-flow-panel").fetchSemanticsNode().boundsInRoot
             val close = onNodeWithTag("close-order-flow").fetchSemanticsNode().boundsInRoot
             assertTrue(close.left >= panel.left && close.right <= panel.right + 1f)
             assertTrue(close.top >= panel.top && close.bottom <= panel.bottom + 1f)
-            capture("$name-${tool.lowercase()}")
+            if (tool != "BUBBLES") capture("$name-${tool.lowercase()}")
         }
         onNodeWithTag("flow-tab-TAPE").performScrollTo().performClick()
+        loaded("orderflow-tape-state")
         onNodeWithTag("flow-tape-min-size").performTextReplacement("10")
+        loaded("orderflow-tape-state")
         onNodeWithTag("flow-tape-pause").performClick()
         runOnIdle { flow.value = flow.value.copy(trades = flow.value.trades.drop(1) + MarketTrade(at + 1_000_000, 550_000, 99, Side.BUY),
             truncated = true, startedAtMs = at + 6_000) }
@@ -108,11 +157,12 @@ class OrderFlowUiTest {
         onAllNodesWithText("99").assertCountEquals(0)
         capture("$name-tape-paused")
         onNodeWithTag("flow-tape-pause").performClick()
+        waitUntil(timeoutMillis = 15_000L) { onAllNodesWithText("99").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("99").assertIsDisplayed()
     }
 
-    @Test fun narrowPhoneCanReachAllTools() = panelTest(320, 680, "phone")
-    @Test fun landscapeCanReachAllTools() = panelTest(840, 400, "landscape")
+    @Test fun narrowDesktopPanelCanReachAllTools() = panelTest(368, 580, "split")
+    @Test fun shortDesktopPanelCanReachAllTools() = panelTest(840, 400, "landscape")
     @Test fun tabletCanReachAllTools() = panelTest(768, 1024, "tablet")
     @Test fun desktopCanReachAllTools() = panelTest(1000, 800, "desktop")
 
@@ -129,7 +179,7 @@ class OrderFlowUiTest {
 
     @Test fun chartLayersDoNotExposeRetiredDepthPanel() = runDesktopComposeUiTest(width = 412, height = 860) {
         val spec = source.instruments.first()
-        val watched = mutableListOf<String?>()
+        val watched = CopyOnWriteArrayList<String?>()
         val broker = plugin(MutableStateFlow(snapshot(spec))) { watched += it }
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
@@ -154,25 +204,21 @@ class OrderFlowUiTest {
         onNodeWithTag("rail-dom").assertDoesNotExist()
     }
 
-    @Test fun closingAnalysisAndLeavingMobileChartStopTheSubscription() = runDesktopComposeUiTest(width = 412, height = 860) {
-        val spec = source.instruments.first()
-        val watched = mutableListOf<String?>()
-        val broker = plugin(MutableStateFlow(snapshot(spec))) { watched += it }
+    private fun phone(width: Int, height: Int) = runDesktopComposeUiTest(width = width, height = height) {
+        val watched = CopyOnWriteArrayList<String?>()
+        val broker = plugin(MutableStateFlow(snapshot(source.instruments.first()))) { watched += it }
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
-        setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
-            Box(Modifier.requiredSize(412.dp, 860.dp)) { TradingScreen(runtime) }
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
+            Box(Modifier.requiredSize(width.dp, height.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("open-order-flow").performClick()
-        onNodeWithTag("order-flow-panel").assertIsDisplayed()
-        runOnIdle { assertEquals(spec.symbol, watched.last()) }
-        onNodeWithTag("close-order-flow").performClick()
+        onNodeWithTag("open-order-flow").assertDoesNotExist()
+        onNodeWithTag("rail-order-flow").assertDoesNotExist()
         onNodeWithTag("order-flow-panel").assertDoesNotExist()
-        runOnIdle { assertEquals(null, watched.last()) }
-        onNodeWithTag("open-order-flow").performClick()
-        onNodeWithTag("nav-0").performClick()
-        onNodeWithTag("order-flow-panel").assertDoesNotExist()
-        runOnIdle { assertEquals(null, watched.last()) }
+        assertTrue(watched.isEmpty())
     }
+
+    @Test fun phonePortraitHasNoAnalysisOrFeed() = phone(412, 860)
+    @Test fun phoneLandscapeHasNoAnalysisOrFeed() = phone(860, 412)
 
     @Test fun unsupportedBrokersKeepTheCurrentWorkspace() = runDesktopComposeUiTest(width = 412, height = 860) {
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(source)).apply { paused.value = true }
@@ -185,7 +231,7 @@ class OrderFlowUiTest {
 
     @Test fun sidebarOrderFlowTakesHalfTheChartAndKeepsOtherPanels() = runDesktopComposeUiTest(width = 1600, height = 1000) {
         val spec = source.instruments.first()
-        val watched = mutableListOf<String?>()
+        val watched = CopyOnWriteArrayList<String?>()
         val broker = plugin(MutableStateFlow(snapshot(spec))) { watched += it }
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
@@ -216,20 +262,31 @@ class OrderFlowUiTest {
         assertEquals(chart.top, panel.top)
         assertEquals(chart.bottom, panel.bottom)
         otherPanels.forEach { (tag, original) -> assertEquals(original, bounds(tag), "$tag stays in place") }
-        runOnIdle { assertEquals(spec.symbol, watched.last()) }
+        waitUntil(timeoutMillis = 15_000L) { watched.lastOrNull() == spec.symbol }
+        onNodeWithTag("flow-expand").performClick()
+        assertEquals(area, bounds("order-flow-panel"))
+        onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
+        loaded("flow-bubble-plot")
+        onNodeWithTag("flow-merge").performScrollTo().performClick()
+        loaded("flow-bubble-plot")
+        onNodeWithTag("flow-expand").performClick()
+        assertEquals(panel, bounds("order-flow-panel"))
+        assertEquals(listOf(spec.symbol), watched.toList())
+        onNodeWithTag("flow-tab-FOOTPRINT").performScrollTo().performClick()
+        loaded("orderflow-footprint-bars")
         capture("desktop-workspace")
         onNodeWithTag("rail-order-flow").performClick()
         onNodeWithTag("rail-order-flow").assertIsOff()
         onNodeWithTag("order-flow-panel").assertDoesNotExist()
         assertEquals(originalChart, bounds("desktop-chart"))
-        runOnIdle { assertEquals(null, watched.last()) }
+        waitUntil(timeoutMillis = 15_000L) { watched.isNotEmpty() && watched.last() == null }
         onNodeWithTag("rail-order-flow").performClick()
         onNodeWithTag("close-order-flow").performClick()
         onNodeWithTag("rail-order-flow").assertIsOff()
         onNodeWithTag("order-flow-panel").assertDoesNotExist()
         assertEquals(originalChart, bounds("desktop-chart"))
         otherPanels.forEach { (tag, original) -> assertEquals(original, bounds(tag)) }
-        runOnIdle { assertEquals(null, watched.last()) }
+        waitUntil(timeoutMillis = 15_000L) { watched.isNotEmpty() && watched.last() == null }
         assertEquals(before, runtime.desktopLayout.preferences.value)
     }
 
@@ -297,52 +354,78 @@ class OrderFlowUiTest {
         onNodeWithTag("chart-symbol").performScrollTo().assertIsDisplayed()
         onNodeWithTag("open-order-flow").assertDoesNotExist()
         onNodeWithTag("close-order-flow").assertIsDisplayed()
+        loaded("orderflow-footprint-prices")
         assertTrue(bounds("orderflow-footprint-prices").height >= 36f, "The short analysis panel must show at least one complete footprint row: prices=${bounds("orderflow-footprint-prices")}, panel=${bounds("order-flow-panel")}")
-        val firstPrice = source.market.value.quotes.getValue(spec.symbol).bid + 4 * spec.tickSize
-        onNodeWithTag("orderflow-footprint-price-$firstPrice").assertIsDisplayed()
+        val lastPrice = snapshot(spec).trades.last().price
+        onNodeWithTag("orderflow-footprint-price-$lastPrice").assertIsDisplayed()
         capture("narrow-desktop-workspace")
     }
 
-    @Test fun resizingAnOpenSidebarToPhoneKeepsAnalysisAndMobileNavigationUsable() = runDesktopComposeUiTest(width = 1600, height = 1000) {
+    @Test fun tabletOpensAloneAndReleasesTapeOnResizeToPhone() = runDesktopComposeUiTest(width = 1024, height = 820) {
         val spec = source.instruments.first()
-        val watched = mutableListOf<String?>()
+        val watched = CopyOnWriteArrayList<String?>()
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin(MutableStateFlow(snapshot(spec))) { watched += it }))
             .apply { paused.value = true }
-        var width by mutableStateOf(1600.dp)
-        var height by mutableStateOf(1000.dp)
-        setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
-            Box(Modifier.requiredSize(width, height)) { TradingScreen(runtime) }
+        var width by mutableStateOf(1024.dp)
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
+            Box(Modifier.requiredSize(width, 820.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
-        // End any hover and allow TooltipBox's dismissal to finish before disposing the desktop tree.
-        onNodeWithTag("desktop-workspace").performMouseInput { moveTo(Offset(1f, this.height - 1f)); exit() }
-        mainClock.advanceTimeBy(400)
-        waitForIdle()
-        runOnIdle { width = 412.dp; height = 860.dp }
-        onNodeWithTag("desktop-workspace").assertDoesNotExist()
+        if (onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty()) onNodeWithText("跳过").performTouchInput { click() }
+        onNodeWithTag("rail-order-flow").performScrollTo().performTouchInput { click() }
+        loaded("orderflow-footprint-bars")
+        assertEquals(bounds("desktop-chart-area"), bounds("order-flow-panel"))
+        onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performTouchInput { click() }
+        onNodeWithTag("flow-tab-BUBBLES").assertIsSelected()
+        loaded("flow-bubble-plot")
+        capture("tablet-workspace")
+        onNodeWithTag("rail-terminal").assertIsOff()
+        assertTrue(runtime.desktopLayout.preferences.value.terminalOpen)
+        assertEquals(listOf(spec.symbol), watched.toList())
+        runOnIdle { width = 412.dp }
         onNodeWithTag("rail-order-flow").assertDoesNotExist()
-        onNodeWithTag("order-flow-panel").assertIsDisplayed()
-        onNodeWithTag("close-order-flow").assertIsDisplayed()
-        onNodeWithTag("mobile-navigation").assertIsDisplayed()
-        capture("phone-from-desktop-sidebar")
-        onNodeWithTag("order-flow-panel").performMouseInput { moveTo(Offset(1f, this.height - 1f)); exit() }
-        mainClock.advanceTimeBy(400)
-        waitForIdle()
-        onNodeWithTag("close-order-flow").performClick()
-        onNodeWithTag("open-order-flow").assertIsDisplayed()
-        runOnIdle { assertEquals(null, watched.last()) }
-        onNodeWithTag("open-order-flow").performClick()
-        onNodeWithTag("nav-0").performClick()
-        onNodeWithTag("order-flow-panel").assertDoesNotExist()
-        runOnIdle { assertEquals(null, watched.last()) }
-        onNodeWithTag("market-watch").performMouseInput { moveTo(Offset(1f, this.height - 1f)); exit() }
-        mainClock.advanceTimeBy(400)
-        waitForIdle()
-        runOnIdle { width = 1600.dp; height = 1000.dp }
-        onNodeWithTag("desktop-workspace").assertIsDisplayed()
-        onNodeWithTag("rail-order-flow").assertIsDisplayed()
         onNodeWithTag("open-order-flow").assertDoesNotExist()
         onNodeWithTag("order-flow-panel").assertDoesNotExist()
+        waitUntil(timeoutMillis = 15_000L) { watched.last() == null }
+        runOnIdle { width = 1024.dp }
+        onNodeWithTag("rail-order-flow").assertIsOff()
+        onNodeWithTag("order-flow-panel").assertDoesNotExist()
+        onNodeWithTag("rail-terminal").assertIsOn()
+        onNodeWithTag("rail-order-flow").performScrollTo().performTouchInput { click() }
+        loaded("orderflow-footprint-bars")
+        onNodeWithTag("flow-expand").performTouchInput { click() }
+        onNodeWithTag("rail-terminal").assertIsOn()
+        assertTrue(bounds("desktop-chart").width > 0f)
+        assertEquals(listOf(spec.symbol, null, spec.symbol), watched.toList())
+        onNodeWithTag("close-order-flow").performTouchInput { click() }
+        waitUntil(timeoutMillis = 15_000L) { watched.last() == null }
+        onNodeWithTag("rail-terminal").assertIsOn()
+    }
+
+    @Test fun backfillFiltersAndSessionResetUseOneConsistentTape() {
+        val model = FlowAccumulator()
+        val contract = TradeContract(MarketSession(MarketProvider.TRADOVATE), mes, CmeElectronicSession(at, at + 10_000))
+        fun print(sequence: Long, ms: Long, price: Long, size: Long, side: Side?) =
+            TapePrint(sequence, MarketTrade(at + ms, price, size, side))
+        val query = FlowQuery(Timeframe.M1, bubble = BubbleSettings(30, BubbleWindow.MS_500))
+        val tail = print(1, 140, 550_025, 19, Side.BUY)
+        val backfill = listOf(print(2, 20, 550_025, 12, Side.BUY), print(3, 10, 550_000, 8, null),
+            print(4, 40, 550_025, 40, Side.SELL))
+        model.update(query, TradeBatch(contract, TapeStatus.LIVE, added = listOf(tail)))
+        val data = model.update(query, TradeBatch(contract, TapeStatus.LIVE, reset = false, added = backfill))
+        assertEquals(550_000L, data.candles.first().open)
+        assertEquals(tail.trade.price, data.last)
+        assertEquals(79L, data.analysis.totalVolume)
+        assertEquals(-9L, data.analysis.delta)
+        assertEquals(listOf(40L, 31L), data.large.map { it.size })
+        val buy = model.update(query.copy(side = FlowSide.BUY, ticks = 4, minPrint = 15))
+        assertEquals(1, buy.analysis.levels.size)
+        assertEquals(listOf(tail), buy.tape)
+        assertEquals(2, buy.large.single().count)
+        assertEquals(19L, buy.large.single().largestPrint)
+        val newDay = contract.copy(tradingDay = CmeElectronicSession(at + 86_400_000, at + 86_410_000))
+        val clear = model.update(query, TradeBatch(newDay, TapeStatus.SUBSCRIBING))
+        assertEquals(0, clear.prints)
+        assertTrue(clear.tape.isEmpty() && clear.candles.isEmpty() && clear.large.isEmpty())
     }
 
     @Test fun disconnectClearsTheTapeWithoutDepthTab() = runDesktopComposeUiTest(width = 412, height = 780) {
@@ -354,9 +437,10 @@ class OrderFlowUiTest {
         } }
         onNodeWithTag("flow-tab-DOM").assertDoesNotExist()
         runOnIdle { flow.value = OrderFlowSnapshot(statusMessage = "连接中断，逐笔窗口已清空") }
+        waitUntil(timeoutMillis = 15_000L) { onAllNodesWithText("连接中断").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("orderflow-status").assertTextContains("连接中断", substring = true)
         onNodeWithTag("flow-tab-TAPE").performScrollTo().performClick()
         onNodeWithText("等待实时逐笔成交").assertIsDisplayed()
-        capture("phone-disconnected")
+        capture("split-disconnected")
     }
 }

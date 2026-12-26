@@ -105,10 +105,17 @@ internal fun DesktopWorkspace(
     val flowOpen = orderFlow != null && orderFlowOpen
     val flowInline = flowOpen && WorkspacePanel.ORDER_FLOW !in detached
     val chartInline = WorkspacePanel.CHART !in detached
+    var flowOnly by remember(flowInline, chartInline, tablet) { mutableStateOf(flowInline && chartInline && tablet) }
     val terminalInline = WorkspacePanel.TERMINAL !in detached
     val integrated = desktopReview && !tablet
     var enlarged by remember(terminalInline, chartInline) { mutableStateOf(false) }
+    // Temporarily fold tablet positions while inspecting the chart. Do not save that fold.
+    val terminalOpen = preferred.terminalOpen && !(tablet && flowOnly)
     fun setTerminalOpen(open: Boolean) {
+        if (tablet && flowOnly && open) {
+            flowOnly = false
+            if (preferred.terminalOpen) return
+        }
         enlarged = false
         setOpen(DesktopPanel.TERMINAL, open)
     }
@@ -145,21 +152,28 @@ internal fun DesktopWorkspace(
                         val flowWidth = orderFlowPanelDimension(maxWidth.value, preferred.orderFlowFraction)
                         val splitWidth = (maxWidth.value - PANEL_DIVIDER).coerceAtLeast(0f)
                         Row(Modifier.fillMaxSize()) {
-                            if (chartInline) chart(Modifier.weight(1f).fillMaxHeight().testTag("desktop-chart"))
+                            if (chartInline) {
+                                // Keep drawings and chart state mounted while the analysis uses the chart area.
+                                val slot = if (flowOnly) Modifier.layout { _, _ -> layout(0, 0) {} } else Modifier.weight(1f)
+                                chart(slot.fillMaxHeight().testTag("desktop-chart"))
+                            }
                             if (flowInline) {
-                                if (chartInline) PanelResizeHandle("订单流宽度", "resize-order-flow", horizontal = true, dimension = flowWidth, direction = -1f,
+                                if (chartInline && !flowOnly) PanelResizeHandle("订单流宽度", "resize-order-flow", horizontal = true, dimension = flowWidth, direction = -1f,
                                     onChange = { if (splitWidth > 0f) controller.update(preferred.copy(orderFlowFraction = it / splitWidth)) },
                                     onFinish = ::save,
                                     onReset = { controller.update(preferred.copy(orderFlowFraction = defaults.orderFlowFraction)); save() })
-                                Box((if (chartInline) Modifier.width(flowWidth.value.dp) else Modifier.weight(1f)).fillMaxHeight().testTag("desktop-order-flow")) {
-                                    orderFlow?.invoke(Modifier.fillMaxSize())
+                                Box((if (chartInline && !flowOnly) Modifier.width(flowWidth.value.dp) else Modifier.weight(1f)).fillMaxHeight().testTag("desktop-order-flow")) {
+                                    val split = if (chartInline) FlowSplit(flowOnly) { flowOnly = !flowOnly } else null
+                                    CompositionLocalProvider(LocalFlowSplit provides split) {
+                                        orderFlow(Modifier.fillMaxSize())
+                                    }
                                 }
                             }
                         }
                     }
                     if (!chartInline) DetachedBar(WorkspacePanel.CHART) { setDetached(WorkspacePanel.CHART, false) }
                     if (terminalInline) {
-                        val open = preferred.terminalOpen
+                        val open = terminalOpen
                         if (!open) DividerLine()
                         else if (chartArea && !maximized) PanelResizeHandle("交易区高度", "resize-terminal", horizontal = false,
                             dimension = layout.terminal, direction = -1f,
@@ -247,7 +261,7 @@ internal fun DesktopWorkspace(
                             else if (onCompactOrderOpen != null && !wide) onCompactOrderOpen()
                             else setOpen(DesktopPanel.ORDER, !preferred.orderOpen)
                         }
-                    RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { showSocial(false); setTerminalOpen(!preferred.terminalOpen) }
+                    RailToggle(if (terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", terminalOpen) { showSocial(false); setTerminalOpen(!terminalOpen) }
                     if (analytics != null) RailToggle(AppIcons.Analytics, "分析", "rail-analytics", showAnalytics) {
                         showSocial(false)
                         if (showAlerts) onOpenAlerts?.invoke()
@@ -306,7 +320,7 @@ internal fun DesktopWorkspace(
                     terminal(Modifier.weight(1f).fillMaxWidth())
                 }
             }
-            if (WorkspacePanel.ORDER_FLOW in detached && flowOpen) window(WorkspacePanel.ORDER_FLOW, 760, 680) { orderFlow?.invoke(Modifier.fillMaxSize()) }
+            if (WorkspacePanel.ORDER_FLOW in detached && flowOpen) window(WorkspacePanel.ORDER_FLOW, 760, 680) { orderFlow(Modifier.fillMaxSize()) }
         }
     }
 }
