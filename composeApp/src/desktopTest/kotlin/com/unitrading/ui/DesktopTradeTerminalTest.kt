@@ -13,6 +13,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.unitrading.app.DesktopLayoutController
 import com.unitrading.app.DesktopPanel
 import com.unitrading.app.FloatingUnit
