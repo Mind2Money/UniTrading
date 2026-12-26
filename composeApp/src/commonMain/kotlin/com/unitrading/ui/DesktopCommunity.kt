@@ -30,10 +30,12 @@ internal class CommunityActions(val account: () -> Unit, val layouts: (String) -
     var aliasRequest by mutableStateOf<AliasRequest?>(null)
     var aliasSync: (suspend (Long, Boolean, AliasSelector) -> Int)? = null
     var mobile = false
+    var socialOnly = false
     var linkWarning by mutableStateOf(false)
     var forgetLocal: ((String) -> Unit)? = null
     var menu: (@Composable (String, () -> Unit, () -> Unit) -> Unit)? = null
     var localNames by mutableStateOf<Map<String,String>>(emptyMap())
+    var reportRenderer: ReportRenderer? = null
     var authorName: (() -> String)? = null
     var pine: CommunityPine? = null
     var drawingTemplates: com.unitrading.chart.drawing.AccountDrawingTemplates? = null

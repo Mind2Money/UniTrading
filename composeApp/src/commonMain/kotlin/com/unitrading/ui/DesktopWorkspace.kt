@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -104,7 +105,21 @@ internal fun DesktopWorkspace(
     val flowOpen = orderFlow != null && orderFlowOpen
     val flowInline = flowOpen && WorkspacePanel.ORDER_FLOW !in detached
     val chartInline = WorkspacePanel.CHART !in detached
+    var flowOnly by remember(flowInline, chartInline, tablet) { mutableStateOf(flowInline && chartInline && tablet) }
     val terminalInline = WorkspacePanel.TERMINAL !in detached
+    val integrated = desktopReview && !tablet
+    var enlarged by remember(terminalInline, chartInline) { mutableStateOf(false) }
+    // Temporarily fold tablet positions while inspecting the chart. Do not save that fold.
+    val terminalOpen = preferred.terminalOpen && !(tablet && flowOnly)
+    fun setTerminalOpen(open: Boolean) {
+        if (tablet && flowOnly && open) {
+            flowOnly = false
+            if (preferred.terminalOpen) return
+        }
+        enlarged = false
+        setOpen(DesktopPanel.TERMINAL, open)
+    }
+    val maximized = integrated && enlarged && terminalInline && preferred.terminalOpen && chartInline
     val orderInline = toggleFloatingOrder == null && wide && preferred.orderOpen && WorkspacePanel.ORDER !in detached
     var analyticsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(contextOrderRequest) { if (contextOrderRequest > 0) analyticsOpen = false }
@@ -132,38 +147,66 @@ internal fun DesktopWorkspace(
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     // With the chart in its own window and no order flow beside it, the trade list takes the chart's room.
                     val chartArea = chartInline || flowInline
-                    if (chartArea) BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().testTag("desktop-chart-area")) {
+                    if (chartArea) BoxWithConstraints((if (maximized) Modifier.hiddenForTerminal() else Modifier.weight(1f))
+                        .fillMaxWidth().testTag("desktop-chart-area")) {
                         val flowWidth = orderFlowPanelDimension(maxWidth.value, preferred.orderFlowFraction)
                         val splitWidth = (maxWidth.value - PANEL_DIVIDER).coerceAtLeast(0f)
                         Row(Modifier.fillMaxSize()) {
-                            if (chartInline) chart(Modifier.weight(1f).fillMaxHeight().testTag("desktop-chart"))
+                            if (chartInline) {
+                                // Keep drawings and chart state mounted while the analysis uses the chart area.
+                                val slot = if (flowOnly) Modifier.layout { _, _ -> layout(0, 0) {} } else Modifier.weight(1f)
+                                chart(slot.fillMaxHeight().testTag("desktop-chart"))
+                            }
                             if (flowInline) {
-                                if (chartInline) PanelResizeHandle("订单流宽度", "resize-order-flow", horizontal = true, dimension = flowWidth, direction = -1f,
+                                if (chartInline && !flowOnly) PanelResizeHandle("订单流宽度", "resize-order-flow", horizontal = true, dimension = flowWidth, direction = -1f,
                                     onChange = { if (splitWidth > 0f) controller.update(preferred.copy(orderFlowFraction = it / splitWidth)) },
                                     onFinish = ::save,
                                     onReset = { controller.update(preferred.copy(orderFlowFraction = defaults.orderFlowFraction)); save() })
-                                Box((if (chartInline) Modifier.width(flowWidth.value.dp) else Modifier.weight(1f)).fillMaxHeight().testTag("desktop-order-flow")) {
-                                    orderFlow?.invoke(Modifier.fillMaxSize())
+                                Box((if (chartInline && !flowOnly) Modifier.width(flowWidth.value.dp) else Modifier.weight(1f)).fillMaxHeight().testTag("desktop-order-flow")) {
+                                    val split = if (chartInline) FlowSplit(flowOnly) { flowOnly = !flowOnly } else null
+                                    CompositionLocalProvider(LocalFlowSplit provides split) {
+                                        orderFlow(Modifier.fillMaxSize())
+                                    }
                                 }
                             }
                         }
                     }
                     if (!chartInline) DetachedBar(WorkspacePanel.CHART) { setDetached(WorkspacePanel.CHART, false) }
-                    if (terminalInline && preferred.terminalOpen) {
-                        if (chartArea) PanelResizeHandle("交易区高度", "resize-terminal", horizontal = false, dimension = layout.terminal, direction = -1f,
+                    if (terminalInline) {
+                        val open = terminalOpen
+                        if (!open) DividerLine()
+                        else if (chartArea && !maximized) PanelResizeHandle("交易区高度", "resize-terminal", horizontal = false,
+                            dimension = layout.terminal, direction = -1f,
                             onChange = { controller.update(preferred.copy(terminalHeight = it)) }, onFinish = ::save,
                             onReset = { controller.update(preferred.copy(terminalHeight = defaults.terminalHeight)); save() })
-                        Column((if (chartArea) Modifier.height(layout.terminal.value.dp) else Modifier.weight(1f)).fillMaxWidth().testTag("desktop-terminal")) {
-                            TerminalBar(terminalSummary, open = true, extra = terminalHeader, tabletAccountBar = tabletAccountBar) { setOpen(DesktopPanel.TERMINAL, false) }
-                            terminal(Modifier.weight(1f).fillMaxWidth())
+                        // Use a single composition for the toolbar so folding preserves the tab, search and filters.
+                        val terminalSize = when {
+                            !open -> Modifier
+                            chartArea && !maximized -> Modifier.height(layout.terminal.value.dp)
+                            else -> Modifier.weight(1f)
                         }
-                    } else {
-                        if (terminalInline) {
-                            DividerLine()
-                            Column(Modifier.fillMaxWidth().testTag("desktop-terminal")) { TerminalBar(terminalSummary, open = false, extra = terminalHeader, tabletAccountBar = tabletAccountBar) { setOpen(DesktopPanel.TERMINAL, true) } }
+                        Column(terminalSize.fillMaxWidth().testTag("desktop-terminal")) {
+                            if (integrated) {
+                                val controls = TerminalControls(::setTerminalOpen, "desktop-terminal-toggle", maximized, open,
+                                    maximize = if (chartInline) ({
+                                        if (!open) setOpen(DesktopPanel.TERMINAL, true)
+                                        enlarged = !maximized
+                                    }) else null,
+                                    reset = if (chartArea) ({
+                                        enlarged = false
+                                        controller.update(controller.preferences.value.copy(terminalHeight = defaults.terminalHeight))
+                                        save()
+                                    }) else null)
+                                CompositionLocalProvider(LocalTerminalControls provides controls) {
+                                    terminal(if (open) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+                                }
+                            } else {
+                                TerminalBar(terminalSummary, open, terminalHeader, tabletAccountBar) { setTerminalOpen(!open) }
+                                if (open) terminal(Modifier.weight(1f).fillMaxWidth())
+                            }
                         }
-                        if (!chartArea) Spacer(Modifier.weight(1f))
                     }
+                    if (!chartArea && !(terminalInline && preferred.terminalOpen)) Spacer(Modifier.weight(1f))
                 }
                 if (orderInline) {
                     PanelResizeHandle("下单栏宽度", "resize-order", horizontal = true, dimension = layout.order, direction = -1f,
@@ -218,7 +261,7 @@ internal fun DesktopWorkspace(
                             else if (onCompactOrderOpen != null && !wide) onCompactOrderOpen()
                             else setOpen(DesktopPanel.ORDER, !preferred.orderOpen)
                         }
-                    RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { showSocial(false); setOpen(DesktopPanel.TERMINAL, !preferred.terminalOpen) }
+                    RailToggle(if (terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", terminalOpen) { showSocial(false); setTerminalOpen(!terminalOpen) }
                     if (analytics != null) RailToggle(AppIcons.Analytics, "分析", "rail-analytics", showAnalytics) {
                         showSocial(false)
                         if (showAlerts) onOpenAlerts?.invoke()
@@ -230,18 +273,20 @@ internal fun DesktopWorkspace(
                     if (onOpenSettings != null)
                         RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = { showSocial(false); onOpenSettings() })
                     LocalCommunity.current?.let { community ->
-                        RailToggle(AppIcons.AccountCircle, "社区", "open-community", socialVisible) {
+                        RailToggle(SettingsGlyph.group, "社区", "open-community", socialVisible) {
                             if (socialView == null || community.pine == null) community.account() else showSocial(!socialVisible)
                         }
                     }
-                    if (orderFlow != null) RailToggle(if (flowOpen) AppIcons.CandlestickFilled else AppIcons.Candlestick, "订单流", "rail-order-flow", flowOpen) {
+                    if (orderFlow != null) RailToggle(WorkspaceIcons.orderFlow, "订单流", "rail-order-flow", flowOpen) {
                         onOrderFlowOpenChange(!flowOpen)
                     }
                     }
                     if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER || toggleFloatingOrder == null) && (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) },
                         { panel -> setDetached(panel, panel !in detached) }, windowMenuExtra)
                     if (onResetLayout != null)
-                        RailToggle(AppIcons.ViewQuilt, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
+                        RailToggle(WorkspaceIcons.resetLayout, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
+                    if (integrated && !preferred.fundsOpen)
+                        RestoreFundsButton("rail-funds") { setOpen(DesktopPanel.FUNDS, true) }
                     }
                 }
             }
@@ -271,11 +316,11 @@ internal fun DesktopWorkspace(
             if (toggleFloatingOrder == null && WorkspacePanel.ORDER in detached && preferred.orderOpen) window(WorkspacePanel.ORDER, 360, 760) { order(Modifier.fillMaxSize()) { setOpen(DesktopPanel.ORDER, false) } }
             if (WorkspacePanel.TERMINAL in detached && preferred.terminalOpen) window(WorkspacePanel.TERMINAL, 960, 360) {
                 Column(Modifier.fillMaxSize()) {
-                    PanelHeader("交易", Modifier.background(TradingColors.Surface), terminalSummary.ifBlank { null }) { terminalHeader() }
+                    if (!integrated) PanelHeader("交易", Modifier.background(TradingColors.Surface), terminalSummary.ifBlank { null }) { terminalHeader() }
                     terminal(Modifier.weight(1f).fillMaxWidth())
                 }
             }
-            if (WorkspacePanel.ORDER_FLOW in detached && flowOpen) window(WorkspacePanel.ORDER_FLOW, 760, 680) { orderFlow?.invoke(Modifier.fillMaxSize()) }
+            if (WorkspacePanel.ORDER_FLOW in detached && flowOpen) window(WorkspacePanel.ORDER_FLOW, 760, 680) { orderFlow(Modifier.fillMaxSize()) }
         }
     }
 }
@@ -318,7 +363,7 @@ private fun WindowMenu(detached: Set<WorkspacePanel>, panels: List<WorkspacePane
     }
 }
 
-/** The trade list's title bar. [summary] keeps the counts in view while the list is folded down to this bar. */
+/** Tablet and non-desktop title bar. Desktop charts keep the interactive terminal toolbar instead. */
 @Composable
 private fun TerminalBar(summary: String, open: Boolean, extra: @Composable RowScope.() -> Unit = {}, tabletAccountBar: (@Composable (Modifier) -> Unit)? = null, onToggle: () -> Unit) {
     if (tabletAccountBar != null) {
@@ -339,6 +384,12 @@ private fun TerminalBar(summary: String, open: Boolean, extra: @Composable RowSc
     }
 }
 
+/** Restore the strip from the rail so a collapsed strip uses no chart height. */
+@Composable
+internal fun RestoreFundsButton(tag: String, onClick: () -> Unit) {
+    RailToggle(AppIcons.ExpandLess, reviewText("资金", "Funds"), tag, false, onToggle = onClick)
+}
+
 private val LocalRailWidth = staticCompositionLocalOf { (PANEL_RAIL - 1f).dp }
 
 /** A native rail destination whose pill marks an open panel. Several panels can stay open, so each also reports as a toggle. */
@@ -357,7 +408,7 @@ internal fun RailToggle(icon: ImageVector, name: String, tag: String, open: Bool
 
 /** A visible eight-dp grip; dragging, keyboard arrows and accessibility all adjust the same bounded dimension. */
 @Composable
-private fun PanelResizeHandle(
+internal fun PanelResizeHandle(
     label: String, tag: String, horizontal: Boolean, dimension: PanelDimension,
     onChange: (Float) -> Unit, onFinish: () -> Unit, onReset: () -> Unit, direction: Float = 1f,
 ) {
@@ -415,4 +466,10 @@ private fun PanelResizeHandle(
         Box((if (horizontal) Modifier.width(2.dp).height(32.dp) else Modifier.height(2.dp).width(32.dp))
             .background(if (active) TradingColors.Accent else TradingColors.Border, RoundedCornerShape(1.dp)))
     }
+}
+
+
+// Keep chart state alive while the terminal occupies its space. Do not feed a zero viewport to the chart.
+internal fun Modifier.hiddenForTerminal(): Modifier = layout { _, constraints ->
+    layout(constraints.maxWidth, 0) {}
 }

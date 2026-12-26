@@ -30,9 +30,9 @@ internal fun ChartSessionControls(
     Box {
         AssistChip(onClick = { sessionOpen = true }, modifier = Modifier.testTag("chart-session-menu"),
             label = { Text(if (session == ChartSession.REGULAR) regularLabel else "ETH") },
-            leadingIcon = { Icon(AppIcons.History, "图表交易时段", Modifier.size(18.dp)) },
+            leadingIcon = { Icon(SettingsGlyph.session, "图表交易时段", Modifier.size(18.dp)) },
             colors = chipColors, border = BorderStroke(1.dp, colors.outlineVariant))
-        ChartToolMenu(sessionOpen, { sessionOpen = false }, "图表交易时段", AppIcons.History, Modifier) {
+        ChartToolMenu(sessionOpen, { sessionOpen = false }, "图表交易时段", SettingsGlyph.session, Modifier) {
             ChartSession.entries.forEach { option ->
                 val label = when {
                     option == ChartSession.ELECTRONIC -> "ETH · ${option.label}"

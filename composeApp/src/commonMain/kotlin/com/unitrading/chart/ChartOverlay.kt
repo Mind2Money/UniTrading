@@ -43,6 +43,7 @@ import com.unitrading.broker.*
 import com.unitrading.app.ChartStyle
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.WorkspaceIcons
 import com.unitrading.ui.GuideTarget
 import com.unitrading.ui.guideAnchor
 import com.unitrading.ui.SegmentedChoice
@@ -131,6 +132,7 @@ internal fun ChartToolbar(
     additionalControls: @Composable () -> Unit = {},
     singleRow: Boolean = false,
     onAlerts: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
     phoneWheel: Boolean = false,
     phoneLayout: (@Composable () -> Unit)? = null,
 ) {
@@ -140,6 +142,11 @@ internal fun ChartToolbar(
         if (tight) Spacer(Modifier.width(4.dp))
         IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow, phoneWheel = phoneWheel)
         indicators?.let { Box(slot) { IndicatorChip(it, compact) } }
+        onShare?.let { share -> Box(slot) {
+            androidx.compose.material3.IconButton(share,Modifier.size(32.dp).testTag("share-chart")) {
+                Icon(com.unitrading.ui.AppIcons.Send,"分享图表",Modifier.size(17.dp),tint=com.unitrading.ui.TradingColors.Muted)
+            }
+        } }
         onAlerts?.let { Box(slot) { com.unitrading.ui.AlertButton(it) } }
         // On narrow phones keep the layout picker in sight, with the cloud folder beside chart style.
         if (inlineLayout) Box(slot) { phoneLayout?.invoke() }
@@ -199,9 +206,9 @@ internal fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifi
 /** Phones keep the toolbar to one row: indicators and layers shrink to their icons, with the same labels for screen readers. */
 @Composable
 private fun IndicatorChip(toggle: ChartToggle, compact: Boolean) {
-    if (compact) ActionIcon(AppIcons.Tune, toggle.label, "chart-indicators", onClick = toggle.onToggle,
+    if (compact) ActionIcon(WorkspaceIcons.indicators, toggle.label, "chart-indicators", onClick = toggle.onToggle,
         tint = if (toggle.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-    else ToolbarChip(toggle.label, toggle.onToggle, "chart-indicators", active = toggle.active, leading = AppIcons.Tune)
+    else ToolbarChip(toggle.label, toggle.onToggle, "chart-indicators", active = toggle.active, leading = WorkspaceIcons.indicators)
 }
 
 /** Chart layers and the OHLC table behind one menu; it stays open so several layers can be switched in a row. */
@@ -355,7 +362,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
             }
         }
         if (phoneWheel) return@Box
-        ChartToolMenu(expanded, { expanded = false }, "周期", AppIcons.History, Modifier.widthIn(min = 252.dp)) {
+        ChartToolMenu(expanded, { expanded = false }, "周期", WorkspaceIcons.period, Modifier.widthIn(min = 252.dp)) {
             if (range != null) {
                 SegmentedChoice(listOf(false, true), showRanges, { if (it) "Range" else "时间" },
                     { if (it) "interval-group-range" else "interval-group-time" }, { showRanges = it },
@@ -487,6 +494,7 @@ internal fun ChartLegend(
     keysLive: Boolean = false,
     zoneId: String = "Asia/Shanghai",
     rangeTicks: Int? = null,
+    calendarContext: com.unitrading.ui.CalendarContext? = null,
 ) {
     val language = LocalLanguage.current
     val colors = TradingColors
@@ -502,7 +510,7 @@ internal fun ChartLegend(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = titleStyle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             StatusDot(if (connected) colors.Profit else colors.Loss, Modifier.semantics { contentDescription = language.render(if (connected) "行情已连接" else "行情未连接") })
-            MarketSessionBadge(marketState)
+            MarketSessionBadge(marketState, instrument, calendarContext, zoneId)
             ActionIcon(if (collapsed) AppIcons.ExpandMore else AppIcons.ExpandLess, if (collapsed) "展开图例" else "收起图例", "legend-toggle", Modifier.size(28.dp), tint = colors.Muted, iconSize = 20.dp, onClick = onToggleCollapsed)
         }
         // A line drag's estimate shows even when the legend is folded: it is the only live feedback until the drag ends.

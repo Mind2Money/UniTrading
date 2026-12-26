@@ -41,18 +41,24 @@ internal class PineHttpError(val status: Int) : Exception()
 /** Only the open protocol can transmit source. Protected products require a different delivery path. */
 internal class CommunityPine(
     val session: () -> Long?,
-    private val exchange: (Long, String, ByteArray) -> ByteArray
+    private val exchange: suspend (Long, String, ByteArray) -> ByteArray
 ) {
     var protection: PineLicenses? = null
         internal set
+    internal suspend fun media(epoch: Long, body: ByteArray) = withContext(Dispatchers.IO) {
+        if (epoch != session()) throw PineHttpError(401)
+        val bytes = exchange(epoch,"pine-media",body)
+        if (epoch != session()) throw PineHttpError(401)
+        bytes
+    }
     internal suspend fun call(epoch: Long, op: String, body: JsonObject) = withContext(Dispatchers.IO) {
         if (epoch != session()) throw PineHttpError(401)
         val bytes = exchange(epoch,op,body.toString().encodeToByteArray())
         if (epoch != session()) throw PineHttpError(401)
         bytes.decodeToString(throwOnInvalidSequence = true)
     }
-    suspend fun list(epoch: Long, before: Long = 0): PinePage {
-        val page = Json.decodeFromString<PinePage>(call(epoch,"pine-index",buildJsonObject { put("before",before); put("authors",true); put("protocol",2) }))
+    suspend fun list(epoch: Long, before: Long = 0, exact:Long?=null): PinePage {
+        val page = Json.decodeFromString<PinePage>(call(epoch,"pine-index",buildJsonObject { put("before",before); if(exact!=null)put("id",exact); put("authors",true); put("protocol",2) }))
         require(page.items.size <= 30 && (!page.more || page.items.isNotEmpty()))
         require(page.items.all { it.id > 0 && (before == 0L || it.id < before) && it.title.length in 1..192 })
         return page.copy(items = page.items.filter { it.access == "open" || protection != null && it.access in setOf("protected","invite") })
@@ -171,14 +177,20 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
         }
     }
     fun load(next: Boolean = false) = work { id ->
-        val page = api.list(id,if (next) entries.last().id else 0)
+        val exact=query.takeIf { it.startsWith("UT:s") }?.drop(4)?.toLongOrNull()
+        val page = api.list(id,if (next) entries.last().id else 0,exact)
         entries = if (next) (entries + page.items).distinctBy { it.id } else page.items
         more = page.more && page.items.isNotEmpty()
+        if(!next && exact!=null)page.items.singleOrNull { it.id==exact }?.let { entry ->
+            text=if(entry.access=="open") api.source(id,entry) else ""
+            members=if(entry.mine && entry.access=="invite") api.members(id,entry) else emptyList()
+            selected=entry
+        }
     }
     fun reset() {
         mode = ""; members = emptyList(); username = ""; days = "30"; revoke = ""
         status = ""; selected = null; publishing = false; text = ""; checked = ""; deleting = false }
-    LaunchedEffect(epoch) { if (epoch != null) load() }
+    LaunchedEffect(epoch,query.startsWith("UT:s")) { if (epoch != null) load() }
     Column(Modifier.fillMaxSize().testTag("community-pine").padding(vertical=6.dp)) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (status.isNotEmpty()) Text(status,style=MaterialTheme.typography.bodySmall,color=TradingColors.Muted,
@@ -295,8 +307,16 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                         else t("撤回会删除授权名单。已有许可最长 15 分钟后失效。","Grants will be deleted. Existing licenses expire within 15 minutes."))
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         if (!deleting) Button({
-                            if (item.access == "open") { if (api.session()==epoch) add(text) }
-                            else work { id -> add(api.reference(id,item)) }
+                            work { id ->
+                                val program=if(item.access=="open")text else api.reference(id,item)
+                                if(api.session()==id){
+                                    add(program)
+                                    // Optional aggregate. Older servers ignore it and it never gates local use.
+                                    try { api.call(id,"pine-social",buildJsonObject{put("op","used");put("item","s"+item.id)}) }
+                                    catch(e:CancellationException){throw e}
+                                    catch(_:Exception){}
+                                }
+                            }
                         },
                             Modifier.testTag("pine-use"),shape = RoundedCornerShape(8.dp),enabled=ready && !chartFull && (item.access != "invite" || item.mine || item.allowed)) { Text(t("添加到图表","Add to chart")) }
                         else TextButton({ deleting=false }) { Text(t("取消","Cancel")) }
@@ -464,6 +484,7 @@ internal fun Listing.displayAuthor(own: String) = author.ifBlank { if (mine) own
 
 internal fun Listing.matchesCatalog(query: String, filter: String, mineOnly: Boolean, own: String): Boolean {
     val key = query.trim()
+    if(key.startsWith("UT:s"))return key=="UT:s"+id
     return (!mineOnly || mine) && (filter.isEmpty() || filter == access) &&
         (title.contains(key, ignoreCase = true) || displayAuthor(own).contains(key, ignoreCase = true))
 }

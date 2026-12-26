@@ -145,7 +145,7 @@ internal fun AlertPanelList(
             } else if (book.history.isNotEmpty() && input.isBlank()) {
                 ActionIcon(AppIcons.DeleteSweep, reviewText("清空日志", "Clear log"), "alert-clear", Modifier.size(toolSize), iconSize = 19.dp) { remove("") }
             }
-            ActionIcon(AppIcons.Tune, "通知渠道", "alert-settings", Modifier.size(toolSize), iconSize = 19.dp, onClick = channels)
+            ActionIcon(WorkspaceIcons.channels, "通知渠道", "alert-settings", Modifier.size(toolSize), iconSize = 19.dp, onClick = channels)
             if (phone && !history) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize),
                 tint = c.Accent, iconSize = 24.dp, onClick = add)
         }
@@ -228,7 +228,7 @@ internal fun AlertPanelList(
                                 TextButton({ remove(rule.id) }, Modifier.testTag("alert-delete-${rule.id}")) {
                                     Text("删除", color = c.Loss)
                                 }
-                                ActionIcon(AppIcons.Layers, "复制警报", "alert-duplicate-${rule.id}", Modifier.size(44.dp),
+                                ActionIcon(WorkspaceIcons.copy, "复制警报", "alert-duplicate-${rule.id}", Modifier.size(44.dp),
                                     iconSize = 18.dp) { edit(rule.fresh()) }
                                 if (rule.drawing == null) {
                                     val saved = rule.id == savedTemplate
@@ -247,7 +247,7 @@ internal fun AlertPanelList(
                                 scope.launch { controller.toggle(rule.id) }
                             }
                             ActionIcon(AppIcons.Edit, "编辑", "alert-edit-${rule.id}", button, iconSize = 16.dp) { edit(rule) }
-                            ActionIcon(AppIcons.Layers, "复制警报", "alert-duplicate-${rule.id}", button, iconSize = 17.dp) { edit(rule.fresh()) }
+                            ActionIcon(WorkspaceIcons.copy, "复制警报", "alert-duplicate-${rule.id}", button, iconSize = 17.dp) { edit(rule.fresh()) }
                             if (rule.drawing == null) {
                                 val saved = rule.id == savedTemplate
                                 ActionIcon(if (saved) AppIcons.Check else AppIcons.Folder, if (saved) "模板已保存" else "存为模板",

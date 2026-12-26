@@ -17,7 +17,7 @@ internal object CommunityHttp : CommunityTransport {
     override fun post(op: String, session: String?, data: ByteArray): ByteArray {
         val con = URL("https://unitrading.online/ut/v1/$op").openConnection() as HttpURLConnection
         try {
-            val layout = op == "subaccount-aliases" || op == "drawing-templates" || op.startsWith("layout-") || op.startsWith("pine-")
+            val layout = op == "cme-calendar" || op == "subaccount-aliases" || op == "drawing-templates" || op.startsWith("layout-") || op.startsWith("pine-")
             con.instanceFollowRedirects = false
             con.requestMethod = "POST"
             con.connectTimeout = 9000
@@ -30,7 +30,11 @@ internal object CommunityHttp : CommunityTransport {
             con.outputStream.use { it.write(data) }
             val code = con.responseCode
             if (code != 200) throw CloudFailure(code)
-            val limit = if (layout || op == "devices") CloudArchive.LIMIT else 256
+            val limit = when {
+                op == "cme-calendar" -> 2 * 1024 * 1024
+                layout || op == "devices" -> CloudArchive.LIMIT
+                else -> 256
+            }
             require(con.contentLengthLong <= limit)
             con.inputStream.use { input ->
                 val sink = ByteArrayOutputStream()
@@ -62,7 +66,7 @@ internal class CommunityClient(private val transport: CommunityTransport) {
     val pine = com.unitrading.ui.CommunityPine({ if (session == null) null else epoch }) { expected, op, data ->
         val key = session
         if (key == null || epoch != expected) throw com.unitrading.ui.PineHttpError(401)
-        try { transport.post(op, key, data) }
+        try { resolveMedia(op,transport.post(op, key, data)) }
         catch (failure: CloudFailure) {
             if (failure.status == 401 && session == key) clear()
             throw com.unitrading.ui.PineHttpError(failure.status)

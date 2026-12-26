@@ -1,6 +1,11 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.awt.ComposeWindow
@@ -80,6 +85,42 @@ class WindowsTitleBarUiTest {
             windowWorkArea(Rectangle(1920, 0, 1536, 864), Insets(0, 0, 40, 0)))
         assertEquals(screen, windowWorkArea(screen, Insets(0, 0, 0, 0)))
         assertEquals(null, windowWorkArea(screen, Insets(0, 0, 1080, 0)))
+    }
+
+    @Test fun titleDoubleClickRestoresWithoutMinimizingAndIgnoresDrags() = runDesktopComposeUiTest(width = 800, height = 100) {
+        val state = WindowState()
+        setContent {
+            Box(Modifier.fillMaxSize().testTag("drag-area").titleDoubleClick {
+                setWorkAreaMaximized(null, state, state.placement != WindowPlacement.Maximized)
+            })
+        }
+        val area = onNodeWithTag("drag-area")
+        area.performMouseInput {
+            moveTo(center)
+            press()
+            moveBy(Offset(50f, 0f))
+            release()
+            advanceEventTime(80)
+            press()
+            release()
+        }
+        runOnIdle { assertEquals(WindowPlacement.Floating, state.placement) }
+        fun twice() = area.performMouseInput {
+            advanceEventTime(800)
+            moveTo(center)
+            press()
+            release()
+            advanceEventTime(100)
+            press()
+            release()
+        }
+        twice()
+        runOnIdle { assertEquals(WindowPlacement.Maximized, state.placement) }
+        twice()
+        runOnIdle {
+            assertEquals(WindowPlacement.Floating, state.placement)
+            assertTrue(!state.isMinimized)
+        }
     }
 
     @Test fun windowButtonsMinimizeMaximizeRestoreAndRequestClose() = runDesktopComposeUiTest(width = 1100, height = 700) {

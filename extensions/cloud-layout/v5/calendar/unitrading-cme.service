@@ -1,0 +1,25 @@
+[Unit]
+Description=UniTrading CME Globex calendar sync
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=unitrading-cme
+Group=unitrading-cme
+StateDirectory=unitrading-cme
+StateDirectoryMode=0755
+UMask=0077
+LoadCredential=oauth:/etc/unitrading-cme/oauth
+ExecStart=/usr/bin/python3 -I /opt/unitrading-cme/cme_sync.py
+TimeoutStartSec=20min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

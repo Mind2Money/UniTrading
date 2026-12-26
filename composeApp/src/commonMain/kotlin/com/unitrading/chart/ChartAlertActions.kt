@@ -25,6 +25,7 @@ import com.unitrading.app.AlertRule
 import com.unitrading.ui.DeleteAlertDialog
 import com.unitrading.ui.MoveAlertDialog
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.WorkspaceIcons
 import com.unitrading.ui.LocalizedIcon as Icon
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.TradingColors
@@ -173,7 +174,7 @@ internal fun AlertMarkLabels(marks: List<AlertMark>, style: TextStyle, onEdit: (
                         }
                         shortcut(AppIcons.Edit, "编辑") { onEdit(first.id) }
                         shortcut(AppIcons.Pause, "暂停") { actions.pause(first.id) }
-                        shortcut(AppIcons.Add, "复制警报") { actions.duplicate(first.id) }
+                        shortcut(WorkspaceIcons.copy, "复制警报") { actions.duplicate(first.id) }
                         shortcut(AppIcons.Delete, "删除") { gestures.remove = first }
                     }
                 }

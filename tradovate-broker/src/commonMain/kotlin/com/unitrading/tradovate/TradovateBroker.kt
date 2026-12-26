@@ -1,6 +1,7 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.*
+import com.unitrading.broker.marketdata.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
@@ -64,6 +65,14 @@ class TradovateBroker(
     override val tradeFills = tradeEvents.asSharedFlow()
     private val mutableOrderFlow = MutableStateFlow(OrderFlowSnapshot())
     override val orderFlow: StateFlow<OrderFlowSnapshot> = mutableOrderFlow.asStateFlow()
+    private val tape: SharedTradeFeed = SharedTradeFeed(MarketProvider.TRADOVATE, scope, catalog, now,
+        hours = { symbol -> market.value.sessionCalendar?.byContract?.get(symbol).orEmpty() }) {
+        scope.launch { syncTradeCharts() }
+    }
+    override val marketData: MarketDataSource get() = tape
+    private val tapeSyncLock = Mutex()
+    private val tapeChannels = mutableMapOf<String, TradeStream>()
+    private val tapeCharts = mutableMapOf<TradeStream, List<JsonPrimitive>>()
     private val domSyncLock = Mutex()
     private var requestedDom: String? = null
     private var domRevision = 0L
@@ -150,6 +159,9 @@ class TradovateBroker(
     private var deferredQuoteRoute: String? = null
     private val recoveringQuoteNames = mutableSetOf<String>()
     private val dailyMatchRoutes = setOf("md/getChart", "tradingSession/ldeps", "contractMaturity/deps", "contract/ldeps")
+    private fun needsMatchRoute(symbol: String, path: String): Boolean =
+        path in dailyMatchRoutes && (path != "tradingSession/ldeps" || CmeTradingCalendars.schedule(symbol)?.covers(now()) != true)
+
     // Cancellable per-symbol reviews keep the currently usable route while evidence is fetched.
     private val dailyMatchGenerations = mutableMapOf<String, Long>()
     private val realTimeQuoteSymbols = mutableSetOf<String>()
@@ -680,13 +692,17 @@ class TradovateBroker(
             regularRetryAt.clear(); regularSeries.values.forEach { it.restart() }
             quoteSides.clear(); quotes = emptyMap(); realTimeQuoteSymbols.clear()
             displaySessions = emptyMap()
+            tape.disconnected()
+            tapeChannels.clear()
+            tapeCharts.clear()
             activeDom = null; subscribedDom = null; domTimeMs = null
             mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情重连，等待深度订阅")
         }
         try {
             apiBudget.checkRoute("authorize")
             lateinit var socket: TradovateSocket
-            socket = TradovateSocket(wire.socket(credentials.hosts.marketUrl), scope, ::marketEvent) {
+            socket = TradovateSocket(wire.socket(credentials.hosts.marketUrl), scope, { frame -> marketEvent(frame, socket) }) {
+                if (socket !== marketSocket) return@TradovateSocket
                 marketReady = false; problem = "行情已断开，交易已暂停"; publish()
                 mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情已断开，深度已清空")
                 scope.launch { retireHistorySocket(socket); lock.withLock { if (!marketReady) resetRangeCharts() } }
@@ -697,7 +713,7 @@ class TradovateBroker(
             socket.budgetStore = budgetStore
             marketSocket = socket
             socket.authorize(token)
-            lock.withLock { marketReady = true; problem = "已连接 · 服务器行情 · 净额持仓"; publish() }
+            lock.withLock { marketReady = true; tape.connected(); problem = "已连接 · 服务器行情 · 净额持仓"; publish() }
             if (requestedDom != null) scope.launch { syncDom() }
         } catch (_: TimeoutCancellationException) { lock.withLock { marketReady = false; problem = "账户已连接；行情授权超时，账户登录状态仍保留"; publish() } }
         catch (cancel: CancellationException) { throw cancel }
@@ -767,6 +783,8 @@ class TradovateBroker(
         maintenance?.cancel(); quoteWatchJob?.cancel(); continuousJob?.cancel(); reconnectJob?.cancel(); watchJobs.values.toList().forEach { it.cancel() }; metadataJob?.cancel(); balanceJob?.cancel(); recoveryJob?.cancel(); historyDetailsJob?.cancel()
         scope.launch {
             lock.withLock {
+                tapeChannels.clear()
+                tapeCharts.clear()
                 riskReader.beginSync(true)
                 capacityFlights.values.forEach { it.task.cancel() }
                 capacityFlights.clear()
@@ -879,7 +897,7 @@ class TradovateBroker(
                     val state = matchAttempts[alias] ?: return@firstOrNull false
                     val at = state.retryAt ?: return@firstOrNull false
                     apiBudget.elapsedMs() >= at && state.route !in holds &&
-                        holds.keys.none { it in dailyMatchRoutes } && continuousRoutes[alias]?.spec?.tradeSymbol == null
+                        holds.keys.none { needsMatchRoute(alias, it) } && continuousRoutes[alias]?.spec?.tradeSymbol == null
                 }
                 // Release one current symbol per maintenance tick. The usual
                 // symbol mutex and foreground-aware daily slots own the work.
@@ -1048,7 +1066,7 @@ class TradovateBroker(
             val generation = lock.withLock {
                 if (!needsContinuousCheck(symbol, force)) return
                 if (usesContinuousPriceMatching(symbol)) {
-                    val wait = apiUsage.value.routeWaitMs.keys.firstOrNull { it in dailyMatchRoutes }
+                    val wait = apiUsage.value.routeWaitMs.keys.firstOrNull { needsMatchRoute(symbol, it) }
                     if (wait != null || apiBudget.paused()) {
                         val route = continuousRoutes[symbol] ?: return
                         recordMatchPause(symbol, route, wait ?: "login")
@@ -1084,7 +1102,10 @@ class TradovateBroker(
         if (usesContinuousPriceMatching(symbol)) {
             // A local hold is not a completed login check. Do not consume the single
             // attempt or fetch metadata while a required route cannot be sent.
-            return (matchAttempts[symbol]?.phase ?: MatchPhase.NEW) == MatchPhase.NEW
+            val attempt = matchAttempts[symbol] ?: return true
+            return attempt.phase == MatchPhase.NEW || (attempt.phase == MatchPhase.INCOMPLETE &&
+                attempt.retryOnPublication && route.spec.tradeSymbol == null &&
+                CmeTradingCalendars.schedule(symbol)?.covers(now()) == true)
         }
         val time = now()
         if (time < route.validUntil && route.checkedAt?.let { time >= it } == true) return false
@@ -1214,11 +1235,13 @@ class TradovateBroker(
     private suspend fun resolveDailyFingerprintMatch(symbol: String, generation: Long) {
         val socket = marketSocket ?: return
         val route = lock.withLock { continuousRoutes[symbol] } ?: return
+        CmeTradingCalendars.awaitInitialCalendar(symbol, now())
         lock.withLock {
+            if (marketSocket !== socket || !marketReady || stopped) return
             val current = continuousRoutes[symbol] ?: return
             if ((dailyMatchGenerations[symbol] ?: 0L) != generation || current.productId != route.productId) return
             // Another product can receive a ticket while this one waits for a resolution slot.
-            val limited = apiUsage.value.routeWaitMs.keys.firstOrNull { it in dailyMatchRoutes }
+            val limited = apiUsage.value.routeWaitMs.keys.firstOrNull { needsMatchRoute(symbol, it) }
             if (limited != null || apiBudget.paused()) {
                 recordMatchPause(symbol, current, limited ?: "login")
                 return
@@ -1227,20 +1250,29 @@ class TradovateBroker(
                 tradeSymbolStatus = "正在比较上一交易日收盘价与成交量")))
             rebuild()
         }
+        var published: List<CompletedSession>? = null
+        var attemptedCalendar = false
+        var readingDaily = false
         try {
             val (matched, validUntil, hours) = withTimeoutOrNull(120_000) {
                 val months = matchingMonths(symbol, route.productId)
                 if ("md/getChart" in apiUsage.value.routeWaitMs)
                     throw TradovateRemoteException(PENALTY_STATUS, "日线接口冷却中").also { it.unsentRoute = "md/getChart" }
                 val ids = months.map(MatchingMonth::maturityId)
-                val rows = calendarReads.read(socket to ids.sorted()) {
+                attemptedCalendar = true
+                published = publishedCompletedSessions(symbol, now())
+                // The publication covers the entire product. Do not ask the broker for
+                // three independent holiday calendars, or use them to fill a known break.
+                val rows = if (published != null) emptyList() else calendarReads.read(socket to ids.sorted()) {
                     (rest("GET", "tradingSession/ldeps?masterids=${ids.joinToString(",")}") as? JsonArray
                         ?: error("交易时段不可用")).map { it.jsonObject }
                 }
                 val checkedAt = now()
-                val sessions = ids.map { completedSessions(rows, it, checkedAt) }
+                if (published == null) published = publishedCompletedSessions(symbol, checkedAt)
+                val sessions = published?.let { listOf(it) } ?: ids.map { completedSessions(rows, it, checkedAt) }
                 val first = sessions.firstOrNull().orEmpty()
-                require(first.isNotEmpty() && sessions.all { it.firstOrNull()?.day == first.first().day }) { "候选月份的完整交易日不一致" }
+                require(first.isNotEmpty()) { "缺少上一完整交易日" }
+                require(sessions.all { it.firstOrNull()?.day == first.first().day }) { "候选月份的完整交易日不一致" }
                 val dates = first.mapIndexed { index, session ->
                     val onDay = sessions.mapNotNull { it.getOrNull(index) }
                     session.copy(validUntil = onDay.minOf { it.validUntil },
@@ -1281,6 +1313,7 @@ class TradovateBroker(
                     require(!breakingTie || series.values.none { it == null }) { "无法用前一交易日区分候选月份" }
                     matchingDailyFingerprints(official, series)
                 }
+                readingDaily = true
                 var names = read(dates.first(), months.mapTo(linkedSetOf(), MatchingMonth::symbol))
                 if (names.isEmpty()) throw NoUniqueMonth()
                 if (names.size > 1) {
@@ -1288,11 +1321,12 @@ class TradovateBroker(
                     names = read(dates[1], names, breakingTie = true)
                 }
                 val name = names.singleOrNull() ?: throw NoUniqueMonth()
+                readingDaily = false
                 check(marketSocket === socket && marketReady && now() < dates.first().validUntil) { "核对期间交易时段或行情连接已变化" }
                 val matched = months.single { it.symbol == name }
-                // completedSessions already validated the exchange dates, ordering and non-overlap.
-                // Keep a bounded display window. Never use it to authorize trading or extend the route.
-                val hours = rows.asSequence().filter { it.long("contractMaturityId") == matched.maturityId }
+                // Only retain actual fallback rows. CME is read from the shared snapshot
+                // so changing its revision cannot leave stale display hours on a route.
+                val hours = if (published != null) emptyList() else rows.asSequence().filter { it.long("contractMaturityId") == matched.maturityId }
                     .mapNotNull { row ->
                         val start = row.str("startTime")?.let(::timestamp) ?: return@mapNotNull null
                         val end = row.str("endTime")?.let(::timestamp) ?: return@mapNotNull null
@@ -1308,12 +1342,16 @@ class TradovateBroker(
                         (dailyMatchGenerations[symbol] ?: 0L) != generation) return
                     val target = requireNotNull(contractSpecs[matched.id]?.takeIf { it.symbol == matched.symbol }) { "匹配月份的合约规格已变化" }
                     val checkedAt = now()
-                    check(checkedAt < validUntil) { "核对期间交易时段已变化" }
+                    check(checkedAt < validUntil && publishedCompletedSessions(symbol, checkedAt) == published) {
+                        "核对期间交易时段已变化"
+                    }
                     require(checkedAt < matched.expiry) { "匹配月份已到期" }
-                    displaySessions = displaySessions.filterValues { list ->
-                        list.isNotEmpty() && list.last().closeMs >= checkedAt - 7 * 86_400_000L
-                    } + (matched.symbol to hours)
-                    bindContinuousRoute(symbol, current, matched, target, checkedAt, "昨日收盘价与成交量匹配（非券商确认）")
+                    displaySessions = displaySessions.filter { (name, list) ->
+                        name != matched.symbol && list.isNotEmpty() && list.last().closeMs >= checkedAt - 7 * 86_400_000L
+                    }
+                    if (hours.isNotEmpty()) displaySessions = displaySessions + (matched.symbol to hours)
+                    bindContinuousRoute(symbol, current, matched, target, checkedAt,
+                        if (published == null) "昨日收盘价与成交量匹配（非券商确认）" else "CME 交易日收盘价与成交量匹配（非券商确认）")
                 }
             }
             syncWatchQuotes()
@@ -1333,7 +1371,9 @@ class TradovateBroker(
                 else -> MatchPhase.INCOMPLETE
             }
             dailyMatchFailed(symbol, generation, socket, route.productId, phase, path, offline,
-                refused = remote?.limitedRoute != null || remote?.status == 429)
+                refused = remote?.limitedRoute != null || remote?.status == 429,
+                retryOnPublication = attemptedCalendar && (published == null || published != publishedCompletedSessions(symbol, now())),
+                cmeDaily = readingDaily && published != null)
         }
     }
 
@@ -1375,7 +1415,8 @@ class TradovateBroker(
     }
 
     private suspend fun dailyMatchFailed(symbol: String, generation: Long, socket: TradovateSocket, productId: Long,
-        phase: MatchPhase, path: String? = null, offline: Boolean = false, refused: Boolean = false) {
+        phase: MatchPhase, path: String? = null, offline: Boolean = false, refused: Boolean = false,
+        retryOnPublication: Boolean = false, cmeDaily: Boolean = false) {
         lock.withLock {
             val current = continuousRoutes[symbol] ?: return
             if (marketSocket !== socket || !marketReady || stopped || current.productId != productId ||
@@ -1390,9 +1431,11 @@ class TradovateBroker(
                 MatchPhase.NETWORK -> if (offline) "offline" else if (recover) "网络暂时失败，稍后重试一次" else "网络失败，请手动更新"
                 MatchPhase.PERMISSION -> "行情权限不足，请核对订阅权限"
                 MatchPhase.AMBIGUOUS -> "收盘价和成交量无法唯一匹配，请手动确认月份"
-                else -> "缺少完整交易日历或日线数据，请手动更新"
+                else -> if (cmeDaily) "已使用 CME 日历，TDV 日线核对未完成，请手动更新"
+                    else "缺少完整交易日历或日线数据，请手动更新"
             }
-            matchAttempts[symbol] = MatchAttempt(phase, retryAt = if (recover) apiBudget.elapsedMs() + 3000 else null)
+            matchAttempts[symbol] = MatchAttempt(phase, retryAt = if (recover) apiBudget.elapsedMs() + 3000 else null,
+                retryOnPublication = retryOnPublication && current.spec.tradeSymbol == null)
             val status = if (current.spec.tradeSymbol != null && now() < current.validUntil) "日线核对未完成，保留当前月份：$reason"
                 else "月份待确认：$reason"
             continuousRoutes = continuousRoutes + (symbol to current.copy(spec = current.spec.copy(tradeSymbolStatus = status)))
@@ -1693,7 +1736,7 @@ class TradovateBroker(
         if (financials.remove(id) != null) balanceCount(BalanceMetric.InvalidatedAccounts)
         // A view may still hold the old session after it disappears from the catalog.
         accountFlows[id.toString()]?.let { flow ->
-            flow.value = flow.value.copy(balanceKnown = false, equityKnown = false, marginKnown = false,
+            flow.value = flow.value.copy(balanceKnown = false, balanceConfirmed = false, equityKnown = false, marginKnown = false,
                 equityEstimated = false, dailyPnl = null, drawdown = null)
         }
         balanceStatus()
@@ -3139,7 +3182,7 @@ class TradovateBroker(
             if (source.sourceSymbol != native.sourceSymbol || source.load.extended || native.load.extended ||
                 !source.load.complete || !native.load.complete || source.load.failed || native.load.failed) continue
             if (delivery(symbol) == null || source.load.candles.lastOrNull()?.let { now() - it.timeMs in -5_000L..120_000L } != true) continue
-            val projection = IntradayProjection.attach(key.second, native.load.candles, source.load.candles, chartCacheBars) ?: continue
+            val projection = IntradayProjection.attach(key.second, native.load.candles, source.load.candles, chartCacheBars, key.first) ?: continue
             val tail = LocalTail(source.load, projection, continuousRoutes[symbol]?.spec?.tradeSymbol)
             minuteTails[key] = tail
             history = history + (key to projection.bars)
@@ -3411,7 +3454,7 @@ class TradovateBroker(
     private suspend fun requestMarketChart(socket: TradovateSocket, body: JsonObject, historical: Boolean = true,
         priority: (() -> Int)? = null, owner: Job? = null, preacquiredHistoryLease: HistoryReplayScheduler.Lease? = null,
         origin: ApiSource = ApiSource.HISTORY, purpose: ChartPurpose = ChartPurpose.HISTORY, recovery: Boolean = false,
-        demand: HistoryRead? = null): JsonObject {
+        demand: HistoryRead? = null, optionalTape: TradeStream? = null): JsonObject {
         val diagnosticMeter = ApiDiagnostics.meter
         val label = if (diagnosticMeter != null || ApiRequestLog.enabled)
             apiTag(true, "md/getChart", origin, chart = body, purpose = purpose).also { diagnosticMeter?.start(it, true) }
@@ -3445,6 +3488,7 @@ class TradovateBroker(
                 currentCoroutineContext().ensureActive()
                 lock.withLock {
                     if (marketSocket !== socket || !marketReady || stopped ||
+                        optionalTape != null && tape.current(optionalTape.contract.instrument.symbol) !== optionalTape ||
                         matching?.generation != null && (dailyMatchGenerations[matching.symbol] ?: 0L) != matching.generation)
                         throw TradovateRemoteException(NOT_SENT, "图表请求已失效，未发送")
                 }
@@ -3514,7 +3558,8 @@ class TradovateBroker(
         } finally {
             if (leases.isNotEmpty() && !registered) withContext(NonCancellable) {
                 // The request may have reached the server even if its acknowledgement did not.
-                if (sent && !rejected && !penaltyWithoutSubscription && marketSocket === socket) { runCatching { socket.close() }; retireHistorySocket(socket); scheduleReconnect() }
+                // An optional tape may fail, but must never force the active trading session to reconnect.
+                if (optionalTape == null && sent && !rejected && !penaltyWithoutSubscription && marketSocket === socket) { runCatching { socket.close() }; retireHistorySocket(socket); scheduleReconnect() }
                 leases.forEach { it.release() }
             }
         }
@@ -4128,6 +4173,85 @@ class TradovateBroker(
         }
     }
 
+    /** Keep tick IDs separate from time/range/history channels. A refusal is local to this reader. */
+    private suspend fun syncTradeCharts() = tapeSyncLock.withLock sync@ {
+        val socket = marketSocket ?: return@sync
+        if (stopped || !marketReady) return@sync
+        val wanted = tape.requested()
+        val oldIds = lock.withLock {
+            val retired = tapeCharts.keys.filter { wanted[it.contract.instrument.symbol] !== it }
+            val ids = retired.flatMap { tapeCharts.remove(it).orEmpty() }
+            for (key in ids.mapNotNull(::chartSubscriptionKey)) {
+                tapeChannels.remove(key)
+                cancelledChartIds.add(key)
+            }
+            ids
+        }
+        if (oldIds.isNotEmpty() && socket === marketSocket) cancelExtraCharts(socket, oldIds)
+        for ((symbol, stream) in wanted) {
+            val overflow = lock.withLock {
+                if (marketSocket !== socket || stopped || !marketReady) return@sync
+                if (stream in tapeCharts || tape.current(symbol) !== stream) null else {
+                    // Remember denials until a new reader/session, avoiding retries on unrelated changes.
+                    tapeCharts[stream] = emptyList()
+                    earlyChartOverflow
+                }
+            } ?: continue
+            val response = try {
+                requestMarketChart(socket, tradeChartRequest(symbol, stream.contract.tradingDay.openMs), origin = ApiSource.MARKET,
+                    purpose = ChartPurpose.LIVE_HISTORY, optionalTape = stream)
+            } catch (_: TimeoutCancellationException) {
+                stream.unavailable()
+                continue
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                stream.unavailable()
+                continue
+            }
+            val history = chartSubscriptionKey(response["historicalId"])
+            val live = chartSubscriptionKey(response["realtimeId"])
+            val ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive)
+                .filter { chartSubscriptionKey(it) != null }.distinctBy(::chartSubscriptionKey)
+            val unused = lock.withLock {
+                if (marketSocket !== socket || stopped || !marketReady) return@sync
+                val safe = ids.filter {
+                    val key = chartSubscriptionKey(it)
+                    key !in charts && key !in volumeCharts && key !in preloadCharts && key !in rangeChannels &&
+                        key !in rangePageChannels && key !in tapeChannels && key !in pendingChartCancellations
+                }
+                val mode = response.str("mode")
+                if (tape.current(symbol) !== stream || live == null || safe.size != ids.size ||
+                    mode != null && mode != "RealTime") {
+                    stream.unavailable()
+                    safe
+                } else {
+                    tapeCharts[stream] = ids
+                    for (key in ids.mapNotNull(::chartSubscriptionKey)) {
+                        discardedCharts.remove(key)
+                        cancelledChartIds.remove(key)
+                        tapeChannels[key] = stream
+                    }
+                    if (history == null) retireHistoryLease(live)
+                    val lost = earlyChartOverflow != overflow
+                    stream.offer { TradePacket(incomplete = lost) }
+                    drainEarlyCharts()
+                    // A missing EOH must not hold the shared history scheduler indefinitely.
+                    if (history != null && history in historyLeases) scope.launch {
+                        delay(30_000)
+                        lock.withLock {
+                            if (marketSocket === socket && tapeChannels[history] === stream && history in historyLeases) {
+                                retireHistoryLease(history)
+                                stream.offer { TradePacket(incomplete = true) }
+                            }
+                        }
+                    }
+                    emptyList()
+                }
+            }
+            if (unused.isNotEmpty() && socket === marketSocket) cancelExtraCharts(socket, unused)
+        }
+    }
+
     override fun watchOrderFlow(symbol: String?) {
         if (stopped) return
         if (requestedDom != symbol) { requestedDom = symbol; domRevision++ }
@@ -4174,7 +4298,8 @@ class TradovateBroker(
         } }
     }
 
-    private suspend fun marketEvent(frame: JsonObject) = lock.withLock {
+    private suspend fun marketEvent(frame: JsonObject, source: TradovateSocket) = lock.withLock {
+        if (source !== marketSocket) return@withLock
         val data = frame["d"] as? JsonObject ?: return@withLock
         if (frame.str("e") == "md") {
             for (q in data.array("quotes")) {
@@ -4233,13 +4358,13 @@ class TradovateBroker(
         }
         if (frame.str("e") == "chart") {
             val packets = data.array("charts")
-            val rangeOnly = packets.isNotEmpty() && packets.all {
+            val independent = packets.isNotEmpty() && packets.all {
                 val key = chartSubscriptionKey(it["id"])
-                key in rangeChannels || key in rangePageChannels
+                key in rangeChannels || key in rangePageChannels || key in tapeChannels || "tks" in it
             }
             packets.forEach(::chartEvent)
-            // Range charts have their own state flow. Their faster snapshots need no account rebuild.
-            if (rangeOnly) return@withLock
+            // Range and tape streams publish independently of accounts and time charts.
+            if (independent) return@withLock
         }
         rebuild()
     }
@@ -4248,6 +4373,10 @@ class TradovateBroker(
         val subscription = chartSubscriptionKey(chart["id"])
         if (chart.bool("eoh") == true) retireHistoryLease(subscription)
         if (subscription in cancelledChartIds) return
+        tapeChannels[subscription]?.let { stream ->
+            stream.offer { parseTradePacket(chart, stream.contract.instrument) }
+            return
+        }
         val rangePage = subscription?.let(rangePageChannels::get)
         if (rangePage != null) {
             rangePage.accept(subscription, chart, now())
@@ -4493,7 +4622,8 @@ class TradovateBroker(
             }.sortedBy { it.timeMs }
             val finance = financials[aid]?.values
             val cash = latestUsdCashBalance(aid)
-            val balance = finance?.moneyValue("totalCashValue") ?: cash?.moneyValue("amount")
+            val confirmedBalance = finance?.moneyValue("totalCashValue")
+            val balance = confirmedBalance ?: cash?.moneyValue("amount")
             val pnlKnown = positions.size == rawPositions.size && positions.all { fresh(quotes[it.symbol]) }
             val floating = if (pnlKnown) runCatching { positions.sumOf { p -> positionPnl(contractSpecs.values.first { it.symbol == p.symbol }, p, quotes.getValue(p.symbol)) } }.getOrNull() else null
             val estimatedEquity = if (balance != null && floating != null) checkedAdd(balance, floating) else null
@@ -4505,7 +4635,8 @@ class TradovateBroker(
                 trades = pairedTrades(book, aid, contractSpecs, fillFees), events = localEvents[account.id] ?: emptyList(), executions = fills,
                 balanceKnown = balance != null, equityKnown = equity != null, marginKnown = margin != null, equityEstimated = estimatedEquity != null && positions.isNotEmpty(),
                 dailyPnl = financials[aid]?.dailyPnl, drawdown = drawdown,
-                holdingsComplete = positions.size == rawPositions.size && pending.size == active.size)
+                holdingsComplete = positions.size == rawPositions.size && pending.size == active.size,
+                balanceConfirmed = confirmedBalance != null)
             nextFlows.getOrPut(account.id) { MutableStateFlow(snapshot) }.value = snapshot
         }
         incompleteAccounts = incomplete.toSet()
@@ -4549,6 +4680,7 @@ class TradovateBroker(
             apiBudget.paused() -> "429 · $BROKER_LIMIT_MESSAGE"
             else -> balancePause.warning(now()) ?: problem
         }
+        if (!marketReady) tape.disconnected()
         alertQuotes.connected(connected && marketReady)
         val wasReady = mutableMarket.value.tradingReady
         mutableMarket.value = MarketSnapshot(quotes, now(), mutableMarket.value.revision + 1, connected,
