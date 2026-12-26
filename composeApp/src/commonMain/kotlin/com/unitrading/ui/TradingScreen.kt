@@ -2062,7 +2062,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val olderHistory = if (rangeBars != null) null else remember(chartData, historyKey) {
                         chartData.history?.takeIf { it.first == historyKey }?.second
                             ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
-                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE,
+                                useCache = cacheProvider != null,
                                 weeklyTarget = weeklyHistoryTarget(cacheProvider, runtime.candleCacheSettings.minimum),
                                 writeCache = { span, bars, regular ->
                                 runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {

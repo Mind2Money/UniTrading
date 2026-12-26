@@ -192,7 +192,9 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     }
     val registry = BrokerRegistry(brokers + additionalPlugins)
     val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = candleCacheSettings.cacheStore,
-        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value }, automaticHistoryLimit = automaticHistoryLimit,
+        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value },
+        rithmicCacheSize = { candleCacheSettings.sizeFor(CandleCacheProvider.RITHMIC).value },
+        automaticHistoryLimit = automaticHistoryLimit,
         verifiedFillFeeItemsHost = verifiedFillFeeItemsHost, budgetSnapshots = store)
     private val candleReset = Mutex()
     internal val candleResetRevision = MutableStateFlow(CandleResetRevision())

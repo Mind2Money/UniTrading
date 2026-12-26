@@ -25,7 +25,13 @@ object ApiRequestLog {
     fun install(journal: RequestJournal?) { active.value = journal }
 }
 
-data class ApiLogSnapshot(val total: Long, val requests: List<ApiLogRow>)
+/** Process totals, independent of journal eviction. A hit may still need a tail refresh. */
+data class RithmicCacheStats(
+    val lookups: Long = 0, val hits: Long = 0, val projections: Long = 0,
+    val historyRequests: Long = 0, val gapRequests: Long = 0,
+)
+data class ApiLogSnapshot(val total: Long, val requests: List<ApiLogRow>,
+                          val rithmicCache: RithmicCacheStats = RithmicCacheStats())
 data class ApiLogRow internal constructor(
     val number: Long, val epochMs: Long, val group: Long?, val transport: String,
     val route: String, val source: ApiSource, val chart: String, val retry: Boolean,
@@ -39,6 +45,13 @@ data class ApiLogRow internal constructor(
 class RequestJournal(capacity: Int, private val wall: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val time: TimeSource = TimeSource.Monotonic) {
     private val serial = MutableStateFlow(0L)
+    private val rithmic = MutableStateFlow(RithmicCacheStats())
+
+    fun rithmicChartLookup(hit: Boolean, projected: Boolean) {
+        rithmic.update { it.copy(lookups = it.lookups + 1, hits = it.hits + (if (hit) 1 else 0),
+            projections = it.projections + (if (projected) 1 else 0)) }
+    }
+
     private val slots = Array(capacity.also { require(it > 0) }) { MutableStateFlow<ApiLogRow?>(null) }
     private val chartLabel = Regex("(M1|OTHER_MINUTES|SECONDS|DAILY|RANGE|TICK|UNKNOWN)/(LIVE|LIVE_HISTORY|HISTORY|GAP|PRELOAD)")
     private val routeLabel = Regex("[A-Za-z][A-Za-z0-9_/]{0,63}")
@@ -46,6 +59,10 @@ class RequestJournal(capacity: Int, private val wall: () -> Long = { Clock.Syste
 
     fun start(broker: ApiBroker, group: Long?, transport: String, route: String, source: ApiSource,
               chart: String, retry: Boolean, plant: ApiPlant? = null, templateId: Int? = null): (Int, String) -> Unit {
+        if (broker == ApiBroker.RITHMIC && (route == "timeBarReplay" || route == "tickBarReplay")) {
+            rithmic.update { it.copy(historyRequests = it.historyRequests + 1,
+                gapRequests = it.gapRequests + (if (source == ApiSource.GAP) 1 else 0)) }
+        }
         val at = time.markNow()
         val id = serial.updateAndGet { it + 1 }
         val row = ApiLogRow(id, wall(), group, if (transport == "WS") "WS" else "REST",
@@ -64,6 +81,6 @@ class RequestJournal(capacity: Int, private val wall: () -> Long = { Clock.Syste
     fun snapshot(): ApiLogSnapshot {
         val end = serial.value
         val rows = slots.mapNotNull { it.value }.filter { it.number <= end }.sortedBy { it.number }
-        return ApiLogSnapshot(end, rows)
+        return ApiLogSnapshot(end, rows, rithmic.value)
     }
 }

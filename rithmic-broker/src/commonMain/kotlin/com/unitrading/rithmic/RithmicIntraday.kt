@@ -128,7 +128,8 @@ internal class RithmicIntraday(subscribedAt: Long) {
         minutes.put(bar)
     }
 
-    fun isClosed(start: Long): Boolean = official[start] != null
+    fun officialMinute(start: Long): Candle? = official[start]
+    fun isClosed(start: Long): Boolean = officialMinute(start) != null
 
     fun needsSeconds(at: Long): Boolean {
         val start = barStart(at, Timeframe.M1)

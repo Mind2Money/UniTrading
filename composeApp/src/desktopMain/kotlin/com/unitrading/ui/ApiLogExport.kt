@@ -112,11 +112,18 @@ internal fun writeApiArchive(stream: OutputStream, snapshot: ApiLogSnapshot) {
                 line("${Instant.ofEpochSecond(minute * 60)},$rest,${items.size - rest},$dry,${stats(items)},$broker")
             }
         }
+        val cache = snapshot.rithmicCache
+        val hitRate = if (cache.lookups == 0L) "N/A" else "${cache.hits * 100 / cache.lookups}%"
         zip.putNextEntry(ZipEntry("README.txt"))
         zip.write("""UniTrading · Tradovate / Rithmic API
 本进程累计请求 / Since launch: ${snapshot.total}
 本次导出 / Included: ${rows.size}
 未包含（容量或并发快照边界）/ Not included: ${snapshot.total - rows.size}
+Rithmic 图表缓存（本进程累计）/ Chart cache since launch
+lookups=${cache.lookups} hits=${cache.hits} hit_rate=$hitRate projections=${cache.projections}
+history_requests=${cache.historyRequests} gap_requests=${cache.gapRequests}
+每次加载主图原生时间序列时，有可用的已确认历史即记一次命中，仍可能补齐缺口。projections 是其中使用基础周期合成的次数。
+history_requests 为实际发送的时间线和逐笔回放请求，含 Range。gap_requests 为其中增量接续、修正及当前周期回补请求。
 requests.csv 是明细。endpoints.csv 按券商、服务、接口和来源统计。minutes.csv 按券商和 UTC 自然分钟统计。
 按 REST / WS 主动发送尝试计数。重试与 dryrun 已包含在总数内。排队取消、缓存命中、合并的等待方、心跳和推送不计入。
 broker 区分券商。group 是匿名的 TDV 预算组或 Rithmic 登录实例，独立网关查询可能留空。

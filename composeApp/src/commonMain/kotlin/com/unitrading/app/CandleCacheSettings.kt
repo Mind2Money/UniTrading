@@ -5,7 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 
-enum class CandleCacheProvider { TRADOVATE, RITHMIC }
+enum class CandleCacheProvider(val label: String) { TRADOVATE("Tradovate"), RITHMIC("Rithmic") }
 
 internal fun candleCacheProviderForBroker(id: String): CandleCacheProvider? = when {
     id.startsWith("tradovate-") -> CandleCacheProvider.TRADOVATE
@@ -24,15 +24,24 @@ internal fun candleCacheProviderForKey(key: String): CandleCacheProvider? = when
 /** Device-wide cache limit and controls for persisted chart data, never account credentials. */
 class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, val maximum: Int = if (minimum >= 50_000) 100_000 else 50_000) {
     internal val cacheStore = SnapshotCandleCacheStore(store)
-    val size = MutableStateFlow(try { store.read(KEY)?.toIntOrNull()?.coerceIn(minimum, maximum) ?: minimum } catch (_: Exception) { minimum })
+    private fun limit(key: String) = MutableStateFlow(try {
+        store.read(key)?.toIntOrNull()?.coerceIn(minimum, maximum) ?: minimum
+    } catch (_: Exception) { minimum })
+    val size = limit(KEY)
+    private val rithmicSize = limit(RITHMIC_KEY)
+    fun sizeFor(provider: CandleCacheProvider) = if (provider == CandleCacheProvider.RITHMIC) rithmicSize else size
     val error = MutableStateFlow<String?>(null)
     val usage = MutableStateFlow<Map<String, Long>>(emptyMap())
 
-    suspend fun setSize(value: Int): Boolean {
+    // Separate results prevent a slow disk scan for the previous tab from changing this tab's selection.
+    private val providerUsage = CandleCacheProvider.entries.associateWith { MutableStateFlow<Map<String, Long>>(emptyMap()) }
+    fun usageFor(provider: CandleCacheProvider) = providerUsage.getValue(provider)
+
+    suspend fun setSize(value: Int, provider: CandleCacheProvider = CandleCacheProvider.TRADOVATE): Boolean {
         if (value !in minimum..maximum) { error.value = "请输入 $minimum 至 $maximum 之间的数量。"; return false }
         return try {
-            withContext(Dispatchers.Default) { store.write(KEY, value.toString()) }
-            size.value = value
+            withContext(Dispatchers.Default) { store.write(if (provider == CandleCacheProvider.RITHMIC) RITHMIC_KEY else KEY, value.toString()) }
+            sizeFor(provider).value = value
             error.value = null
             true
         } catch (cancel: CancellationException) { throw cancel }
@@ -41,7 +50,7 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
 
     suspend fun refresh(provider: CandleCacheProvider? = null) {
         try {
-            usage.value = withContext(Dispatchers.Default) {
+            val result = withContext(Dispatchers.Default) {
                 val totals = mutableMapOf<String, Long>()
                 for ((key, bytes) in cacheStore.sizes { symbolForCacheKey(it) != null && (provider == null || candleCacheProviderForKey(it) == provider) }) {
                     val symbol = symbolForCacheKey(key) ?: continue
@@ -49,6 +58,8 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
                 }
                 totals.toList().sortedBy { it.first }.toMap()
             }
+            usage.value = result
+            if (provider != null) usageFor(provider).value = result
             error.value = null
         }
         catch (cancel: CancellationException) { throw cancel }
@@ -65,6 +76,7 @@ class CandleCacheSettings(private val store: SnapshotStore, val minimum: Int, va
 
     companion object {
         const val KEY = "candle-cache-settings-v1"
+        private const val RITHMIC_KEY = "rithmic-candle-cache-settings-v1"
     }
 }
 

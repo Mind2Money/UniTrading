@@ -301,6 +301,7 @@ TL 订单记录|TL order history
 TL 账户与订单|TL account & orders
 TP 止盈|TP Take profit
 Traders Launch 账户|Traders Launch account
+图表 K 线缓存|Chart candle cache
 Tradovate 图表 K 线缓存|Tradovate chart cache
 Tradovate 的平仓请求本身也会撤掉该合约的挂单|Tradovate also cancels orders for that contract when flattening
 UTC / 雷克雅未克|UTC / Reykjavik
