@@ -281,7 +281,7 @@ internal fun WorkspaceTabStrip(
                 .clickable { onSelect(COMMUNITY_TAB) }.testTag("workspace-tab-community")
                 .padding(start = 13.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(AppIcons.AccountCircle, null, Modifier.size(17.dp), tint = ink)
+                Icon(SettingsGlyph.group, null, Modifier.size(17.dp), tint = ink)
                 Text("社区", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink)
                 IconButton({ onClose(COMMUNITY_TAB) }, Modifier.size(if (touchSized) 36.dp else 25.dp)
                     .testTag("close-workspace-community")) {

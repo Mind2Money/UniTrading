@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 主图、回放和指标窗口统一使用 ƒx 图标。区分对象树、图层、模板、订单流、社区、消息和设置等入口。
+- 绘图工具栏的「图表可见性」可分别隐藏绘图、指标、持仓（含挂单）、交易记录和警报。再次点「隐藏所有」恢复之前的选择。隐藏警报只影响图表显示，规则和通知继续生效。
+
 - 桌面端新增软件内「社区」标签页，切换图表可保留社区浏览位置与草稿。手机支持竖屏导航和横屏左右手侧栏。
 - 支持图文动态、话题、个人资料、分享码、收藏、互动通知及消息设置，新增屏蔽、举报与社区管理。交易盈亏仍需单独确认分享。
 - 优化社区分页和盈利日榜查询，增加受限图片分发、缩略图缓存及可选的每日加密备份。新版社区功能需要配套升级服务端。
@@ -33,6 +36,9 @@
 - 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
 
 ## English
+
+- Live charts, replay and the indicator picker now share the ƒx icon. The object tree, layers, templates, order flow, community, messages and settings have distinct icons.
+- Chart visibility in the drawing toolbar lets you hide drawings, indicators, positions (including pending orders), trade history and alerts separately. Select Hide all again to restore the previous selection. Hiding alert lines keeps monitoring and notifications active.
 
 - Open Community in a dedicated desktop tab and keep your place and draft when switching charts. Phone navigation adapts to portrait and left- or right-handed landscape use.
 - Share posts and pictures, follow topics, edit profiles, copy post codes and manage notifications. Blocking, reporting and moderation are supported. Sharing P&L still requires separate confirmation.

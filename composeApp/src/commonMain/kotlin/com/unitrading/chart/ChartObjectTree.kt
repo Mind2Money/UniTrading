@@ -40,6 +40,7 @@ import com.unitrading.chart.pine.PineException
 import com.unitrading.chart.pine.pineCompileCache
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.WorkspaceIcons
 import com.unitrading.ui.ChartPlatform
 import com.unitrading.ui.LocalChartPlatform
 import com.unitrading.ui.LocalLanguage
@@ -121,7 +122,7 @@ internal fun ChartObjectsDialog(instrument: Instrument, drawings: ChartDrawings,
         // Keep the search field stationary while typing or collapsing a group.
         val rows = remember(symbol) { (allDrawings.size + indicators.size).coerceIn(1, 7) }
         val height = (if (compact) 254.dp else 232.dp) + 54.dp * rows
-        ChartListPanel("对象树", AppIcons.Layers, "chart-object-tree", "object-tree-close",
+        ChartListPanel("对象树", WorkspaceIcons.objects, "chart-object-tree", "object-tree-close",
             onDismiss, phone, 444.dp, height, symbol) { side ->
             Column(Modifier.padding(horizontal = side, vertical = 8.dp)) {
                 PanelSearch(query, "搜索绘图、文件夹或指标", "object-tree-search") { query = it }
@@ -193,7 +194,7 @@ internal fun ChartObjectsDialog(instrument: Instrument, drawings: ChartDrawings,
                         val line = indicator.kind.lines.indexOfFirst { !it.histogram }
                         val tint = if (line < 0) colors.Accent else parseHexColor(indicator.color(line)) ?: colors.Accent
                         ObjectRow(indicator.title(), language.render(indicator.kind.title),
-                            if (indicator.kind.pane == IndicatorPane.OVERLAY) AppIcons.TrendingUp else AppIcons.Analytics,
+                            WorkspaceIcons.indicators,
                             tint, indicator.visible, compact, editable = onIndicators != null,
                             onVisibility = {
                                 onIndicators?.invoke(indicators.map { if (it.id == indicator.id) it.copy(visible = !it.visible) else it })
@@ -303,8 +304,8 @@ internal fun LayerAction(prefix: String, layerKey: String, size: Modifier, onMov
     val colors = TradingColors
     Box {
         var open by remember { mutableStateOf(false) }
-        ActionIcon(AppIcons.Layers, "层级", "$prefix-menu-$layerKey", size, tint = colors.Muted, iconSize = 18.dp) { open = true }
-        ChartToolMenu(open, { open = false }, "层级", AppIcons.Layers, Modifier.widthIn(min = 196.dp)) {
+        ActionIcon(WorkspaceIcons.zOrder, "层级", "$prefix-menu-$layerKey", size, tint = colors.Muted, iconSize = 18.dp) { open = true }
+        ChartToolMenu(open, { open = false }, "层级", WorkspaceIcons.zOrder, Modifier.widthIn(min = 196.dp)) {
             @Composable fun item(label: String, id: String, icon: ImageVector, delta: Int) {
                 ChartToolItem(text = { Text(label) }, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
                     modifier = Modifier.testTag("$prefix-$id-$layerKey"), onClick = { open = false; onMove(delta) })

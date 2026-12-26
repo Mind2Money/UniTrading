@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.WorkspaceIcons
 import com.unitrading.ui.ColorPicker
 import com.unitrading.ui.DividerLine
 import com.unitrading.ui.TradingColors
@@ -160,7 +161,7 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
                 }
                 if (!batch) ActionIcon(AppIcons.Settings, "设置", "drawing-bar-settings", button, iconSize = 18.dp) { drawings.openSettings(d.id) }
                 ActionIcon(if (d.locked) DrawingIcons.Locked else DrawingIcons.Unlocked, if (d.locked) "解锁" else "锁定", "drawing-bar-lock", button, iconSize = 18.dp, enabled = !drawings.lockDrawings) { drawings.toggleLock(d.id) }
-                ActionIcon(DrawingIcons.Clone, "克隆", "drawing-bar-clone", button, iconSize = 18.dp) { drawings.duplicateSelection() }
+                ActionIcon(WorkspaceIcons.copy, "克隆", "drawing-bar-clone", button, iconSize = 18.dp) { drawings.duplicateSelection() }
                 ActionIcon(AppIcons.Delete, "移除", "drawing-bar-remove", button, iconSize = 18.dp, enabled = !drawings.lockDrawings && (!d.locked || drawings.removeLockedToo)) { drawings.remove(d.id) }
                 if (drawings.overlapIds.size > 1 && d.id in drawings.overlapIds)
                     ToolChip("切换 ${drawings.overlapIds.indexOf(d.id) + 1}/${drawings.overlapIds.size}", "drawing-cycle") { drawings.cycleSelection() }
@@ -184,7 +185,7 @@ internal fun DrawingContextMenu(layer: DrawingLayer, onAlert: ((Drawing) -> Unit
                 submenu: Boolean = false, enabled: Boolean = true, destructive: Boolean = false, click: () -> Unit) =
                 ChartPopupItem(label, "drawing-menu-" + key, icon, checked, submenu, enabled, destructive, onClick = click)
             if (page == 1) {
-                ChartPopupHeader("视觉顺序", AppIcons.Layers) { page = 0 }
+                ChartPopupHeader("视觉顺序", WorkspaceIcons.zOrder) { page = 0 }
                 item("置于顶层", "front", DrawingIcons.LayerFront) { drawings.moveOrder(d.id, Int.MAX_VALUE) }
                 item("上移一层", "forward", DrawingIcons.LayerForward) { drawings.moveOrder(d.id, 1) }
                 item("下移一层", "backward", DrawingIcons.LayerBackward) { drawings.moveOrder(d.id, -1) }
@@ -215,13 +216,13 @@ internal fun DrawingContextMenu(layer: DrawingLayer, onAlert: ((Drawing) -> Unit
             }
             ChartPopupHeader(d.tool.label, DrawingIcons.of(d.tool))
             item("设置…", "settings", AppIcons.Settings) { drawings.openSettings(d.id) }
-            if (drawings.overlapIds.size > 1) item("切换重叠图形", "cycle", AppIcons.Layers) { drawings.cycleSelection() }
+            if (drawings.overlapIds.size > 1) item("切换重叠图形", "cycle", WorkspaceIcons.cycle) { drawings.cycleSelection() }
             if (d.tool.hasText && !d.locked && !drawings.lockDrawings) item("编辑文字…", "text", AppIcons.Edit) { drawings.openText(d.id) }
-            item("视觉顺序", "order", AppIcons.Layers, submenu = true) { page = 1 }
+            item("视觉顺序", "order", WorkspaceIcons.zOrder, submenu = true) { page = 1 }
             ChartPopupItem("时间周期可见性", "drawing-menu-visibility", AppIcons.Calendar, shortcuts = { page = 2 }) {
                 drawings.openSettings(d.id, visibility = true)
             }
-            item("对象树", "objects", AppIcons.ViewQuilt, enabled = onObjects != null) { drawings.closeMenu(); onObjects?.invoke() }
+            item("对象树", "objects", WorkspaceIcons.objects, enabled = onObjects != null) { drawings.closeMenu(); onObjects?.invoke() }
             ChartPopupDivider()
             if (onAlert != null && d.canAlert()) item("创建绘图警报", "alert", AppIcons.Notifications) {
                 drawings.closeMenu()
@@ -230,7 +231,7 @@ internal fun DrawingContextMenu(layer: DrawingLayer, onAlert: ((Drawing) -> Unit
             if (onPositionOrder != null && d.tool.isPosition) {
                 item("创建挂单…", "create-order", AppIcons.OrderEntry) { drawings.closeMenu(); onPositionOrder(d) }
             }
-            item("复制", "copy", DrawingIcons.Clone) { drawings.copySelected(); drawings.closeMenu() }
+            item("复制", "copy", WorkspaceIcons.copy) { drawings.copySelected(); drawings.closeMenu() }
             if (drawings.supportsDrawingSync) {
                 ChartPopupDivider()
                 DrawingSyncScope.entries.forEach { choice ->

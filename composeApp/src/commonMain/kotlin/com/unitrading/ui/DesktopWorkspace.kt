@@ -259,18 +259,18 @@ internal fun DesktopWorkspace(
                     if (onOpenSettings != null)
                         RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = { showSocial(false); onOpenSettings() })
                     LocalCommunity.current?.let { community ->
-                        RailToggle(AppIcons.AccountCircle, "社区", "open-community", socialVisible) {
+                        RailToggle(SettingsGlyph.group, "社区", "open-community", socialVisible) {
                             if (socialView == null || community.pine == null) community.account() else showSocial(!socialVisible)
                         }
                     }
-                    if (orderFlow != null) RailToggle(if (flowOpen) AppIcons.CandlestickFilled else AppIcons.Candlestick, "订单流", "rail-order-flow", flowOpen) {
+                    if (orderFlow != null) RailToggle(WorkspaceIcons.orderFlow, "订单流", "rail-order-flow", flowOpen) {
                         onOrderFlowOpenChange(!flowOpen)
                     }
                     }
                     if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER || toggleFloatingOrder == null) && (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) },
                         { panel -> setDetached(panel, panel !in detached) }, windowMenuExtra)
                     if (onResetLayout != null)
-                        RailToggle(AppIcons.ViewQuilt, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
+                        RailToggle(WorkspaceIcons.resetLayout, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
                     if (integrated && !preferred.fundsOpen)
                         RestoreFundsButton("rail-funds") { setOpen(DesktopPanel.FUNDS, true) }
                     }

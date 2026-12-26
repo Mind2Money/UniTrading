@@ -23,8 +23,12 @@ import kotlin.random.Random
 private val sections=linkedMapOf("home" to "社区动态","following" to "我的关注","scripts" to "Pine 脚本",
     "rank" to "盈利日榜","saved" to "我的收藏","inbox" to "消息中心","profile" to "个人主页",
     "admin" to "社区管理","blocked" to "我的屏蔽","fans" to "粉丝","item" to "动态详情","search" to "搜索结果")
-private val symbols=listOf(AppIcons.Layers,AppIcons.AccountCircle,AppIcons.Candlestick,AppIcons.Analytics,
-    AppIcons.StarBorder,AppIcons.Notifications,AppIcons.AccountCircle,AppIcons.Rule,AppIcons.VisibilityOff)
+private val symbols = mapOf(
+    "home" to WorkspaceIcons.feed, "following" to WorkspaceIcons.following,
+    "scripts" to SettingsGlyph.pine, "rank" to WorkspaceIcons.trophy,
+    "saved" to AppIcons.StarBorder, "inbox" to WorkspaceIcons.messages,
+    "profile" to AppIcons.AccountCircle, "admin" to AppIcons.Rule, "blocked" to AppIcons.VisibilityOff,
+)
 private val noticeTypes=linkedMapOf("like" to "点赞","comment" to "评论","follow" to "关注","script" to "指标","system" to "系统")
 
 private fun CommunityFeed.section(id:String) {
@@ -46,7 +50,7 @@ private fun CommunityNav(feed:CommunityFeed) {
                 .background(if(active)c.Selection else Color.Transparent)
                 .clickable{feed.section(key)}.testTag("community-page-$i").padding(13.dp),
                 horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                Icon(symbols[i],label,Modifier.size(20.dp),tint=ink)
+                Icon(symbols.getValue(key),label,Modifier.size(20.dp),tint=ink)
                 WideLabel(label,Modifier.weight(1f),15,ink,active)
                 if(key=="inbox" && feed.unread>0)WideLabel(feed.unread.toString(),color=c.Accent,bold=true)
             }
@@ -81,7 +85,7 @@ private fun MobileCommunityNav(feed:CommunityFeed,vertical:Boolean) {
                     .background(if(active)c.Selection else Color.Transparent).testTag("community-page-$i")
                     .clickable {feed.section(key)},horizontalAlignment=Alignment.CenterHorizontally,
                     verticalArrangement=Arrangement.Center) {
-                    Icon(symbols[i],label,Modifier.size(19.dp),tint=ink)
+                    Icon(symbols.getValue(key),label,Modifier.size(19.dp),tint=ink)
                     WideLabel(if(key=="inbox"&&feed.unread>0)"消息 ${feed.unread.coerceAtMost(99)}" else label,size=11,color=ink)
                 }
             }

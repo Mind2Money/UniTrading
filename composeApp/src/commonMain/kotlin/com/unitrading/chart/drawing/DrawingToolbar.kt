@@ -38,6 +38,8 @@ import androidx.compose.ui.semantics.onClick as semanticClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
@@ -180,7 +182,8 @@ private fun MenuHeader(title: String) {
 }
 
 @Composable
-private fun MenuRow(icon: ImageVector?, label: String, tag: String, selected: Boolean = false, trailing: @Composable (() -> Unit)? = null, onClick: () -> Unit) {
+private fun MenuRow(icon: ImageVector?, label: String, tag: String, selected: Boolean = false, trailing: @Composable (() -> Unit)? = null,
+    state: ToggleableState? = null, onClick: () -> Unit) {
     val colors = TradingColors
     ChartToolItem(
         text = { Text(label, color = if (selected && icon != null) colors.Accent else colors.Ink,
@@ -190,13 +193,21 @@ private fun MenuRow(icon: ImageVector?, label: String, tag: String, selected: Bo
             { Icon(glyph, null, Modifier.size(22.dp), tint = if (selected) colors.Accent else colors.Muted) }
         },
         trailingIcon = trailing,
-        modifier = Modifier.height(MenuItemHeight).testTag(tag),
+        modifier = Modifier.height(MenuItemHeight).testTag(tag).then(if (state == null) Modifier else Modifier.semantics { toggleableState = state }),
     )
 }
 
 @Composable
-private fun CheckRow(label: String, tag: String, checked: Boolean, onToggle: () -> Unit) {
-    MenuRow(null, label, tag, checked, trailing = { if (checked) Icon(AppIcons.Check, contentDescription = "已启用", Modifier.size(22.dp), tint = TradingColors.Accent) }, onClick = onToggle)
+private fun CheckRow(label: String, tag: String, checked: Boolean, partial: Boolean = false, onToggle: () -> Unit) {
+    val state = when {
+        partial -> ToggleableState.Indeterminate
+        checked -> ToggleableState.On
+        else -> ToggleableState.Off
+    }
+    MenuRow(null, label, tag, checked, trailing = {
+        if (partial || checked) Icon(if (partial) AppIcons.Remove else AppIcons.Check,
+            contentDescription = if (partial) "部分隐藏" else "已启用", Modifier.size(22.dp), tint = TradingColors.Accent)
+    }, state = state, onClick = onToggle)
 }
 
 @Composable
@@ -308,7 +319,7 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
             ChartToolDivider()
             CheckRow("长按时显示数值工具提示", "drawing-values-tooltip", drawings.valuesTooltip) { drawings.valuesTooltip = !drawings.valuesTooltip }
         }
-        ToolbarButton(AppIcons.Layers, "多选绘图", "drawing-multi", drawings.multiMode, drawings::toggleMultiMode)
+        ToolbarButton(DrawingIcons.MultiSelect, "多选绘图", "drawing-multi", drawings.multiMode, drawings::toggleMultiMode)
         ToolGroup.entries.forEach { group ->
             val recent = drawings.recentTool(group)
             ToolbarButton(DrawingIcons.of(recent), recent.label, "drawing-group-${group.name}", drawings.tool?.let { it in group.tools } == true, { drawings.chooseTool(recent) },
@@ -341,15 +352,25 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
             CheckRow("锁定指标", "drawing-lock-indicators", drawings.lockIndicators) { drawings.lockIndicators = !drawings.lockIndicators; close() }
             CheckRow("锁定所有", "drawing-lock-all", lockAll) { val next = !lockAll; drawings.lockDrawings = next; drawings.lockIndicators = next; close() }
         }
-        val hideAll = drawings.hideDrawings && drawings.hideIndicators && drawings.hideTrading
-        val anyHidden = drawings.peek || drawings.hideDrawings || drawings.hideIndicators || drawings.hideTrading
-        ToolbarButton(if (anyHidden) DrawingIcons.EyeOff else DrawingIcons.Eye, "隐藏所有图形", "drawing-hide", anyHidden,
+        val anyHidden = drawings.peek || drawings.anyHidden
+        ToolbarButton(if (anyHidden) DrawingIcons.EyeOff else DrawingIcons.Eye, "图表可见性", "drawing-hide", anyHidden,
             { drawings.hideDrawings = !drawings.hideDrawings }, eye = drawings) { close ->
-            CheckRow("隐藏绘图", "drawing-hide-drawings", drawings.hideDrawings) { drawings.hideDrawings = !drawings.hideDrawings; close() }
-            CheckRow("隐藏指标", "drawing-hide-indicators", drawings.hideIndicators) { drawings.hideIndicators = !drawings.hideIndicators; close() }
-            CheckRow("隐藏仓位和订单", "drawing-hide-trading", drawings.hideTrading) { drawings.hideTrading = !drawings.hideTrading; close() }
-            CheckRow("隐藏所有", "drawing-hide-all", hideAll) { val next = !hideAll; drawings.hideDrawings = next; drawings.hideIndicators = next; drawings.hideTrading = next; close() }
-            if (drawings.hiddenCount > 0) MenuRow(null, "显示 ${drawings.hiddenCount} 个已隐藏的绘图", "drawing-show-hidden") { drawings.showHidden(); close() }
+            OverlayLayer.entries.forEach { layer ->
+                val hidden = drawings.hidden(layer)
+                CheckRow(layer.label, "drawing-hide-${layer.tag}", hidden) {
+                    drawings.setHidden(layer, !hidden)
+                    close()
+                }
+            }
+            if (drawings.hiddenCount > 0) {
+                MenuRow(null, reviewText("显示 ${drawings.hiddenCount} 个已隐藏的绘图", "Show ${drawings.hiddenCount} hidden drawings"),
+                    "drawing-show-hidden") { drawings.showHidden(); close() }
+            }
+            ChartToolDivider()
+            CheckRow("隐藏所有", "drawing-hide-all", drawings.allHidden, partial = drawings.anyHidden && !drawings.allHidden) {
+                drawings.toggleHideAll()
+                close()
+            }
         }
         if (drawings.supportsDrawingSync) DrawingSyncButton(drawings)
         DividerLine(Modifier.padding(horizontal = 8.dp, vertical = 4.dp))

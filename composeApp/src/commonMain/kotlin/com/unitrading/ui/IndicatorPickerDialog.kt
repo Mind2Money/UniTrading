@@ -176,7 +176,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                     Row(Modifier.fillMaxWidth().height(if (phone) 46.dp else 58.dp)
                         .padding(start = if (phone) 14.dp else 20.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        ChartPanelIcon(AppIcons.Tune)
+                        ChartPanelIcon(WorkspaceIcons.indicators)
                         Spacer(Modifier.width(10.dp))
                         Text("指标", Modifier.weight(1f).semantics { heading() },
                             style = if (phone) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
@@ -391,7 +391,7 @@ private fun IndicatorSectionButton(item: IndicatorSection, selected: Boolean, co
     val icon: ImageVector = when (item) {
         IndicatorSection.COMMUNITY -> SettingsGlyph.group
         IndicatorSection.FAVORITES -> AppIcons.StarBorder
-        IndicatorSection.BUILT_IN -> AppIcons.TrendingUp
+        IndicatorSection.BUILT_IN -> WorkspaceIcons.indicators
         IndicatorSection.PINE -> SettingsGlyph.pine
         IndicatorSection.PINE_LIBRARY -> SettingsGlyph.shelf
     }

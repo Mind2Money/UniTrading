@@ -205,6 +205,15 @@ internal class DrawingHistory {
     private fun refresh() { canUndo = undone.isNotEmpty(); canRedo = redone.isNotEmpty() }
 }
 
+/** Temporary per-chart overlays in the order of the eye menu. These never change stored objects or alert rules. */
+internal enum class OverlayLayer(val label: String, val tag: String) {
+    DRAWINGS("隐藏绘图", "drawings"),
+    INDICATORS("隐藏指标", "indicators"),
+    TRADING("隐藏持仓", "trading"),
+    HISTORY("隐藏交易记录", "history"),
+    ALERTS("隐藏警报", "alerts"),
+}
+
 /**
  * One chart's drawings and its toolbar's state: the tool armed, the selection and the placement under way. A chart
  * [bind]s the symbol it shows; time anchors are absolute, so one list serves every interval. The lists and their undo
@@ -292,9 +301,43 @@ class ChartDrawings internal constructor(
         set(value) { if (supportsDrawingSync) defaultsLibrary.updatePrefs { it.copy(newDrawingSyncScope = value) } }
     var lockDrawings by mutableStateOf(false)
     var lockIndicators by mutableStateOf(false)
-    var hideDrawings by mutableStateOf(false)
-    var hideIndicators by mutableStateOf(false)
-    var hideTrading by mutableStateOf(false)
+    private var hiddenLayers by mutableStateOf(emptySet<OverlayLayer>())
+    private var beforeHideAll = emptySet<OverlayLayer>()
+    internal val allHidden get() = hiddenLayers.size == OverlayLayer.entries.size
+    internal val anyHidden get() = hiddenLayers.isNotEmpty()
+    internal fun hidden(layer: OverlayLayer) = layer in hiddenLayers
+
+    internal fun setHidden(layer: OverlayLayer, hide: Boolean) {
+        if (hidden(layer) == hide) return
+        // A manual change ends a hide-all cycle. Never restore an older chart selection later.
+        beforeHideAll = emptySet()
+        hiddenLayers = if (hide) hiddenLayers + layer else hiddenLayers - layer
+    }
+
+    internal fun toggleHideAll() {
+        if (allHidden) {
+            hiddenLayers = beforeHideAll
+            beforeHideAll = emptySet()
+        } else {
+            beforeHideAll = hiddenLayers
+            hiddenLayers = OverlayLayer.entries.toSet()
+        }
+    }
+
+    var hideDrawings: Boolean
+        get() = hidden(OverlayLayer.DRAWINGS)
+        set(value) = setHidden(OverlayLayer.DRAWINGS, value)
+    var hideIndicators: Boolean
+        get() = hidden(OverlayLayer.INDICATORS)
+        set(value) = setHidden(OverlayLayer.INDICATORS, value)
+    var hideTrading: Boolean
+        get() = hidden(OverlayLayer.TRADING)
+        set(value) = setHidden(OverlayLayer.TRADING, value)
+    internal var hideHistory: Boolean
+        get() = hidden(OverlayLayer.HISTORY)
+        set(value) = setHidden(OverlayLayer.HISTORY, value)
+    internal val hideAlerts get() = hidden(OverlayLayer.ALERTS)
+
     /** Whether a phone shows the toolbar; wider layouts always do. */
     var toolbarOpen by mutableStateOf(false)
 

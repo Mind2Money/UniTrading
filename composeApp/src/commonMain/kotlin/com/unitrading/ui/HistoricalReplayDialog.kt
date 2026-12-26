@@ -1386,9 +1386,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             openPaneIndicators(activeChart)
                         },
                             Modifier.weight(1f), additionalControls = {
-                                AssistChip(onClick = { showHistory = !showHistory }, modifier = Modifier.testTag("replay-history-toggle"),
+                                val historyShown = showHistory && !drawings.hideHistory
+                                AssistChip(onClick = {
+                                    if (drawings.hideHistory) drawings.hideHistory = false
+                                    showHistory = !historyShown
+                                }, modifier = Modifier.testTag("replay-history-toggle"),
                                     label = { Text("历史订单") }, leadingIcon = { Icon(AppIcons.History, null, Modifier.size(18.dp)) },
-                                    colors = AssistChipDefaults.assistChipColors(containerColor = if (showHistory) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    colors = AssistChipDefaults.assistChipColors(containerColor = if (historyShown) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                                 Box(Modifier.guideAnchor(GuideTarget.REPLAY_LAYOUT)) {
                                     ChartLayoutMenu(layout, sync, { updateLayout(settings = it) }) { updateLayout(next = it) }

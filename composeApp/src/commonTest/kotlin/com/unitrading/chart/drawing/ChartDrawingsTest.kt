@@ -2,6 +2,7 @@ package com.unitrading.chart.drawing
 
 import androidx.compose.ui.geometry.Offset
 import com.unitrading.app.MemorySnapshotStore
+import com.unitrading.chart.ChartLayerState
 import com.unitrading.broker.Quote
 import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,42 @@ import kotlin.math.sin
 import kotlin.test.*
 
 class ChartDrawingsTest {
+    @Test fun hideAllRestoresEachCombinationWithoutChangingIndependentLayers() {
+        val layers = ChartLayerState(initialHistory = true).apply { showOrders = false }
+        val kinds = OverlayLayer.entries
+        for (mask in 0 until (1 shl kinds.size) - 1) {
+            val expected = kinds.filterIndexed { index, _ -> mask and (1 shl index) != 0 }
+            for (kind in kinds) drawings.setHidden(kind, kind in expected)
+            drawings.toggleHideAll()
+            assertTrue(kinds.all(drawings::hidden))
+            assertFalse(layers.positionsVisible(drawings))
+            assertFalse(layers.ordersVisible(drawings))
+            assertTrue(layers.showHistory)
+            drawings.toggleHideAll()
+            assertEquals(expected, kinds.filter(drawings::hidden))
+            assertEquals(OverlayLayer.TRADING !in expected, layers.positionsVisible(drawings))
+            assertFalse(layers.ordersVisible(drawings))
+        }
+    }
+
+    @Test fun changingOneLayerDiscardsThePreviousHideAllSelection() {
+        drawings.hideHistory = true
+        drawings.toggleHideAll()
+        drawings.hideDrawings = false
+        assertFalse(drawings.allHidden)
+        assertTrue(drawings.hideAlerts)
+        drawings.hideDrawings = true
+        drawings.toggleHideAll()
+        assertFalse(drawings.anyHidden)
+
+        val layers = ChartLayerState()
+        drawings.hideTrading = true
+        layers.toggles(drawings).first { it.label == "挂单" }.onToggle()
+        assertFalse(drawings.hideTrading)
+        assertTrue(layers.ordersVisible(drawings))
+        assertFalse(layers.positionsVisible(drawings))
+    }
+
     @Test fun replayScopesShareOnlyTheSelectedLayoutOrGlobalLibrary() = runTest {
         fun library() = DrawingLibrary(MemorySnapshotStore(), Dispatchers.Unconfined)
         val defaults = library(); val layout = library(); val global = library()

@@ -129,7 +129,7 @@ private fun FeedPost(feed:CommunityFeed,p:SocialPost) {
             if(p.notePost) NoteBody(feed,p) else if(p.script) {
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.size(43.dp).background(c.Selection,RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center) {
-                        WideLabel("ƒx",size=18,color=c.Accent,bold=true)
+                        Icon(SettingsGlyph.pine, null, Modifier.size(22.dp), tint = c.Accent)
                     }
                     Column(Modifier.weight(1f)) {
                         WideLabel(p.title,size=17,bold=true)
@@ -427,7 +427,7 @@ internal fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Un
                     "saved"->"还没有收藏的内容"
                     else->"暂时没有动态"
                 },color=c.Muted)
-                if(!rank)FeedButton("浏览脚本库",AppIcons.Layers,soft=true){feed.go(SocialQuery("scripts"))}
+                if(!rank)FeedButton("浏览脚本库",SettingsGlyph.shelf,soft=true){feed.go(SocialQuery("scripts"))}
             }
         }
         if(q.offset>0||page.more)item {
@@ -497,7 +497,7 @@ private fun DetailDialog(feed:CommunityFeed,p:SocialPost,library:(String)->Unit)
             Text(p.title,color=c.Ink,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
             WideLabel(accessLabel(p.access),color=c.Accent)
             if(p.access=="open") {
-                if(source==null)FeedButton(if(fetching)"读取中…" else "查看源码",AppIcons.Layers,soft=true,enabled=!fetching) {
+                if(source==null)FeedButton(if(fetching)"读取中…" else "查看源码",WorkspaceIcons.source,soft=true,enabled=!fetching) {
                     fetching=true
                     scope.launch {
                         try{

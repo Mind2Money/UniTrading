@@ -381,6 +381,37 @@ class DrawingToolbarUiTest {
         }
     }
 
+    @Test fun visibilityMenuIndicatesPartialStateAndRestoresTheSelection() {
+        show()
+        fun open() {
+            compose.onNodeWithTag("drawing-hide-menu").performScrollTo().performClick()
+            compose.onNodeWithText("图表可见性").assertExists()
+        }
+        fun item(tag: String) = compose.onNodeWithTag("drawing-hide-$tag")
+        open()
+        val rows = listOf("drawings" to "隐藏绘图", "indicators" to "隐藏指标", "trading" to "隐藏持仓",
+            "history" to "隐藏交易记录", "alerts" to "隐藏警报", "all" to "隐藏所有")
+        val tops = rows.map { (key, label) ->
+            item(key).assertTextContains(label).assertIsOff().fetchSemanticsNode().boundsInRoot.top
+        }
+        assertTrue(tops.zipWithNext().all { (a, b) -> a < b })
+        item("history").performClick()
+        open()
+        item("history").assertIsOn()
+        item("all").assert(androidx.compose.ui.test.SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.ToggleableState, androidx.compose.ui.state.ToggleableState.Indeterminate
+        )).performClick()
+        open()
+        rows.forEach { (key, _) -> item(key).assertIsOn() }
+        item("all").performClick()
+        open()
+        item("history").assertIsOn()
+        item("alerts").assertIsOff()
+        item("trading").assertIsOff()
+        item("history").performClick()
+        compose.runOnIdle { assertFalse(drawings.anyHidden) }
+    }
+
     @Test fun hideAndCursorControlsReachTheChart() {
         show()
         compose.onNodeWithTag("drawing-cursor-menu").performClick()

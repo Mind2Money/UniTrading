@@ -382,6 +382,7 @@ internal fun SettingsPage(
             trailingContent = { CompactSwitch(historyVisible, onCheckedChange = null) },
             modifier = Modifier.toggleable(historyVisible, role = Role.Switch, onValueChange = { visible ->
                 val controller = runtime.chartPreferences
+                if (visible) runtime.drawingsForChart(activeChartId).hideHistory = false
                 controller.selectHistoryVisible(visible)
                 preferenceScope.launch { controller.saveHistoryVisibility() }
             }).testTag("settings-chart-history"),
@@ -496,7 +497,7 @@ internal fun SettingsPage(
                 if ((phone || desktopReview) && showFeature("open-community")) LocalCommunity.current?.let { community ->
                     SettingsSection("社区", GuideTarget.SETTINGS_ACCOUNT, anchor = false) {
                         if (onCommunityFeed!=null && community.pine!=null) SettingsRow("社区动态", "搜索与关注 · 脚本库 · 分享盈亏 · 日榜",
-                            AppIcons.TrendingUp, "community-feed-entry", onCommunityFeed, navigates = true)
+                            WorkspaceIcons.feed, "community-feed-entry", onCommunityFeed, navigates = true)
                         SettingsRow("社区账户", if(community.socialOnly)"登录社区 · 管理本次会话" else "登录与设备管理 · 云布局 · Pine 指标", AppIcons.AccountCircle,
                             "open-community", community.account, navigates = true)
                     }
@@ -563,7 +564,7 @@ internal fun SettingsPage(
                                 onValueChange = { enabled -> preferenceScope.launch { runtime.tradingPreferences.setKeyboardTrading(enabled) } })
                                 .testTag("settings-keyboard-trading"),
                         )
-                        SettingsRow("自定义快捷键", "下单、持仓、数量预设与图表定位", AppIcons.Tune, "settings-shortcuts",
+                        SettingsRow("自定义快捷键", "下单、持仓、数量预设与图表定位", WorkspaceIcons.shortcuts, "settings-shortcuts",
                             { navigation.detail = SettingsDetail.SHORTCUTS }, enabled = !savingTradingPreferences, navigates = true)
                     }
                     DisplaySetting("盈亏显示", AppIcons.TrendingUp,

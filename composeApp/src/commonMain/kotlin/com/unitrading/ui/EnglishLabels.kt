@@ -3055,10 +3055,13 @@ SL 盈亏|SL P/L
 随附 Pine 指标源码校验失败|Bundled indicator validation failed
 随附指标|Bundled indicators
 隐藏|Hide
-隐藏仓位和订单|Hide positions and orders
+隐藏持仓|Hide positions
+隐藏交易记录|Hide trade history
+隐藏警报|Hide alerts
+部分隐藏|Partially hidden
 隐藏密码|Hide password
 隐藏所有|Hide all
-隐藏所有图形|Hide all shapes
+图表可见性|Chart visibility
 隐藏指标|Hide indicators
 隐藏授权码|Hide code
 隐藏绘图|Hide drawings

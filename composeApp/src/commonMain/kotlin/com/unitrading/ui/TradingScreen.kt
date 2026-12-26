@@ -1974,7 +1974,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         horizontalArrangement = Arrangement.spacedBy(if (narrowCloud) 0.dp else 4.dp)) {
                         if (rangeChart != null) ChartSessionControls(ChartSession.ELECTRONIC,
                             onSession = { value -> selectChartSession(rangeChart, value) })
-                        if (compact && orderFlowSupported) ActionIcon(AppIcons.TrendingUp, "订单流分析", "open-order-flow") {
+                        if (compact && orderFlowSupported) ActionIcon(WorkspaceIcons.orderFlow, "订单流分析", "open-order-flow") {
                             closeOrder(); showOrderFlow = true
                         }
                         if (!localDemo) Box(if (tradingWarning == null) endSlot else Modifier) {
@@ -2410,11 +2410,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     fun work(action: () -> Unit) { activateChart(target); action() }
                     ChartToolbar(selectedInstrument, watchInstruments.ifEmpty { listOf(selectedInstrument) },
                         { value -> work { chooseSymbol(value) } }, selectedFrame, { value -> selectTimeframe(target, value) }, intervalsFor(target),
-                        listOf(
-                            ChartToggle("仓位", currentLayers.showPositions) { currentLayers.showPositions = !currentLayers.showPositions },
-                            ChartToggle("挂单", currentLayers.showOrders) { currentLayers.showOrders = !currentLayers.showOrders },
-                            ChartToggle("数据表", currentLayers.showData) { currentLayers.showData = !currentLayers.showData },
-                        ),
+                        currentLayers.toggles(runtime.drawingsForChart(target)),
                         ChartToggle(if (indicatorSettings.indicators.isEmpty()) "指标" else "指标 ${indicatorSettings.indicators.size}",
                             indicatorSettings.indicators.any { it.visible }) { work { indicatorChartId = target; editingIndicator = null; showIndicators = true } },
                         modifier, compact = compact && !singleLine, trailing = {
@@ -3200,11 +3196,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     ChartStyleMenu(chartPreferences.styleForChart(workingChart), framed = false) { style ->
                                         scope.launch { runtime.chartPreferences.setChartStyleFor(workingChart, style) }
                                     }
-                                    com.unitrading.chart.LayerMenu(listOf(
-                                        ChartToggle("仓位", layers.showPositions) { layers.showPositions = !layers.showPositions },
-                                        ChartToggle("挂单", layers.showOrders) { layers.showOrders = !layers.showOrders },
-                                        ChartToggle("数据表", layers.showData) { layers.showData = !layers.showData },
-                                    ), compact = true)
+                                    com.unitrading.chart.LayerMenu(layers.toggles(drawings), compact = true)
                                     LocalCommunity.current?.takeIf { it.mobile }?.let { PhoneCommunityLayoutButton(it, primaryWorkspace) }
                                     chartToolbarEnd(workingChart.takeIf { rangeTicksFor(it) != null }, false)
                                 })
@@ -3270,11 +3262,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 if (localDemo) ActionIcon(if (paused) AppIcons.PlayArrow else AppIcons.Pause,
                                     if (paused) "继续行情" else "暂停行情", "toggle-demo-feed") { runtime.paused.value = !paused }
                                 if (!desktopStyle) {
-                                    ActionIcon(AppIcons.ViewQuilt, "重置布局", "reset-desktop-layout") {
+                                    ActionIcon(WorkspaceIcons.resetLayout, "重置布局", "reset-desktop-layout") {
                                         showOrderFlow = false; runtime.desktopLayout.reset(); scope.launch { runtime.desktopLayout.save() }
                                     }
                                     ActionIcon(AppIcons.Settings, "设置", "open-settings") { openChartSettings(workingChart) }
-                                    LocalCommunity.current?.let { ActionIcon(AppIcons.AccountCircle, "社区", "open-community", onClick = { if(it.pine!=null)showSocialTab(true) else it.account() }) }
+                                    LocalCommunity.current?.let { ActionIcon(SettingsGlyph.group, "社区", "open-community", onClick = { if(it.pine!=null)showSocialTab(true) else it.account() }) }
                                 }
                                 if (!wide && !tablet) Button({
                                     showDraft = true

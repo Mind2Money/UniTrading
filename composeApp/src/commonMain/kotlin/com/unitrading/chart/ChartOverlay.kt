@@ -43,6 +43,7 @@ import com.unitrading.broker.*
 import com.unitrading.app.ChartStyle
 import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.WorkspaceIcons
 import com.unitrading.ui.GuideTarget
 import com.unitrading.ui.guideAnchor
 import com.unitrading.ui.SegmentedChoice
@@ -199,9 +200,9 @@ internal fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifi
 /** Phones keep the toolbar to one row: indicators and layers shrink to their icons, with the same labels for screen readers. */
 @Composable
 private fun IndicatorChip(toggle: ChartToggle, compact: Boolean) {
-    if (compact) ActionIcon(AppIcons.Tune, toggle.label, "chart-indicators", onClick = toggle.onToggle,
+    if (compact) ActionIcon(WorkspaceIcons.indicators, toggle.label, "chart-indicators", onClick = toggle.onToggle,
         tint = if (toggle.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-    else ToolbarChip(toggle.label, toggle.onToggle, "chart-indicators", active = toggle.active, leading = AppIcons.Tune)
+    else ToolbarChip(toggle.label, toggle.onToggle, "chart-indicators", active = toggle.active, leading = WorkspaceIcons.indicators)
 }
 
 /** Chart layers and the OHLC table behind one menu; it stays open so several layers can be switched in a row. */
@@ -355,7 +356,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
             }
         }
         if (phoneWheel) return@Box
-        ChartToolMenu(expanded, { expanded = false }, "周期", AppIcons.History, Modifier.widthIn(min = 252.dp)) {
+        ChartToolMenu(expanded, { expanded = false }, "周期", WorkspaceIcons.period, Modifier.widthIn(min = 252.dp)) {
             if (range != null) {
                 SegmentedChoice(listOf(false, true), showRanges, { if (it) "Range" else "时间" },
                     { if (it) "interval-group-range" else "interval-group-time" }, { showRanges = it },

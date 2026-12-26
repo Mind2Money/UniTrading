@@ -38,6 +38,8 @@ import com.unitrading.broker.Quote
 import com.unitrading.broker.Side
 import com.unitrading.ui.DividerLine
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.SettingsGlyph
+import com.unitrading.ui.WorkspaceIcons
 import com.unitrading.ui.TradingColors
 import com.unitrading.ui.label
 import kotlin.math.roundToInt
@@ -227,13 +229,13 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                 OrderDivider(compactVisual)
                 if (!phone) {
                     OrderAction(compactVisual, text = { Text("对象树", style = itemText) }, enabled = desktopActions.showObjects != null,
-                        leadingIcon = { PlotMenuIcon(AppIcons.Layers, "objects", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showObjects?.invoke() }, modifier = itemSize.testTag("plot-objects"))
+                        leadingIcon = { PlotMenuIcon(WorkspaceIcons.objects, "objects", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showObjects?.invoke() }, modifier = itemSize.testTag("plot-objects"))
                     OrderAction(compactVisual, text = { Text("图表模板", style = itemText) }, enabled = desktopActions.showTemplates != null,
-                        leadingIcon = { PlotMenuIcon(AppIcons.ViewQuilt, "templates", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showTemplates?.invoke() }, modifier = itemSize.testTag("plot-templates"))
+                        leadingIcon = { PlotMenuIcon(SettingsGlyph.template, "templates", phone = compactVisual) }, onClick = { onDismiss(); desktopActions.showTemplates?.invoke() }, modifier = itemSize.testTag("plot-templates"))
                     OrderDivider(compactVisual)
                 }
                 if (!phone) OrderAction(compactVisual, text = { Text("移除 ${desktopActions.indicatorCount} 个指标", style = itemText) }, enabled = desktopActions.removeIndicators != null && desktopActions.indicatorCount > 0,
-                    leadingIcon = { PlotMenuIcon(AppIcons.Tune, "remove-indicators", phone = compactVisual) },
+                    leadingIcon = { PlotMenuIcon(WorkspaceIcons.removeIndicators, "remove-indicators", phone = compactVisual) },
                     onClick = { onDismiss(); desktopActions.removeIndicators?.invoke() }, modifier = itemSize.testTag("plot-remove-indicators"))
                 OrderAction(compactVisual, text = { Text("移除 ${desktopActions.drawingCount} 个绘图", style = itemText) }, enabled = desktopActions.removeDrawings != null && desktopActions.drawingCount > 0,
                     leadingIcon = { PlotMenuIcon(AppIcons.Delete, "remove-drawings", phone = compactVisual) },

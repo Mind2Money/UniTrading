@@ -205,20 +205,17 @@ fun TradingChart(
     val localLayers = remember { ChartLayerState() }
     val layerState = chrome.layerState ?: localLayers
     var localShowHistory by layerState::showHistory
-    val showHistory = chrome.showHistory ?: localShowHistory
-    var showPositions by layerState::showPositions
-    var showOrders by layerState::showOrders
+    // The eye menu only masks overlays on this chart. In particular, it must not write the shared
+    // history preference or replace independent position and pending-order selections.
+    val hideHistory = chrome.drawings?.hideHistory == true
+    val showHistory = !hideHistory && (chrome.showHistory ?: localShowHistory)
+    val showPositions = layerState.positionsVisible(chrome.drawings)
+    val showOrders = layerState.ordersVisible(chrome.drawings)
     var showData by layerState::showData
     fun setHistory(visible: Boolean) {
+        if (visible) chrome.drawings?.hideHistory = false
         if (chrome.layerState != null || chrome.showHistory == null) localShowHistory = visible
         if (chrome.showHistory != null) chrome.onShowHistory(visible)
-    }
-    var previousHideTrading by remember(chrome.drawings) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(chrome.drawings?.hideTrading) {
-        chrome.drawings?.hideTrading?.let { hide ->
-            if (previousHideTrading != null || hide) { showPositions = !hide; showOrders = !hide }
-            previousHideTrading = hide
-        }
     }
     var crosshair by remember(accountKey, viewKey) { mutableStateOf<Int?>(null) }
     var lockedRangeBar by remember(accountKey, viewKey) { mutableStateOf<String?>(null) }
@@ -724,14 +721,15 @@ fun TradingChart(
     val labelPlot = Rect(left + with(density) { 3.dp.toPx() }, top, right - with(density) { 8.dp.toPx() }, plotBottom)
     val reserved = listOfNotNull(legendArea?.takeIf { legendShown || configuredIndicators.isNotEmpty() })
     val orderTags = layoutOrderTags(lines, scale, labelPlot, reserved, tagMetrics) { tagText(it).size.width.toFloat() }
-    val priceLevels = if (chrome.replayAxisSession != null) emptyList() else chrome.alertLevels
+    val hideAlerts = chrome.drawings?.hideAlerts == true
+    val priceLevels = if (hideAlerts || chrome.replayAxisSession != null) emptyList() else chrome.alertLevels
     val alertMarks = if (!showPricePane || priceLevels.isEmpty()) emptyList()
     else with(density) {
         placeAlertMarks(priceLevels, scale, labelPlot, reserved + orderTags.map { it.bounds },
             maxOf((if (compact) 28.dp else 23.dp).toPx(), tagText("0").size.height + 5.dp.toPx()),
             4.dp.toPx(), instrument::formatPrice) { tagText(it).size.width + 34.dp.toPx() }
     }
-    val alertGestures = remember(accountKey, viewKey, instrument.symbol, instrument.executionSymbol, size) { AlertGestures() }
+    val alertGestures = remember(accountKey, viewKey, instrument.symbol, instrument.executionSymbol, size, hideAlerts) { AlertGestures() }
     val currentMarks by rememberUpdatedState(alertMarks)
     val alertActions by rememberUpdatedState(chrome.alertActions)
     val editAlert by rememberUpdatedState(chrome.onEditAlert)
@@ -868,11 +866,7 @@ fun TradingChart(
         chrome.onIndicatorListCollapsed?.invoke(indicatorListCollapsed)
         Unit
     }
-    val layers = listOf(
-        ChartToggle("仓位", showPositions) { showPositions = !showPositions },
-        ChartToggle("挂单", showOrders) { showOrders = !showOrders },
-        ChartToggle("数据表", showData) { showData = !showData },
-    )
+    val layers = layerState.toggles(chrome.drawings)
     val indicatorToggle = onIndicators?.let { open -> ChartToggle(if (indicators.isEmpty()) "指标" else "指标 ${indicators.size}", indicators.any { it.visible }, open) }
     val pickable = instruments.ifEmpty { listOf(instrument) }
     // Phones pin one toolbar row above the chart in every mode; wider layouts float the full toolbar over the plot.
@@ -973,7 +967,7 @@ fun TradingChart(
                     set(OrderTagButtons, buttons)
                 }
                 .pointerHoverIcon(chartCursor)
-                .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
+                .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio, alertGestures) {
                     /** The menu of the order line at [point], or else the plot's own; whether one opened. */
                     fun openChartMenu(point: Offset, touch: Boolean): Boolean {
                         if (!currentShowPricePane || inputAnchorPick != null) return false
@@ -1112,7 +1106,7 @@ fun TradingChart(
                         }
                     }
                 }
-                .pointerInput(accountKey, viewKey, size, priceColumn, showHistory, panes.size, axis.left, axis.mode, axis.lockRatio) {
+                .pointerInput(accountKey, viewKey, size, priceColumn, showHistory, alertGestures, panes.size, axis.left, axis.mode, axis.lockRatio) {
                     detectTapGestures(onTap = { point ->
                         inputAnchorPick?.let { choose ->
                             if (currentShowPricePane && point.x in left..right && point.y in top..currentPlotBottom) {
@@ -1194,7 +1188,7 @@ fun TradingChart(
                         pointAt(visibleIndex(point.x), point.y)
                     })
                 }
-                .pointerInput(accountKey, viewKey, size, priceColumn, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, fitVisibleBars) {
+                .pointerInput(accountKey, viewKey, size, priceColumn, alertGestures, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, fitVisibleBars) {
                     var mode = ChartDragMode.NONE
                     var labelDragOffset = 0f
                     var requestedAtLeftEdge = false
@@ -2043,10 +2037,10 @@ fun TradingChart(
             selectedPosition?.protectionNote?.takeIf { showPricePane }?.let { note ->
                 Text(note, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
             }
-            selectedTrade?.takeIf { showPricePane }?.let { trade ->
+            selectedTrade?.takeIf { showPricePane && !hideHistory }?.let { trade ->
                 Text("选中历史  #${trade.id} · ${if (trade.directionKnown) trade.side.label() else "买卖配对"} ${instrument.formatQuantity(trade.lotsHundredths)} ${instrument.quantityUnit} · ${trade.netPnlMicros?.let { money(it, true) } ?: "毛 " + (trade.grossPnlMicros?.let { money(it, true) } ?: "—") + "（费用未知）"} USD · ${trade.reason}", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
             }
-            selectedExecution?.takeIf { showPricePane }?.let { fill ->
+            selectedExecution?.takeIf { showPricePane && !hideHistory }?.let { fill ->
                 Text("选中成交 #${fill.id} · ${chartDateTime(fill.timeMs, zoneId = chrome.chartTimeZone.zoneId)} ${chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label} · ${fill.side.label()} ${instrument.formatQuantity(fill.lotsHundredths)} ${instrument.quantityUnit} · ${instrument.formatPrice(fill.price)}",
                     Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("selected-execution"), style = MaterialTheme.typography.labelSmall)
             }
@@ -2084,6 +2078,25 @@ class ChartLayerState(initialHistory: Boolean = false) {
     var showOrders by mutableStateOf(true)
     var showHistory by mutableStateOf(initialHistory)
     var showData by mutableStateOf(false)
+
+    internal fun positionsVisible(drawings: ChartDrawings?) = showPositions && drawings?.hideTrading != true
+    internal fun ordersVisible(drawings: ChartDrawings?) = showOrders && drawings?.hideTrading != true
+
+    internal fun toggles(drawings: ChartDrawings?): List<ChartToggle> {
+        // Re-enabling just one line in the layer menu leaves the other line hidden.
+        fun revealTrading() {
+            if (drawings?.hideTrading == true) {
+                showPositions = false
+                showOrders = false
+                drawings.hideTrading = false
+            }
+        }
+        return listOf(
+            ChartToggle("仓位", positionsVisible(drawings)) { revealTrading(); showPositions = !showPositions },
+            ChartToggle("挂单", ordersVisible(drawings)) { revealTrading(); showOrders = !showOrders },
+            ChartToggle("数据表", showData) { showData = !showData },
+        )
+    }
 }
 
 class ChartChrome(
