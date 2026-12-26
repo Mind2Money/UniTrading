@@ -5,7 +5,7 @@ import com.unitrading.broker.MarketTrade
 internal val printOrder = compareBy<TapePrint>({ it.trade.timeMs }, { it.trade.tradeId }, { it.sequence })
 
 /** Single writer. Append in O(1) for live prints, merge a late historical page in one pass. */
-internal class TradeWindow(private val contract: TradeContract, private val capacity: Int = TAPE_CAPACITY) {
+internal class TradeWindow(private val contract: TradeContract, private val capacity: Int? = TAPE_CAPACITY) {
     private var rows = ArrayDeque<TapePrint>()
     private val ids = mutableSetOf<Long>()
     private var sequence = 0L
@@ -13,9 +13,18 @@ internal class TradeWindow(private val contract: TradeContract, private val capa
     private var gap = false
     private var status = TapeStatus.SUBSCRIBING
 
-    init { require(capacity > 0) }
+    private var dayVolume = 0L
+    private var needsSort = false
 
-    fun snapshot() = TradeBatch(contract, status, added = rows.toList(), truncated = truncated, gap = gap)
+    init { require(capacity == null || capacity > 0) }
+
+    fun snapshot(): TradeBatch {
+        if (needsSort) {
+            rows.sortWith(printOrder)
+            needsSort = false
+        }
+        return TradeBatch(contract, status, added = rows.toList(), truncated = truncated, gap = gap)
+    }
 
     fun accept(trades: List<MarketTrade>, next: TapeStatus, incomplete: Boolean = false): TradeBatch? {
         val previous = sequence
@@ -24,18 +33,30 @@ internal class TradeWindow(private val contract: TradeContract, private val capa
         status = next
         gap = gap || incomplete
         for (trade in trades) {
+            // Before ID tracking: an old delayed packet may reuse a new day's trade ID.
+            if (!contract.tradingDay.contains(trade.timeMs)) continue
             if (trade.size <= 0 || trade.size > Long.MAX_VALUE / TAPE_CAPACITY ||
+                trade.size > Long.MAX_VALUE - dayVolume ||
                 trade.timeMs <= 0 || trade.price <= 0 || trade.price % contract.instrument.tickSize != 0L) {
                 changed = changed || !gap
                 gap = true
                 continue
             }
-            if (trade.tradeId != null && !ids.add(trade.tradeId)) continue
+            val id = trade.tradeId
+            if (id != null && !ids.add(id)) continue
+            if (capacity == null) dayVolume += trade.size
             incoming.add(TapePrint(++sequence, trade))
         }
         if (incoming.isEmpty() && !changed) return null
         if (incoming.size > 1) incoming.sortWith(printOrder)
-        if (rows.isEmpty() || incoming.isEmpty() || printOrder.compare(rows.last(), incoming.first()) <= 0) {
+        val append = rows.isEmpty() || incoming.isEmpty() || printOrder.compare(rows.last(), incoming.first()) <= 0
+        if (capacity == null) {
+            // Keep the entire day. Do not copy the whole live tape for each earlier history page.
+            if (!append) needsSort = true
+            rows.addAll(incoming)
+            return TradeBatch(contract, status, false, incoming, gap = gap)
+        }
+        if (append) {
             rows.addAll(incoming)
         } else {
             val merged = ArrayDeque<TapePrint>(rows.size + incoming.size)

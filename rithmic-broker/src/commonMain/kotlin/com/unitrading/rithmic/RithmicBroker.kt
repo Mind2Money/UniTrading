@@ -78,10 +78,12 @@ class RithmicBroker(
     override val quoteConnection = alertQuotes.connection
     private val tradeEvents = MutableSharedFlow<TradeFill>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val tradeFills = tradeEvents.asSharedFlow()
-    private val tape: SharedTradeFeed = SharedTradeFeed(MarketProvider.RITHMIC, scope, catalog) {
+    private val tape: SharedTradeFeed = SharedTradeFeed(MarketProvider.RITHMIC, scope, catalog, now) {
         scope.launch { if (marketReady && !stopped) syncQuoteSubscriptions() }
     }
     override val marketData: MarketDataSource get() = tape
+    // Under lock. A ticker may already be live when a view asks for today's history.
+    private val tapeJoins = mutableMapOf<TradeStream, TapeJoin>()
     private val flowWindow = RithmicOrderFlow()
     private val mutableOrderFlow = MutableStateFlow(OrderFlowSnapshot())
     override val orderFlow: StateFlow<OrderFlowSnapshot> = mutableOrderFlow.asStateFlow()
@@ -733,8 +735,9 @@ class RithmicBroker(
                 val symbol = message.str(Rf.SYMBOL)?.trim() ?: return@withLock
                 val spec = specs[symbol] ?: return@withLock
                 // The quote path rejects older prices. The independent tape can merge late prints by event time.
-                tape.current(symbol)?.takeIf { it.contract.session === source }?.offer {
-                    rithmicTradePacket(message, spec)
+                tape.current(symbol)?.takeIf { it.contract.session === source }?.let { stream ->
+                    val join = tapeJoins.getOrPut(stream) { TapeJoin(stream.contract.tradingDay) }
+                    stream.offer { join.live(rithmicTradePacket(message, spec)) }
                 }
                 val time = message.timeMs() ?: now()
                 val previous = quoteTrades[symbol]
@@ -1067,9 +1070,32 @@ class RithmicBroker(
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) { if (symbol in primary && failure == null) failure = error }
         }
-        if (tapeRequests.isNotEmpty()) lock.withLock {
-            if (ticker === plant) for ((symbol, stream) in tapeRequests) {
-                if (symbol in subscribedQuotes) stream.offer { TradePacket() } else stream.unavailable()
+        lock.withLock {
+            if (ticker === plant) {
+                tapeJoins.keys.removeAll { tape.current(it.contract.instrument.symbol) !== it }
+                for ((symbol, stream) in tapeRequests) {
+                    if (tape.current(symbol) !== stream) continue
+                    val join = tapeJoins.getOrPut(stream) { TapeJoin(stream.contract.tradingDay) }
+                    if (join.started) continue
+                    if (symbol !in subscribedQuotes) {
+                        stream.unavailable()
+                        continue
+                    }
+                    val history = historyPlant
+                    val spec = specs[symbol]
+                    if (history == null || spec == null) {
+                        stream.offer { TradePacket(incomplete = true) }
+                        continue
+                    }
+                    val cut = now()
+                    join.started = true
+                    stream.offer { TradePacket() }
+                    scope.launch {
+                        replayTapeDay(history, stream, join, spec, cut) {
+                            !stopped && historyPlant === history && tape.current(symbol) === stream
+                        }
+                    }
+                }
             }
         }
         failure?.let { lock.withLock { problem = "部分行情订阅失败：${safeRithmicMessage(it.message ?: "请检查行情权限")}"; publish() } }
@@ -1093,6 +1119,7 @@ class RithmicBroker(
     /** All callers hold [lock]. Disconnects invalidate both the book and the contiguous tape window. */
     private fun resetOrderFlow(message: String) {
         tape.disconnected()
+        tapeJoins.clear()
         subscribedDepth = null; orderFlowExecution = null; activeFlowRevision = -1L
         flowWindow.reset(null, message)
         publishOrderFlow(immediate = true)

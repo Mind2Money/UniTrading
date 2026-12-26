@@ -2,7 +2,7 @@
 
 ## 简体中文
 
-- 新增按需订阅的 Tradovate 和 Rithmic 逐笔行情接口，支持增量足迹、成交量分布、Delta、CVD 与大单泡泡计算。保留原有界面和交易流程。
+- 订单流开启后只加载当前交易日的逐笔成交，切换交易日时自动重置统计。Tradovate 和 Rithmic 共用按需订阅接口，支持增量足迹、成交量分布、Delta、CVD 与大单泡泡计算。保留原有界面和交易流程。
 
 - 社区新增品种筛选、连续浏览、本地草稿、编辑与引用和右侧详情。
 - 桌面端可从交易历史生成单笔复盘、同合约多笔复盘和每日战报。客户端在确认发布后上传原图与缩略图，初始仅自己可见，默认隐藏价格、数量、手续费和盈亏金额。新动态仅接受交易历史生成的配图，评论仅支持文字。旧图片保留原有访问权限。
@@ -47,7 +47,7 @@
 
 ## English
 
-- Added an opt-in Tradovate and Rithmic trade feed with rolling footprints, volume profiles, delta, CVD and large-trade bubbles. The existing UI and trading workflows are unchanged.
+- Order flow loads only the current trading session and resets on rollover. The opt-in Tradovate and Rithmic trade feed supports footprints, volume profiles, delta, CVD and large-trade bubbles. The existing UI and trading workflows are unchanged.
 
 - Community adds symbol filters, continuous browsing, local drafts, edits, quotes and a desktop detail pane.
 - Create single-trade, multi-trade and daily reports from desktop trade history. The app renders both sizes locally and uploads them on confirmation. Reports start private with prices, quantities, fees and cash results hidden. New post images must come from trade history. Replies are text-only. Existing images keep their access controls.

@@ -84,6 +84,8 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var snapshotDayClosed = "12.5"
     var denyDepth = false
     var silentDepth = false
+    var tapeRows: List<ProtoWriter.() -> Unit> = emptyList()
+    var denyTapeHistory = false
     /** Runs after a cancel is acknowledged, with the basket id: the order notifications the server would send next. */
     var onCancel: (String) -> Unit = {}
 
@@ -238,6 +240,14 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
             Rt.REQUEST_TIME_BAR_UPDATE -> reply(Rt.RESPONSE_TIME_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_REPLAY -> {
+                if (m.int(Rf.BAR_TYPE) == 1) {
+                    if (denyTapeHistory) reply(Rt.RESPONSE_TICK_BAR_REPLAY, codes = listOf("13", "history denied"))
+                    else {
+                        for (row in tapeRows) reply(Rt.RESPONSE_TICK_BAR_REPLAY, terminal = false) { row() }
+                        reply(Rt.RESPONSE_TICK_BAR_REPLAY)
+                    }
+                    return
+                }
                 if (silentRangeReplay?.invoke(m) == true) { heldReplays.add(socket to m); return }
                 val symbol = m.str(Rf.SYMBOL) ?: ""
                 val width = m.str(RangeBarFields.SPECIFIER) ?: ""

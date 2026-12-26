@@ -16,7 +16,7 @@ class SharedTradeFeedTest {
 
     @Test fun aliasAndDatedReadersShareOneSourceAndLateJoinersGetAReset() = runTest {
         var changes = 0
-        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, MutableStateFlow(catalog())) { changes++ }
+        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, MutableStateFlow(catalog()), now = { 1000L }) { changes++ }
         feed.connected()
         val first = mutableListOf<TradeBatch>()
         val one = backgroundScope.launch { feed.trades("@MES").toList(first) }
@@ -42,7 +42,7 @@ class SharedTradeFeedTest {
 
     @Test fun unknownMonthSwitchAndReconnectDiscardStaleCallbacks() = runTest {
         val catalog = MutableStateFlow(catalog(alias.copy(tradeSymbol = null, quoteSymbol = front.symbol)))
-        val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog) {}
+        val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { 1000L }) {}
         val frames = mutableListOf<OrderFlowFrame>()
         backgroundScope.launch { feed.orderFlow("@MES").toList(frames) }
         runCurrent()
@@ -77,7 +77,7 @@ class SharedTradeFeedTest {
     }
 
     @Test fun slowConsumerCatchesUpWithAnAtomicSnapshot() = runTest {
-        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, MutableStateFlow(catalog())) {}
+        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, MutableStateFlow(catalog()), now = { 1000L }) {}
         feed.connected()
         val frames = mutableListOf<OrderFlowFrame>()
         val hold = CompletableDeferred<Unit>()
@@ -101,8 +101,8 @@ class SharedTradeFeedTest {
 
     @Test fun concurrentSourcesAndContractsNeverShareState() = runTest {
         val catalog = MutableStateFlow(catalog())
-        val a = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog) {}
-        val b = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, catalog) {}
+        val a = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { 1000L }) {}
+        val b = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, catalog, now = { 1000L }) {}
         val frames = mutableListOf<OrderFlowFrame>()
         for (feed in listOf(a, b)) {
             feed.connected()

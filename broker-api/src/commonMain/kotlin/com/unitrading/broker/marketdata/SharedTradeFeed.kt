@@ -1,18 +1,23 @@
 package com.unitrading.broker.marketdata
 
 import com.unitrading.broker.BrokerCatalog
+import com.unitrading.broker.CmeElectronicSession
+import com.unitrading.broker.Instrument
 import com.unitrading.broker.MarketTrade
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.time.Clock
 
 /** Adapter side of the read-only feed. One instance per broker, one worker per active dated contract. */
 class SharedTradeFeed(
     override val provider: MarketProvider,
     private val scope: CoroutineScope,
     private val catalog: StateFlow<BrokerCatalog>,
+    private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val hours: (String) -> List<CmeElectronicSession> = { emptyList() },
     private val onDemandChanged: () -> Unit,
 ) : MarketDataSource {
     private val session = MutableStateFlow<MarketSession?>(null)
@@ -42,10 +47,24 @@ class SharedTradeFeed(
             when {
                 connection == null -> flowOf(TradeBatch(null, TapeStatus.DISCONNECTED))
                 instrument == null -> flowOf(TradeBatch(null, TapeStatus.WAITING_FOR_CONTRACT))
-                else -> observe(TradeContract(connection, instrument))
+                else -> days(instrument).flatMapLatest { day ->
+                    if (day == null) flowOf(TradeBatch(null, TapeStatus.CLOSED))
+                    else observe(TradeContract(connection, instrument, day))
+                }.buffer(0)
             }
         }.buffer(0)
     }
+
+    /** Switch even without a price update. The broker clock may also jump after sleep or a clock correction. */
+    private fun days(instrument: Instrument) = flow {
+        while (currentCoroutineContext().isActive) {
+            val at = now()
+            val day = tapeTradingDay(instrument, at, hours(instrument.symbol))
+            emit(day)
+            val boundary = day?.closeMs?.takeIf { it > at }?.minus(at) ?: Long.MAX_VALUE
+            delay(minOf(boundary, 1_000L - at.mod(1_000L)))
+        }
+    }.distinctUntilChanged()
 
     private fun observe(key: TradeContract): Flow<TradeBatch> = flow {
         val name = key.instrument.symbol
@@ -91,7 +110,7 @@ class TradeStream internal constructor(val contract: TradeContract, scope: Corou
     internal var readers = 1
     private val input = Channel<() -> TradePacket>(4096)
     private val overflow = MutableStateFlow(false)
-    private val window = TradeWindow(contract)
+    private val window = TradeWindow(contract, capacity = null)
     private val lock = Mutex()
     private val revision = MutableStateFlow(0L)
     private var last = window.snapshot()
@@ -111,12 +130,20 @@ class TradeStream internal constructor(val contract: TradeContract, scope: Corou
                 if (trades.size >= TAPE_CAPACITY) break
                 decode = input.tryReceive().getOrNull() ?: break
             }
-            lock.withLock {
-                window.accept(trades, state, incomplete)?.let {
-                    last = it
-                    revision.value++
+            // A provider can send one historical packet larger than the normal publication batch.
+            // Bound each write without discarding any prints or holding the lock between batches.
+            var offset = 0
+            do {
+                if (offset != 0) delay(75)
+                val end = offset + minOf(TAPE_CAPACITY, trades.size - offset)
+                lock.withLock {
+                    window.accept(trades.subList(offset, end), state, incomplete)?.let {
+                        last = it
+                        revision.value++
+                    }
                 }
-            }
+                offset = end
+            } while (offset < trades.size)
         }
     }
 

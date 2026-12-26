@@ -7,7 +7,7 @@ import kotlin.test.*
 
 class OrderFlowEngineTest {
     private val contract = TradeContract(MarketSession(MarketProvider.TRADOVATE),
-        Instrument("MESZ6", "MES", "Future", 2, 25, 1_250_000))
+        Instrument("MESZ6", "MES", "Future", 2, 25, 1_250_000), CmeElectronicSession(0, 86_400_000))
 
     private fun trade(time: Long, size: Long, side: Side? = Side.BUY, price: Long = 100, id: Long? = null) =
         MarketTrade(time, price, size, side, id)

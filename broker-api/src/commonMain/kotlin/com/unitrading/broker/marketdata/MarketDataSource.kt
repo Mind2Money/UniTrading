@@ -1,5 +1,6 @@
 package com.unitrading.broker.marketdata
 
+import com.unitrading.broker.CmeElectronicSession
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.MarketTrade
 import kotlinx.coroutines.flow.Flow
@@ -12,12 +13,16 @@ enum class MarketProvider { RITHMIC, TRADOVATE }
 class MarketSession(val provider: MarketProvider)
 
 /** Prices use the dated instrument's fixed-point scale. No account or order identifiers. */
-data class TradeContract(val session: MarketSession, val instrument: Instrument)
+data class TradeContract(
+    val session: MarketSession,
+    val instrument: Instrument,
+    val tradingDay: CmeElectronicSession,
+)
 
 /** Per-stream sequence distinguishes genuine identical prints when the exchange supplies no ID. */
 data class TapePrint(val sequence: Long, val trade: MarketTrade)
 
-enum class TapeStatus { DISCONNECTED, WAITING_FOR_CONTRACT, SUBSCRIBING, LIVE, UNAVAILABLE }
+enum class TapeStatus { DISCONNECTED, CLOSED, WAITING_FOR_CONTRACT, SUBSCRIBING, LIVE, UNAVAILABLE }
 
 /**
  * One atomic change. On reset discard prior state first, otherwise subtract removed and add added.

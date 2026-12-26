@@ -99,6 +99,9 @@ class TradovateTradeAdapterTest {
         advanceTimeBy(250)
         val start = wire.starts.single()
         assertEquals("MESZ6", start.str("symbol"))
+        val range = start.getValue("timeRange").jsonObject
+        assertEquals("2026-12-29T23:00:00Z", range.str("asFarAsTimestamp"))
+        assertEquals(setOf("asFarAsTimestamp"), range.keys)
         assertEquals(1L, start.getValue("chartDescription").jsonObject.long("elementSize"))
         assertEquals("UnderlyingUnits", start.getValue("chartDescription").jsonObject.str("elementSizeUnit"))
         for (frame in listOf(first.last(), second.last())) {
@@ -113,6 +116,7 @@ class TradovateTradeAdapterTest {
         one.cancelAndJoin()
         runCurrent()
         assertTrue(wire.cancels.isEmpty())
+        wire.push(packet("""{"t":-86400000,"p":0,"s":900,"id":121}""", "12.5"))
         wire.push(packet("""{"t":50,"p":0,"s":40,"id":121}""", "13.5"))
         advanceTimeBy(100)
         assertEquals(40L, second.last().analysis.totalUnknown)

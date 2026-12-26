@@ -3,9 +3,10 @@ package com.unitrading.tradovate
 import com.unitrading.broker.*
 import com.unitrading.broker.marketdata.*
 import kotlinx.serialization.json.*
+import kotlin.time.Instant
 
 /** Raw exchange prints, distinct from second bars (Seconds) and range bars (Range). */
-internal fun tradeChartRequest(symbol: String) = buildJsonObject {
+internal fun tradeChartRequest(symbol: String, openMs: Long) = buildJsonObject {
     put("symbol", symbol)
     putJsonObject("chartDescription") {
         put("underlyingType", "Tick")
@@ -13,7 +14,8 @@ internal fun tradeChartRequest(symbol: String) = buildJsonObject {
         put("elementSizeUnit", "UnderlyingUnits")
         put("withHistogram", false)
     }
-    putJsonObject("timeRange") { put("asMuchAsElements", CHART_BARS) }
+    // Omitting closestTimestamp keeps the live leg open. Never fill a count from an older day.
+    putJsonObject("timeRange") { put("asFarAsTimestamp", Instant.fromEpochMilliseconds(openMs).toString()) }
 }
 
 /** md/getChart Tick stream. b, a and p are independent offsets in ticks from bp, including zero. */

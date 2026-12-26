@@ -65,7 +65,8 @@ class TradovateBroker(
     override val tradeFills = tradeEvents.asSharedFlow()
     private val mutableOrderFlow = MutableStateFlow(OrderFlowSnapshot())
     override val orderFlow: StateFlow<OrderFlowSnapshot> = mutableOrderFlow.asStateFlow()
-    private val tape: SharedTradeFeed = SharedTradeFeed(MarketProvider.TRADOVATE, scope, catalog) {
+    private val tape: SharedTradeFeed = SharedTradeFeed(MarketProvider.TRADOVATE, scope, catalog, now,
+        hours = { symbol -> market.value.sessionCalendar?.byContract?.get(symbol).orEmpty() }) {
         scope.launch { syncTradeCharts() }
     }
     override val marketData: MarketDataSource get() = tape
@@ -4169,7 +4170,7 @@ class TradovateBroker(
                 }
             } ?: continue
             val response = try {
-                requestMarketChart(socket, tradeChartRequest(symbol), origin = ApiSource.MARKET,
+                requestMarketChart(socket, tradeChartRequest(symbol, stream.contract.tradingDay.openMs), origin = ApiSource.MARKET,
                     purpose = ChartPurpose.LIVE_HISTORY, optionalTape = stream)
             } catch (_: TimeoutCancellationException) {
                 stream.unavailable()
