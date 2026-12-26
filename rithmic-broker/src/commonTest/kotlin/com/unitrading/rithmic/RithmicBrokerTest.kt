@@ -158,7 +158,7 @@ class RithmicBrokerTest {
             Candle(open, 550500, 551000, 550200, 550300, 40))
         assertEquals(expected, broker.history(symbol, fourHours))
         assertEquals(listOf(open, open + 2 * hour), broker.history(symbol, twoHours).takeLast(2).map { it.timeMs })
-        assertEquals(listOf(60), server.requests(Rt.REQUEST_TIME_BAR_UPDATE).map { it.int(Rf.BAR_PERIOD) })
+        assertEquals(listOf(1), server.requests(Rt.REQUEST_TIME_BAR_UPDATE).map { it.int(Rf.BAR_PERIOD) })
         assertEquals(expected, broker.historicalRange(symbol, fourHours, tail, open + hour).candles)
 
         server.plant(RithmicEnums.INFRA_HISTORY).push {
@@ -378,7 +378,7 @@ class RithmicBrokerTest {
         assertEquals(1_250_000, spec.tickValueMicrosPerLot)
         assertEquals(Quote(550000, 550025, FAKE_TIME + 250), broker.market.value.quotes["MESZ6"])
         server.requests(Rt.REQUEST_MARKET_DATA_UPDATE).single().let { assertEquals("CME", it.str(Rf.EXCHANGE)); assertEquals(3, it.long(Rf.UPDATE_BITS)); assertEquals(RithmicEnums.REQUEST_SUBSCRIBE, it.int(Rf.REQUEST)) }
-        server.requests(Rt.REQUEST_TIME_BAR_UPDATE).single().let { assertEquals(RithmicEnums.BAR_MINUTE, it.int(Rf.BAR_TYPE)); assertEquals(5, it.int(Rf.BAR_PERIOD)) }
+        server.requests(Rt.REQUEST_TIME_BAR_UPDATE).single().let { assertEquals(RithmicEnums.BAR_MINUTE, it.int(Rf.BAR_TYPE)); assertEquals(1, it.int(Rf.BAR_PERIOD)) }
         val replay = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first()
         assertEquals(RithmicEnums.TIME_ORDER_FORWARDS, replay.int(Rf.TIME_ORDER))
         assertEquals(((FAKE_TIME + Timeframe.M5.millis) / 1_000).toInt(), replay.int(Rf.FINISH_INDEX))
@@ -2251,8 +2251,8 @@ class RithmicBrokerTest {
         val s30 = Timeframe.ofSeconds(30)
         val broker = verifiedCharts(server, listOf("MESZ6" to Timeframe.M5, "MESZ6" to m15, "MESZ6" to s30))
         fun updates() = server.requests(Rt.REQUEST_TIME_BAR_UPDATE).map { Triple(it.int(Rf.REQUEST), it.int(Rf.BAR_TYPE), it.int(Rf.BAR_PERIOD)) }
-        assertEquals(listOf(Triple(RithmicEnums.REQUEST_SUBSCRIBE, RithmicEnums.BAR_MINUTE, 5), Triple(RithmicEnums.REQUEST_SUBSCRIBE, RithmicEnums.BAR_MINUTE, 15),
-            Triple(RithmicEnums.REQUEST_SUBSCRIBE, RithmicEnums.BAR_SECOND, 30)), updates(), "the chart already open is not subscribed again")
+        assertEquals(listOf(Triple(RithmicEnums.REQUEST_SUBSCRIBE, RithmicEnums.BAR_MINUTE, 1)),
+            updates(), "three local charts share a single native M1 close feed")
         assertTrue(broker.history("MESZ6", m15).isNotEmpty())
         assertTrue(broker.history("MESZ6", s30).isNotEmpty())
         assertTrue(broker.history("MESZ6", s30).zipWithNext().all { (a, b) -> b.timeMs - a.timeMs == 30_000L }, "second bars are timed by their own period")
@@ -2285,8 +2285,8 @@ class RithmicBrokerTest {
         val replays = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
         broker.watchAll(listOf("MESZ6" to Timeframe.M5, "MESZ6" to s30))
         runCurrent()
-        assertEquals(Triple(RithmicEnums.REQUEST_UNSUBSCRIBE, RithmicEnums.BAR_MINUTE, 15), updates().last())
-        assertEquals(4, updates().size)
+        assertEquals(listOf(Triple(RithmicEnums.REQUEST_SUBSCRIBE, RithmicEnums.BAR_MINUTE, 1)),
+            updates(), "closing one period must not unsubscribe the remaining charts")
         val closed = broker.history("MESZ6", m15)
         server.plant(RithmicEnums.INFRA_TICKER).push { int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "MESZ6"); double(Rf.TRADE_PRICE, 5505.0); int32(Rf.TRADE_SIZE, 1); int32(Rf.SSBOE, (tradeTime / 1_000).toInt() + 1) }
         runCurrent()
@@ -2313,7 +2313,7 @@ class RithmicBrokerTest {
         series.forEachIndexed { index, (symbol, frame) -> assertEquals(550100L + index * 100L, broker.history(symbol, frame).last().close) }
         broker.watchAll(listOf(series[1], series[0])); runCurrent()
         val removals = server.requests(Rt.REQUEST_TIME_BAR_UPDATE).filter { it.int(Rf.REQUEST) == RithmicEnums.REQUEST_UNSUBSCRIBE }
-        assertTrue(removals.any { it.str(Rf.SYMBOL) == "MCLF7" && it.int(Rf.BAR_PERIOD) == 15 })
+        assertTrue(removals.any { it.str(Rf.SYMBOL) == "MCLF7" && it.int(Rf.BAR_PERIOD) == 1 })
         assertTrue(removals.none { it.str(Rf.SYMBOL) == "MNQZ6" || it.str(Rf.SYMBOL) == "MESZ6" })
     }
 
