@@ -88,7 +88,7 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
         return TradeResult(true, "")
     }
     override suspend fun cancelOrder(requestId: String, orderId: String): TradeResult {
-        state.value = state.value.copy(orders = emptyList())
+        state.value = state.value.copy(orders = state.value.orders.filterNot { it.id == orderId })
         return TradeResult(true, "")
     }
     override suspend fun modifyProtection(requestId: String, positionId: String, expectedVersion: Long, stopLoss: Long?, takeProfit: Long?): TradeResult {
@@ -220,7 +220,7 @@ class CopyEngineTest {
         engine.step()
         val order = b.state.value.orders.single()
         b.fill(100, order.id)
-        b.state.value = b.state.value.copy(orders = listOf(order.copy(filledLotsHundredths = 100)))
+        b.state.value = b.state.value.copy(orders = b.state.value.orders + order.copy(filledLotsHundredths = 100))
         a.fill(300, "entry")
         repeat(4) { engine.step() }
         assertEquals(listOf(300L,200L), b.sent.map { it.lotsHundredths })
