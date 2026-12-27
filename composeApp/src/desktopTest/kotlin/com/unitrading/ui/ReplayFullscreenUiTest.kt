@@ -164,7 +164,7 @@ class ReplayFullscreenUiTest {
             }
         }
         onNodeWithTag("open-historical-replay").performScrollTo().performClick()
-        onNodeWithTag("replay-begin").performScrollTo().assertIsDisplayed().performClick()
+        onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-fullscreen-workspace").assertExists()

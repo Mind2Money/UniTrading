@@ -258,6 +258,7 @@ class SettingsPageTest {
     @Test fun tabletCanSaveReplayRetentionSeparatelyFromChartRetention() {
         val runtime = render(width = 1100, height = 900, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").assertIsDisplayed().performClick()
         compose.onNodeWithTag("settings-replay-cache").performScrollTo().performClick()
         val input = compose.onNodeWithTag("replay-cache-count-input")
         input.performTextInput("1200")
