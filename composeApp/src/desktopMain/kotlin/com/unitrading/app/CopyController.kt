@@ -24,6 +24,7 @@ internal class CopyController(
 ) {
     private val jobs = mutableMapOf<String, Job>()
     private val queues = mutableMapOf<String, Mutex>()
+    private val searches = mutableMapOf<String, Mutex>()
     private val actions = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val mutable = MutableStateFlow(CopyView())
@@ -32,7 +33,7 @@ internal class CopyController(
     private var loaded = false
     private var channel: FileChannel? = null
     private val storageKey = "desktop-copy-v1"
-    private val clock = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
+    private val clock = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSS")
 
     init {
         scope.coroutineContext.job.invokeOnCompletion { channel?.close() }
@@ -49,11 +50,7 @@ internal class CopyController(
             while (isActive) {
                 val choices = runtime.registry.plugins.filter { it.supported() }.flatMap { broker ->
                     val symbols = broker.instruments.filter { it.copyEligible() }.map { it.symbol }.distinct().sorted()
-                    broker.accounts.filterNot { it.readOnly }.map { a ->
-                        CopyChoice(CopyAccount(broker.descriptor.id, a.id),
-                            "${broker.descriptor.name} · ${a.name} (${a.id})", broker.descriptor.environment.live,
-                            broker.market.value.let { it.connected && it.tradingReady }, symbols)
-                    }
+                    broker.accounts.filterNot { it.readOnly }.map { choice(broker, it, symbols) }
                 }
                 mutable.update { it.copy(accounts = choices) }
                 delay(1200)
@@ -107,7 +104,13 @@ internal class CopyController(
                 try {
                     check(loaded) { "配置未成功加载" }
                     if (lock) takeLock()
-                    block()
+                    try {
+                        block()
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (lock) record("操作未完成 · ${e.message ?: "请核对账户"}")
+                        else throw e
+                    }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { publish(e.message ?: "操作失败，请核对账户") }
             }
@@ -116,18 +119,103 @@ internal class CopyController(
 
     private fun group(id: String) = requireNotNull(disk.groups.singleOrNull { it.id == id }) { "请选择已保存的跟单组" }
 
-    private fun endpoint(key: CopyAccount, symbol: String): CopyEndpoint {
+    /** openSession reads the existing broker flow. It does not request a balance refresh. */
+    private fun choice(broker: BrokerPlugin, a: AccountInfo, symbols: List<String>): CopyChoice {
+        val aliases = runtime.accountAliases.aliases.value
+        val login = aliases.login(broker.descriptor)
+        val id = broker.descriptor.id
+        val alias = aliases.account(id, a)
+        val market = broker.market.value
+        val session = runCatching { broker.openSession(a.id) }.getOrNull()
+        val snapshot = session?.state?.value?.takeIf { it.accountId == a.id && market.connected }
+        val risk = runtime.accountRisk
+        val rule = risk.rule(broker, a.id)
+        val summary = when {
+            risk.storageUnreadable.value -> "风控记录读取失败"
+            rule.brackets.enabled -> "金额保护与跟单冲突"
+            else -> session?.let { risk.restriction(broker, it) } ?: buildList {
+                rule.orderLimits.maxLots?.let { add("上限 ${it / 100.0} 张") }
+                if (rule.orderLimits.blockedSymbols.isNotEmpty()) add("品种限制")
+                if (rule.limits != null) add("日盈亏")
+                rule.cooldown?.let { add("冷静 ${it.minutes} 分钟") }
+            }.joinToString(" · ").ifBlank { "未开启" }
+        }
+        return CopyChoice(CopyAccount(id, a.id), "$login · $alias (${a.id})", broker.descriptor.environment.live,
+            market.tradingReady && snapshot != null && snapshot.holdingsComplete && a.currency == "USD", symbols,
+            alias, snapshot?.takeIf { a.currency == "USD" && it.balanceKnown && it.balanceConfirmed }?.balanceMicros,
+            summary, rule.brackets.enabled || risk.storageUnreadable.value, login)
+    }
+
+    private inner class Participant(val key: CopyAccount) {
         val plugin = runtime.registry.plugins.singleOrNull { it.descriptor.id == key.broker && it.supported() }
             ?: error("请先登录 ${key.account} 所属通道")
         val account = requireNotNull(plugin.accounts.singleOrNull { it.id == key.account && !it.readOnly }) { "账户不存在或只读" }
-        val spec = plugin.instruments.singleOrNull { it.symbol == symbol && it.copyEligible() }
-            ?: error("请在对应通道加载到期合约 $symbol 并加入自选")
-        val raw = plugin.openSession(key.account)
-        require(raw.account == account && account.currency == "USD") { "账户不匹配或不支持该币种" }
-        return CopyEndpoint(plugin, runtime.accountRisk.guard(plugin, raw), spec, queues.getOrPut(key.broker) { Mutex() }) {
-            runtime.registry.plugins.any { it === plugin } && plugin.accounts.contains(account) &&
-                plugin.instruments.any { it.symbol == symbol && it == spec }
+        val session = runtime.accountRisk.guard(plugin, plugin.openSession(key.account))
+        val baseline = session.state.value
+
+        init {
+            require(session.account == account && account.currency == "USD" && baseline.accountId == key.account) {
+                "账户不匹配或不支持该币种"
+            }
         }
+
+        fun current() = runtime.registry.plugins.any { it === plugin } && plugin.accounts.contains(account) &&
+            plugin.market.value.connected && session.state.value.accountId == key.account
+
+        fun arm(automatic: Boolean) {
+            require(current() && plugin.market.value.tradingReady && baseline.holdingsComplete) { "${key.account} 交易或持仓数据未就绪" }
+            require(!automatic || baseline.positions.isEmpty() && baseline.orders.isEmpty()) {
+                "自动模式要求 ${key.account} 全部合约空仓且无挂单"
+            }
+        }
+
+        fun endpoint(symbol: String): CopyEndpoint {
+            val spec = plugin.instruments.singleOrNull { it.symbol == symbol && it.copyEligible() }
+                ?: error("通道缺少可交易到期合约 $symbol")
+            return CopyEndpoint(plugin, session, spec, queues.getOrPut(key.broker) { Mutex() }) {
+                current() && plugin.instruments.any { it == spec }
+            }
+        }
+
+        fun initial(symbol: String): CopyFrame {
+            require(baseline.positions.none { it.symbol == symbol } && baseline.orders.none { it.request.symbol == symbol }) {
+                "启动前 $symbol 须空仓且无挂单"
+            }
+            return CopyFrame(null, emptyList(), baseline.executions.filter { it.symbol == symbol })
+        }
+
+        suspend fun match(source: Instrument, selector: String): CopyEndpoint {
+            val match = CopyMatch(source, selector)
+            var dest = match.resolve(plugin.instruments)
+            if (dest == null) {
+                // Share a cold search across followers on the same login. Never change the selected chart.
+                val done = withTimeoutOrNull(10000) {
+                    searches.getOrPut(key.broker) { Mutex() }.withLock {
+                        if (match.resolve(plugin.instruments) == null) plugin.searchInstruments(match.query)
+                    }
+                    true
+                }
+                check(done == true) { "查询 ${match.query} 合约超时" }
+                dest = match.resolve(plugin.instruments)
+            }
+            return endpoint(requireNotNull(dest) { "找不到与 ${source.symbol} 对应的 ${match.query} 同月合约" }.symbol)
+        }
+    }
+
+    private fun endpoint(key: CopyAccount, symbol: String) = Participant(key).endpoint(symbol)
+
+    private fun clearBindings(g: CopyGroup) {
+        val keys = g.members(true).map { it.first }.toSet()
+        mutable.update { it.copy(bound = it.bound - keys, status = it.status - keys) }
+    }
+
+    private fun bind(main: CopyEndpoint, child: CopyEndpoint) {
+        mutable.update {
+            it.copy(bound = it.bound + mapOf(
+                main.key to (it.bound[main.key].orEmpty() + main.spec.symbol),
+                child.key to (it.bound[child.key].orEmpty() + child.spec.symbol)))
+        }
+        updateQuotes()
     }
 
     fun save(group: CopyGroup) = runAction {
@@ -135,16 +223,24 @@ internal class CopyController(
         group.validate(disk.groups)
         val old = disk.groups.indexOfFirst { it.id == group.id }
         val groups = disk.groups.toMutableList().apply { if (old >= 0) set(old, group) else add(group) }
+        val previous = disk.groups.getOrNull(old)
         record("已保存 · ${group.name}", groups)
+        previous?.let(::clearBindings)
     }
 
     fun remove(id: String) = reviewed(id) {
         check(id !in jobs) { "请先暂停跟单" }
-        record("已移除 · ${group(id).name}，券商委托保持不变", disk.groups.filterNot { it.id == id })
+        val previous = group(id)
+        record("已移除 · ${previous.name}，券商委托保持不变", disk.groups.filterNot { it.id == id })
+        clearBindings(previous)
     }
 
+    private fun CopyGroup.targets(includeMaster: Boolean, view: CopyView = state.value): List<Pair<CopyAccount, String>> =
+        if (symbol != COPY_AUTO) members(includeMaster)
+        else members(includeMaster).flatMap { (key, _) -> view.bound[key].orEmpty().map { key to it } }
+
     private fun updateQuotes() {
-        val demand = disk.groups.filter { it.id in jobs }.flatMap { it.members(true) }
+        val demand = disk.groups.filter { it.id in jobs }.flatMap { it.targets(true) }
             .groupBy({ it.first.broker }, { it.second }).mapValues { it.value.toSet() }
         runtime.alerts.setCopyDemand(demand)
     }
@@ -157,71 +253,64 @@ internal class CopyController(
         }
     }
 
+    private fun compatible(child: Participant) =
+        !runtime.accountRisk.rule(child.plugin, child.key.account).brackets.enabled
+
     fun start(id: String) = reviewed(id) {
         val g = group(id)
         g.validate(disk.groups)
         check(id !in jobs) { "已在运行" }
-        // Two logins can expose the same underlying account. Account IDs are scoped by venue/environment.
         val bindings = disk.groups.filter { it.id in jobs || it.id == id }.flatMap { it.members(true) }
         val identities = bindings.map { (key, _) ->
             runtime.registry.get(key.broker).descriptor.environment to key.account
         }
         require(identities.distinct().size == identities.size) { "不同登录重复绑定了同一交易账户" }
-        val main = endpoint(g.master, g.symbol)
-        val baseline = main.frame()
-        require(main.ready && baseline.clean()) { "请确认主账户已就绪、所选合约空仓且无挂单" }
-        val links = g.followers.map { rule ->
-            val child = endpoint(rule.account, rule.symbol)
-            val plan = CopyPlan(main.spec, child.spec, rule)
-            require(child.ready) {
-                "${rule.account.account} 未就绪，请在对应通道把 ${rule.symbol} 加入自选"
-            }
-            require(!runtime.accountRisk.rule(child.plugin, child.key.account).brackets.enabled) {
-                "跟随账户 ${child.key.account} 的金额保护或风险手数与跟单保护冲突"
-            }
-            val link = CopyLink(main, child, plan, g.mode, baseline, child.frame(),
-                { id in state.value.active && !runtime.accountRisk.rule(child.plugin, child.key.account).brackets.enabled },
-                { status(child.key, it) }, { record("${g.name} · ${child.key.account} · $it") })
-            child to link
+        val automatic = g.symbol == COPY_AUTO
+        val main = Participant(g.master)
+        main.arm(automatic)
+        require(!runtime.accountRisk.storageUnreadable.value) { "无法读取风控记录，暂停跟单" }
+        val fixed = if (automatic) null else main.endpoint(g.symbol).also {
+            require(it.frame().clean()) { "主账户所选合约须空仓且无挂单" }
         }
-        record("${g.name} · 已开启本机跟单，退出后停止")
-        status(g.master, "主账户 · ${g.symbol}")
-        links.forEach { (child, _) -> status(child.key, "等待合约报价") }
+        val children = g.followers.map { rule ->
+            val child = Participant(rule.account)
+            child.arm(automatic)
+            require(main.plugin.descriptor.environment.live || !child.plugin.descriptor.environment.live) { "模拟账户不能带实盘" }
+            require(compatible(child)) { "${rule.account.account} 的金额保护或风险手数与跟单保护冲突" }
+            val dest = fixed?.let { child.endpoint(rule.symbol) }
+            if (fixed != null && dest != null) {
+                CopyPlan(fixed.spec, dest.spec, rule)
+                require(dest.frame().clean()) { "${rule.account.account} 所选合约须空仓且无挂单" }
+            }
+            Triple(rule, child, dest)
+        }
+        record("${g.name} · 已开启本机跟单 · ${if (automatic) "自动匹配合约" else g.symbol}")
+        clearBindings(g)
+        status(g.master, if (automatic) "自动 · 等待主账户交易" else "主账户 · ${g.symbol}")
+        children.forEach { (_, child, _) -> status(child.key, if (automatic) "等待主账户交易" else "等待合约报价") }
         val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 supervisorScope {
-                    links.map { (child, link) ->
+                    children.map { (rule, child, dest) ->
                         launch {
                             try {
-                                val worker = currentCoroutineContext().job
-                                val monitors = listOf(main.plugin, child.plugin).distinct().map { plugin ->
-                                    launch {
-                                        plugin.market.first { !it.connected }
-                                        worker.cancel(CancellationException("连接中断"))
+                                coroutineScope {
+                                    val worker = currentCoroutineContext().job
+                                    val monitors = listOf(main, child).map { account ->
+                                        launch {
+                                            account.plugin.market.first { !it.connected }
+                                            worker.cancel(CancellationException("连接中断"))
+                                        }
                                     }
+                                    try {
+                                        if (fixed != null && dest != null) {
+                                            follow(g, main, child, rule, fixed, dest, { status(child.key, it) })
+                                        } else discover(g, main, child, rule)
+                                    } finally { monitors.forEach { it.cancel() } }
                                 }
-                                try {
-                                    if (child.plugin.market.value.quotes[child.spec.symbol] == null) {
-                                        waitForCopy("跟随合约缺少报价") {
-                                            child.plugin.market.value.quotes[child.spec.symbol] != null
-                                        }
-                                        check(main.frame() == baseline && child.frame().clean()) { "等待报价期间仓位或委托已变化，请重新启动" }
-                                    }
-                                    while (isActive) {
-                                        check(!runtime.accountRisk.rule(child.plugin, child.key.account).brackets.enabled) {
-                                            "账户保护设置已变更"
-                                        }
-                                        link.step()
-                                        delay(80)
-                                    }
-                                } finally { monitors.forEach { it.cancel() } }
                             } catch (e: Exception) {
-                                if (e is CancellationException && !currentCoroutineContext().isActive &&
-                                    e.message != "连接中断") throw e
-                                val note = "暂停 · ${e.message ?: "结果不明，请核对"}"
-                                status(child.key, note)
-                                val line = "${g.name} · ${child.key.account} · $note"
-                                runCatching { record(line) }.onFailure { publish("$line · 日志写入失败") }
+                                if (e is CancellationException && !isActive) throw e
+                                failed(g, child.key, e)
                             }
                         }
                     }.joinAll()
@@ -235,8 +324,89 @@ internal class CopyController(
         }
         jobs[id] = task
         updateQuotes()
-        publish("${g.name} · 启动中")
+        publish("${g.name} · 已启动")
         task.start()
+    }
+
+    private fun failed(g: CopyGroup, key: CopyAccount, e: Exception, symbol: String = ""): String {
+        val note = "暂停 · ${e.message ?: "结果不明，请核对"}"
+        status(key, note)
+        val line = listOf(g.name, key.account, symbol, note).filter { it.isNotEmpty() }.joinToString(" · ")
+        runCatching { record(line) }.onFailure { publish("$line · 日志写入失败") }
+        return note
+    }
+
+    /** Arm once per dated contract, using the pre-trade execution history even after a slow lookup.
+     * A rejected route stays suspended until manual review. Other contracts keep their own ledgers. */
+    private suspend fun discover(g: CopyGroup, main: Participant, child: Participant, rule: CopyFollower) = supervisorScope {
+        val discovered = mutableSetOf<String>()
+        val reserved = mutableSetOf<String>()
+        val notes = mutableMapOf<String, String>()
+        fun show(symbol: String, note: String) {
+            notes[symbol] = note
+            status(child.key, notes.entries.sortedByDescending { it.value.startsWith("暂停") }
+                .joinToString(" / ") { (code, message) ->
+                    if (message.startsWith("暂停 · ")) "暂停 · $code · ${message.removePrefix("暂停 · ")}"
+                    else "$code · $message"
+                })
+        }
+        while (isActive) {
+            check(main.current() && child.current()) { "账户离线或已更换" }
+            check(compatible(child)) { "跟随账户金额保护发生变化" }
+            val snapshot = main.session.state.value
+            if (snapshot.holdingsComplete && main.plugin.market.value.tradingReady) {
+                val symbols = snapshot.positions.map { it.symbol } + if (g.mode == CopyMode.ORDER)
+                    snapshot.orders.filter { it.role == OrderRole.ENTRY && it.request.kind != OrderKind.MARKET }
+                        .map { it.request.symbol } else emptyList()
+                for (symbol in symbols) {
+                    if (!discovered.add(symbol)) continue
+                    launch {
+                        try {
+                            show(symbol, "匹配合约")
+                            val src = main.endpoint(symbol)
+                            val dst = child.match(src.spec, rule.symbol)
+                            check(reserved.add(dst.spec.symbol)) { "多份主合约指向 ${dst.spec.symbol}，禁止合并净仓" }
+                            follow(g, main, child, rule.copy(symbol = dst.spec.symbol), src, dst) {
+                                show(symbol, it)
+                            }
+                        } catch (e: Exception) {
+                            if (e is CancellationException && !isActive) throw e
+                            show(symbol, failed(g, child.key, e, symbol))
+                        }
+                    }
+                }
+            }
+            delay(80)
+        }
+    }
+
+    private suspend fun follow(g: CopyGroup, main: Participant, child: Participant, rule: CopyFollower,
+                               src: CopyEndpoint, dst: CopyEndpoint, report: (String) -> Unit) {
+        val symbol = src.spec.symbol
+        val route = "${g.name} · ${main.key.account} $symbol → ${child.key.account} ${dst.spec.symbol}"
+        val baseline = main.initial(symbol)
+        val initial = child.initial(dst.spec.symbol)
+        val link = CopyLink(src, dst, CopyPlan(src.spec, dst.spec, rule), g.mode, baseline, initial,
+            { g.id in state.value.active && compatible(child) }, report, { record("$route · $it") })
+        val before = dst.frame()
+        check(before.clean() && initial.fills.toHashSet().containsAll(before.fills)) { "跟随合约已出现其他交易" }
+        if (g.symbol == COPY_AUTO) {
+            bind(src, dst)
+            status(main.key, "自动 · ${state.value.bound[main.key].orEmpty().joinToString()}")
+            record("$route · 已匹配")
+        }
+        if (dst.plugin.market.value.quotes[dst.spec.symbol] == null) {
+            report("等待 ${dst.spec.symbol} 报价")
+            waitForCopy("跟随合约缺少报价") { dst.plugin.market.value.quotes[dst.spec.symbol] != null }
+            if (g.symbol != COPY_AUTO) check(src.frame() == baseline && dst.frame().clean()) {
+                "等待报价期间仓位或委托已变化，请重新启动"
+            }
+        }
+        while (currentCoroutineContext().isActive) {
+            check(compatible(child)) { "账户保护设置已变更" }
+            link.step()
+            delay(80)
+        }
     }
 
     private suspend fun stop(g: CopyGroup) {
@@ -259,22 +429,40 @@ internal class CopyController(
 
     fun checkGroup(id: String) = runAction(false) {
         val g = group(id)
-        val rows = g.members(true).map { (key, symbol) ->
+        val targets = g.targets(true)
+        if (targets.isEmpty()) {
+            publish("尚未匹配合约，自动跟单只处理启动后的新交易")
+            return@runAction
+        }
+        val rows = targets.map { (key, symbol) ->
             val line = runCatching {
                 val s = endpoint(key, symbol).frame()
                 "$symbol 净仓 ${s.net / 100} 张 · 挂单 ${s.entries.size} · 保护 ${s.orders.count { it.isProtection }}"
             }.getOrElse { it.message ?: "无法核对" }
-            if (id !in jobs) status(key, line)
-            "${key.account} $line"
+            key to line
         }
-        publish(rows.joinToString(" / "))
+        if (id !in jobs) rows.groupBy({ it.first }, { it.second }).forEach { (key, lines) ->
+            status(key, lines.joinToString(" / "))
+        }
+        publish(rows.joinToString(" / ") { (key, line) -> "${key.account} $line" })
     }
 
-    fun flatten(id: String, includeMaster: Boolean) = reviewed(id) {
-        val g = group(id)
-        stop(g)
+    fun flatten(id: String, includeMaster: Boolean) {
+        val shown = state.value
+        reviewed(id) {
+            val g = group(id)
+            require(g == shown.groups.singleOrNull { it.id == id }) { "跟单组有变动，请重新确认" }
+            val targets = g.targets(includeMaster, shown)
+            require(targets.isNotEmpty()) { "没有已匹配的跟单合约" }
+            stop(g)
+            require(targets == g.targets(includeMaster)) { "跟单合约有变动，已暂停，请重新确认" }
+            flattenReviewed(g, targets)
+        }
+    }
+
+    private suspend fun flattenReviewed(g: CopyGroup, targets: List<Pair<CopyAccount, String>>) {
         val results = supervisorScope {
-            g.members(includeMaster).map { (key, symbol) ->
+            targets.map { (key, symbol) ->
                 async {
                     val outcome = try {
                         val e = endpoint(key, symbol)
@@ -300,12 +488,18 @@ internal class CopyController(
                         if (e is CancellationException) throw e
                         "未确认 · ${e.message}"
                     }
-                    status(key, outcome)
-                    "${key.account} $symbol $outcome"
+                    Triple(key, symbol, outcome)
                 }
             }.awaitAll()
         }
-        record("${g.name} · ${results.joinToString(" / ")}")
+        val summary = results.groupBy { it.first }.map { (key, outcomes) ->
+            // A second contract reporting flat must never mask a failed close on the same account.
+            val message = outcomes.sortedByDescending { it.third.startsWith("未确认") }
+                .joinToString(" / ") { (_, symbol, outcome) -> "$outcome · $symbol" }
+            status(key, message)
+            "${key.account} $message"
+        }
+        record("${g.name} · ${summary.joinToString(" / ")}")
     }
 
     fun close() { scope.cancel() }

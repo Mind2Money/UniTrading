@@ -2,7 +2,8 @@
 
 ## 简体中文
 
-- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。首次使用请先用券商模拟账户，指定合约空仓且无挂单时手动启动。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
+- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。新建组默认跟随主账户实际交易的同品种同月合约，可选大小合约转换或指定合约。自动模式请先用空仓且无挂单的券商模拟账户手动启动。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
+- 桌面跟单面板显示主从账户别名、余额和风控状态，跟随账户沿用原有交易限制。右侧依次为警报、社区和跟单，设置固定在底部。可从「设置 → 更多」导出最近 250 条本机跟单日志。
 
 - 平板点击「＋」可选空白布局、复制当前布局或使用模板。Android 平板还可以在新标签打开云布局。布局设置改为按钮下拉菜单。
 - 平板布局、回放选择和软件设置按 80% 显示。收窄指标列表和参数面板，减小图表快捷菜单行距，移除图表全屏顶栏多余的警报按钮。
@@ -63,7 +64,8 @@
 
 ## English
 
-- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Test with paper accounts first. Start manually with no positions or working orders on the selected contracts. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
+- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Test with paper accounts first. New groups match the actual product and expiry automatically, with optional micro/standard conversion or fixed contracts. Start Auto with all accounts flat and no working orders. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
+- The docked Copy panel shows aliases, confirmed balances and account risk controls. Existing restrictions still apply. The desktop rail places Community and Copy below Alerts and pins Settings at the bottom. Export the latest 250 local Copy events in Settings → More.
 
 - On tablets, tap + to start with a blank layout, a duplicate or a template. Android tablets can also open cloud layouts in a new tab. Layout settings now open below the button.
 - Tablet layout controls, replay setup and settings use 80% scale. Indicator windows are narrower and context menus have less spacing. The extra alert button is gone from the full-screen chart toolbar.

@@ -2,6 +2,7 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,8 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.text.style.TextOverflow
+import java.util.Locale
 import com.unitrading.app.*
 import kotlinx.coroutines.delay
 
@@ -48,6 +49,12 @@ internal class CopyWords(private val english: Boolean) {
         val protection = if (f.protection != CopyProtection.INDEPENDENT) protection(f.protection)
             else "SL ${f.stopTicks} / TP ${f.targetTicks.takeIf { it > 0 } ?: "—"} ticks"
         return "$size · " + invoke("上限 ${f.maxContracts} 张", "Max ${f.maxContracts}") + " · $protection"
+    }
+    fun contract(symbol: String) = when (symbol) {
+        COPY_AUTO -> invoke("同品种同月", "Same product & expiry")
+        COPY_MICRO -> invoke("同月微型", "Micro, same expiry")
+        COPY_STANDARD -> invoke("同月标准", "Standard, same expiry")
+        else -> symbol
     }
     fun account(choice: CopyChoice): String = choice.label +
         (if (choice.live) invoke(" · 实盘", " · LIVE") else invoke(" · 模拟", " · SIM")) +
@@ -92,18 +99,16 @@ internal fun CopyAlarmEffect(controller: CopyController, notify: (String) -> Uni
 }
 
 @Composable
-internal fun DesktopCopyRail(controller: CopyController) {
-    var open by remember { mutableStateOf(false) }
+internal fun DesktopCopyRail(controller: CopyController, open: Boolean, toggle: () -> Unit) {
     val view by controller.state.collectAsState()
     val running by remember(controller) { derivedStateOf { view.active.size } }
     val alert by remember(controller) { derivedStateOf { view.copyFaults().isNotEmpty() } }
     val name = reviewText("跟单", "Copy")
-    RailToggle(if (alert) AppIcons.ErrorOutline else AppIcons.Link, when {
+    RailToggle(AppIcons.CopyTrading, when {
         alert -> "$name !"
         running > 0 -> "$name · $running"
         else -> name
-    }, "rail-copy", open) { open = true }
-    if (open) CopyManager(controller, view) { open = false }
+    }, "rail-copy", open, onToggle = toggle)
 }
 
 @Composable
@@ -116,28 +121,71 @@ internal fun CopyExitDialog(onDismiss: () -> Unit, onExit: () -> Unit) {
     }
 }
 
-private enum class CopyAction { START, REMOVE, FOLLOWERS, ALL }
+internal enum class CopyAction { START, REMOVE, FOLLOWERS, ALL }
 
-private data class CopyReview(val action: CopyAction, val group: CopyGroup, val bindings: List<CopyChoice?>)
-
-private fun CopyView.bindings(g: CopyGroup) =
-    (listOf(g.master to g.symbol) + g.followers.map { it.account to it.symbol }).map { (key, symbol) ->
-        accounts.find { it.account == key }?.let { it.copy(symbols = it.symbols.filter { s -> s == symbol }) }
+/** A refresh of wallet balances or an unrelated watchlist must not invalidate an open review. */
+internal data class CopyReview(
+    val action: CopyAction,
+    val group: CopyGroup,
+    val bindings: List<CopyChoice?>,
+    val bound: Map<CopyAccount, Set<String>>,
+) {
+    fun current(view: CopyView) = group in view.groups && when (action) {
+        CopyAction.REMOVE -> group.id !in view.active
+        CopyAction.START -> group.id !in view.active && this == view.review(action, group)
+        else -> this == view.review(action, group)
     }
 
-private fun CopyReview.current(view: CopyView) = group in view.groups && when (action) {
-    CopyAction.REMOVE -> group.id !in view.active
-    CopyAction.START -> group.id !in view.active && view.bindings(group) == bindings
-    else -> view.bindings(group) == bindings
+    fun canStart() = bindings.withIndex().all { (index, choice) ->
+        choice != null && choice.ready && (index == 0 || !choice.conflict) &&
+            (group.symbol == COPY_AUTO || choice.symbols.isNotEmpty())
+    }
+}
+
+internal fun CopyView.review(action: CopyAction, group: CopyGroup): CopyReview {
+    val members = listOf(group.master to group.symbol) + group.followers.map { it.account to it.symbol }
+    val choices = members.map { (key, symbol) ->
+        accounts.find { it.account == key }?.let { who ->
+            who.copy(balanceMicros = null, risk = "", symbols = who.symbols.filter { it == symbol })
+        }
+    }
+    val targets = if (action == CopyAction.FOLLOWERS) members.drop(1) else members
+    return CopyReview(action, group, choices, if (group.symbol == COPY_AUTO) {
+        bound.filterKeys { key -> targets.any { it.first == key } }
+    } else emptyMap())
 }
 
 @Composable
-private fun CopyManager(controller: CopyController, view: CopyView, close: () -> Unit) {
+internal fun DesktopCopyPanel(controller: CopyController, close: () -> Unit) = DesktopPanelTheme {
+    val view by controller.state.collectAsState()
+    var review by remember { mutableStateOf<CopyReview?>(null) }
+    CopyManager(view, close, controller::save, controller::pause, controller::checkGroup) { action, group ->
+        review = view.review(action, group)
+    }
+    review?.let { snapshot ->
+        CopyActionReview(snapshot, view, onDismiss = { review = null }) {
+            if (!snapshot.current(controller.state.value)) return@CopyActionReview
+            review = null
+            val id = snapshot.group.id
+            when (snapshot.action) {
+                CopyAction.START -> controller.start(id)
+                CopyAction.REMOVE -> controller.remove(id)
+                CopyAction.FOLLOWERS -> controller.flatten(id, false)
+                CopyAction.ALL -> controller.flatten(id, true)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CopyManager(
+    view: CopyView, close: () -> Unit, save: (CopyGroup) -> Unit,
+    pause: (String) -> Unit, check: (String) -> Unit, review: (CopyAction, CopyGroup) -> Unit,
+) {
     val t = copyWords()
     val c = TradingColors
     var logs by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf<CopyDraft?>(null) }
-    var review by remember { mutableStateOf<CopyReview?>(null) }
     var requested by remember { mutableStateOf<CopyGroup?>(null) }
     // Keep the draft on a broker or storage error. Saving never starts the group.
     LaunchedEffect(requested, view.groups) {
@@ -148,162 +196,278 @@ private fun CopyManager(controller: CopyController, view: CopyView, close: () ->
         }
     }
     fun cancel() {
-        if (editor == null) close() else { editor = null; requested = null }
+        editor = null
+        requested = null
+        logs = false
     }
-    Dialog(::cancel, DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
-        Surface(Modifier.padding(12.dp).widthIn(max = 860.dp).heightIn(max = 690.dp).fillMaxSize()
-            .testTag("copy-manager"), shape = RoundedCornerShape(16.dp), color = c.Surface, contentColor = c.Ink,
-            border = BorderStroke(1.dp, c.Border), shadowElevation = 10.dp) {
-            Column {
-                val draft = editor
-                PanelHeader(if (draft == null) t("本地跟单", "Local Copy") else t("跟单组设置", "Group settings"),
-                    subtitle = if (draft == null) t("${view.active.size} 组运行中 · 仅本机执行", "${view.active.size} active · This computer only")
-                        else t("保存后仍需手动启动", "Start manually after saving")) {
-                    if (draft == null) {
-                        TextButton({ logs = !logs }, Modifier.testTag("copy-log-toggle")) {
-                            Icon(if (logs) AppIcons.Layers else AppIcons.History, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (logs) t("跟单组", "Groups") else t("跟单日志", "Activity"))
-                        }
-                        if (!logs) FilledTonalButton({ editor = CopyDraft() }, Modifier.testTag("copy-new"),
-                            shape = MaterialTheme.shapes.small) {
+    fun create() {
+        val name = generateSequence(1) { it + 1 }.map { t("跟单组 $it", "Group $it") }
+            .first { candidate -> view.groups.none { it.name == candidate } }
+        editor = CopyDraft(name = name)
+    }
+    Surface(Modifier.fillMaxSize().testTag("copy-manager"), color = c.Surface, contentColor = c.Ink) {
+        Column {
+            val draft = editor
+            val main = draft == null && !logs
+            val count = view.accounts.count { it.ready }
+            val title = when {
+                draft != null -> t("跟单组设置", "Group settings")
+                logs -> t("跟单日志", "Activity")
+                else -> t("本地跟单", "Local Copy")
+            }
+            PanelHeader(title, onBack = if (main) null else ::cancel, backTag = "copy-back",
+                subtitle = if (main) t("${view.active.size} 组运行中 · $count 个账户就绪", "${view.active.size} active · $count accounts ready") else null) {
+                if (main) {
+                    if (view.groups.isNotEmpty()) {
+                        Button(::create, Modifier.testTag("copy-new").height(32.dp), shape = MaterialTheme.shapes.small,
+                            colors = brandButtonColors(), contentPadding = PaddingValues(horizontal = 10.dp)) {
                             Icon(AppIcons.Add, null, Modifier.size(17.dp))
-                            Text(t("新建跟单组", "New group"))
+                            Spacer(Modifier.width(3.dp))
+                            Text(t("新建组", "New"))
                         }
                     }
-                    ActionIcon(AppIcons.Close, t("关闭", "Close"), "copy-close", onClick = ::cancel)
+                    ActionIcon(AppIcons.History, t("跟单日志", "Activity"), "copy-log-toggle",
+                        Modifier.size(38.dp), iconSize = 20.dp) { logs = true }
                 }
-                DividerLine()
-                if (view.message.isNotBlank()) {
-                    Text(view.message, Modifier.fillMaxWidth().background(c.Raised).padding(16.dp, 8.dp).testTag("copy-message"),
-                        color = c.Ink, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                ActionIcon(AppIcons.Close, t("关闭", "Close"), "copy-close", Modifier.size(38.dp), iconSize = 20.dp, onClick = close)
+            }
+            DividerLine()
+            if (view.message.isNotBlank() && !logs) CopyMessage(view.message)
+            when {
+                draft != null -> CopyEditor(draft, view, { editor = it; requested = null }, ::cancel) {
+                    requested = it
+                    save(it)
                 }
-                if (draft != null) {
-                    CopyEditor(draft, view, { editor = it; requested = null }, ::cancel) {
-                        requested = it
-                        controller.save(it)
-                    }
-                } else if (logs) {
-                    if (view.logs.isEmpty()) EmptyState(t("暂无日志", "No activity"), t("所有组的跟单事件按时间倒序显示。", "Events from all groups appear newest first."))
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("copy-log")) {
-                        items(view.logs) {
-                            SelectionContainer { Text(it, Modifier.padding(16.dp, 9.dp), style = MaterialTheme.typography.bodySmall) }
-                            DividerLine()
-                        }
-                    }
-                } else {
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("copy-groups"), contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                logs -> CopyActivity(view.logs)
+                else -> {
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("copy-groups"),
+                        contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (view.groups.isEmpty()) item {
-                            EmptyState(t("新建第一个跟单组", "Set up your first group"),
-                                t("连接至少两个交易账户，选择主账户和实际到期合约，然后配置每个跟随账户的手数及保护方式。",
-                                    "Connect two or more accounts, choose a leader and a dated contract, then set size and protection for each follower."),
-                                Modifier.padding(top = 64.dp), AppIcons.Link)
+                            Column(Modifier.fillParentMaxHeight(.88f).fillMaxWidth().padding(horizontal = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                Box(Modifier.size(58.dp).background(c.Selection, RoundedCornerShape(16.dp)),
+                                    contentAlignment = Alignment.Center) { Icon(AppIcons.CopyTrading, null, Modifier.size(34.dp), c.Accent) }
+                                Spacer(Modifier.height(16.dp))
+                                Text(t("让其他账户跟随主账户", "Follow a leader account"), style = MaterialTheme.typography.titleMedium)
+                                Text(t("连接 TDV 或 Rithmic 账户，选择主账户和跟随账户。默认自动匹配同品种、同到期月的合约。",
+                                    "Connect TDV or Rithmic accounts. Select a leader and followers. Product and expiry match automatically."),
+                                    Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = c.Muted)
+                                Button(::create, Modifier.testTag("copy-new"), shape = MaterialTheme.shapes.small,
+                                    colors = brandButtonColors()) {
+                                    Icon(AppIcons.Add, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(t("新建跟单组", "New group"))
+                                }
+                            }
                         }
                         items(view.groups, key = { it.id }) { group ->
-                            CopyGroupCard(group, view, controller, edit = { editor = CopyDraft(group) }) {
-                                review = CopyReview(it, group, view.bindings(group))
-                            }
+                            CopyGroupCard(group, view, { editor = CopyDraft(group) }, { pause(group.id) },
+                                { check(group.id) }) { review(it, group) }
                         }
                     }
                     DividerLine()
-                    Text(t("关闭面板后继续跟单。暂停或退出不会撤单或平仓。请勿在其他设备同时运行同一组。",
-                        "Closing this panel keeps copying active. Pausing or exiting leaves positions and orders intact. Run a group on one device only."),
-                        Modifier.padding(16.dp, 10.dp), color = c.Muted, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-        review?.let { snapshot ->
-            CopyActionReview(snapshot, view, onDismiss = { review = null }) {
-                if (!snapshot.current(controller.state.value)) return@CopyActionReview
-                review = null
-                val id = snapshot.group.id
-                when (snapshot.action) {
-                    CopyAction.START -> controller.start(id)
-                    CopyAction.REMOVE -> controller.remove(id)
-                    CopyAction.FOLLOWERS -> controller.flatten(id, false)
-                    CopyAction.ALL -> controller.flatten(id, true)
+                    AlertNote(t("收起面板后继续跟单。暂停或退出不会撤单或平仓。同一组请仅在一台设备运行。",
+                        "Closing this panel keeps copying active. Pausing or exiting leaves positions and orders intact. Use one device per group."),
+                        modifier = Modifier.padding(14.dp, 10.dp))
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CopyGroupCard(g: CopyGroup, view: CopyView, controller: CopyController,
-                          edit: () -> Unit, review: (CopyAction) -> Unit) {
+private fun CopyMessage(message: String) {
+    val c = TradingColors
+    var expanded by remember(message) { mutableStateOf(false) }
+    var overflow by remember(message) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().background(c.Raised).clickable(enabled = expanded || overflow) { expanded = !expanded }
+        .padding(14.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(message, Modifier.weight(1f).testTag("copy-message"), color = c.Ink,
+            style = MaterialTheme.typography.bodySmall, maxLines = if (expanded) 8 else 2,
+            overflow = TextOverflow.Ellipsis, onTextLayout = { overflow = it.hasVisualOverflow })
+        if (overflow || expanded) Icon(if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore, null, Modifier.size(16.dp))
+    }
+}
+
+@Composable
+private fun CopyActivity(logs: List<String>) {
+    val t = copyWords()
+    val c = TradingColors
+    AlertNote(t("从设置中可导出跟单日志。", "Export the copy log in Settings."),
+        modifier = Modifier.padding(14.dp, 10.dp), icon = AppIcons.Download)
+    if (logs.isEmpty()) EmptyState(t("暂无日志", "No activity"), t("最近的跟单事件会显示在这里。", "Recent events will appear here."), icon = AppIcons.History)
+    LazyColumn(Modifier.fillMaxSize().testTag("copy-log"), contentPadding = PaddingValues(horizontal = 14.dp)) {
+        items(logs) { line ->
+            SelectionContainer {
+                Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if ("  " in line) Text(line.substringBefore("  "), style = MaterialTheme.typography.labelMedium, color = c.Muted)
+                    val message = line.substringAfter("  ")
+                    Text(message, style = MaterialTheme.typography.bodyMedium,
+                        color = if ("暂停 ·" in message || "未确认 ·" in message) c.Loss else c.Ink)
+                }
+            }
+            DividerLine()
+        }
+    }
+}
+
+@Composable
+private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause: () -> Unit,
+                          check: () -> Unit, review: (CopyAction) -> Unit) {
     val t = copyWords()
     val c = TradingColors
     val active = g.id in view.active
-    Surface(Modifier.fillMaxWidth().testTag("copy-group-${g.id}"), shape = RoundedCornerShape(10.dp),
+    val trouble = view.status[g.master]?.copyFault() == true || g.followers.any { view.status[it.account]?.copyFault() == true }
+    val status = when {
+        trouble -> t("待核对", "Review")
+        active -> t("运行中", "Running")
+        else -> t("已暂停", "Paused")
+    }
+    val tint = if (trouble) c.Loss else if (active) c.Profit else c.Muted
+    Surface(Modifier.fillMaxWidth().testTag("copy-group-${g.id}"), shape = MaterialTheme.shapes.medium,
         color = c.Surface, contentColor = c.Ink, border = BorderStroke(1.dp, c.Border)) {
         Column {
-            Row(Modifier.fillMaxWidth().background(c.Raised).padding(start = 14.dp, end = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(g.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(t.mode(g.mode), color = c.Muted, style = MaterialTheme.typography.labelMedium)
-                if (active) StatusBadge(t("运行中", "Running"), c.Profit) else StatusBadge(t("已暂停", "Paused"), c.Muted)
-                ActionIcon(AppIcons.Edit, t("编辑跟单组", "Edit group"), "copy-edit-${g.id}", enabled = !active, iconSize = 18.dp, onClick = edit)
-                ActionIcon(AppIcons.Delete, t("删除跟单组", "Delete group"), "copy-delete-${g.id}", enabled = !active, iconSize = 18.dp) {
-                    review(CopyAction.REMOVE)
+            Row(Modifier.fillMaxWidth().background(c.Raised).padding(start = 12.dp, end = 6.dp).heightIn(min = 54.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
+                    Text(g.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis)
+                    Text(t.mode(g.mode) + " · " + if (g.symbol == COPY_AUTO) t("自动匹配", "Auto match") else g.symbol,
+                        style = MaterialTheme.typography.bodySmall, color = c.Muted)
+                }
+                StatusDot(tint, size = 7.dp)
+                Text(status, Modifier.padding(horizontal = 6.dp), color = tint, style = MaterialTheme.typography.labelMedium)
+                if (!active) {
+                    ActionIcon(AppIcons.Edit, t("编辑跟单组", "Edit group"), "copy-edit-${g.id}", Modifier.size(32.dp),
+                        tint = c.Muted, iconSize = 17.dp, onClick = edit)
+                    ActionIcon(AppIcons.Delete, t("删除跟单组", "Delete group"), "copy-delete-${g.id}", Modifier.size(32.dp),
+                        tint = c.Muted, iconSize = 17.dp) { review(CopyAction.REMOVE) }
                 }
             }
             CopyAccountRow(view, g.master, g.symbol)
             g.followers.forEach { f ->
-                DividerLine(Modifier.padding(horizontal = 14.dp))
+                DividerLine(Modifier.padding(horizontal = 12.dp))
                 CopyAccountRow(view, f.account, f.symbol, f)
             }
             DividerLine()
-            FlowRow(Modifier.fillMaxWidth().padding(12.dp, 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton({ review(CopyAction.FOLLOWERS) }, Modifier.testTag("copy-flatten-followers-${g.id}")) {
-                    Text(t("跟随账户平仓", "Flatten followers"), color = c.Loss)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                var flatten by remember { mutableStateOf(false) }
+                Box {
+                    TextButton({ flatten = true }, Modifier.testTag("copy-flatten-${g.id}"), contentPadding = PaddingValues(4.dp)) {
+                        Text(t("平仓", "Flatten"), color = c.Loss)
+                        Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), c.Loss)
+                    }
+                    DropdownMenu(flatten, { flatten = false }) {
+                        DropdownMenuItem({ Text(t("仅跟随账户平仓", "Flatten followers only"), color = c.Loss) },
+                            { flatten = false; review(CopyAction.FOLLOWERS) }, Modifier.testTag("copy-flatten-followers-${g.id}"))
+                        DropdownMenuItem({ Text(t("整组平仓（含主账户）", "Flatten group including leader"), color = c.Loss) },
+                            { flatten = false; review(CopyAction.ALL) }, Modifier.testTag("copy-flatten-all-${g.id}"))
+                    }
                 }
-                TextButton({ review(CopyAction.ALL) }, Modifier.testTag("copy-flatten-all-${g.id}")) {
-                    Text(t("整组平仓", "Flatten all"), color = c.Loss)
+                Spacer(Modifier.weight(1f))
+                OutlinedButton(check, Modifier.testTag("copy-check-${g.id}").height(34.dp),
+                    border = BorderStroke(1.dp, c.Border), shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text(t("核对仓位", "Positions"), color = c.Ink)
                 }
-                OutlinedButton({ controller.checkGroup(g.id) }, Modifier.testTag("copy-check-${g.id}"), shape = MaterialTheme.shapes.small) {
-                    Text(t("核对仓位", "Check positions"))
-                }
-                Button({ if (active) controller.pause(g.id) else review(CopyAction.START) },
-                    Modifier.testTag("copy-toggle-${g.id}"), shape = MaterialTheme.shapes.small,
+                Button({ if (active) pause() else review(CopyAction.START) },
+                    Modifier.testTag("copy-toggle-${g.id}").height(34.dp), shape = MaterialTheme.shapes.small,
+                    contentPadding = PaddingValues(horizontal = 10.dp),
                     colors = if (active) ButtonDefaults.buttonColors(containerColor = c.Selection, contentColor = c.Accent) else brandButtonColors()) {
-                    Icon(if (active) AppIcons.Pause else AppIcons.PlayArrow, null, Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(if (active) t("暂停跟单", "Pause") else t("启动跟单", "Start copying"))
+                    Icon(if (active) AppIcons.Pause else AppIcons.PlayArrow, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (active) t("暂停跟单", "Pause") else t("启动跟单", "Start"))
                 }
             }
         }
     }
 }
 
+internal fun copyBalance(micros: Long?): String = micros?.let {
+    // Match the trading terminal's truncation to cents, including negative balances.
+    String.format(Locale.US, "\$%,.2f", (it / 10_000).toBigDecimal().movePointLeft(2))
+} ?: "—"
+
 @Composable
-private fun CopyAccountRow(view: CopyView, account: CopyAccount, symbol: String, follower: CopyFollower? = null) {
+internal fun CopyIdentity(account: CopyAccount, choice: CopyChoice?, follower: Boolean, showRole: Boolean,
+                          contract: String? = null) {
     val t = copyWords()
     val c = TradingColors
-    val choice = view.accounts.find { it.account == account }
-    Row(Modifier.fillMaxWidth().padding(14.dp, 10.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        StatusBadge(if (follower == null) t("主账户", "Leader") else t("跟随", "Follower"), if (follower == null) c.Accent else c.Muted)
-        Column(Modifier.weight(1.45f)) {
-            Text(choice?.label ?: "${account.broker} · ${account.account}", style = MaterialTheme.typography.bodyMedium)
-            if (follower != null) Text(t.detail(follower), style = MaterialTheme.typography.bodySmall, color = c.Muted)
-        }
-        Text(symbol, Modifier.weight(.42f), style = MaterialTheme.typography.labelLarge)
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-            if (choice == null || !choice.ready) Text(t("未连接", "Unavailable"), color = c.Loss, style = MaterialTheme.typography.labelSmall)
-            else if (choice.live) Text(t("实盘", "LIVE"), color = c.Loss, style = MaterialTheme.typography.labelSmall)
-            else Text(t("模拟", "SIM"), color = c.Accent, style = MaterialTheme.typography.labelSmall)
-            view.status[account]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.copyFault()) c.Loss else c.Ink) }
+    val type = MaterialTheme.typography
+    val id = account.account
+    val title = choice?.alias?.takeIf { it.isNotBlank() } ?: id
+    val login = choice?.login?.takeIf { it.isNotBlank() } ?: account.broker
+    val offline = choice?.ready != true
+    val live = choice?.live == true
+    val conflict = follower && choice?.conflict == true
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (showRole) StatusBadge(if (follower) t("跟随", "Copy") else t("主账户", "Leader"),
+            if (follower) c.Muted else c.Accent)
+        Text(title, Modifier.weight(1f), style = type.titleSmall, fontWeight = FontWeight.SemiBold, color = c.Ink,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(t("余额", "Balance"), color = c.Muted, style = type.labelSmall)
+        Text(copyBalance(choice?.balanceMicros), style = type.titleSmall, fontWeight = FontWeight.SemiBold, color = c.Ink)
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (offline) t("未连接", "Offline") else if (live) t("实盘", "LIVE") else t("模拟", "SIM"),
+            style = type.labelSmall, color = if (offline || live) c.Loss else c.Accent)
+        Text(if (title == id) login else "$login · $id", Modifier.weight(1f), style = type.bodySmall, color = c.Muted)
+    }
+    if (choice != null || contract != null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (choice != null) {
+                val tint = if (conflict) c.Loss else c.Muted
+                Icon(if (conflict) AppIcons.ErrorOutline else AppIcons.Rule, null, Modifier.size(15.dp), tint)
+                val risk = when (choice.risk) {
+                    "金额保护与跟单冲突" -> if (follower) t(choice.risk, "Conflicting brackets") else t("金额保护", "Account brackets")
+                    "未开启" -> t(choice.risk, "Off")
+                    else -> choice.risk
+                }
+                Text(t("风控 ", "Risk ") + risk, Modifier.weight(1f), style = type.bodySmall, color = tint)
+            }
+            if (contract != null) Text(contract, Modifier.weight(1f, fill = false), style = type.labelMedium, color = c.Accent)
         }
     }
 }
 
 @Composable
-private fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () -> Unit, confirm: () -> Unit) {
+private fun CopyAccountRow(view: CopyView, account: CopyAccount, symbol: String, follower: CopyFollower? = null,
+                           flatten: Boolean = false) {
+    val t = copyWords()
+    val c = TradingColors
+    val choice = view.accounts.find { it.account == account }
+    val automatic = symbol in listOf(COPY_AUTO, COPY_MICRO, COPY_STANDARD)
+    val target = when {
+        !automatic -> symbol
+        flatten -> null
+        follower == null -> t("全部到期合约", "Dated contracts")
+        else -> t.contract(symbol)
+    }
+    Column(Modifier.fillMaxWidth().padding(12.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        CopyIdentity(account, choice, follower != null, showRole = true, contract = target)
+        if (automatic) {
+            val symbols = view.bound[account].orEmpty().sorted()
+            if (symbols.isNotEmpty()) Text(t("已匹配  ", "Matched  ") + symbols.joinToString(" · "),
+                style = MaterialTheme.typography.labelMedium, color = c.Accent)
+            else if (flatten) Text(t("无已匹配合约，将跳过", "No matched contracts, skipped"), style = MaterialTheme.typography.bodySmall, color = c.Muted)
+        }
+        if (follower != null) Text(t.detail(follower), style = MaterialTheme.typography.bodySmall, color = c.Muted)
+        view.status[account]?.takeUnless {
+            follower == null && (it == "主账户 · $symbol" || it.startsWith("自动 · ") && view.bound[account].orEmpty().isNotEmpty())
+        }?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.copyFault()) c.Loss else c.Ink)
+        }
+    }
+}
+
+@Composable
+internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () -> Unit, confirm: () -> Unit) {
     val t = copyWords()
     val g = review.group
+    val auto = g.symbol == COPY_AUTO
     val action = when (review.action) {
         CopyAction.START -> t("启动跟单", "Start copying")
         CopyAction.REMOVE -> t("删除跟单组", "Delete group")
@@ -311,22 +475,32 @@ private fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () -
         CopyAction.ALL -> t("整组平仓", "Flatten all")
     }
     val same = review.current(view)
-    val ready = review.action != CopyAction.START || review.bindings.all { it?.ready == true && it.symbols.isNotEmpty() }
+    val flatten = review.action == CopyAction.FOLLOWERS || review.action == CopyAction.ALL
+    val ready = when {
+        review.action == CopyAction.START -> review.canStart()
+        flatten && auto -> review.bound.values.any { it.isNotEmpty() }
+        else -> true
+    }
     ActionDialog(action, AppIcons.ErrorOutline, action, onDismiss, confirm, danger = true, enabled = same && ready,
-        width = 620.dp, tag = "copy-confirm-${review.action.name}") {
+        width = 560.dp, tag = "copy-confirm-${review.action.name}") {
         ReviewSummary(g.name, t.mode(g.mode))
-        when (review.action) {
-            CopyAction.REMOVE -> Text(t("仅删除本地配置。持仓和委托不会被修改。", "Deletes local settings only. Positions and orders stay unchanged."))
-            CopyAction.START -> ReviewNote(t("将自动向以下跟随账户发送交易指令。启动前请确认所有所选合约空仓且无挂单，并关闭其他跟单工具。成交价格可能不同。",
-                "Orders will be sent automatically to the followers below. Start flat with no working orders on these contracts. Disable other copiers. Fill prices may differ."),
-                TradingColors.Loss)
-            else -> ReviewNote(t("将暂停跟单，并尝试撤销以下合约的挂单、平掉该合约的全部持仓，包括手动交易。请逐户核对结果。",
-                "Copying will pause. This attempts to cancel orders and close the full positions on the contracts below, including manual trades. Verify every account."),
-                TradingColors.Loss)
+        val warning = when (review.action) {
+            CopyAction.REMOVE -> t("只删除本地配置。持仓和委托保持不变。", "Deletes local settings only. Positions and orders stay unchanged.")
+            CopyAction.START -> if (auto) t("启动后，主账户交易的所有受支持到期合约都会自动跟随。请确认组内各账户空仓、无挂单，且已关闭其他跟单工具。跟单成交价可能不同。",
+                "All supported dated contracts traded by the leader will be copied. Start flat with no working orders on any account. Disable other copiers. Fill prices may differ.")
+            else t("将自动向以下跟随账户下单。请确认所选合约空仓、无挂单，且已关闭其他跟单工具。跟单成交价可能不同。",
+                "Orders will be sent automatically to the followers below. Start flat with no working orders on these contracts. Disable other copiers. Fill prices may differ.")
+            else -> t("将暂停跟单，尝试撤销以下合约的挂单并平掉该合约的全部持仓，包括手动交易。请逐户核对结果。",
+                "Copying will pause. This attempts to cancel orders and close the full positions on the contracts below, including manual trades. Verify every account.")
         }
-        if (review.action != CopyAction.FOLLOWERS) CopyAccountRow(view, g.master, g.symbol)
-        g.followers.forEach { CopyAccountRow(view, it.account, it.symbol, it) }
-        if (!ready) ReviewNote(t("请先连接所有账户，并将到期合约加入对应通道的自选。", "Connect all accounts and add dated contracts to their watchlists."), TradingColors.Loss)
-        if (!same) ReviewNote(t("账户或配置已变更，请返回重新核对。", "Account or configuration changed. Review again."), TradingColors.Loss)
+        ReviewNote(warning, TradingColors.Loss)
+        if (review.action != CopyAction.FOLLOWERS) CopyAccountRow(view, g.master, g.symbol, flatten = flatten)
+        g.followers.forEach {
+            DividerLine()
+            CopyAccountRow(view, it.account, it.symbol, it, flatten)
+        }
+        if (!ready) ReviewNote(if (flatten) t("当前没有已匹配的合约。", "No matched contracts.")
+            else t("请检查账户连接、跟随账户风控冲突及指定合约。", "Check connectivity, follower risk conflicts and fixed contracts."), TradingColors.Loss)
+        if (!same) ReviewNote(t("账户、配置或已匹配合约有变，请返回重新核对。", "Account, configuration or matched contracts changed. Review again."), TradingColors.Loss)
     }
 }

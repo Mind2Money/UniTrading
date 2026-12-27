@@ -28,7 +28,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import com.unitrading.ui.DesktopTitleBarSlot
-import com.unitrading.ui.LocalCopyRail
+import com.unitrading.ui.CopyDock
+import com.unitrading.ui.LocalCopyDock
+import com.unitrading.ui.DesktopCopyPanel
 import com.unitrading.ui.DesktopCopyRail
 import com.unitrading.ui.CopyExitDialog
 import com.unitrading.ui.CopyAlarmEffect
@@ -297,8 +299,13 @@ private fun desktopApplication(args: Array<String>) = application {
                     if (trayAvailable) CopyAlarmEffect(copy) { message ->
                         tray.sendNotification(Notification("UniTrading · Copy", message))
                     }
+                    val copyDock = remember(copy) {
+                        CopyDock(rail = { open, toggle -> DesktopCopyRail(copy, open, toggle) },
+                            panel = { close -> DesktopCopyPanel(copy, close) })
+                    }
                     CompositionLocalProvider(com.unitrading.ui.LocalCommunity provides community?.actions,
-                        LocalCopyRail provides { DesktopCopyRail(copy) },
+                        LocalCopyDock provides copyDock,
+                        com.unitrading.ui.LocalCopyExportRow provides { com.unitrading.ui.DesktopCopyExportRow({ copy.state.value.logs }) },
                         com.unitrading.ui.LocalApiExportRow provides { com.unitrading.ui.DesktopApiExportRow() }) {
                         TradingScreen(runtime, login, updates = updates)
                     }

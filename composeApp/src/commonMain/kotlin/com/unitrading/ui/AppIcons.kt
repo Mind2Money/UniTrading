@@ -30,6 +30,15 @@ internal object AppIcons {
     /** Three rising candles, the brand mark. */
     val Logo by lazy { icon("Logo", paths = LogoCandles) }
 
+    /** A single order candle branching into two follower orders. */
+    val CopyTrading by lazy {
+        icon("CopyTrading", paths = arrayOf(
+            "M4 4h2v3h2v10H6v3H4v-3H2V7h2z",
+            "M7 11h3V8a3 3 0 0 1 3-3h6v2h-6a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6v2h-6a3 3 0 0 1-3-3v-3H7z",
+            "M17.6 1.6 22 6l-4.4 4.4-1.4-1.4 3-3-3-3zM17.6 13.6 22 18l-4.4 4.4-1.4-1.4 3-3-3-3z",
+        ))
+    }
+
     /** A stopwatch with a pause mark, drawn for the post-loss cooldown. */
     val LossCooldown by lazy {
         icon("LossCooldown", evenOdd = true, paths = arrayOf(

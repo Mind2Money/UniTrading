@@ -25,7 +25,12 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
     override val descriptor = BrokerDescriptor(key.broker, key.broker, "", environment = env)
     override val capabilities = BrokerCapabilities(hedging = false)
     override val account = AccountInfo(key.account, key.account)
-    override val instruments = listOf(spec)
+    override var instruments = listOf(spec)
+    val queries = mutableListOf<String>()
+    override suspend fun searchInstruments(query: String) {
+        queries.add(query)
+        if (spec.symbol.startsWith(query)) instruments = listOf(spec)
+    }
     override val accounts = listOf(account)
     override val catalog = MutableStateFlow(BrokerCatalog(instruments, accounts))
     val price = spec.tickSize * 40000
@@ -70,7 +75,7 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
         result?.let { return it }
         val id = "copy-${sent.size}"
         if (request.kind == OrderKind.MARKET) fill(net + request.side.direction * request.lotsHundredths, id, request.stopLoss)
-        else state.value = state.value.copy(orders = listOf(PendingOrder(id, request, 0)))
+        else state.value = state.value.copy(orders = state.value.orders + PendingOrder(id, request, 0))
         return TradeResult(true, "ok", id)
     }
     override suspend fun modifyOrder(requestId: String, orderId: String, expectedVersion: Long, entryPrice: Long): TradeResult {
@@ -104,6 +109,183 @@ class CopyEngineTest {
     private fun link(mode: CopyMode = CopyMode.FILL, rule: CopyFollower = same, follower: Sandbox = b) =
         CopyLink(a.endpoint, follower.endpoint, CopyPlan(tdv, rith, rule), mode, a.endpoint.frame(),
             follower.endpoint.frame(), { true }, {}, {})
+
+    @Test fun matchingRequiresUniqueMonthAndCompatibleProduct() {
+        val full = tdv.copy(symbol = "NQH2027")
+        val other = tdv.copy(symbol = "NQM27")
+        val choices = listOf(full, rith, other, tdv.copy(symbol = "@NQ", isContinuous = true))
+        assertEquals(full, CopyMatch(tdv, COPY_AUTO).resolve(choices))
+        assertEquals(rith, CopyMatch(tdv, COPY_MICRO).resolve(choices))
+        assertEquals(full, CopyMatch(rith, COPY_STANDARD).resolve(choices))
+        assertNull(CopyMatch(tdv, COPY_AUTO).resolve(listOf(other, rith)))
+        val nextDecade = tdv.copy(symbol = "NQH" + (java.time.Year.now().value + 12))
+        val oneDigit = tdv.copy(symbol = "NQH" + nextDecade.symbol.last())
+        assertNull(CopyMatch(oneDigit, COPY_AUTO).resolve(listOf(nextDecade)))
+        assertFails { CopyMatch(tdv, COPY_AUTO).resolve(choices + tdv) }
+        assertFails { CopyMatch(tdv.copy(symbol = "ZNH7"), COPY_MICRO) }
+        assertFails { CopyMatch(tdv.copy(symbol = "@NQ", isContinuous = true), COPY_AUTO) }
+        assertFails { config.copy(symbol = COPY_AUTO).validate(emptyList()) }
+        assertFails { config.copy(followers = listOf(CopyFollower(to))).validate(emptyList()) }
+    }
+
+    private suspend fun exerciseAuto(
+        dest: Sandbox = b,
+        group: CopyGroup = config.copy(symbol = COPY_AUTO, followers = listOf(CopyFollower(dest.key, COPY_MICRO))),
+        block: suspend (CopyController, TradingRuntime, CopyGroup) -> Unit
+    ) {
+        val store = MemorySnapshotStore()
+        val runtime = TradingRuntime(store, listOf(a, dest))
+        val lock = Files.createTempFile("copy", ".lock")
+        val ctrl = CopyController(runtime, store, lock)
+        try {
+            withTimeout(10000) {
+                ctrl.state.first { it.accounts.size == 2 }
+                ctrl.save(group)
+                ctrl.state.first { group in it.groups }
+                block(ctrl, runtime, group)
+            }
+        } finally { ctrl.close(); Files.deleteIfExists(lock) }
+    }
+
+    @Test fun autoUsesFirstFillNotPreviousTradesAndKeepsPauseScoped() = runBlocking {
+        a.fill(100)
+        a.fill(0)
+        exerciseAuto { ctrl, _, g ->
+            ctrl.start(g.id)
+            ctrl.state.first { g.id in it.active }
+            assertTrue(ctrl.state.value.bound.isEmpty())
+            a.fill(-200)
+            b.state.first { it.positions.isNotEmpty() }
+            assertEquals(-200L, b.net)
+            assertEquals(listOf(rith.symbol), b.sent.map { it.symbol })
+            assertEquals(setOf(tdv.symbol), ctrl.state.value.bound[from])
+            assertEquals(setOf(rith.symbol), ctrl.state.value.bound[to])
+            assertTrue(ctrl.state.value.logs.any { "NQH7 → b MNQH27" in it })
+            ctrl.pause(g.id)
+            ctrl.state.first { it.active.isEmpty() }
+            val other = b.state.value.positions.single().copy(id = "other", symbol = "ESH7")
+            // An unrelated symbol was never included in the review.
+            b.state.value = b.state.value.copy(positions = b.state.value.positions + other)
+            ctrl.checkGroup(g.id)
+            ctrl.state.first { "净仓" in it.message }
+            assertFalse("ESH7" in ctrl.state.value.message)
+            assertEquals(-200L, b.net)
+        }
+    }
+
+    @Test fun autoFindsMissingSameProductAfterOrderAndCancelsWithoutReentry() = runBlocking {
+        val other = Sandbox(to, tdv.copy(symbol = "NQH27"), BrokerEnvironment.RITHMIC_PAPER)
+        other.instruments = emptyList()
+        val group = config.copy(symbol = COPY_AUTO, mode = CopyMode.ORDER, followers = listOf(CopyFollower(to)))
+        exerciseAuto(other, group) { ctrl, _, g ->
+            ctrl.start(g.id)
+            ctrl.state.first { g.id in it.active }
+            assertTrue(other.queries.isEmpty())
+            a.rest(a.price - tdv.tickSize)
+            other.state.first { it.orders.isNotEmpty() }
+            assertEquals(listOf("NQH"), other.queries)
+            assertEquals("NQH27", other.sent.single().symbol)
+            a.state.value = a.state.value.copy(orders = emptyList())
+            other.state.first { it.orders.isEmpty() }
+            assertTrue(other.state.value.positions.isEmpty())
+        }
+    }
+
+    @Test fun automaticOrdersKeepSeparateLedgersAcrossContracts() = runBlocking {
+        val other = tdv.copy(symbol = "ESH7")
+        val micro = rith.copy(symbol = "MESH27")
+        a.instruments += other
+        b.instruments += micro
+        b.market.value = b.market.value.copy(quotes = b.market.value.quotes + (micro.symbol to Quote(b.price, b.price, 100)))
+        val g = config.copy(symbol = COPY_AUTO, mode = CopyMode.ORDER, followers = listOf(CopyFollower(to, COPY_MICRO)))
+        exerciseAuto(b, g) { ctrl, _, _ ->
+            ctrl.start(g.id)
+            ctrl.state.first { g.id in it.active }
+            a.rest(a.price - tdv.tickSize)
+            val first = a.state.value.orders.single()
+            val second = first.copy(id = "another", request = first.request.copy(symbol = other.symbol))
+            a.state.value = a.state.value.copy(orders = listOf(first, second))
+            b.state.first { it.orders.size == 2 }
+            assertEquals(setOf("MNQH27", "MESH27"), b.sent.map { it.symbol }.toSet())
+            a.state.value = a.state.value.copy(orders = listOf(second))
+            val remaining = b.state.first { it.orders.size == 1 }
+            assertEquals("MESH27", remaining.orders.single().request.symbol)
+            a.state.value = a.state.value.copy(orders = emptyList())
+            b.state.first { it.orders.isEmpty() }
+            assertEquals(2, b.sent.size)
+        }
+    }
+
+    @Test fun autoDoesNotFollowAnEntryClosedWhileLoadingQuotes() = runBlocking {
+        val market = b.market.value
+        b.market.value = market.copy(quotes = emptyMap())
+        exerciseAuto { ctrl, _, g ->
+            ctrl.start(g.id)
+            ctrl.state.first { g.id in it.active }
+            a.fill(100)
+            ctrl.state.first { it.status[to]?.contains("报价") == true }
+            a.fill(0)
+            b.market.value = market
+            ctrl.state.first { it.status[to]?.contains("同步 · 空仓") == true }
+            assertTrue(b.sent.isEmpty())
+        }
+    }
+
+    @Test fun autoRejectsAlreadyOpenAccount() = runBlocking {
+        b.fill(100)
+        exerciseAuto { ctrl, _, g ->
+            ctrl.start(g.id)
+            ctrl.state.first { "空仓" in it.message }
+            assertTrue(ctrl.state.value.active.isEmpty())
+            assertTrue(b.sent.isEmpty())
+        }
+    }
+
+    @Test fun autoRefusesWrongProductAndNeverRetries() = runBlocking {
+        val g = config.copy(symbol = COPY_AUTO, followers = listOf(CopyFollower(to)))
+        exerciseAuto(b, g) { ctrl, _, _ ->
+            ctrl.start(g.id)
+            ctrl.state.first { g.id in it.active }
+            a.fill(100)
+            ctrl.state.first { it.status[to]?.startsWith("暂停") == true }
+            a.fill(200)
+            delay(200)
+            assertEquals(1, b.queries.size)
+            assertTrue(b.sent.isEmpty())
+            assertTrue(ctrl.state.value.bound.isEmpty())
+        }
+    }
+
+    @Test fun autoEnforcesExistingFollowerAccountLimit() = runBlocking {
+        exerciseAuto { ctrl, runtime, g ->
+            assertNull(runtime.accountRisk.configureOrders(b, to.account, AccountOrderLimits(maxLots = 100)))
+            ctrl.start(g.id)
+            ctrl.state.first { g.id in it.active }
+            a.fill(200)
+            val blocked = ctrl.state.first { it.status[to]?.startsWith("暂停") == true && it.logs.first().contains("暂停") }
+            assertTrue(blocked.logs.any { "最大持仓" in it }, blocked.logs.toString())
+            assertTrue(b.sent.isEmpty())
+            assertEquals(200L, a.net)
+        }
+    }
+
+    @Test fun autoAliasesAndConfirmedBalancesAreLocal() = runBlocking {
+        exerciseAuto { ctrl, runtime, _ ->
+            assertTrue(runtime.accountAliases.setLogin(from.broker, "期货模拟"))
+            assertTrue(runtime.accountAliases.setAccount(from.broker, from.account, "主账户甲"))
+            assertTrue(runtime.accountAliases.setAccount(to.broker, to.account, "测试乙"))
+            assertNull(runtime.accountRisk.configureCooldown(b, to.account, 10, false))
+            b.state.value = b.state.value.copy(balanceConfirmed = false)
+            val rows = ctrl.state.first { v -> v.accounts.any { it.alias == "测试乙" && it.balanceMicros == null } }.accounts
+            val src = rows.single { it.account == from }
+            assertEquals("期货模拟 · 主账户甲 (a)", src.label)
+            assertEquals(100000000000L, src.balanceMicros)
+            val dst = rows.single { it.account == to }
+            assertTrue("冷静" in dst.risk)
+            assertFalse(dst.conflict)
+            assertTrue(a.queries.isEmpty() && b.queries.isEmpty())
+        }
+    }
 
     @Test fun contractsAndPricePrecision() {
         val plan = CopyPlan(tdv, rith, same.copy(size = CopySize.CONTRACT))

@@ -202,6 +202,7 @@ internal fun SettingsPage(
     // callback, enablement, validation and save path as the row in its normal category.
     val communityAvailable = LocalCommunity.current != null
     val exportAvailable = LocalApiExportRow.current != null
+    val copyExport = if (desktopReview && !phone && !LocalTabletWorkspace.current) LocalCopyExportRow.current else null
     val samplingAvailable = com.unitrading.chart.desktopSampling != null
     val globalTitle = reviewText("全局设置", "Global settings")
     val layoutTitle = reviewText("按布局设置", "Layout settings")
@@ -276,6 +277,7 @@ internal fun SettingsPage(
             group("其他") {
                 if (onWorkspaceGuide != null) feature("settings-interface-guide", "新手引导 导览 教程 guide")
                 if (exportAvailable) feature("export-api", "导出脱敏 API 日志 export logs")
+                if (copyExport != null) feature(COPY_EXPORT_TAG, "导出跟单日志 本地跟单 跟随 复制交易 export copy trading logs csv")
                 feature("open-activity", "活动记录 交易记录 操作记录 activity logs")
             }
         }
@@ -658,6 +660,7 @@ internal fun SettingsPage(
                     if (onWorkspaceGuide != null) SettingsRow("新手引导", "重看主界面、设置和回放说明", AppIcons.Info,
                         "settings-interface-guide", { navigation.detail = SettingsDetail.GUIDES }, navigates = true)
                     if (showFeature("export-api")) LocalApiExportRow.current?.invoke()
+                    if (showFeature(COPY_EXPORT_TAG)) copyExport?.invoke()
                     SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
                 }
             }
@@ -1335,3 +1338,5 @@ private fun candleCacheSizeLabel(bytes: Long): String {
 }
 
 internal val LocalApiExportRow = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
+internal const val COPY_EXPORT_TAG = "settings-export-copy-log"
+internal val LocalCopyExportRow = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }

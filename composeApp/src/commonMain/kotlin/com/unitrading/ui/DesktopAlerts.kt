@@ -46,12 +46,16 @@ private val alertSortIcon by lazy {
 }
 
 @Composable
-internal fun AlertDockFrame(modifier: Modifier, content: @Composable () -> Unit) {
+internal fun AlertDockFrame(modifier: Modifier, content: @Composable () -> Unit) =
+    SlidingDockFrame(modifier, "desktop-alerts", content)
+
+@Composable
+internal fun SlidingDockFrame(modifier: Modifier, tag: String, content: @Composable () -> Unit) {
     val slide = remember { Animatable(1f) }
     LaunchedEffect(Unit) { slide.animateTo(0f, tween(165)) }
     Box(modifier.clipToBounds()) {
         Surface(Modifier.fillMaxSize().graphicsLayer { translationX = size.width * slide.value }
-            .testTag("desktop-alerts"), color = TradingColors.Surface, content = content)
+            .testTag(tag), color = TradingColors.Surface, content = content)
     }
 }
 
