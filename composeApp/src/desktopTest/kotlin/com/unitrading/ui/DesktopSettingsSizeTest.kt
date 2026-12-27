@@ -18,7 +18,9 @@ class DesktopSettingsSizeTest {
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(OfflineOrderBroker())).apply { paused.value = true }
         runBlocking { InterfaceGuide.entries.forEach { runtime.tradingPreferences.finishGuide(it) } }
         setContent { CompositionLocalProvider(LocalChartPlatform provides platform) { TradingScreen(runtime) } }
-        onNodeWithTag("open-settings").performScrollTo().performClick()
+        val settings = onNodeWithTag("open-settings")
+        if (platform != ChartPlatform.DESKTOP) settings.performScrollTo()
+        settings.assertIsDisplayed().performClick()
         return runtime
     }
 
