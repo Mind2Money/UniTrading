@@ -53,6 +53,48 @@ class RithmicBrokerTest {
         assertEquals(2, server.requests(Rt.REQUEST_MODIFY_ORDER).size)
     }
 
+    @Test fun partialCopyAddsExpandProtectionBeforeTheLastFillAndRespectPause() = runTest {
+        val server = FakeRithmicServer().apply {
+            positions += positionRow(1, 5500.0)
+            openOrders += limitEntry("S", RithmicEnums.SELL, 1, 5490.0, originalBasket = "E", priceType = RithmicEnums.PRICE_STOP_MARKET)
+        }
+        val broker = ready(server)
+        val account = broker.openSession("ACC1")
+        val before = account.state.value
+        val receipt = withContext(CopyOrderOrigin) {
+            account.placeOrder("add-three", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 300))
+        }
+        val id = assertNotNull(receipt.entityId)
+        var active = true
+        for (n in 2..4) {
+            server.fill(id, "copy-fill-$n", RithmicEnums.BUY, 1, 5500.0)
+            server.position(n, 5500.0)
+            runCurrent()
+            assertTrue(broker.confirmCopiedGrowth("ACC1", before, "MESZ6", id, CopyWriteFence { active }))
+            if (n == 4) active = false
+            advanceTimeBy(500)
+            runCurrent()
+            val edits = server.requests(Rt.REQUEST_MODIFY_ORDER)
+            if (active) {
+                assertEquals(n - 1, edits.size)
+                assertEquals(n, edits.last().int(Rf.QUANTITY))
+                server.notifyOrder("S", "modified") { int32(Rf.QUANTITY, n); int64(Rf.QUANTITY_64, n.toLong()) }
+                advanceTimeBy(500)
+                runCurrent()
+            } else assertEquals(2, edits.size)
+        }
+    }
+
+    @Test fun withdrawnCopyCloseDoesNotReachThePlant() = runTest {
+        val server = FakeRithmicServer().apply { positions += positionRow(1, 5500.0) }
+        val account = ready(server).openSession("ACC1")
+        val result = withContext(CopyOrderOrigin + CopyWriteFence { false }) {
+            account.closePosition("paused-copy", account.state.value.positions.single().id)
+        }
+        assertEquals(CommandOutcome.NOT_SENT, result.outcome)
+        assertTrue(server.requests(Rt.REQUEST_EXIT_POSITION).isEmpty())
+    }
+
     @Test fun manualBasketCannotAuthorizeCopyGrowth() = runTest {
         val server = FakeRithmicServer().apply {
             positions += positionRow(2, 5500.0)

@@ -14,12 +14,21 @@ object CopyOrderOrigin : CoroutineContext.Element {
 }
 
 /**
- * Last check for a new follower order after queueing. This callback is invoked under broker locks,
+ * Last check for a follower write after queueing. This callback is invoked under broker locks,
  * so it must only read state, must be side-effect free, and must tolerate repeated checks.
  * A broker may already show itself busy for this very order at that point.
  */
 class CopyWriteFence(val valid: () -> Boolean) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<CopyWriteFence>
+
+    // Guarded closes may have to clear surviving protection after the confirmed flat
+    // snapshot replaces the one used at the liquidation gate.
+    private var cleanup: (() -> Boolean)? = null
+    constructor(valid: () -> Boolean, cleanup: () -> Boolean) : this(valid) { this.cleanup = cleanup }
+
+    fun allowsSend(kind: String): Boolean = try {
+        if (kind == "cancel") cleanup?.invoke() ?: valid() else valid()
+    } catch (_: Exception) { false }
 
     fun allowsSend(): Boolean = try { valid() } catch (_: Exception) { false }
 }

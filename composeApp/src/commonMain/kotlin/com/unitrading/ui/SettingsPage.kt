@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import com.unitrading.app.COPY_RISK_LOCK
 import com.unitrading.app.AccountBrackets
 import com.unitrading.app.AppUpdates
 import com.unitrading.app.InterfaceGuide
@@ -154,6 +155,11 @@ internal fun SettingsPage(
     val notificationsAvailable by runtime.livePnl.available.collectAsState()
     val paused by runtime.paused.collectAsState()
     val riskUnreadable by runtime.accountRisk.storageUnreadable.collectAsState()
+    val copyPolicy by runtime.accountRisk.copyPolicy.collectAsState()
+    val copyRevision by runtime.accountRisk.copyBindingRevision.collectAsState()
+    val copyLocked = remember(plugin, accountId, copyPolicy, copyRevision) {
+        copyPolicy?.isFollower(plugin, accountId) == true
+    }
     val savedLogins by runtime.savedLogins.savedCount.collectAsState()
     // A login this device does not keep loses its cached trades when it disconnects; a saved one comes back with them.
     val loginSaved = remember(savedLogins, plugin) { runtime.savedLogins.saved(plugin.descriptor.id) }
@@ -565,7 +571,10 @@ internal fun SettingsPage(
                     AccountRiskRecovery(runtime.accountRisk, busy)
                     if (tradingChild != null) {
                         if (!phone) RiskAccountHeader(names.account(plugin.descriptor.id, tradingChild), tradingChild, loginName)
-                        CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
+                        if (copyLocked) {
+                            Text(reviewText(COPY_RISK_LOCK, "Remove this follower from its group before editing risk controls. Pausing keeps the lock."),
+                                Modifier.fillMaxWidth().testTag("copy-risk-locked").padding(12.dp), color = colors.Muted)
+                        } else CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
                             if (showFeature("edit-account-risk")) AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                             if (showFeature("edit-loss-cooldown")) LossCooldownSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                             if (showFeature("edit-account-order-limits")) AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
@@ -690,7 +699,7 @@ internal fun SettingsPage(
                 }
                 SettingsDetail.RISK, SettingsDetail.LIMITS, SettingsDetail.COOLDOWN -> {
                     val original = remember { plugin to accountId }
-                    if (tradingChild == null || plugin !== original.first || accountId != original.second) {
+                    if (copyLocked || tradingChild == null || plugin !== original.first || accountId != original.second) {
                         LaunchedEffect(Unit) { navigation.finish() }
                     } else CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
                         when (detail) {

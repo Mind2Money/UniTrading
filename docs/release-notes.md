@@ -2,12 +2,14 @@
 
 ## 简体中文
 
-- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数、固定手数或倍数跟单。止盈止损固定跟随主账户价格。使用旧版指定合约、合约转换、固定风险、跟随距离或独立保护的组须重新确认并保存。请仅用模拟或测试账户。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
+- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数或倍数跟单。止盈止损固定跟随主账户价格。使用旧版指定合约、合约转换、固定手数、固定风险、跟随距离或独立保护的组须重新确认并保存。请仅用模拟或测试账户。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
+- 桌面跟单按账户缓存本地开仓额度，启动时仅试算缺少额度的账户。组上限取全部成员的最小值，并考虑放大倍数。可查看持仓、挂单、在途和剩余额度。TDV 试算只代表当时的参考合约与方向。
+- 跟随账户不能同时设置独立交易风控。暂停后仍然禁止手动开仓、加仓和反手，移出组后解除。冻结期间不可加入。手动减仓、平仓及外部交易会暂停受影响的跟随账户。改进部分成交保护、超限后退出和快速平仓重开的核对。
 - 每次打开桌面「跟单」前都会提示 Copy 仍在测试中，请勿使用实盘账户。确认只打开面板。账户权限和正在运行的跟单组均不受影响。
 - 桌面跟单只跟随主账户确认后的成交。原「委托跟单」组自动改为成交跟单。主账户有持仓时不可恢复，空仓时可保留未成交的入场挂单。挂单和改撤单不会复制，恢复后成交才跟，不补跟历史成交。
 - 可单独暂停、恢复跟随账户。暂停不撤单、不平仓，其他账户继续运行。参与跟随的账户须空仓且无挂单，单独暂停的账户保持暂停。
 - 手动暂停整组或最后一个运行中的跟随账户时，先弹窗确认。取消后继续跟单。确认暂停后不再跟随主账户平仓或调整止盈止损，已有挂单和保护单仍可能执行。
-- 桌面跟单面板沿用主界面底色，下拉菜单与输入框等宽。面板显示主从账户别名、余额和风控状态，跟随账户沿用原有交易限制。右侧栏依次为「警报」「社区」「跟单」「设置」。可从「设置 → 更多」导出最近 250 条本机跟单日志。
+- 桌面跟单面板沿用主界面底色，下拉菜单与输入框等宽。面板显示主从账户别名、余额和风控状态。右侧栏依次为「警报」「社区」「跟单」「设置」。可从「设置 → 更多」导出最近 250 条本机跟单日志。
 
 - 桌面和平板登录社区后，私人云端自动同步可核对的已平仓交易和交易日历。上月、当月按 CME 交易日归档。可在「分析 → 数据核对」暂停或清除单个子账户的云端记录。同步只对本人可见，不参与社区排名。需先升级社区服务。
 - 修复桌面和平板「历史补查」切换整月、单日和相邻交易日时显示其他日期结果的问题。重复查询显示倒计时，TDV 超出当前交易日的记录可按标准 CSV 格式导入。
@@ -83,12 +85,14 @@
 
 ## English
 
-- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Use only demo or test accounts. Copy matches only the same product and expiry. Choose the same quantity, a fixed quantity or a multiplier. Stops and targets always use the leader’s prices. Review and save groups that previously used fixed contracts, contract conversion, risk sizing, distance tracking or independent protection before starting. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
+- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Use only demo or test accounts. Copy matches only the same product and expiry. Choose the same quantity or a multiplier. Stops and targets always use the leader’s prices. Review and save groups that previously used fixed contracts, contract conversion, fixed quantity, risk sizing, distance tracking or independent protection before starting. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
+- Desktop Copy remembers limits per account. Only missing limits are checked at startup. The group uses the smallest member limit after accounting for higher multipliers. View held, working, in-flight and remaining quantities. A TDV estimate is specific to the contract and side checked.
+- Followers cannot enable separate trading risk rules or manually enter, add or reverse while assigned, even when paused. Frozen accounts cannot join. Manual reductions, closes and detected external trades pause the affected follower. Improved partial-fill protection, exits after limit breaches and handling of rapid close/reopen sequences.
 - Each time you open Copy on desktop, a warning asks you to use only demo or test accounts. Acknowledging it opens the panel. Account permissions and running groups remain unchanged.
 - Desktop copying now follows confirmed fills only, including for existing order-based groups. The leader must be flat to resume but may have working entry orders. Orders, edits and cancellations are ignored. Only fills after confirmation count.
 - Pause or resume a single follower without interrupting other accounts. Active followers must be flat with no working orders. Individually paused followers stay paused when the group resumes.
 - Pausing a group or its last active follower now asks for confirmation. Cancel to keep copying. Once paused, followers stop copying exits and changes to stops or targets. Existing orders can still execute.
-- The Copy panel inherits the workspace background and its menus match the field width. The docked Copy panel shows aliases, confirmed balances and account risk controls. Existing restrictions still apply. On the desktop sidebar, Alerts, Community, Copy and Settings now appear in that order. Export the latest 250 local Copy events in Settings → More.
+- The Copy panel inherits the workspace background and its menus match the field width. The docked Copy panel shows aliases, confirmed balances and account risk controls. On the desktop sidebar, Alerts, Community, Copy and Settings now appear in that order. Export the latest 250 local Copy events in Settings → More.
 
 - On desktop and tablets, community sign-in syncs paired closes and their private calendar for the previous and current months. In Analytics, pause sync or clear one subaccount’s cloud history. Sync never publishes posts or enters rankings. Upgrade the community service first.
 - Fixed history checks on desktop and tablet showing results from another date when switching between months, individual days and adjacent overnight sessions. Repeat checks show a countdown. For TDV records outside the current trade date, use the CSV template.

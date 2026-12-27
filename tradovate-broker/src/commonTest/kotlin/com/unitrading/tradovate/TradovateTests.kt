@@ -172,6 +172,19 @@ class TradovateTests {
         assertEquals(false, wire.requests.single { it.path == "order/cancelorder" }.body!!.bool("isAutomated"))
     }
 
+    @Test fun withdrawnCopyCloseNeverReachesRest() = runTest {
+        val (broker, wire) = ready()
+        wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        val account = broker.openSession("100")
+        val result = withContext(CopyOrderOrigin + CopyWriteFence { false }) {
+            account.closePosition("paused-copy", account.state.value.positions.single().id)
+        }
+        assertEquals(CommandOutcome.NOT_SENT, result.outcome)
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+        assertTrue(broker.market.value.tradingReady)
+    }
+
     @Test fun copyLiquidationIsAutomated() = runTest {
         val (broker, wire) = ready()
         wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))

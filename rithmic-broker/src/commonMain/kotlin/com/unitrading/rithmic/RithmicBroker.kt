@@ -2940,7 +2940,9 @@ class RithmicBroker(
      * Rithmic position and execution streams can arrive in either order. Never infer a copied
      * increase from PnL alone. A true result schedules verification, not an acknowledgement.
      */
-    suspend fun confirmCopiedGrowth(accountId: String, before: AccountSnapshot, symbol: String, orderId: String): Boolean = lock.withLock {
+    suspend fun confirmCopiedGrowth(accountId: String, before: AccountSnapshot, symbol: String, orderId: String,
+                                    fence: CopyWriteFence? = null): Boolean = lock.withLock {
+        if (fence?.allowsSend() == false) return@withLock false
         val key = accountId to orderId
         val confirmed = copiedBaskets[key] ?: return@withLock false
         val after = accountFlows[accountId]?.value ?: return@withLock false
@@ -2954,12 +2956,13 @@ class RithmicBroker(
         val current = after.executions.filter { it.symbol == symbol }.associateBy { it.id }
         if (previous.any { (id, fill) -> current[id] != fill }) return@withLock false
         val added = current.filterKeys { it !in previous }.values
-        if (added.isEmpty() || added.any { it.orderId != orderId || it.side != position.side || it.lotsHundredths <= 0 } ||
+        if (added.isEmpty() || added.any { !it.sideKnown || it.orderId != orderId || it.side != position.side || it.lotsHundredths <= 0 } ||
             added.sumOf { it.lotsHundredths } != position.lotsHundredths - old.lotsHundredths) return@withLock false
         val cumulative = current.values.filter { it.orderId == orderId }.sumOf { it.lotsHundredths }
         if (cumulative <= confirmed) return@withLock false
         copiedBaskets[key] = cumulative
-        protectionResizer.changed(before, after, position.id, followGrowth = true)
+        protectionResizer.changed(before, after, position.id, followGrowth = true, fence = fence,
+            priorCoverage = (old.lotsHundredths + confirmed).takeIf { confirmed > 0L })
         true
     }
 
@@ -3036,12 +3039,12 @@ class RithmicBroker(
         val plant = orderPlant ?: return TradeResult(false, "订单连接不可用")
         val key = "$account/$requestId"
         lock.withLock { awaiting[key] = Awaiting(account, kind, entity, label, now(), expectedPrice, baselineSequence, symbol, resize?.total); publish() }
-        val copyFence = currentCoroutineContext()[CopyWriteFence]?.takeIf { kind == "place" }
+        val copyFence = currentCoroutineContext()[CopyWriteFence]
         var blockedBeforeSend = false
         return try {
             val reply = if (copyFence != null) plant.checkedRequest(template, 20_000, {
                 lock.withLock {
-                    val allowed = orderPlant === plant && canResize(account) && marketReady && key in awaiting && copyFence.allowsSend()
+                    val allowed = orderPlant === plant && canResize(account) && marketReady && key in awaiting && copyFence.allowsSend(kind)
                     blockedBeforeSend = !allowed
                     allowed
                 }

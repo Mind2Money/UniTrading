@@ -22,7 +22,7 @@ private val demo = CopyView(accounts = listOf(
     CopyChoice(leader, "TDV · Alpha (101)", false, true,
         alias = "Alpha", login = "TDV", balanceMicros = 100_000_500_000),
     CopyChoice(child, "Rithmic · Beta (202)", false, true,
-        alias = "Beta", login = "Rithmic", risk = "冷静 10 分钟", balanceMicros = 5_212_000_000),
+        alias = "Beta", login = "Rithmic", balanceMicros = 5_212_000_000),
 ))
 private val draft = CopyDraft(name = "A", master = leader, legs = listOf(CopyLegDraft(account = child)))
 
@@ -34,7 +34,7 @@ class CopyEditorTest {
         assertEquals(COPY_AUTO, group.symbol)
         assertEquals(COPY_AUTO, group.followers.single().symbol)
         assertTrue(demo.review(CopyAction.START, group).canStart())
-        val old = group.copy(symbol = "NQH7", followers = listOf(CopyFollower(child, "MNQH7")))
+        val old = group.copy(symbol = "NQH7", followers = listOf(group.followers.single().copy(symbol = "MNQH7")))
         val loaded = demo.copy(groups = listOf(old), bound = mapOf(child to setOf("MNQH7")))
         assertFalse(loaded.review(CopyAction.START, old).canStart())
         assertFalse(loaded.review(CopyAction.FOLLOWERS, old).current(loaded))
@@ -42,8 +42,8 @@ class CopyEditorTest {
         assertTrue(loaded.review(CopyAction.REMOVE, old).current(loaded))
         assertFailsWith<IllegalArgumentException> { CopyDraft(old).group(loaded, t) }
         assertEquals(group, CopyDraft(old).copy(confirmed = true).group(loaded, t))
-        for (retired in listOf(CopySize.CONTRACT, CopySize.RISK)) {
-            val leg = CopyFollower(child, size = retired, value = 25.0)
+        for (retired in listOf(CopySize.CONTRACT, CopySize.RISK, CopySize.FIXED)) {
+            val leg = CopyFollower(child, size = retired, value = 2.0)
             val edit = CopyDraft(group.copy(followers = listOf(leg))).copy(confirmed = true)
             assertTrue(edit.legs.single().value.isEmpty())
             assertFailsWith<IllegalArgumentException> { edit.group(demo, t) }
@@ -57,6 +57,11 @@ class CopyEditorTest {
         val blocked = demo.copy(accounts = listOf(demo.accounts.first(), demo.accounts.last().copy(conflict = true)))
         assertFailsWith<IllegalArgumentException> { draft.group(blocked, t) }
         assertFalse(blocked.review(CopyAction.START, group).canStart())
+        for (frozen in listOf(leader, child)) {
+            val view = demo.copy(accounts = demo.accounts.map { it.copy(blocked = it.account == frozen) })
+            assertFailsWith<IllegalArgumentException> { draft.group(view, t) }
+            assertFalse(view.review(CopyAction.START, group).canStart())
+        }
     }
 
     @Test fun resumeReviewStaysOpenForPositionUpdatesButRejectsIdentityChanges() {
@@ -93,7 +98,7 @@ class CopyEditorTest {
     @Test fun oldStopsNeedExplicitReviewAndAreClearedOnSave() {
         val group = draft.group(demo, t)
         for (old in listOf(CopyProtection.DISTANCE, CopyProtection.INDEPENDENT)) {
-            val saved = group.copy(followers = listOf(CopyFollower(child, protection = old, stopTicks = 15, targetTicks = 25)))
+            val saved = group.copy(followers = listOf(group.followers.single().copy(protection = old, stopTicks = 15, targetTicks = 25)))
             assertFalse(demo.review(CopyAction.START, saved).canStart())
             assertFailsWith<IllegalArgumentException> { CopyDraft(saved).group(demo, t) }
             assertEquals(group, CopyDraft(saved).copy(confirmed = true).group(demo, t))
@@ -136,6 +141,7 @@ class CopyEditorTest {
         assertEquals(setOf(child), view.copyFaults())
         assertTrue(view.copy(groups = emptyList()).copyFaults().isEmpty())
         assertEquals(setOf(leader), view.copy(status = mapOf(leader to "未确认 · 超时")).copyFaults())
+        assertEquals(setOf(child), view.copy(status = mapOf(child to "NQH7 · 仅管理持仓 · 额度不足")).copyFaults())
     }
 
     @Test fun rejectUnavailableLiveFollowersAndDuplicateBindings() {
@@ -154,13 +160,13 @@ class CopyEditorUiTest {
 
     private var saved: CopyGroup? = null
 
-    private fun render(initial: CopyDraft) {
+    private fun render(initial: CopyDraft, view: CopyView = demo) {
         compose.setContent {
             var editing by remember { mutableStateOf(initial) }
             CompositionLocalProvider(LocalDensity provides Density(.7f)) {
                 TradingTheme {
                     Column(Modifier.requiredSize(360.dp, 696.dp)) {
-                        CopyEditor(editing, demo, { editing = it }, {}, { saved = it })
+                        CopyEditor(editing, view, { editing = it }, {}, { saved = it })
                     }
                 }
             }
@@ -188,15 +194,16 @@ class CopyEditorUiTest {
         choose("copy-follower-0-account", "202", "Beta")
         compose.onNodeWithText("$100,000.50").assertExists()
         compose.onNodeWithText("$5,212.00").assertExists()
-        compose.onNodeWithText("冷静 10 分钟", substring = true).assertExists()
+        compose.onNodeWithTag("copy-follower-0-max").assertDoesNotExist()
         compose.onNodeWithTag("copy-save").assertIsEnabled().performClick()
         compose.runOnIdle {
             assertEquals(COPY_AUTO, saved?.symbol)
             assertEquals(COPY_AUTO, saved?.followers?.single()?.symbol)
+            assertEquals(COPY_QTY_CEILING, saved?.followers?.single()?.maxContracts)
         }
     }
 
-    @Test fun fixedMatchingAndOnlyThreeSizingOptions() {
+    @Test fun fixedMatchingAndOnlyTwoSizingOptions() {
         render(draft)
         for (tag in listOf("copy-fixed", "copy-auto", "copy-master-symbol", "copy-follower-0-symbol")) {
             compose.onNodeWithTag(tag).assertDoesNotExist()
@@ -205,7 +212,7 @@ class CopyEditorUiTest {
         val tag = "copy-follower-0-size"
         openMenu(tag)
         compose.onNodeWithTag("$tag-SAME").assertIsSelected()
-        compose.onNodeWithTag("$tag-FIXED").assertIsDisplayed()
+        compose.onNodeWithTag("$tag-FIXED").assertDoesNotExist()
         compose.onNodeWithTag("$tag-RISK").assertDoesNotExist()
         compose.onNodeWithTag("$tag-CONTRACT").assertDoesNotExist()
         compose.onNodeWithTag("$tag-RATIO").performClick()
@@ -218,9 +225,9 @@ class CopyEditorUiTest {
         }
     }
 
-    @Test fun oldGroupCannotRunUntilAcknowledgedAndResized() {
+    @Test fun oldFixedGroupCannotRunUntilAcknowledgedAndResized() {
         val group = CopyGroup(name = "Old", master = leader,
-            followers = listOf(CopyFollower(child, "*micro", CopySize.RISK, 500.0)))
+            followers = listOf(CopyFollower(child, size = CopySize.FIXED, value = 2.0)))
         val view = demo.copy(groups = listOf(group))
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(.7f)) {
@@ -408,7 +415,7 @@ class CopyEditorUiTest {
         assertNull(saved)
         compose.onNodeWithTag("copy-save").performClick()
         compose.runOnIdle {
-            assertEquals(CopyFollower(child, protection = CopyProtection.PRICE), saved?.followers?.single())
+            assertEquals(CopyFollower(child, maxContracts = COPY_QTY_CEILING, protection = CopyProtection.PRICE), saved?.followers?.single())
         }
     }
 
@@ -481,5 +488,29 @@ class CopyEditorUiTest {
         confirm.performClick()
         confirm.assertDoesNotExist()
         compose.runOnIdle { assertEquals(listOf(Triple(group.id, other, true)), calls) }
+    }
+
+    @Test fun limitSummaryAndSingleAccountRecheckUseTheSelectedMember() {
+        val g = draft.group(demo, CopyWords(false))
+        val view = demo.copy(groups = listOf(g), capacities = mapOf(
+            leader to CopyCapacity(20, "TDV · NQH7 BUY", 1),
+            child to CopyCapacity(10, "RMS", 1)),
+            limits = mapOf(g.id to CopyLimit(10, 3, 2, 1, 4, setOf(child))))
+        var checked: CopyAccount? = null
+        compose.setContent {
+            TradingTheme {
+                Column(Modifier.requiredSize(420.dp, 740.dp)) {
+                    CopyManager(view, {}, {}, {}, {}, capacities = CopyCapacityActions(
+                        { checked = it }, { _, _ -> fail("unexpected edit") })) { _, _ -> }
+                }
+            }
+        }
+        compose.onNodeWithTag("copy-limit-max").assertTextEquals("10")
+        compose.onNodeWithTag("copy-limit-remaining").assertTextEquals("4")
+        compose.onNodeWithTag("copy-limiting-${g.id}").assertTextContains("Beta", substring = true)
+        assertNull(checked)
+        compose.onNodeWithTag("copy-limit-rithmic-202").performClick()
+        compose.onNodeWithTag("copy-limit-recheck").performClick()
+        compose.runOnIdle { assertEquals(child, checked) }
     }
 }

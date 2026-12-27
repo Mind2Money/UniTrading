@@ -102,18 +102,17 @@ internal class CopyPlan(val source: Instrument, val dest: Instrument, val rule: 
     fun price(v: Long): Long = BigDecimal.valueOf(v, source.priceDecimals).movePointRight(dest.priceDecimals)
         .longValueExact().also { require(it > 0 && it % dest.tickSize == 0L) { "委托价格无法按目标合约换算" } }
 
-    /** Net target in hundredths. Fixed sizing describes a position, never each partial fill. */
+    /** Net target in hundredths. Size the confirmed net, never the individual fills. */
     fun target(net: Long): Long {
         if (net == 0L) return 0L
         require(net % 100 == 0L && net != Long.MIN_VALUE) { "主账户数量无效" }
         val qty = BigDecimal.valueOf(abs(net) / 100)
         val count = when (rule.size) {
             CopySize.SAME -> qty
-            CopySize.FIXED -> BigDecimal.valueOf(rule.value)
             CopySize.RATIO -> qty.multiply(BigDecimal.valueOf(rule.value))
-            CopySize.CONTRACT, CopySize.RISK -> error("旧手数方式已停用")
+            CopySize.FIXED, CopySize.CONTRACT, CopySize.RISK -> error("旧手数方式已停用")
         }.setScale(0, RoundingMode.DOWN)
-        require(count <= BigDecimal.valueOf(rule.maxContracts.toLong())) { "目标仓位超过跟单上限" }
+        if (count > BigDecimal.valueOf(rule.maxContracts.toLong())) throw CopyLimitExceeded()
         return count.longValueExact() * net.sign * 100
     }
 
@@ -121,6 +120,8 @@ internal class CopyPlan(val source: Instrument, val dest: Instrument, val rule: 
     fun protection(stop: Long?, take: Long?): Pair<Long?, Long?> =
         stop?.let(::price) to take?.let(::price)
 }
+
+internal class CopyLimitExceeded : IllegalArgumentException("目标仓位超过跟单上限")
 
 /** Ignore the pre-arm snapshot, then demand agreement between incremental fills and net positions. */
 internal class CopyLedger(initial: List<Execution>) {
@@ -134,7 +135,7 @@ internal class CopyLedger(initial: List<Execution>) {
                 require(old == e) { "历史成交发生修订，请核对" }
                 continue
             }
-            require(e.id.isNotBlank() && e.lotsHundredths > 0 && e.lotsHundredths % 100 == 0L && allow(e)) {
+            require(e.sideKnown && e.id.isNotBlank() && e.lotsHundredths > 0 && e.lotsHundredths % 100 == 0L && allow(e)) {
                 "发现非跟单成交或保护单触发，禁止自动重开"
             }
             seen[e.id] = e

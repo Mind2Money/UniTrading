@@ -38,21 +38,22 @@ internal data class CopyLegDraft(
     val account: CopyAccount? = null,
     val size: CopySize = CopySize.SAME,
     val value: String = "",
-    val max: String = "10",
+    // Only older groups have a second, per-follower ceiling. Preserve it until explicitly removed.
+    val max: String? = null,
     val key: String = UUID.randomUUID().toString(),
 ) {
     constructor(f: CopyFollower) : this(f.account, f.size,
-        if (f.size.supported) f.value.toBigDecimal().stripTrailingZeros().toPlainString() else "", f.maxContracts.toString())
+        if (f.size.supported) f.value.toBigDecimal().stripTrailingZeros().toPlainString() else "",
+        f.maxContracts.takeIf { it < COPY_QTY_CEILING }?.toString())
 
     fun follower(t: CopyWords, paused: Boolean): CopyFollower {
         val amount = when (size) {
             CopySize.SAME -> 1.0
-            CopySize.FIXED -> value.toIntOrNull()?.toDouble()
             CopySize.RATIO -> value.toBigDecimalOrNull()?.toDouble()
             else -> throw IllegalArgumentException(t("请重新选择手数方式", "Choose a new sizing method"))
         }
         return CopyFollower(requireNotNull(account) { t("请选择跟随账户", "Choose a follower") }, COPY_AUTO, size,
-            amount ?: 0.0, max.toIntOrNull() ?: 0, paused = paused)
+            amount ?: 0.0, if (max == null) COPY_QTY_CEILING else max.toIntOrNull() ?: 0, paused = paused)
     }
 }
 
@@ -74,14 +75,21 @@ internal data class CopyDraft(
         val group = CopyGroup(id, name.trim(), leader, COPY_AUTO, legs.map { it.follower(t, it.account in paused) })
         group.validate(view.groups)
         require(id !in view.active) { t("请先暂停此组", "Pause the group first") }
-        fun ready(key: CopyAccount) = requireNotNull(view.accounts.find { it.account == key && it.ready }) {
-            t("请检查账户连接", "Check account connections")
+        fun ready(key: CopyAccount): CopyChoice {
+            val account = requireNotNull(view.accounts.find { it.account == key && it.ready }) {
+                t("请检查账户连接", "Check account connections")
+            }
+            require(!account.blocked) { t("账户已冻结或暂不可用，请检查交易风控。", "Check the account freeze and risk settings.") }
+            return account
         }
         val source = ready(leader)
         for (leg in group.followers) {
-            if (leg.paused) continue
+            // Offline, already-paused members can stay in their old group. They cannot be added offline.
+            if (leg.paused && view.accounts.none { it.account == leg.account } &&
+                view.groups.find { it.id == id }?.followers?.any { it.account == leg.account && it.paused } == true) continue
             val dest = ready(leg.account)
-            require(!dest.conflict) { t("跟随账户风控冲突，请检查金额保护和风险手数。", "Check follower brackets and risk sizing.") }
+            require(!dest.conflict) { t("跟随账户已开启交易风控，请移除该账户或先关闭风控。",
+                "Remove this follower or turn off its trading risk rules first.") }
             require(source.live || !dest.live) { t("模拟账户不能带实盘跟单", "A simulated account cannot lead a live account") }
         }
         return group
@@ -140,14 +148,24 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Text(t("跟随价格", "Same price"), Modifier.testTag("copy-price-protection"),
                     style = MaterialTheme.typography.labelLarge, color = c.Accent)
             }
-            Text(t("主账户需设止损，5 秒内未收到止损回报将暂停相应合约跟单。",
-                "Set a leader stop. If unconfirmed for 5 seconds, copying pauses for that contract."),
+            Text(t("主账户须设足额止损。成交延迟超过 2 秒或报价偏离超过 4 跳时不追单。",
+                "The leader needs full stop coverage. No new entry after 2 seconds or over 4 ticks of price drift."),
                 Modifier.padding(top = 4.dp), color = c.Muted, style = MaterialTheme.typography.bodySmall)
         }
         items(draft.legs, key = { it.key }) { leg ->
             val i = draft.legs.indexOf(leg)
             val eligible = choices.filter { (leader?.live != false || !it.live) && (it.account !in used || it.account == leg.account) }
-            CopyLegEditor(leg, i, eligible, leg.account in draft.paused, draft.legs.size > 1, remove = { update(draft.copy(legs = draft.legs - leg)) }) { replacement ->
+            val nextLeader = eligible.find { it.account == leg.account }
+            val canSwap = leader != null && !leader.blocked && !leader.conflict &&
+                nextLeader != null && !nextLeader.blocked && (nextLeader.live || !leader.live) &&
+                leg.account !in draft.paused && leg.size.supported
+            CopyLegEditor(leg, i, eligible, leg.account in draft.paused, draft.legs.size > 1,
+                swap = if (!canSwap) null else ({
+                    // Roles change only in the draft. Never transfer an account's ratio/ceiling to its replacement.
+                    update(draft.copy(master = leg.account, legs = draft.legs.map {
+                        if (it.key == leg.key) CopyLegDraft(account = draft.master, key = leg.key) else it
+                    }))
+                }), remove = { update(draft.copy(legs = draft.legs - leg)) }) { replacement ->
                 update(draft.copy(legs = draft.legs.map { if (it.key == leg.key) replacement else it }))
             }
         }
@@ -164,8 +182,8 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
             AlertNote(t("启动或恢复时，主账户须空仓，可保留未成交的入场挂单。参与跟单的跟随账户须空仓且无挂单。",
                 "To start or resume, the leader must be flat but may have unfilled entry orders. Participating followers must be flat with no working orders."))
             Spacer(Modifier.height(8.dp))
-            AlertNote(t("每个账户仅可加入一组。跟随账户可开启限额和亏损冷静，金额保护或风险手数会与跟单冲突。",
-                "One group per account. Followers can keep limits and loss cooldowns. Account brackets and risk sizing conflict with copying."))
+            AlertNote(t("每个账户仅可加入一组。冻结期间不能加入。跟随账户须先关闭交易风控，移出组前不能开启风控或手动开仓、加仓和反手。",
+                "One group per account. Frozen accounts cannot join. Disable trading risk rules before joining as a follower. Until removed, followers cannot enable those rules or manually open, add or reverse."))
         }
     }
     DividerLine()
@@ -182,7 +200,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
 
 @Composable
 private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, paused: Boolean, removable: Boolean,
-                          remove: () -> Unit, change: (CopyLegDraft) -> Unit) {
+                          swap: (() -> Unit)?, remove: () -> Unit, change: (CopyLegDraft) -> Unit) {
     val t = copyWords()
     val c = TradingColors
     val tag = "copy-follower-$i"
@@ -192,33 +210,34 @@ private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, pa
             Text(t("跟随账户 ${i + 1}", "Follower ${i + 1}"), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold)
             if (paused) StatusBadge(t("已暂停", "Paused"), c.Caution)
+            if (swap != null) TextButton(swap, Modifier.testTag("$tag-swap").height(28.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp)) { Text(t("设为主账户", "Make leader"), color = c.Accent) }
             if (removable) TextButton(remove, Modifier.testTag("$tag-remove").height(28.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp)) { Text(t("移除", "Remove"), color = c.Loss) }
         }
-        CopyAccountField(tag, f.account, choices, follower = true) { change(f.copy(account = it)) }
+        CopyAccountField(tag, f.account, choices, follower = true) { change(f.copy(account = it, max = null)) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             CopySelect(t("手数方式", "Sizing"), "$tag-size", f.size, CopySize.entries.filter { it.supported }, t::size,
                 Modifier.weight(1f)) { if (f.size != it) change(f.copy(size = it, value = "")) }
-            CopyNumber(t("上限（张）", "Max qty"), f.max, Modifier.weight(1f), "$tag-max") { change(f.copy(max = it)) }
+            if (f.size == CopySize.RATIO) CopyNumber(t("倍数", "Multiple"), f.value,
+                Modifier.weight(1f), "$tag-value") { change(f.copy(value = it)) }
         }
-        if (f.size == CopySize.FIXED || f.size == CopySize.RATIO) {
-            val ratio = f.size == CopySize.RATIO
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                CopyNumber(if (ratio) t("倍数", "Multiple") else t("手数", "Qty"), f.value,
-                    Modifier.weight(1f), "$tag-value", decimal = ratio) { change(f.copy(value = it)) }
-                Text(if (ratio) t("按主账户净仓乘倍数，向零取整。", "Multiply the leader’s net position and round toward zero.")
-                    else t("主账户有仓位时，目标为固定张数。", "Target a fixed position while the leader has exposure."),
-                    Modifier.weight(1f), color = c.Muted, style = MaterialTheme.typography.bodySmall)
-            }
+        if (f.size == CopySize.RATIO) Text(t("按主账户净仓乘倍数，向零取整。",
+            "Multiply the leader’s net position and round toward zero."), color = c.Muted, style = MaterialTheme.typography.bodySmall)
+        if (f.max != null) {
+            AlertInput(t("原跟单上限（张）", "Previous follower cap"), "$tag-max", f.max, numeric = true,
+                labelAction = {
+                    TextButton({ change(f.copy(max = null)) }, Modifier.testTag("$tag-auto").height(28.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)) { Text(t("改用账户额度", "Use account limit")) }
+                }) { if (it.length <= 5 && it.all { ch -> ch in '0'..'9' }) change(f.copy(max = it)) }
         }
     }
 }
 
 @Composable
-private fun CopyNumber(label: String, value: String, modifier: Modifier, tag: String,
-                       decimal: Boolean = false, edit: (String) -> Unit) {
+private fun CopyNumber(label: String, value: String, modifier: Modifier, tag: String, edit: (String) -> Unit) {
     AlertInput(label, tag, value, modifier, numeric = true) { s ->
-        if (s.length <= 16 && s.all { it in '0'..'9' || (decimal && it == '.') } && s.count { it == '.' } <= 1) edit(s)
+        if (s.length <= 16 && s.all { it in '0'..'9' || it == '.' } && s.count { it == '.' } <= 1) edit(s)
     }
 }
 
@@ -256,10 +275,12 @@ private fun CopyAccountField(tag: String, account: CopyAccount?, choices: List<C
         key(query) {
             LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                 items(matches) { item ->
-                    CopyOption(item.account == account, Modifier, {
+                    CopyOption(item.account == account, Modifier.testTag("$fieldTag-${item.account.broker}-${item.account.account}"), {
                         close()
                         if (item.account != account) change(item.account)
-                    }) { CopyIdentity(item.account, item, follower, showRole = false) }
+                    }, enabled = !item.blocked && (!follower || !item.conflict)) {
+                        CopyIdentity(item.account, item, follower, showRole = false)
+                    }
                 }
             }
         }
@@ -286,11 +307,12 @@ private fun <T> CopySelect(title: String, tag: String, selected: T, items: List<
 }
 
 @Composable
-private fun CopyOption(selected: Boolean, modifier: Modifier, select: () -> Unit, content: @Composable () -> Unit) {
+private fun CopyOption(selected: Boolean, modifier: Modifier, select: () -> Unit, enabled: Boolean = true,
+                       content: @Composable () -> Unit) {
     val c = TradingColors
     Row(modifier.fillMaxWidth().heightIn(min = 36.dp).clip(MaterialTheme.shapes.small)
         .then(if (selected) Modifier.background(c.Selection) else Modifier)
-        .selectable(selected, role = Role.RadioButton, onClick = select).padding(horizontal = 8.dp, vertical = 7.dp),
+        .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = select).padding(horizontal = 8.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { content() }
         if (selected) Icon(AppIcons.Check, null, Modifier.size(16.dp), c.Accent)

@@ -5753,9 +5753,9 @@ class TradovateBroker(
                         queuedWrite == key && currentCapacity(record.context, placing = true)
                 }
             }
-            val copyFence = currentCoroutineContext()[CopyWriteFence]?.takeIf { kind == "place" }
+            val copyFence = currentCoroutineContext()[CopyWriteFence]
             val gate = if (copyFence == null) brokerGate else ({
-                canResize(account) && marketReady && queuedWrite == key && brokerGate?.invoke() != false && copyFence.allowsSend()
+                canResize(account) && marketReady && queuedWrite == key && brokerGate?.invoke() != false && copyFence.allowsSend(kind)
             })
             // Mark every follower write here, including the cancel and replacement of an OCO.
             // Leave manual requests and native automatic resizing untouched.

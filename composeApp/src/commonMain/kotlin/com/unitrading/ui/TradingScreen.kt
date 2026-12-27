@@ -709,8 +709,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             if (displayed != null && (!market.tradingReady || (!serverCapacity.loading && displayed !== serverCapacity.countdown)))
                 notice = null
         }
-        // Only an account-managed legacy rule may size down against a server ceiling.
-        fun managedLimit(order: OrderRequest) = if (savedBrackets.sizingRisk != null) serverCapacity.forOrder(order) else null
+        // Copy uses a local group ceiling. Never treat it as proof of a server quantity check.
+        val copyRevision by runtime.accountRisk.copyBindingRevision.collectAsState()
+        val copyPolicy by runtime.accountRisk.copyPolicy.collectAsState()
+        fun managedLimit(order: OrderRequest): Long? {
+            val server = if (savedBrackets.sizingRisk != null) serverCapacity.forOrder(order) else null
+            val group = if (sizeByRisk) copyPolicy?.room(plugin, session, order) else null
+            return if (group == null) server else minOf(group, server ?: group)
+        }
         fun bracketed(order: OrderRequest, at: Quote?) =
             orderRule.bracketed(order, instrument, session.account.currency, at, account, hedging, managedLimit(order))
         val orderInput = draft.copy(stopLossEnabled = draft.stopLossEnabled && !brackets.controls(true) &&
@@ -745,7 +751,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (!terms.active) bracketed(base, quote)
                 else {
                     val reducing = newOrderExposure(account, hedging, base).reduces
-                    val priced = terms.price(base, instrument, session.account.currency, quote, savedRule, account, hedging, null)
+                    val priced = terms.price(base, instrument, session.account.currency, quote, savedRule, account, hedging,
+                        if (sizeByRisk && !reducing) copyPolicy?.room(plugin, session, base) else null)
                     reviewBasis = TicketReview(base, terms, instrument, savedBrackets, reducing, accountId, plugin, priced)
                     priced
                 }
@@ -767,10 +774,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             brackets.sizingLimit(it, instrument, quote, orderRule.lotRoom(account, hedging, it), managedLimit(it))
         })
         val cooling = ticketCooling(runtime.accountRisk, plugin, accountId, riskRule?.cooldown)
-        val preview = remember(session, instrument, request, market.revision, account, capacity, bracketError, cooling) {
+        val preview = remember(session, instrument, request, market.revision, account, capacity, bracketError, cooling, copyPolicy, copyRevision) {
             request?.let { order ->
                 val checked = session.preview(order).withCapacity(order, capacity)
-                if (cooling && !newOrderExposure(account, hedging, order).harmless)
+                val copyError = runtime.accountRisk.copyRefusal(plugin, session, RiskCheck.Place(order))
+                if (copyError != null) checked.copy(errors = listOf(copyError) + checked.errors)
+                else if (cooling && !newOrderExposure(account, hedging, order).harmless)
                     checked.copy(errors = listOf("亏损后冷静期，已暂停开仓和加仓。") + checked.errors)
                 else checked
             } ?: bracketError?.let { OrderPreview(null, errors = listOf(it)) }

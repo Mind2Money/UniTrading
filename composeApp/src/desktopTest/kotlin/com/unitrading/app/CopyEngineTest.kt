@@ -16,8 +16,8 @@ private fun instrument(name: String, decimals: Int, tick: Long, value: Long) = I
     futures = FuturesContractSpec(name.trimEnd { it.isDigit() }.dropLast(1), "CME", value / 250000.0, LocalDate(2027, 3, 19))
 )
 
-private val tdv = instrument("NQH7", 6, 250000L, 5000000L)
-private val rith = instrument("NQH27", 2, 25L, 5000000L)
+internal val tdv = instrument("NQH7", 6, 250000L, 5000000L)
+internal val rith = instrument("NQH27", 2, 25L, 5000000L)
 private val micro = instrument("MNQH27", 2, 25L, 500000L)
 private val from = CopyAccount("tdv", "a")
 private val to = CopyAccount("rith", "b")
@@ -25,9 +25,9 @@ private val follower = CopyFollower(to, maxContracts = 100)
 private val same = follower.copy(symbol = rith.symbol)
 private val config = CopyGroup(name = "Sim", master = from, followers = listOf(follower))
 
-private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnvironment) : BrokerPlugin, AccountSession {
+internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnvironment) : BrokerPlugin, AccountSession {
     override val descriptor = BrokerDescriptor(key.broker, key.broker, "", environment = env)
-    override val capabilities = BrokerCapabilities(hedging = false)
+    override var capabilities = BrokerCapabilities(hedging = false)
     override val account = AccountInfo(key.account, key.account)
     override var instruments = listOf(spec)
     val queries = mutableListOf<String>()
@@ -44,6 +44,8 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
     var capacity: Long? = 10000L
     var result: TradeResult? = null
     var onCheck: suspend () -> Unit = {}
+    var beforeSend: suspend () -> Unit = {}
+    var onSend: ((OrderRequest, String) -> TradeResult)? = null
     val sent = mutableListOf<OrderRequest>()
     val net get() = endpoint.frame().net
     override fun openSession(accountId: String) = this
@@ -81,11 +83,14 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
     }
     override suspend fun placeOrder(requestId: String, request: OrderRequest): TradeResult {
         assertSame(CopyOrderOrigin, currentCoroutineContext()[CopyOrderOrigin.Key])
-        assertTrue(currentCoroutineContext()[CopyWriteFence]!!.allowsSend())
+        beforeSend()
+        if (!currentCoroutineContext()[CopyWriteFence]!!.allowsSend())
+            return TradeResult(false, "blocked", outcome = CommandOutcome.NOT_SENT)
         sent += request
         result?.let { return it }
         val id = "copy-${sent.size}"
         assertEquals(OrderKind.MARKET, request.kind)
+        onSend?.let { return it(request, id) }
         val current = state.value.positions.singleOrNull { it.symbol == request.symbol }?.net ?: 0L
         fill(current + request.side.direction * request.lotsHundredths, id, request.stopLoss, request.takeProfit, request.symbol)
         return TradeResult(true, "ok", id)
@@ -109,8 +114,13 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
         return TradeResult(true, "")
     }
     override suspend fun modifyProtection(requestId: String, positionId: String, expectedVersion: Long, stopLoss: Long?, takeProfit: Long?): TradeResult {
-        val p = state.value.positions.single().copy(stopLoss = stopLoss, takeProfit = takeProfit)
-        state.value = state.value.copy(positions = listOf(p))
+        val p = state.value.positions.single().copy(stopLoss = stopLoss, takeProfit = takeProfit,
+            takeProfitOrderId = takeProfit?.let { "tp" })
+        val sl = state.value.orders.single { it.role == OrderRole.STOP_LOSS }
+        val tp = takeProfit?.let { sl.copy(id = "tp", role = OrderRole.TAKE_PROFIT,
+            request = sl.request.copy(kind = OrderKind.LIMIT, entryPrice = it)) }
+        state.value = state.value.copy(positions = listOf(p), orders = listOfNotNull(
+            sl.copy(request = sl.request.copy(entryPrice = stopLoss)), tp))
         return TradeResult(true, "")
     }
 }
@@ -161,7 +171,7 @@ class CopyEngineTest {
     }
 
     @Test fun retiredSelectorsAndSizingCannotBeSavedOrPlanned() {
-        assertEquals(listOf(CopySize.SAME, CopySize.FIXED, CopySize.RATIO), CopySize.entries.filter { it.supported })
+        assertEquals(listOf(CopySize.SAME, CopySize.RATIO), CopySize.entries.filter { it.supported })
         assertFalse(config.needsReview)
         for (legacy in listOf(
             config.copy(symbol = tdv.symbol, followers = listOf(same)),
@@ -169,12 +179,13 @@ class CopyEngineTest {
             config.copy(followers = listOf(follower.copy(symbol = "*micro"))),
             config.copy(followers = listOf(follower.copy(symbol = "*standard"))),
             config.copy(followers = listOf(follower.copy(size = CopySize.CONTRACT))),
+            config.copy(followers = listOf(follower.copy(size = CopySize.FIXED))),
             config.copy(followers = listOf(follower.copy(size = CopySize.RISK, value = 100.0))),
         )) {
             assertTrue(legacy.needsReview)
             assertFails { legacy.validate(emptyList()) }
         }
-        for (size in listOf(CopySize.CONTRACT, CopySize.RISK)) {
+        for (size in listOf(CopySize.FIXED, CopySize.CONTRACT, CopySize.RISK)) {
             assertFails { CopyPlan(tdv, rith, same.copy(size = size)) }
         }
     }
@@ -419,14 +430,15 @@ class CopyEngineTest {
 
     @Test fun groupPauseKeepsFollowerOrdersAndRestartChecksOnlyParticipatingFollowers() = runBlocking {
         withTwoFollowers { ctrl, g, c ->
+            // An order on a running account now triggers its own pause. Put
+            // the other account's working entry in place during the group pause.
             b.rest(b.price - rith.tickSize)
-            c.rest(c.price - rith.tickSize)
             val first = b.state.value
-            val second = c.state.value
-            ctrl.setFollowerPaused(g.id, to, true)
             ctrl.state.first { it.paused(to) }
             ctrl.pause(g.id)
             val paused = ctrl.state.first { g.id !in it.active }
+            c.rest(c.price - rith.tickSize)
+            val second = c.state.value
             assertTrue(paused.paused(to))
             assertFalse(paused.paused(c.key))
             ctrl.expectGroupRestartBlocked(g.id)
@@ -494,7 +506,6 @@ class CopyEngineTest {
         withTwoFollowers { ctrl, g, c ->
             b.rest(b.price - rith.tickSize)
             val working = b.state.value
-            ctrl.setFollowerPaused(g.id, to, true)
             ctrl.state.first { it.paused(to) }
             ctrl.expectResumeBlocked(g.id)
             assertEquals(working, b.state.value)
@@ -513,10 +524,10 @@ class CopyEngineTest {
         }
     }
 
-    @Test fun pauseDuringCapacityCheckCancelsOnlyThatFollowersWrite() = runBlocking {
+    @Test fun pauseDuringQueuedCommandCancelsOnlyThatFollowersWrite() = runBlocking {
         val checking = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        b.onCheck = {
+        b.beforeSend = {
             checking.complete(Unit)
             release.await()
         }
@@ -600,6 +611,7 @@ class CopyEngineTest {
         val other = Sandbox(to, rith, BrokerEnvironment.RITHMIC_PAPER)
         other.instruments = emptyList()
         exerciseAuto(other) { ctrl, _, g ->
+            ctrl.confirmLimit(other.key, 100)
             ctrl.start(g.id)
             ctrl.state.first { g.id in it.active }
             a.rest(a.price - tdv.tickSize)
@@ -678,16 +690,25 @@ class CopyEngineTest {
         }
     }
 
-    @Test fun autoEnforcesExistingFollowerAccountLimit() = runBlocking {
+    @Test fun followerRiskLockStartsAtSaveAndSurvivesGroupPause() = runBlocking {
         exerciseAuto { ctrl, runtime, g ->
-            assertNull(runtime.accountRisk.configureOrders(b, to.account, AccountOrderLimits(maxLots = 100)))
+            suspend fun blocked() {
+                assertNotNull(runtime.accountRisk.configureOrders(b, to.account, AccountOrderLimits(maxLots = 100)))
+                assertNotNull(runtime.accountRisk.configureCooldown(b, to.account, 10, false))
+            }
+            blocked()
             ctrl.start(g.id)
             ctrl.state.first { g.id in it.active }
-            a.fill(200)
-            val blocked = ctrl.state.first { it.status[to]?.startsWith("暂停") == true && it.logs.first().contains("暂停") }
-            assertTrue(blocked.logs.any { "最大持仓" in it }, blocked.logs.toString())
-            assertTrue(b.sent.isEmpty())
-            assertEquals(200L, a.net)
+            blocked()
+            ctrl.pause(g.id)
+            ctrl.state.first { g.id !in it.active }
+            blocked()
+            ctrl.remove(g.id)
+            ctrl.state.first { g !in it.groups }
+            assertNull(runtime.accountRisk.configureOrders(b, to.account, AccountOrderLimits(maxLots = 100)))
+            ctrl.save(g)
+            ctrl.state.first { it.logs.first().contains("操作未完成") || g in it.groups }
+            assertTrue(ctrl.state.value.groups.isEmpty())
         }
     }
 
@@ -696,14 +717,14 @@ class CopyEngineTest {
             assertTrue(runtime.accountAliases.setLogin(from.broker, "期货模拟"))
             assertTrue(runtime.accountAliases.setAccount(from.broker, from.account, "主账户甲"))
             assertTrue(runtime.accountAliases.setAccount(to.broker, to.account, "测试乙"))
-            assertNull(runtime.accountRisk.configureCooldown(b, to.account, 10, false))
+            assertNotNull(runtime.accountRisk.configureCooldown(b, to.account, 10, false))
             b.state.value = b.state.value.copy(balanceConfirmed = false)
             val rows = ctrl.state.first { v -> v.accounts.any { it.alias == "测试乙" && it.balanceMicros == null } }.accounts
             val src = rows.single { it.account == from }
             assertEquals("期货模拟 · 主账户甲 (a)", src.label)
             assertEquals(100000000000L, src.balanceMicros)
             val dst = rows.single { it.account == to }
-            assertTrue("冷静" in dst.risk)
+            assertFalse("冷静" in dst.risk)
             assertFalse(dst.conflict)
             assertTrue(a.queries.isEmpty() && b.queries.isEmpty())
         }
@@ -731,7 +752,7 @@ class CopyEngineTest {
         assertEquals(1000500L to null, price.protection(a.price + 20 * tdv.tickSize, null))
         assertFails { price.protection(a.price - 1, null) }
         assertFails { price.protection(a.price - tdv.tickSize, a.price + 1) }
-        assertEquals(-300L, CopyPlan(tdv, rith, same.copy(size = CopySize.FIXED, value = 3.0)).target(-1900))
+        assertFails { CopyPlan(tdv, rith, same.copy(size = CopySize.FIXED, value = 3.0)) }
         for (mode in listOf(CopyProtection.DISTANCE, CopyProtection.INDEPENDENT)) {
             val old = follower.copy(protection = mode, stopTicks = 10, targetTicks = 30)
             assertTrue(config.copy(followers = listOf(old)).needsReview)
@@ -744,7 +765,6 @@ class CopyEngineTest {
         val ask = b.price + 4 * rith.tickSize
         b.market.value = MarketSnapshot(mapOf(rith.symbol to Quote(ask, ask, 100)))
         a.fill(100, tp = a.price + 10 * tdv.tickSize)
-        val source = a.state.value.positions.single()
         engine.step()
         val placed = b.sent.single()
         assertEquals(999500L, placed.stopLoss)
@@ -753,8 +773,7 @@ class CopyEngineTest {
         b.state.value = b.state.value.copy(positions = listOf(filled))
         engine.step()
         assertEquals(filled, b.state.value.positions.single())
-        a.state.value = a.state.value.copy(positions = listOf(source.copy(
-            stopLoss = a.price - 8 * tdv.tickSize, takeProfit = a.price + 24 * tdv.tickSize)))
+        a.modifyProtection("edit", "p", 1L, a.price - 8 * tdv.tickSize, a.price + 24 * tdv.tickSize)
         repeat(3) { engine.step() }
         assertEquals(999800L, b.state.value.positions.single().stopLoss)
         assertEquals(1000600L, b.state.value.positions.single().takeProfit)
@@ -823,10 +842,10 @@ class CopyEngineTest {
         assertEquals(5, b.sent.size)
     }
 
-    @Test fun changedMasterDuringCapacityCheck() = runBlocking {
+    @Test fun changedMasterAtSubmissionFence() = runBlocking {
         val engine = link()
         a.fill(100)
-        b.onCheck = { a.fill(0) }
+        b.beforeSend = { a.fill(0) }
         repeat(3) { engine.step() }
         assertTrue(b.sent.isEmpty())
     }
@@ -847,12 +866,9 @@ class CopyEngineTest {
         engine.step()
         assertTrue(b.sent.isEmpty())
         a.state.value = ready
-        b.capacity = null
-        assertFails { engine.step() }
-        b.capacity = 0
-        assertFails { engine.step() }
+        b.onCheck = { fail("a fill must not issue another trial") }
         a.fill(10100)
-        assertFails { engine.step() }
+        repeat(2) { engine.step() }
         assertTrue(b.sent.isEmpty())
     }
 
@@ -861,8 +877,7 @@ class CopyEngineTest {
         a.fill(100)
         engine.step()
         engine.step()
-        val change = a.state.value.positions.single().copy(stopLoss = a.price - 4 * tdv.tickSize)
-        a.state.value = a.state.value.copy(positions = listOf(change))
+        a.modifyProtection("edit", "p", 1L, a.price - 4 * tdv.tickSize, null)
         engine.step()
         assertEquals(b.price - 100, b.state.value.positions.single().stopLoss)
         b.fill(0, "protect")
@@ -920,7 +935,9 @@ class CopyEngineTest {
     }
 
     @Test fun controllerDisconnectRestartAndIsolation() = runBlocking {
-        val deny = Sandbox(CopyAccount("other", "c"), rith, BrokerEnvironment.RITHMIC_PAPER).also { it.capacity = 0 }
+        val deny = Sandbox(CopyAccount("other", "c"), rith, BrokerEnvironment.RITHMIC_PAPER).also {
+            it.result = TradeResult(false, "无可用额度")
+        }
         val store = MemorySnapshotStore()
         val runtime = TradingRuntime(store, listOf(a,b,deny))
         val lock = Files.createTempFile("copy", ".lock")
@@ -935,8 +952,9 @@ class CopyEngineTest {
                 ctrl.state.first { g.id in it.active }
                 a.fill(100)
                 b.state.first { it.positions.isNotEmpty() }
-                ctrl.state.first { it.status[deny.key]?.startsWith("暂停") == true }
-                assertTrue(deny.sent.isEmpty())
+                ctrl.state.first { it.status[deny.key]?.let { note -> "仅管理持仓" in note || "暂停" in note } == true }
+                assertEquals(1, deny.sent.size)
+                assertEquals(0L, deny.net)
                 assertTrue(g.id in ctrl.state.value.active)
                 a.market.value = MarketSnapshot(connected = false)
                 ctrl.state.first { it.active.isEmpty() }
@@ -983,12 +1001,11 @@ class CopyEngineTest {
         assertEquals(200L, b.net)
     }
 
-    @Test fun stopEditDoesNotResizeFixedQuantity() = runBlocking {
-        val engine = link(rule = same.copy(size = CopySize.FIXED, value = 2.0))
+    @Test fun stopEditDoesNotRepeatScaledQuantity() = runBlocking {
+        val engine = link(rule = same.copy(size = CopySize.RATIO, value = 2.0))
         a.fill(100)
         repeat(2) { engine.step() }
-        val p = a.state.value.positions.single().copy(stopLoss = a.price - tdv.tickSize * 40)
-        a.state.value = a.state.value.copy(positions = listOf(p))
+        a.modifyProtection("edit", "p", 1L, a.price - 40 * tdv.tickSize, null)
         repeat(2) { engine.step() }
         assertEquals(b.price - rith.tickSize * 40, b.state.value.positions.single().stopLoss)
         assertEquals(200L, b.net)
