@@ -3940,7 +3940,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (desktopStyle) InterfaceGuideOverlay(guideAnchors, workspaceSteps,
                     "workspace-guide", offer = showWorkspaceGuide, request = workspaceGuideRequest,
                     // The introductory card must not cover the chart legend while editing a compact order.
-                    visible = !showCommunity && !replayActive && (desktop || chartFirst && !orderOnChart) && !showSettings && !showOverview &&
+                    visible = !workspaceHelp.visible && !showCommunity && !replayActive &&
+                        (desktop || chartFirst && !orderOnChart) && !showSettings && !showOverview &&
                         !dialogsOpen && !chartFullscreen && activeWindow == null &&
                         !(tablet && (alertDockOpen || fullscreenTicket ||
                             (tabletSlot?.drawer == true && tabletSlot.pane != null))),

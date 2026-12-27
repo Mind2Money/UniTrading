@@ -173,8 +173,10 @@ class WorkspaceHelpTest {
                 Box(Modifier.requiredSize(800.dp, 1280.dp)) { TradingScreen(runtime) }
             }
         }
+        onNodeWithTag("workspace-guide").assertIsDisplayed()
         onNodeWithTag("rail-help").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("help-chapter-02").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("workspace-guide").assertDoesNotExist()
         onNodeWithTag("help-overlay").assertIsDisplayed()
         onNodeWithTag("help-chapter-02").performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodes(hasTestTag("help-picture-0") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
@@ -186,6 +188,7 @@ class WorkspaceHelpTest {
         capture("portrait")
         onNodeWithTag("help-scrim").performMouseInput { click(androidx.compose.ui.geometry.Offset(12f, 25f)) }
         onNodeWithTag("help-center").assertDoesNotExist()
+        onNodeWithTag("workspace-guide").assertIsDisplayed()
         assertTrue(broker.placed.isEmpty())
     }
 
