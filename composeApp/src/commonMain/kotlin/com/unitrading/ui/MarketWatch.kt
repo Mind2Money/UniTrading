@@ -121,6 +121,7 @@ internal fun MarketWatch(
                 Icon(AppIcons.Check, "完成编辑")
             }
             else {
+                if (panel) HelpShortcut("03-06", "help-watchlist", 34.dp, "查看合约换月帮助")
                 ActionIcon(AppIcons.Sync, "更新连续合约", "market-refresh", enabled = market.connected && !refreshing) {
                     refreshScope.launch {
                         refreshing = true; refreshError = null

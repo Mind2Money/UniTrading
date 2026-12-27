@@ -140,8 +140,16 @@ internal fun ChartLayoutMenu(
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                Text("同步到当前布局", Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("同步到当前布局", Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 4.dp),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    val help = LocalWorkspaceHelp.current
+                    if (help != null) ActionIcon(WorkspaceIcons.help, "双图与多窗口帮助", "help-layout",
+                        Modifier.size(30.dp), iconSize = 17.dp) {
+                        expanded = false
+                        help.read("04-01", linked = true)
+                    }
+                }
                 ChartSyncOptions(synchronization, onSynchronization)
             }
         }

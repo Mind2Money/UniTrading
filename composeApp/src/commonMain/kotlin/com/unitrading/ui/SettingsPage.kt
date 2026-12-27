@@ -372,6 +372,7 @@ internal fun SettingsPage(
         Column(Modifier.background(colors.Surface).testTag("settings-page")) {
             if (!LocalPhoneWide.current) PageTopBar("设置", panel = desktopPanel || LocalTabletWorkspace.current, actions = {
                 barActions()
+                if (!phone && (desktopPanel || LocalTabletWorkspace.current)) ModalHelpButton("07-02", "help-settings", "子账户风控帮助")
                 if (onClose != null) ActionIcon(AppIcons.Close, "关闭设置", "close-settings", onClick = onClose)
             })
             if (!LocalPhoneWide.current) DividerLine()

@@ -116,6 +116,7 @@ internal fun AlertPanelList(
                 tab(false, "警报", book.rules.size)
                 tab(true, reviewText("日志", "Log"), book.history.size)
             }
+            if (!phone) HelpShortcut(if (history) "06-14" else "06-11", "help-alerts", toolSize, "警报帮助")
             ActionIcon(AppIcons.Close, "关闭", "alert-close", Modifier.size(toolSize), iconSize = 18.dp, onClick = dismiss)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),

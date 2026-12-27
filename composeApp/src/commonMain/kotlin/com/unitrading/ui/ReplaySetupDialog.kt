@@ -219,6 +219,10 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                 ::finishGuide, visible = !loading && calendarForStart == null && !chooseStartTime && !chooseTimeZone) {
                 val startActions: @Composable () -> Unit = {
                     Row(Modifier.fillMaxWidth().then(if (fixedActions) Modifier.padding(horizontal = 14.dp, vertical = 8.dp) else Modifier), horizontalArrangement = Arrangement.End) {
+                        if (fixedActions && !loading) {
+                            ModalHelpButton("02-01", "help-replay", "历史回放帮助")
+                            Spacer(Modifier.weight(1f))
+                        }
                         TextButton(onClick = { job?.cancel(); progress = null; onDismiss() }) { Text(if (loading) "取消加载" else "取消") }
                         Button(onClick = {
                             if (progress != null) return@Button

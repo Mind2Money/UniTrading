@@ -1,0 +1,250 @@
+package com.unitrading.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
+import com.unitrading.app.*
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun BoxScope.HelpSurface(
+    state: WorkspaceHelpState, placement: HelpPlacement, rail: Float, tablet: Boolean,
+) {
+    if (!placement.docked) {
+        Box(Modifier.fillMaxSize().padding(end = rail.dp)
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = .22f))
+            .testTag("help-scrim").clickable(onClickLabel = reviewText("收起帮助", "Close help"), onClick = state::close))
+    }
+    Box(Modifier.align(Alignment.CenterEnd).padding(end = rail.dp).width(placement.width).fillMaxHeight()
+        .testTag(if (placement.docked) "help-dock" else "help-overlay")
+        .background(TradingColors.Surface).pointerInput(Unit) { /* Never forward a tap to the chart. */ }) {
+        Row(Modifier.fillMaxSize()) {
+            VerticalDivider(color = TradingColors.Border)
+            HelpCenter(state, tablet, Modifier.weight(1f).fillMaxHeight().imePadding())
+        }
+    }
+}
+
+@Composable
+internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Modifier = Modifier) {
+    val c = TradingColors
+    val scope = rememberCoroutineScope()
+    val readerFocus = remember { FocusRequester() }
+    val focusSearch = remember { FocusRequester() }
+    LaunchedEffect(state) { state.ensureBook() }
+    // Keep keyboard events in the reader while it covers the chart.
+    // Typing the first character clears the active topic. Keep focus in the text field.
+    LaunchedEffect(state, state.expanded) {
+        if (!state.focusSearch) readerFocus.requestFocus()
+    }
+    LaunchedEffect(state.focusSearch) {
+        if (state.focusSearch) {
+            focusSearch.requestFocus()
+            state.focusSearch = false
+        }
+    }
+    if (tablet) NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
+        isBackEnabled = true, onBackCompleted = state::back)
+    val book = state.book
+    val query = state.query
+    val matches = remember(book, query) { book?.search(query).orEmpty() }
+    val topic = book?.find(state.current)
+    val resultsScroll = remember(query.ifBlank { state.returnQuery }) { LazyListState() }
+    val homeScroll = rememberLazyListState()
+    val pageScroll = remember(topic?.id) { LazyListState() }
+    fun select(id: String) {
+        readerFocus.requestFocus()
+        state.read(id)
+    }
+    val tapSize = if (tablet) 44.dp else 36.dp
+    Column(modifier.background(c.Surface).testTag("help-center").focusRequester(readerFocus).focusable()) {
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(WorkspaceIcons.help, null, Modifier.size(21.dp), tint = c.Accent)
+            Text(reviewText("帮助中心", "Help center"), Modifier.weight(1f).padding(start = 9.dp).semantics { heading() },
+                fontSize = 16.sp, color = c.Ink, fontWeight = FontWeight.SemiBold)
+            ActionIcon(if (state.expanded) AppIcons.FullscreenExit else AppIcons.Fullscreen,
+                if (state.expanded) reviewText("恢复侧栏", "Restore sidebar") else reviewText("展开阅读", "Expand reader"),
+                "help-expand", Modifier.size(tapSize), iconSize = 19.dp) { state.expanded = !state.expanded }
+            ActionIcon(AppIcons.Close, reviewText("收起帮助", "Close help"), "help-close", Modifier.size(tapSize),
+                iconSize = 19.dp, onClick = state::close)
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+            .heightIn(min = if (tablet) 44.dp else 38.dp).clip(RoundedCornerShape(9.dp))
+            .background(c.Shell).border(1.dp, c.Border, RoundedCornerShape(9.dp)).padding(start = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(AppIcons.Search, null, Modifier.size(18.dp), tint = c.Muted)
+            BasicTextField(query, { state.search(it.take(120)) }, Modifier.weight(1f).focusRequester(focusSearch)
+                .testTag("help-search").padding(horizontal = 8.dp, vertical = 9.dp),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.Ink), singleLine = true,
+                cursorBrush = SolidColor(c.Accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { matches.firstOrNull()?.let { select(it.id) } }),
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) Text(reviewText("搜索换月、减仓、Pine…", "Search Chinese guides…"),
+                            color = c.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        inner()
+                    }
+                })
+            if (query.isNotEmpty()) ActionIcon(AppIcons.Close, reviewText("清空搜索", "Clear search"),
+                "help-clear", Modifier.size(tapSize), iconSize = 16.dp, onClick = state::home)
+        }
+        HorizontalDivider(color = c.Border)
+        when {
+            state.failed -> Column(Modifier.padding(18.dp)) {
+                Text(reviewText("未能读取本地手册，请检查安装包是否完整。", "Local guides unavailable. Check the installation."), color = c.Ink)
+                TextButton({ scope.launch { state.ensureBook() } }, Modifier.testTag("help-retry")) {
+                    Text(reviewText("重试", "Retry"))
+                }
+            }
+            book == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(24.dp))
+            }
+            query.isNotBlank() -> {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("help-results"), state = resultsScroll,
+                    contentPadding = PaddingValues(12.dp)) {
+                    item { GroupHeading("搜索结果", "${matches.size} 个小节") }
+                    if (matches.isEmpty()) item {
+                        Text("没有找到相关小节。试试「换月」「减仓」或「Pine」。",
+                            Modifier.padding(10.dp), color = c.Muted, fontSize = 14.sp)
+                    }
+                    items(matches, key = { it.id }) { t ->
+                        HelpRow(t.id, t.step.title, t.chapter.name + " · " + t.excerpt(query), "help-result-${t.id}") {
+                            select(t.id)
+                        }
+                    }
+                }
+                TextButton(state::home, Modifier.testTag("help-search-back")) { Text("返回全部手册") }
+            }
+            topic != null -> {
+                LaunchedEffect(topic.id) { state.record(topic) }
+                val section = topic.chapter
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(state::home, Modifier.testTag("help-home")) {
+                        Icon(AppIcons.ArrowBack, null, Modifier.size(16.dp))
+                        Text(" 全部手册")
+                    }
+                    if (state.returnQuery.isNotBlank()) TextButton({ state.search(state.returnQuery) },
+                        Modifier.testTag("help-back-to-results")) { Text("搜索结果") }
+                    Text(section.name, Modifier.padding(horizontal = 6.dp), color = c.Muted, fontSize = 12.sp)
+                }
+                if (state.contents) {
+                    val toc = rememberLazyListState(topic.index)
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("help-toc-list"), state = toc,
+                        contentPadding = PaddingValues(12.dp)) {
+                        itemsIndexed(section.steps) { i, step ->
+                            val id = section.id + "-" + step.num
+                            HelpRow(step.num, step.title, null, "help-step-$id", highlight = i == topic.index) { select(id) }
+                        }
+                    }
+                    TextButton({ state.contents = false }, Modifier.testTag("help-return-reader")) { Text("继续阅读") }
+                } else {
+                    HelpArticle(topic, tablet, pageScroll, Modifier.fillMaxWidth().weight(1f))
+                    HorizontalDivider(color = c.Border)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton({ state.contents = true }, Modifier.testTag("help-toc")) { Text("小节目录") }
+                        if (topic.index > 0) TextButton({ select(section.id + "-" + section.steps[topic.index - 1].num) },
+                            Modifier.testTag("help-prev")) { Text("上一步") }
+                        val next = section.steps.getOrNull(topic.index + 1)
+                        Button({ if (next == null) state.home() else select(section.id + "-" + next.num) },
+                            Modifier.testTag("help-next"), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                            Text(if (next == null) "完成阅读" else "下一步")
+                        }
+                    }
+                }
+            }
+            else -> HelpDirectory(book, book.find(state.last), homeScroll, ::select)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.HelpDirectory(book: HelpManual, last: HelpTopic?, scroll: LazyListState, read: (String) -> Unit) {
+    LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("help-directory"), state = scroll,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+        if (last != null) item(key = "resume") {
+            HelpRow(last.id, "继续阅读", last.step.title, "help-resume", highlight = true) { read(last.id) }
+        }
+        book.chapters.forEach { chapter ->
+            val group = when (chapter.id) {
+                "02" -> "新手入门"
+                "03" -> "看盘与图表"
+                "07" -> "交易与风控"
+                "10" -> "成交复盘"
+                else -> null
+            }
+            if (group != null) item(key = "group-" + chapter.id) {
+                GroupHeading(group, if (chapter.id == "02") "${book.chapters.size} 篇手册 · ${book.topics.size} 小节" else "")
+            }
+            item(key = chapter.id) {
+                HelpRow(chapter.id, chapter.name, chapter.hint, "help-chapter-${chapter.id}",
+                    highlight = last == null && chapter.id == "02") { read(chapter.id + "-" + chapter.steps.first().num) }
+            }
+        }
+        item(key = "faq") { GroupHeading("常见问题", "") }
+        listOf("03-08", "06-05", "09-13", "09-14").forEach { id ->
+            book.find(id)?.let { t -> item(key = "faq-$id") {
+                HelpRow(id, t.step.title, null, "help-faq-$id") { read(id) }
+            } }
+        }
+    }
+    HorizontalDivider(color = TradingColors.Border)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("UniTrading · 图文手册", color = TradingColors.Muted, fontSize = 12.sp)
+        Text("离线可读", color = TradingColors.Accent, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun GroupHeading(name: String, total: String) {
+    Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 11.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(name, Modifier.weight(1f).semantics { heading() }, color = TradingColors.Muted,
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        if (total.isNotEmpty()) Text(total, color = TradingColors.Muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun HelpRow(number: String, name: String, hint: String?, tag: String, highlight: Boolean = false, read: () -> Unit) {
+    val c = TradingColors
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+        .background(if (highlight) c.Selection else c.Surface).testTag(tag).clickable(onClick = read)
+        .padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(number, Modifier.clip(RoundedCornerShape(7.dp)).background(c.Accent.copy(alpha = .1f))
+            .padding(horizontal = 9.dp, vertical = 6.dp), color = c.Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
+            Text(name, color = c.Ink, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+            if (!hint.isNullOrEmpty()) Text(hint, Modifier.padding(top = 3.dp), color = c.Muted, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+        Icon(AppIcons.ChevronRight, null, Modifier.size(16.dp), tint = c.Muted)
+    }
+}

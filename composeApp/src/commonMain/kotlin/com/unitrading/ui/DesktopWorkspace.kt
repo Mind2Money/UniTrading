@@ -91,7 +91,12 @@ internal fun DesktopWorkspace(
     socialVisible: Boolean = false,
     socialView: (@Composable (Modifier) -> Unit)? = null,
     showSocial: (Boolean) -> Unit = {},
+    help: WorkspaceHelpState? = null,
 ) {
+    DisposableEffect(help) {
+        help?.mounted = true
+        onDispose { help?.mounted = false }
+    }
     val railWidth = if (tablet) 65f else PANEL_RAIL
     val preferred by controller.preferences.collectAsState()
     val error by controller.error.collectAsState()
@@ -150,6 +155,20 @@ internal fun DesktopWorkspace(
             // A narrow window cannot fit the chart, order book and a usable alert list side by side.
             val overlayAlerts = showAlerts && (overlay || measured.sidebar.value < if (tablet) 320f else 280f)
             val layout = if (overlayAlerts) measurePanels(false) else measured
+            val reading = help?.takeIf { it.visible && !socialVisible }
+            val placement = reading?.let {
+                helpPlacement(maxWidth - railWidth.dp, if (orderInline) (layout.order.value + PANEL_DIVIDER).dp else 0.dp,
+                    tablet, overlay, flowInline, it.expanded)
+            }
+            val helpDock = placement?.docked == true
+            val pinHelp = maxHeight >= 530.dp
+            @Composable fun helpButton() {
+                if (help != null) RailToggle(WorkspaceIcons.help, reviewText("帮助", "Help"), "rail-help", reading != null) {
+                    showSocial(false)
+                    if (reading == null && help.visible) help.home() else help.toggle()
+                }
+            }
+            CompositionLocalProvider(LocalWorkspaceHelp provides help) {
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     // With the chart in its own window and no order flow beside it, the trade list takes the chart's room.
@@ -214,7 +233,10 @@ internal fun DesktopWorkspace(
                         onReset = { controller.update(if (tablet) preferred.copy(tabletOrderWidth = defaults.tabletOrderWidth) else preferred.copy(orderWidth = defaults.orderWidth)); save() })
                     order(Modifier.width(layout.order.value.dp).fillMaxHeight().testTag("desktop-order")) { closePanel(DesktopPanel.ORDER) }
                 }
-                if (sidebarInline && !overlayAlerts) {
+                if (placement != null && helpDock) {
+                    // Only borrow the sidebar for this composition. Keep the live ticket and its sizing untouched.
+                    Spacer(Modifier.width(placement.width).fillMaxHeight())
+                } else if (sidebarInline && !overlayAlerts) {
                     PanelResizeHandle(if (showAlerts) reviewText("警报栏宽度", "Alerts width") else if (showAnalytics) "分析栏宽度" else "行情栏宽度", "resize-sidebar", horizontal = true, dimension = layout.sidebar, direction = -1f,
                         onChange = { if (showAlerts) alertsWidth = it else controller.update(when {
                             tablet && showAnalytics -> preferred.copy(tabletAnalyticsWidth = it)
@@ -289,9 +311,11 @@ internal fun DesktopWorkspace(
                     if (orderFlow != null) RailToggle(WorkspaceIcons.orderFlow, "订单流", "rail-order-flow", flowOpen) {
                         onOrderFlowOpenChange(!flowOpen)
                     }
+                    if (!pinHelp) helpButton()
                     }
                     if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER || toggleFloatingOrder == null) && (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) },
                         { panel -> setDetached(panel, panel !in detached) }, windowMenuExtra)
+                    if (pinHelp) helpButton()
                     if (onResetLayout != null)
                         RailToggle(WorkspaceIcons.resetLayout, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
                     if (integrated && !preferred.fundsOpen)
@@ -299,7 +323,7 @@ internal fun DesktopWorkspace(
                     }
                 }
             }
-            if (showAlerts) {
+            if (showAlerts && !helpDock) {
                 if (tablet && overlayAlerts) {
                     Box(Modifier.fillMaxSize().padding(end = railWidth.dp)
                         .background(MaterialTheme.colorScheme.scrim.copy(alpha = .18f))
@@ -318,6 +342,10 @@ internal fun DesktopWorkspace(
             ticketOverlay()
             if (socialVisible && socialView != null) {
                 socialView(Modifier.fillMaxSize().padding(end = railWidth.dp))
+            }
+            if (reading != null && placement != null) {
+                HelpSurface(reading, placement, railWidth, tablet)
+            }
             }
         }
         if (host != null) {
@@ -406,7 +434,13 @@ internal fun RailToggle(icon: ImageVector, name: String, tag: String, open: Bool
     modifier: Modifier = Modifier, onToggle: () -> Unit) {
     val language = LocalLanguage.current
     Box(modifier.width(LocalRailWidth.current).heightIn(min = if (LocalRailWidth.current < 80.dp) 64.dp else 80.dp).testTag("$tag-item"), contentAlignment = Alignment.Center) {
-        NavigationRailItem(open, onToggle, { Icon(icon, contentDescription = null) },
+        val reader = LocalWorkspaceHelp.current
+        NavigationRailItem(open, {
+            val covered = reader?.visible == true && tag != "rail-help"
+            if (covered) reader.close()
+            // Tapping the covered sidebar restores that panel rather than closing it as well.
+            if (!(covered && open && tag in setOf("rail-market", "rail-analytics", "open-alerts"))) onToggle()
+        }, { Icon(icon, contentDescription = null) },
             Modifier.testTag(tag).semantics {
                 toggleableState = if (open) ToggleableState.On else ToggleableState.Off
                 stateDescription = language.render(if (open) "已展开" else "已收起")

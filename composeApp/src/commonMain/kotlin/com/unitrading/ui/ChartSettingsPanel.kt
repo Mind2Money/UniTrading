@@ -60,6 +60,10 @@ internal fun ChartSettingsPanel(
                         }
                         Text(title, Modifier.weight(1f).semantics { heading() }, color = colors.Ink,
                             style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!phone && (desktopReview || tablet)) {
+                            if (tag == "indicator-settings") ModalHelpButton("06-02", "help-indicator-settings", "指标设置帮助")
+                            else ModalHelpButton("05-03", "help-drawings", "绘图设置帮助")
+                        }
                         ActionIcon(AppIcons.Close, "关闭设置", closeTag, enabled = enabled,
                             iconSize = 20.dp, tint = colors.Muted, onClick = onClose)
                     }

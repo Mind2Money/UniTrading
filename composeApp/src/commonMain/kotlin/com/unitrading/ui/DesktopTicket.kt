@@ -381,7 +381,10 @@ private fun TicketPaint.header(spec: Instrument, env: BrokerEnvironment, close: 
     var info by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().height(56.dp).then(if (LocalTouchTicket.current) Modifier else LocalTicketHandle.current),verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Label("新建订单",21,ink,Modifier.semantics { heading() },bold = true)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Label("新建订单",21,ink,Modifier.semantics { heading() },bold = true)
+                HelpShortcut("08-03", "help-order", 30.dp, "下单方式帮助")
+            }
             Label(listOfNotNull(spec.symbol,spec.executionSymbol?.takeIf { it != spec.symbol },spec.currency).joinToString("   ·   "),15,grey)
         }
         Box {
