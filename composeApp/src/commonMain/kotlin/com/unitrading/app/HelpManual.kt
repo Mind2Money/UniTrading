@@ -38,12 +38,13 @@ internal data class HelpChapter(
 internal data class HelpStep(
     val num: String, val title: String, val blocks: List<HelpBlock>, val keywords: String = "",
     val aliases: List<String> = emptyList(), val related: List<String> = emptyList(),
+    val group: String = "",
 )
 
 @Serializable
 internal data class HelpBlock(
     val text: String = "", val note: Boolean = false, val cells: List<String> = emptyList(),
-    val image: Int? = null, val width: Int = 0, val height: Int = 0,
+    val image: Int? = null, val width: Int = 0, val height: Int = 0, val extra: Boolean = false,
 )
 
 internal const val HELP_ROOT = "files/help"
@@ -54,15 +55,19 @@ internal suspend fun readHelpManual(): HelpManual = withContext(Dispatchers.Defa
 
 private fun String.searchKey() = lowercase().filter { it.isLetterOrDigit() }
 
+// The offline guide supports emphasis and local section links only.
+internal val helpMarkup = Regex("""\*\*(.+?)\*\*|\[\[(\d{2}-\d{2})\|([^\]]+)]]""")
+private fun String.helpText() = helpMarkup.replace(this) { it.groupValues[1] + it.groupValues[3] }
+
 internal class HelpTopic(val chapter: HelpChapter, val index: Int) {
     val step = chapter.steps[index]
     val id = chapter.id + "-" + step.num
-    val body = step.blocks.joinToString(" ") { it.text + it.cells.joinToString(" ") }
+    val body = step.blocks.joinToString(" ") { it.text.helpText() + it.cells.joinToString(" ") }
     private val head = step.title.searchKey()
     private val aliases = step.aliases.map { it.searchKey() }
-    private val tags = step.keywords.searchKey()
+    private val tags = (step.group + " " + step.keywords).searchKey()
     private val summary = (chapter.name + chapter.title + chapter.hint).searchKey()
-    private val content = ((if (index == 0) chapter.intro else "") + body).searchKey()
+    private val content = ((if (index == 0) chapter.intro.helpText() else "") + body).searchKey()
 
     fun rank(q: String) = when {
         q == id.searchKey() || q == head -> 120
@@ -91,6 +96,13 @@ internal class HelpManual(val chapters: List<HelpChapter>) {
     init {
         require(topics.isNotEmpty() && ids.size == topics.size)
         require(topics.all { topic -> topic.step.related.all { it != topic.id && it in ids } })
+        require(topics.all { topic ->
+            val sentences = topic.step.blocks.map { it.text } + topic.chapter.intro
+            sentences.all { text -> helpMarkup.findAll(text).all { match ->
+                val dest = match.groupValues[2]
+                dest.isEmpty() || dest in ids
+            } }
+        })
         require(chapters.all { c -> c.steps.isNotEmpty() && c.steps.all { s ->
             s.blocks.isNotEmpty() && s.blocks.all { b ->
                 b.image == null || (b.image >= 0 && b.width > 0 && b.height > 0)

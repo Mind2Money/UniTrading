@@ -23,10 +23,11 @@ import kotlin.test.*
 class WorkspaceHelpTest {
     @Test fun allChaptersAndSearchDestinations() = runBlocking {
         val guide = readHelpManual()
-        assertEquals((1..15).map { it.toString().padStart(2, '0') }, guide.chapters.map { it.id })
-        assertEquals(147, guide.topics.size)
+        assertEquals((0..15).map { it.toString().padStart(2, '0') }, guide.chapters.map { it.id })
+        assertEquals(153, guide.topics.size)
         assertTrue(guide.search("  ").isEmpty())
         val destinations = mapOf(
+            "工作区导览" to "00-01",
             "激活" to "01-01", "TDV 登录" to "01-03", "Rithmic" to "01-04",
             "无行情" to "13-01", "休市" to "13-02", "ETH" to "13-03", "断线重连" to "13-07",
             "API 限流" to "14-03", "缓存清理" to "14-04", "回放缓存" to "14-05", "导出诊断日志" to "14-06",
@@ -45,11 +46,14 @@ class WorkspaceHelpTest {
         assertTrue(guide.search("跳过交易确认").any { it.id == "02-01" })
         assertTrue(guide.search("no result 918231").isEmpty())
         assertTrue(guide.topics.all { it.step.blocks.isNotEmpty() })
+        assertTrue(guide.topics.all { "[[" !in it.body && "**" !in it.body })
+        guide.topics.forEach { assertEquals(it.id, guide.search(it.id).first().id) }
     }
 
     @Test fun everyScreenshotIsReadable() = runBlocking {
         val images = readHelpManual().topics.flatMap { it.step.blocks }.filter { it.image != null }
-        assertEquals(507, images.size)
+        assertEquals(511, images.size)
+        assertEquals(276, images.count { it.extra })
         assertEquals(482, images.distinctBy { it.image }.size)
         for (b in images.distinctBy { it.image }) {
             val img = Res.readBytes("$HELP_ROOT/${b.image}.png").decodeToImageBitmap()
@@ -137,7 +141,8 @@ class WorkspaceHelpTest {
         awaitTag("help-reader-09-13")
         onNodeWithTag("help-expand").performClick()
         onNodeWithTag("help-overlay").assertIsDisplayed()
-        onNodeWithTag("help-toc").performClick()
+        onNodeWithTag("help-toc-list").assertIsDisplayed()
+        capture("expanded")
         onNodeWithTag("help-step-09-14").performScrollTo().performClick()
         onNodeWithTag("help-reader-09-14").assertIsDisplayed()
         onNodeWithTag("help-prev").performClick()
@@ -239,8 +244,7 @@ class WorkspaceHelpTest {
         onNodeWithTag("settings-export-api-log").assertIsDisplayed().assertHasClickAction()
         onNodeWithTag("help-settings").performClick()
         awaitTag("help-reader-11-01")
-        onNodeWithTag("help-reader-11-01").performScrollToNode(hasTestTag("help-related-11-04"))
-        onNodeWithTag("help-related-11-04").performClick()
+        onNodeWithTag("help-related-11-01-11-04").performScrollTo().performClick()
         awaitTag("help-reader-11-04")
         onNodeWithTag("help-return-topic").performClick()
         awaitTag("help-reader-11-01")
@@ -259,6 +263,39 @@ class WorkspaceHelpTest {
         onNodeWithTag("open-alerts").performClick()
         assertEquals(draft, quantity())
         assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun continuousReadingTracksTheVisibleSectionAndOpensMoreImages() =
+        runDesktopComposeUiTest(width = 400, height = 860) {
+            val state = WorkspaceHelpState(HelpProgress(MemorySnapshotStore())).apply { read("00-01") }
+            setContent { TradingTheme { HelpCenter(state, false, Modifier.requiredSize(400.dp, 860.dp)) } }
+            waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("help-reader-00-01").fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithTag("help-reader-00-01").performScrollToIndex(1)
+            onNodeWithTag("help-section-00-02").assertIsDisplayed()
+            waitUntil(timeoutMillis = 5_000) { state.last == "00-02" }
+            onNodeWithTag("help-toc").performClick()
+            onNodeWithTag("help-step-00-03").performClick()
+            onNodeWithTag("help-section-00-03").assertIsDisplayed()
+            runOnIdle { state.read("03-01", linked = true) }
+            onNodeWithTag("help-picture-26").assertDoesNotExist()
+            onNodeWithTag("help-extra-03-01").performScrollTo().performClick()
+            onNodeWithTag("help-picture-26").performScrollTo().assertIsDisplayed()
+        }
+
+    @Test fun unitAndAlertExamplesRunLocally() = runDesktopComposeUiTest(width = 360, height = 620) {
+        setContent { TradingTheme {
+            androidx.compose.foundation.layout.Column {
+                HelpExample("11-04")
+                HelpExample("12-02")
+            }
+        } }
+        onNodeWithTag("help-example-quantity").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(3f) }
+        onNodeWithTag("help-example-amount").assertTextContains("每手 +4 Ticks，合计 +6.00 美元")
+        onNodeWithTag("help-example-alert").assertTextContains("「上穿」触发，「大于」未触发")
+        onNodeWithTag("help-example-price-26241.25").performClick()
+        onNodeWithTag("help-example-alert").assertTextContains("「上穿」触发，「大于」触发")
+        onNodeWithTag("help-example-price-26239.75").performClick()
+        onNodeWithTag("help-example-alert").assertTextContains("「上穿」未触发，「大于」未触发")
     }
 
     @Test fun warningLinksHaveDifferentTargets() = runDesktopComposeUiTest(width = 800, height = 600) {

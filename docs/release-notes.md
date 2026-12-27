@@ -3,8 +3,9 @@
 ## 简体中文
 
 - 修复桌面设置搜索「API 日志」时只出现分组标题、看不到 Tradovate 日志导出按钮的问题。
-- V2.0.1 帮助手册新增首次使用、设置与显示、警报与通知、行情与连接、常见故障及快捷操作，补充品种限制和亏损后冷静期。设置、警报和日志入口直接打开相应教程，可从相关操作返回原文。
-- 桌面和平板右侧栏新增离线帮助中心，可搜索 01–15 的十五份图文手册、放大截图、展开阅读和继续上次阅读。桌面按 F1 可快速搜索，已启用的 F1 交易快捷键优先。
+- V2.0.1 帮助手册按主题连续阅读，新增工作区导览和「在此页面」目录。展开后可通过左侧目录跳转，窄屏可按需打开目录。更多操作截图可展开查看。
+- 设置、警报和日志入口可直达相关小节。用离线示例比较金额与 Ticks，查看价格到达目标时「上穿」与「大于」的区别。
+- 桌面和平板右侧栏新增离线帮助中心，可搜索 16 篇文章、153 个小节，放大截图或继续阅读。桌面按 F1 可快速搜索，已启用的 F1 交易快捷键优先。
 - 在行情、布局、指标、绘图、警报、回放、交易与风控、下单和交易记录中可查看相关操作。展开持仓遇到“数量不符”或“待核对”时，可直接查看对应的排查步骤。
 
 - 平板点击「＋」可选空白布局、复制当前布局或使用模板。Android 平板还可以在新标签打开云布局。布局设置改为按钮下拉菜单。
@@ -67,8 +68,9 @@
 ## English
 
 - The desktop settings search now shows the Tradovate API log export action when searching for API logs.
-- The V2.0.1 guide covers activation and sign-in, display settings, alerts, market data and connections, troubleshooting, shortcuts, instrument restrictions, and loss cooldowns. Settings, alerts and the alert log now open the relevant instructions. Related topics include a shortcut back to the original article.
-- Open the offline Help center from the desktop or tablet sidebar. Search fifteen illustrated Chinese guides (01–15), enlarge images, expand the reader or resume at the last step. Press F1 to search on desktop unless an active trading shortcut uses that key.
+- The V2.0.1 guide adds a workspace tour and a continuous reader. Use the section list beside the article in expanded view, or open it on demand on narrow screens. Expand additional screenshots as needed.
+- Open relevant sections from settings, alerts and the alert log. Try offline examples to compare currency and ticks or see how crossing a target differs from exceeding it.
+- Open the offline Help center from the desktop or tablet sidebar. Search 16 Chinese articles and 153 sections, enlarge screenshots or resume reading. Press F1 to search on desktop unless an active trading shortcut uses that key.
 - Open relevant instructions from watchlists, layouts, indicators, drawings, alerts, replay, risk settings, order entry and trading records. Expanded positions link to separate instructions for size mismatches and unverified protection.
 
 - On tablets, tap + to start with a blank layout, a duplicate or a template. Android tablets can also open cloud layouts in a new tab. Layout settings now open below the button.

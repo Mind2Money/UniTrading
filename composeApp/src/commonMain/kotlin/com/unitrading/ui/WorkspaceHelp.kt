@@ -37,6 +37,9 @@ internal class WorkspaceHelpState(
         private set
     var current by mutableStateOf<String?>(null)
         private set
+    // Only an explicit navigation request resets the article scroll position.
+    var navigation by mutableIntStateOf(0)
+        private set
     var contents by mutableStateOf(false)
     var query by mutableStateOf("")
         private set
@@ -87,10 +90,12 @@ internal class WorkspaceHelpState(
         } else if (query.isNotBlank()) returnQuery = query
         query = ""
         current = id
+        navigation++
         contents = false
         visible = true
     }
     suspend fun record(topic: HelpTopic) {
+        if (current?.substringBefore("-") == topic.chapter.id) current = topic.id
         last = topic.id
         progress.save(topic.id)
     }

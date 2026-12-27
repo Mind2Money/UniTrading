@@ -72,10 +72,9 @@ internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Mo
     val book = state.book
     val query = state.query
     val matches = remember(book, query) { book?.search(query).orEmpty() }
-    val topic = book?.find(state.current)
+    val target = book?.find(state.current)
     val resultsScroll = remember(query.ifBlank { state.returnQuery }) { LazyListState() }
     val homeScroll = rememberLazyListState()
-    val pageScroll = remember(topic?.id) { LazyListState() }
     fun select(id: String) {
         readerFocus.requestFocus()
         state.read(id)
@@ -139,16 +138,19 @@ internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Mo
                         }
                     }
                 }
-                TextButton(state::home, Modifier.testTag("help-search-back")) { Text("返回全部手册") }
+                TextButton(state::home, Modifier.testTag("help-search-back")) { Text("返回全部文章") }
             }
-            topic != null -> {
+            target != null -> {
+                val section = target.chapter
+                val pageScroll = remember(section.id, state.navigation) { LazyListState(target.index) }
+                val index by remember(pageScroll) { derivedStateOf { pageScroll.firstVisibleItemIndex } }
+                val topic = checkNotNull(book.find(section.id + "-" + section.steps[index].num))
                 LaunchedEffect(topic.id) { state.record(topic) }
-                val section = topic.chapter
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     TextButton(state::home, Modifier.testTag("help-home")) {
                         Icon(AppIcons.ArrowBack, null, Modifier.size(16.dp))
-                        Text(" 全部手册")
+                        Text(" 全部文章")
                     }
                     if (state.hasPreviousTopic) TextButton(state::back, Modifier.testTag("help-return-topic")) {
                         Text("返回原文")
@@ -157,33 +159,71 @@ internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Mo
                         Modifier.testTag("help-back-to-results")) { Text("搜索结果") }
                     Text(section.name, Modifier.padding(horizontal = 6.dp), color = c.Muted, fontSize = 12.sp)
                 }
-                if (state.contents) {
-                    val toc = rememberLazyListState(topic.index)
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("help-toc-list"), state = toc,
-                        contentPadding = PaddingValues(12.dp)) {
-                        itemsIndexed(section.steps) { i, step ->
-                            val id = section.id + "-" + step.num
-                            HelpRow(step.num, step.title, null, "help-step-$id", highlight = i == topic.index) { select(id) }
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    val wide = maxWidth >= 700.dp
+                    if (!wide && state.contents) {
+                        Column {
+                            ArticleContents(topic, Modifier.weight(1f).fillMaxWidth(), ::select)
+                            TextButton({ state.contents = false }, Modifier.testTag("help-return-reader")) { Text("继续阅读") }
                         }
-                    }
-                    TextButton({ state.contents = false }, Modifier.testTag("help-return-reader")) { Text("继续阅读") }
-                } else {
-                    HelpArticle(topic, tablet, pageScroll, Modifier.fillMaxWidth().weight(1f), book, state::follow)
-                    HorizontalDivider(color = c.Border)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ state.contents = true }, Modifier.testTag("help-toc")) { Text("小节目录") }
-                        if (topic.index > 0) TextButton({ select(section.id + "-" + section.steps[topic.index - 1].num) },
-                            Modifier.testTag("help-prev")) { Text("上一步") }
-                        val next = section.steps.getOrNull(topic.index + 1)
-                        Button({ if (next == null) state.home() else select(section.id + "-" + next.num) },
-                            Modifier.testTag("help-next"), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-                            Text(if (next == null) "完成阅读" else "下一步")
+                    } else {
+                        Column {
+                            Row(Modifier.weight(1f).fillMaxWidth()) {
+                                if (wide) {
+                                    ArticleContents(topic, Modifier.width(222.dp).fillMaxHeight(), ::select)
+                                    VerticalDivider(color = c.Border)
+                                }
+                                HelpArticle(topic, tablet, pageScroll, Modifier.weight(1f).fillMaxHeight(), book, state::follow)
+                            }
+                            HorizontalDivider(color = c.Border)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                if (!wide) TextButton({ state.contents = true }, Modifier.testTag("help-toc")) { Text("在此页面") }
+                                if (index > 0) TextButton({ select(section.id + "-" + section.steps[index - 1].num) },
+                                    Modifier.testTag("help-prev")) { Text("上一节") }
+                                val next = section.steps.getOrNull(index + 1)
+                                val following = book.chapters.getOrNull(book.chapters.indexOf(section) + 1)
+                                TextButton({
+                                    when {
+                                        next != null -> select(section.id + "-" + next.num)
+                                        following != null -> select(following.id + "-" + following.steps.first().num)
+                                        else -> state.home()
+                                    }
+                                }, Modifier.testTag("help-next")) {
+                                    Text(if (next != null) "下一节" else if (following != null) "下一篇" else "全部文章")
+                                }
+                            }
                         }
                     }
                 }
             }
             else -> HelpDirectory(book, book.find(state.last), homeScroll, ::select)
+        }
+    }
+}
+
+@Composable
+private fun ArticleContents(topic: HelpTopic, modifier: Modifier, select: (String) -> Unit) {
+    val c = TradingColors
+    val scroll = remember(topic.chapter.id) { LazyListState(topic.index) }
+    LaunchedEffect(topic.id) {
+        if (scroll.layoutInfo.visibleItemsInfo.none { it.index == topic.index }) {
+            scroll.scrollToItem(topic.index)
+        }
+    }
+    Column(modifier) {
+        Text("在此页面", Modifier.padding(horizontal = 15.dp, vertical = 9.dp), color = c.Ink,
+            fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("help-toc-list"), state = scroll,
+            contentPadding = PaddingValues(horizontal = 8.dp)) {
+            itemsIndexed(topic.chapter.steps, key = { _, step -> step.num }) { i, step ->
+                val id = topic.chapter.id + "-" + step.num
+                if (step.group.isNotBlank()) GroupHeading(step.group, "")
+                Text(step.title, Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
+                    .then(if (topic.index == i) Modifier.background(c.Selection) else Modifier)
+                    .testTag("help-step-$id").clickable { select(id) }.padding(10.dp),
+                    color = if (topic.index == i) c.Accent else c.Ink, fontSize = 14.sp, lineHeight = 21.sp)
+            }
         }
     }
 }
@@ -197,14 +237,14 @@ private fun ColumnScope.HelpDirectory(book: HelpManual, last: HelpTopic?, scroll
         }
         book.chapters.sortedBy { chapter ->
             when (chapter.id) {
-                "01", "02" -> 0
+                "00", "01", "02" -> 0
                 "13", "14" -> 1
                 "11", "12", "15" -> 2
                 else -> 3
             }
         }.forEach { chapter ->
             val group = when (chapter.id) {
-                "01" -> "新手入门"
+                "00" -> "开始使用"
                 "13" -> "行情与排查"
                 "11" -> "设置与工具"
                 "03" -> "看盘与图表"
@@ -213,11 +253,11 @@ private fun ColumnScope.HelpDirectory(book: HelpManual, last: HelpTopic?, scroll
                 else -> null
             }
             if (group != null) item(key = "group-" + chapter.id) {
-                GroupHeading(group, if (chapter.id == "01") "${book.chapters.size} 篇手册 · ${book.topics.size} 小节" else "")
+                GroupHeading(group, if (chapter.id == "00") "${book.chapters.size} 篇文章 · ${book.topics.size} 小节" else "")
             }
             item(key = chapter.id) {
                 HelpRow(chapter.id, chapter.name, chapter.hint, "help-chapter-${chapter.id}",
-                    highlight = last == null && chapter.id == "01") { read(chapter.id + "-" + chapter.steps.first().num) }
+                    highlight = last == null && chapter.id == "00") { read(chapter.id + "-" + chapter.steps.first().num) }
             }
         }
         item(key = "faq") { GroupHeading("常见问题", "") }
