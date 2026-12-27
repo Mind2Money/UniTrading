@@ -3,6 +3,14 @@ package com.unitrading.tradovate
 import com.unitrading.broker.*
 import kotlinx.serialization.json.*
 
+// A fill may fund multiple pairs. Keep its actual size separate from the quantity allocated to this trade.
+private fun JsonObject.evidenceLeg(symbol: String, side: Side, price: Long, time: Long): Execution? {
+    val id = long("id") ?: return null
+    val orderId = long("orderId") ?: return null
+    val size = long("qty")?.takeIf { it in 1L..Long.MAX_VALUE / 100 } ?: return null
+    return Execution(id.toString(), symbol, side, size * 100, price, time, orderId.toString())
+}
+
 /** Only server fillPair evidence establishes a closed trade. Never invent FIFO matches. */
 internal fun pairedTrades(book: EntityBook, accountId: Long, specs: Map<Long, Instrument>, fees: Map<Long, Long?>): List<ClosedTrade> {
     data class PairRow(val id: Long, val position: Long, val buy: JsonObject, val sell: JsonObject, val qty: Long, val spec: Instrument,
@@ -47,10 +55,17 @@ internal fun pairedTrades(book: EntityBook, accountId: Long, specs: Map<Long, In
         val quantity = checkedMultiply(row.qty, 100)
         val gross = grossPnl(row.spec, Side.BUY, quantity, row.buyPrice, row.sellPrice)
         val long = row.buyTime <= row.sellTime
+        val buy = row.buy.evidenceLeg(row.spec.symbol, Side.BUY, row.buyPrice, row.buyTime)
+        val sell = row.sell.evidenceLeg(row.spec.symbol, Side.SELL, row.sellPrice, row.sellTime)
+        val evidence = when {
+            buy == null || sell == null -> null
+            long -> TradeEvidence(buy, sell, TradeMatch.TDV_PAIR)
+            else -> TradeEvidence(sell, buy, TradeMatch.TDV_PAIR)
+        }
         ClosedTrade("pair-${row.id}", row.position.toString(), row.spec.symbol, if (long) Side.BUY else Side.SELL, quantity,
             if (long) row.buyPrice else row.sellPrice, if (long) row.sellPrice else row.buyPrice,
             minOf(row.buyTime, row.sellTime), maxOf(row.buyTime, row.sellTime), fee?.let { checkedAdd(gross, -it) },
-            "服务器成交配对", gross, fee, directionKnown = row.buyTime != row.sellTime)
+            "服务器成交配对", gross, fee, directionKnown = row.buyTime != row.sellTime, evidence = evidence)
     }.getOrNull() }.sortedBy { it.closedAtMs }
 }
 

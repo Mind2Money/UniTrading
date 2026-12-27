@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 桌面和平板的交易分析侧栏可展开查看，新增紧凑指标栏、并排盈亏图和月历、近期平仓及待确认明细。沿用现有交易记录、时区和统计口径，配色跟随软件主题。
+- 桌面和平板在「交易明细」分别显示委托、成交与平仓。可按开平两端订单号或成交号查找，核对分批成交、配对依据和费用。单边成交不计作平仓，旧记录缺少的编号不推算。
 - Windows 和 Android 手机、平板上的 Tradovate 登录窗口在成功后保留 5 秒，方便确认密码保存提示。点击“立即返回”可跳过倒计时。Android 还会在返回登录页时刷新系统自动填充状态。
 - 修复桌面设置搜索「API 日志」时只出现分组标题、看不到 Tradovate 日志导出按钮的问题。
 - V2.0.1 帮助手册按主题连续阅读，新增工作区导览和「在此页面」目录。展开后可通过左侧目录跳转，窄屏可按需打开目录。更多操作截图可展开查看。
@@ -68,6 +70,8 @@
 
 ## English
 
+- Desktop and tablet analytics now expand from the side panel, with compact metrics, a chart and calendar, recent closes, and pending results. Theme colors, trade data, time zones, and calculation rules are shared with the existing app.
+- Desktop and tablet analytics separate orders, fills and closed trades. Search either order or fill ID to review partial allocations, matching evidence and fees. A single fill never counts as a close. Missing identifiers in older records stay unknown.
 - On Windows and Android phones and tablets, the Tradovate window stays open for five seconds after sign-in so you can respond to a password prompt. Choose “Return now” to skip the countdown. Android also checks the autofill service again when you return from Settings.
 - The desktop settings search now shows the Tradovate API log export action when searching for API logs.
 - The V2.0.1 guide adds a workspace tour and a continuous reader. Use the section list beside the article in expanded view, or open it on demand on narrow screens. Expand additional screenshots as needed.

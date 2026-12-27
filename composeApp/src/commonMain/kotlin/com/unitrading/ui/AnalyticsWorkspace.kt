@@ -1,0 +1,295 @@
+package com.unitrading.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.unitrading.app.AnalyticsLedger
+import com.unitrading.app.TradeStatistics
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.ClosedTrade
+import kotlinx.datetime.*
+
+/** View-only data. The account page owns all filters and the existing statistics pipeline. */
+internal class AnalysisSnapshot(
+    val name: String, val currency: String, val since: LocalDate?,
+    val symbols: List<String>, val symbol: String?, val zone: TimeZone, val month: LocalDate,
+    val monthOnly: Boolean, val today: LocalDate, val cumulative: Boolean, val day: LocalDate?,
+    val stats: TradeStatistics, val rows: List<ClosedTrade>, val pending: List<ClosedTrade>,
+    val daily: Map<LocalDate, List<ClosedTrade>>, val nets: List<Pair<LocalDate, Long?>>,
+    val ledger: AnalyticsLedger, val prices: Map<String, Instrument>,
+)
+
+private enum class AnalysisTab(val id: String, val cn: String, val en: String) {
+    OVERVIEW("overview", "分析总览", "Overview"),
+    CALENDAR("calendar", "交易日历", "Calendar"),
+    TRADES("trades", "交易明细", "Trades"),
+    REVIEW("review", "数据核对", "Review"),
+}
+
+@Composable
+internal fun AnalysisWorkspace(
+    data: AnalysisSnapshot, modifier: Modifier,
+    chooseSymbol: (String?) -> Unit, chooseZone: (String) -> Unit,
+    chooseMonth: (LocalDate) -> Unit, chooseRange: (Boolean) -> Unit,
+    chooseDay: (LocalDate?) -> Unit, choosePlot: (Boolean) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(AnalysisTab.OVERVIEW) }
+    val filters = remember { LedgerFilters() }
+    val colors = TradingColors
+    val controls = AnalysisControls(filters, chooseSymbol, chooseZone, chooseMonth, chooseRange, chooseDay,
+        choosePlot, { tab = it }, { expanded = !expanded })
+    Box(modifier.background(colors.Shell).testTag("analytics-dashboard")) {
+        if (expanded) {
+            Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                Surface(Modifier.safeDrawingPadding().padding(if (LocalTabletWorkspace.current) 6.dp else 14.dp)
+                    .widthIn(max = 1520.dp).heightIn(max = 1080.dp).fillMaxSize().testTag("analytics-expanded"),
+                    color = colors.Shell, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, colors.Border)) {
+                    AnalysisBody(data, tab, controls, true)
+                }
+            }
+        } else AnalysisBody(data, tab, controls, false)
+    }
+}
+
+private class AnalysisControls(
+    val filters: LedgerFilters,
+    val symbol: (String?) -> Unit, val zone: (String) -> Unit, val month: (LocalDate) -> Unit,
+    val range: (Boolean) -> Unit, val day: (LocalDate?) -> Unit, val plot: (Boolean) -> Unit,
+    val tab: (AnalysisTab) -> Unit, val toggle: () -> Unit,
+)
+
+@Composable
+private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: AnalysisControls, expanded: Boolean) {
+    val c = TradingColors
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val rows = remember(data.rows) { data.rows.sortedByDescending { it.closedAtMs } }
+    val pending = remember(data.pending) { data.pending.sortedByDescending { it.closedAtMs } }
+    val uncertain = remember(rows) { rows.filter { !it.directionKnown && it.netPnlMicros != null } }
+    val reviewCount = pending.size + uncertain.size + data.ledger.issues.size
+    val coverage = data.since?.let {
+        reviewText("券商已同步记录 + 本机缓存（自 $it 起，仅含本机运行并选中该子账户时同步到的记录）",
+            "Broker records + local cache since $it, limited to records synced while this account was selected.")
+    } ?: reviewText("已加载平仓记录", "Loaded closed trades")
+    val status = "${data.name} · $coverage · ${data.currency}"
+    val openCalendar: (LocalDate) -> Unit = { controls.day(it); controls.tab(AnalysisTab.CALENDAR) }
+    val seeTrades: () -> Unit = { controls.filters.clear(); controls.tab(AnalysisTab.TRADES) }
+    val seeReview: () -> Unit = { controls.tab(AnalysisTab.REVIEW) }
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.Shell)) {
+        val sideBySide = maxWidth >= 850.dp * scale
+        val margin = if (sideBySide) 16.dp else 10.dp
+        val gap = if (sideBySide) 14.dp else 10.dp
+        Column(Modifier.fillMaxSize().padding(horizontal = margin)) {
+            if (expanded) {
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(AppIcons.Analytics, null, tint = c.Accent, modifier = Modifier.size(21.dp))
+                    Text(reviewText("交易分析", "Trade analytics"), fontSize = 18.sp, color = c.Ink, fontWeight = FontWeight.Bold)
+                    Text(data.name, Modifier.weight(1f), fontSize = 13.sp, color = c.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    AnalysisIcon(true, controls.toggle)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val tabs: @Composable () -> Unit = {
+                    AnalysisTabs(tab, controls.tab, reviewCount, sideBySide)
+                }
+                if (sideBySide) {
+                    tabs()
+                    Spacer(Modifier.weight(1f))
+                    AnalysisFilters(data, controls)
+                } else {
+                    Box(Modifier.weight(1f)) { tabs() }
+                }
+                if (!expanded) AnalysisIcon(false, controls.toggle)
+            }
+            if (!sideBySide) AnalysisFilters(data, controls)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).testTag("analytics-coverage").clickable(onClick = seeReview)
+                .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(status, Modifier.weight(1f), color = c.Muted, fontSize = 11.sp,
+                    lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(reviewText("自然日", "Calendar day"), color = c.Muted, fontSize = 11.sp)
+                Icon(AppIcons.ChevronRight, null, Modifier.size(15.dp), tint = c.Muted)
+            }
+            key(tab) {
+                val list = rememberLazyListState()
+                if (tab == AnalysisTab.CALENDAR) {
+                    LaunchedEffect(data.day, data.month) {
+                        list.scrollToItem(if (data.day == null) 0 else 1)
+                    }
+                }
+                val filters = controls.filters
+                val matches = if (tab == AnalysisTab.TRADES) {
+                    LedgerTools(filters)
+                    LaunchedEffect(filters.page, filters.query, filters.status, filters.side, data.month, data.symbol, data.monthOnly) {
+                        list.scrollToItem(0)
+                    }
+                    remember(rows, data.ledger, filters.query, filters.status, filters.side, filters.exactFill, filters.exactOrder) {
+                        filters.results(rows, data.ledger)
+                    }
+                } else null
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("account-analytics"), state = list,
+                    verticalArrangement = Arrangement.spacedBy(gap), contentPadding = PaddingValues(bottom = 16.dp)) {
+                    when (tab) {
+                        AnalysisTab.OVERVIEW -> {
+                            item { AnalysisMetrics(data, sideBySide, seeReview) }
+                            if (sideBySide) {
+                                item {
+                                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                                        AnalyticsTrend(data.nets, data.cumulative, controls.plot, data.currency,
+                                            Modifier.weight(1.25f).fillMaxHeight())
+                                        AnalysisCalendar(data, controls.month, openCalendar, false, Modifier.weight(1f))
+                                    }
+                                }
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                                        AnalysisPreview(data, rows, seeTrades, Modifier.weight(1.25f))
+                                        AnalysisReview(data, pending, seeReview, Modifier.weight(1f))
+                                    }
+                                }
+                            } else {
+                                item { AnalyticsTrend(data.nets, data.cumulative, controls.plot, data.currency, Modifier.height(235.dp * scale)) }
+                                item { AnalysisCalendar(data, controls.month, openCalendar, false, Modifier.fillMaxWidth()) }
+                                item { AnalysisPreview(data, rows, seeTrades, Modifier.fillMaxWidth()) }
+                                item { AnalysisReview(data, pending, seeReview, Modifier.fillMaxWidth()) }
+                            }
+                        }
+                        AnalysisTab.CALENDAR -> {
+                            item { AnalysisCalendar(data, controls.month, controls.day, true, Modifier.fillMaxWidth()) }
+                            val day = data.day
+                            if (day != null) {
+                                val selected = data.daily[day].orEmpty()
+                                item { DaySummary(day, selected, data.currency) }
+                                items(selected.sortedByDescending { it.closedAtMs }) { AnalysisTrade(it, data) }
+                            } else item { AnalysisHint(reviewText("选择日期查看当日平仓明细。", "Select a day for closing details.")) }
+                        }
+                        AnalysisTab.TRADES -> if (matches != null) ledgerRows(matches, data, filters)
+                        AnalysisTab.REVIEW -> {
+                            item { AnalysisSectionTitle(reviewText("净盈亏待确认", "Net P&L pending"), pending.size, data) }
+                            if (pending.isEmpty()) item { AnalysisHint(reviewText("已加载记录中没有待确认净额。", "No pending net results in loaded records.")) }
+                            items(pending) { AnalysisTrade(it, data, review = true) }
+                            if (uncertain.isNotEmpty()) {
+                                item { AnalysisSectionTitle(reviewText("方向待核对", "Direction unclear"), uncertain.size, data) }
+                                items(uncertain) { AnalysisTrade(it, data, review = true) }
+                            }
+                            if (data.ledger.issues.isNotEmpty()) {
+                                item { AnalysisSectionTitle(reviewText("成交待核对", "Executions to review"), data.ledger.issues.size, data) }
+                                items(data.ledger.issues) { LedgerFillCard(it, data, controls.filters) { controls.tab(AnalysisTab.TRADES) } }
+                            }
+                            item { AnalysisRules(data, status) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalysisIcon(expanded: Boolean, onClick: () -> Unit) {
+    val title = if (expanded) reviewText("返回侧栏", "Back to sidebar") else reviewText("展开分析", "Expand analytics")
+    Row(Modifier.clip(RoundedCornerShape(6.dp)).testTag(if (expanded) "analytics-collapse" else "analytics-expand")
+        .clickable(onClickLabel = title, role = Role.Button, onClick = onClick)
+        .defaultMinSize(minWidth = 36.dp, minHeight = if (LocalTabletWorkspace.current) 42.dp else 36.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        Icon(if (expanded) AppIcons.FullscreenExit else AppIcons.Fullscreen, title, Modifier.size(21.dp), tint = TradingColors.Accent)
+        if (expanded) Text(title, fontSize = 12.sp, color = TradingColors.Accent)
+    }
+}
+
+@Composable
+private fun AnalysisTabs(selected: AnalysisTab, select: (AnalysisTab) -> Unit, count: Int, wide: Boolean) {
+    val c = TradingColors
+    Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(if (wide) 22.dp else 12.dp)) {
+        AnalysisTab.entries.forEach { tab ->
+            val active = selected == tab
+            Box(Modifier.testTag("analytics-tab-${tab.id}").selectable(active, role = Role.Tab) { select(tab) }
+                .heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val small = !wide && LocalDensity.current.fontScale > 1.18f
+                    Text(reviewText(if (small) tab.cn.takeLast(2) else tab.cn, tab.en), color = if (active) c.Accent else c.Muted,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        fontSize = if (wide) 14.sp else 13.sp, maxLines = 1)
+                    if (tab == AnalysisTab.REVIEW && count > 0) {
+                        Text(count.toString(), Modifier.background(c.Caution.copy(alpha = .14f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp), fontSize = 11.sp, lineHeight = 15.sp, color = c.Caution)
+                    }
+                }
+                if (active) Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)
+                    .width(30.dp).height(2.dp).background(c.Accent, RoundedCornerShape(2.dp)))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalysisFilters(data: AnalysisSnapshot, change: AnalysisControls) {
+    val all = reviewText("全部合约", "All symbols")
+    val month = data.month.toString().take(7)
+    val allDates = reviewText("全部已加载", "All loaded")
+    val chicago = reviewText("芝加哥", "Chicago")
+    val zoneName = if (data.zone.id == "UTC") "UTC" else chicago
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        AnalysisPicker(data.symbol ?: all, "symbol") { dismiss ->
+            DropdownMenuItem(text = { Text(all) }, onClick = { change.symbol(null); dismiss() }, modifier = Modifier.testTag("analytics-all-symbols"))
+            data.symbols.forEach { symbol ->
+                DropdownMenuItem(text = { Text(symbol) }, onClick = { change.symbol(symbol); dismiss() },
+                    modifier = Modifier.testTag("analytics-symbol-$symbol"))
+            }
+        }
+        AnalysisPicker(zoneName, "zone") { dismiss ->
+            DropdownMenuItem(text = { Text(chicago) }, onClick = { change.zone("America/Chicago"); dismiss() })
+            DropdownMenuItem(text = { Text("UTC") }, onClick = { change.zone("UTC"); dismiss() })
+        }
+        AnalysisPicker(if (data.monthOnly) month else allDates, "range") { dismiss ->
+            DropdownMenuItem(text = { Text(reviewText("日历月份", "Shown month") + " · $month") }, modifier = Modifier.testTag("analytics-range-month"),
+                onClick = { change.range(true); dismiss() })
+            DropdownMenuItem(text = { Text(allDates) }, modifier = Modifier.testTag("analytics-range-all"),
+                onClick = { change.range(false); dismiss() })
+            DropdownMenuItem(text = { Text(reviewText("本月", "This month")) }, onClick = {
+                change.month(LocalDate(data.today.year, data.today.month, 1)); change.range(true); dismiss()
+            })
+        }
+    }
+}
+
+@Composable
+internal fun AnalysisPicker(label: String, id: String, menu: @Composable (() -> Unit) -> Unit) {
+    val c = TradingColors
+    var open by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(7.dp)
+    Box {
+        Row(Modifier.clip(shape).background(c.Surface).border(1.dp, c.Border, shape).testTag("analytics-filter-$id")
+            .clickable(role = Role.Button) { open = true }.heightIn(min = if (LocalTabletWorkspace.current) 38.dp else 32.dp)
+            .padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(label, color = c.Ink, fontSize = 12.sp, maxLines = 1)
+            Icon(AppIcons.ExpandMore, null, Modifier.size(15.dp), tint = c.Muted)
+        }
+        DropdownMenu(open, { open = false }, containerColor = c.Surface) { menu { open = false } }
+    }
+}

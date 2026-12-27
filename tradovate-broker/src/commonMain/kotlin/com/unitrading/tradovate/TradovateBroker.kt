@@ -4517,7 +4517,8 @@ class TradovateBroker(
                 val spec = contractSpecs[f.long("contractId")] ?: return@mapNotNull null
                 Execution(f.long("id")?.toString() ?: return@mapNotNull null, spec.symbol, if (f.str("action") == "Buy") Side.BUY else Side.SELL,
                     (f.long("qty") ?: return@mapNotNull null) * 100, f.priceValue("price") ?: return@mapNotNull null,
-                    f.str("timestamp")?.let(::timestamp) ?: return@mapNotNull null, f.long("orderId").toString())
+                    f.str("timestamp")?.let(::timestamp) ?: return@mapNotNull null, f.long("orderId").toString(),
+                    sideKnown = f.str("action") == "Buy" || f.str("action") == "Sell")
             }.sortedBy { it.timeMs }
             val finance = financials[aid]?.values
             val cash = latestUsdCashBalance(aid)

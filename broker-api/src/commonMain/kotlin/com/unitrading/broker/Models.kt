@@ -306,11 +306,21 @@ data class ClosedTrade(
     val grossPnlMicros: Long? = null,
     val feesMicros: Long? = null,
     val directionKnown: Boolean = true,
+    /** Optional for old cache rows and providers without a verified pair. */
+    val evidence: TradeEvidence? = null,
 )
+/** Original executions retain their full sizes. ClosedTrade.lotsHundredths is this match's allocation.
+ * When directionKnown is false the two legs are buy and sell, not a claim about entry order. */
+@Serializable
+data class TradeEvidence(val first: Execution, val second: Execution, val source: TradeMatch)
+@Serializable
+enum class TradeMatch { TDV_PAIR, RITHMIC_BRACKET, RITHMIC_FIFO }
 @Serializable
 data class ActivityEvent(val timeMs: Long, val message: String)
 @Serializable
-data class Execution(val id: String, val symbol: String, val side: Side, val lotsHundredths: Long, val price: Long, val timeMs: Long, val orderId: String)
+data class Execution(val id: String, val symbol: String, val side: Side, val lotsHundredths: Long, val price: Long, val timeMs: Long, val orderId: String,
+    /** False for raw fills whose action the broker did not identify. */
+    val sideKnown: Boolean = true)
 @Serializable
 data class DailyPnl(
     val totalMicros: Long,

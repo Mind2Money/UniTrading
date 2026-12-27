@@ -3604,7 +3604,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     DividerLine()
                                     key(plugin, mainAccountId) {
                                         AccountAnalyticsPage(mainSession.account, mainAnalyticsTrades, Modifier.weight(1f).fillMaxWidth(),
-                                            name = aliases.account(plugin.descriptor.id, mainSession.account), cachedSinceMs = mainCachedTrades.minOfOrNull { it.closedAtMs }, showHeading = false)
+                                            name = aliases.account(plugin.descriptor.id, mainSession.account), cachedSinceMs = mainCachedTrades.minOfOrNull { it.closedAtMs }, showHeading = false,
+                                            ledgerAccount = LedgerAccount(plugin.descriptor, loginName, mainAccountId),
+                                            snapshot = mainAccount, instruments = catalog.instruments)
                                     }
                                 }
                             } } else null,
