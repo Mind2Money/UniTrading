@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -17,27 +19,35 @@ import kotlin.test.*
 private val leader = CopyAccount("tdv", "101")
 private val child = CopyAccount("rithmic", "202")
 private val demo = CopyView(accounts = listOf(
-    CopyChoice(leader, "TDV · Alpha (101)", false, true, listOf("NQH7", "NQM7"),
+    CopyChoice(leader, "TDV · Alpha (101)", false, true,
         alias = "Alpha", login = "TDV", balanceMicros = 100_000_500_000),
-    CopyChoice(child, "Rithmic · Beta (202)", false, true, listOf("NQH7", "MNQH7"),
+    CopyChoice(child, "Rithmic · Beta (202)", false, true,
         alias = "Beta", login = "Rithmic", risk = "冷静 10 分钟", balanceMicros = 5_212_000_000),
 ))
-private val draft = CopyDraft(name = "A", master = leader, symbol = "NQH7",
-    legs = listOf(CopyLegDraft(account = child, symbol = "NQH7")))
+private val draft = CopyDraft(name = "A", master = leader, legs = listOf(CopyLegDraft(account = child)))
 
 class CopyEditorTest {
     private val t = CopyWords(false)
 
-    @Test fun automaticModeDoesNotRequireAWatchlistAndPreservesConversion() {
-        val empty = demo.copy(accounts = demo.accounts.map { it.copy(symbols = emptyList()) })
-        val auto = draft.matching(true)
-        val group = auto.group(empty, t)
+    @Test fun sameProductIsAutomaticAndOldGroupsRequireReview() {
+        val group = draft.group(demo, t)
         assertEquals(COPY_AUTO, group.symbol)
         assertEquals(COPY_AUTO, group.followers.single().symbol)
-        assertTrue(empty.review(CopyAction.START, group).canStart())
-        val micro = auto.copy(legs = listOf(auto.legs.single().copy(symbol = COPY_MICRO))).group(empty, t)
-        assertEquals(micro, CopyDraft(micro).group(empty, t))
-        assertFailsWith<IllegalArgumentException> { auto.matching(false).group(demo, t) }
+        assertTrue(demo.review(CopyAction.START, group).canStart())
+        val old = group.copy(symbol = "NQH7", followers = listOf(CopyFollower(child, "MNQH7")))
+        val loaded = demo.copy(groups = listOf(old), bound = mapOf(child to setOf("MNQH7")))
+        assertFalse(loaded.review(CopyAction.START, old).canStart())
+        assertFalse(loaded.review(CopyAction.FOLLOWERS, old).current(loaded))
+        assertFalse(loaded.review(CopyAction.ALL, old).current(loaded))
+        assertTrue(loaded.review(CopyAction.REMOVE, old).current(loaded))
+        assertFailsWith<IllegalArgumentException> { CopyDraft(old).group(loaded, t) }
+        assertEquals(group, CopyDraft(old).copy(confirmed = true).group(loaded, t))
+        for (retired in listOf(CopySize.CONTRACT, CopySize.RISK)) {
+            val leg = CopyFollower(child, size = retired, value = 25.0)
+            val edit = CopyDraft(group.copy(followers = listOf(leg))).copy(confirmed = true)
+            assertTrue(edit.legs.single().value.isEmpty())
+            assertFailsWith<IllegalArgumentException> { edit.group(demo, t) }
+        }
     }
 
     @Test fun followerRiskConflictBlocksStartAndMasterBracketsAreAllowed() {
@@ -50,10 +60,10 @@ class CopyEditorTest {
     }
 
     @Test fun dynamicFlattenReviewRejectsChangedBindingsButAllowsRefreshingBalances() {
-        val g = draft.matching(true).group(demo, t)
+        val g = draft.group(demo, t)
         val view = demo.copy(groups = listOf(g), bound = mapOf(child to setOf("NQH7")))
         val review = view.review(CopyAction.FOLLOWERS, g)
-        assertTrue(review.current(view.copy(accounts = demo.accounts.map { it.copy(balanceMicros = 0, symbols = emptyList()) })))
+        assertTrue(review.current(view.copy(accounts = demo.accounts.map { it.copy(balanceMicros = 0) })))
         assertFalse(review.current(view.copy(bound = mapOf(child to setOf("NQH7", "NQM7")))))
         assertFalse(review.current(view.copy(accounts = demo.accounts.map { it.copy(alias = "different") })))
         assertEquals("—", copyBalance(null))
@@ -96,7 +106,7 @@ class CopyEditorTest {
 
     @Test fun rejectUnavailableLiveFollowersAndDuplicateBindings() {
         val followers = demo.accounts.last()
-        listOf(followers.copy(live = true), followers.copy(ready = false), followers.copy(symbols = emptyList())).forEach {
+        listOf(followers.copy(live = true), followers.copy(ready = false)).forEach {
             assertFailsWith<IllegalArgumentException> { draft.group(demo.copy(accounts = listOf(demo.accounts.first(), it)), t) }
         }
         assertFailsWith<IllegalArgumentException> { draft.copy(legs = draft.legs + draft.legs).group(demo, t) }
@@ -115,10 +125,8 @@ class CopyEditorUiTest {
             var editing by remember { mutableStateOf(initial) }
             CompositionLocalProvider(LocalDensity provides Density(.7f)) {
                 TradingTheme {
-                    DesktopPanelTheme {
-                        Column(Modifier.requiredSize(360.dp, 696.dp)) {
-                            CopyEditor(editing, demo, { editing = it }, {}, { saved = it })
-                        }
+                    Column(Modifier.requiredSize(360.dp, 696.dp)) {
+                        CopyEditor(editing, demo, { editing = it }, {}, { saved = it })
                     }
                 }
             }
@@ -126,9 +134,16 @@ class CopyEditorUiTest {
     }
 
     private fun choose(tag: String, query: String, match: String) {
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
+        openMenu(tag)
         compose.onNodeWithTag("$tag-search").performTextInput(query)
         compose.onNodeWithText(match).performClick()
+    }
+
+    private fun openMenu(tag: String) {
+        val field = compose.onNodeWithTag(tag).performScrollTo()
+        val width = field.fetchSemanticsNode().size.width
+        field.performClick()
+        assertEquals(width, compose.onNodeWithTag("$tag-menu").fetchSemanticsNode().size.width)
     }
 
     @Test fun automaticByDefaultAndSearchByAliasOrId() {
@@ -147,33 +162,91 @@ class CopyEditorUiTest {
         }
     }
 
-    @Test fun selectAccountsAndSearchLoadedContracts() {
-        render(CopyDraft(name = "Cross"))
-        compose.onNodeWithTag("copy-fixed").performClick()
-        choose("copy-master-account", "101", "Alpha")
-        choose("copy-master-symbol", "NQH", "NQH7")
-        choose("copy-follower-0-account", "202", "Beta")
-        choose("copy-follower-0-symbol", "MN", "MNQH7")
-        compose.onNodeWithTag("copy-save").assertIsEnabled().performClick()
+    @Test fun fixedMatchingAndOnlyThreeSizingOptions() {
+        render(draft)
+        for (tag in listOf("copy-fixed", "copy-auto", "copy-master-symbol", "copy-follower-0-symbol")) {
+            compose.onNodeWithTag(tag).assertDoesNotExist()
+        }
+        compose.onNodeWithText("仅跟随同品种、同到期月").assertIsDisplayed()
+        val tag = "copy-follower-0-size"
+        openMenu(tag)
+        compose.onNodeWithTag("$tag-SAME").assertIsSelected()
+        compose.onNodeWithTag("$tag-FIXED").assertIsDisplayed()
+        compose.onNodeWithTag("$tag-RISK").assertDoesNotExist()
+        compose.onNodeWithTag("$tag-CONTRACT").assertDoesNotExist()
+        compose.onNodeWithTag("$tag-RATIO").performClick()
+        compose.onNodeWithTag("copy-save").assertIsNotEnabled()
+        compose.onNodeWithTag("copy-follower-0-value").performScrollTo().performTextInput("1.5")
+        compose.onNodeWithTag("copy-save").performClick()
         compose.runOnIdle {
-            assertEquals(leader, saved?.master)
-            assertEquals(child, saved?.followers?.single()?.account)
-            assertEquals("MNQH7", saved?.followers?.single()?.symbol)
+            assertEquals(CopySize.RATIO, saved?.followers?.single()?.size)
+            assertEquals(1.5, saved?.followers?.single()?.value)
         }
     }
 
+    @Test fun oldGroupCannotRunUntilAcknowledgedAndResized() {
+        val group = CopyGroup(name = "Old", master = leader,
+            followers = listOf(CopyFollower(child, "*micro", CopySize.RISK, 500.0)))
+        val view = demo.copy(groups = listOf(group))
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(.7f)) {
+                TradingTheme {
+                    Column(Modifier.requiredSize(360.dp, 696.dp)) {
+                        CopyManager(view, {}, { saved = it }, {}, {}) { _, _ -> fail("Unexpected action") }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("copy-toggle-${group.id}").assertDoesNotExist()
+        compose.onNodeWithTag("copy-flatten-${group.id}").assertDoesNotExist()
+        compose.onNodeWithTag("copy-review-${group.id}").performScrollTo().performClick()
+        compose.onNodeWithTag("copy-save").assertIsNotEnabled()
+        compose.onNodeWithTag("copy-accept-rules").performClick()
+        compose.onNodeWithTag("copy-save").assertIsNotEnabled()
+        openMenu("copy-follower-0-size")
+        compose.onNodeWithTag("copy-follower-0-size-SAME").performClick()
+        compose.onNodeWithTag("copy-save").assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(group.copy(followers = listOf(CopyFollower(child))), saved)
+        }
+    }
+
+    @Test fun realDockAndEditorInheritWorkspaceBackground() {
+        val store = MemorySnapshotStore()
+        val controller = CopyController(TradingRuntime(store, includeDemoBrokers = true), store)
+        var settings by mutableStateOf(ThemeSettings(ThemePreset.LIGHT))
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(.7f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                    TradingTheme(settings) {
+                        Column(Modifier.requiredSize(360.dp, 696.dp)) { DesktopCopyPanel(controller) {} }
+                    }
+                }
+            }
+            fun assertSurface() {
+                val pixels = compose.onNodeWithTag("copy-manager").captureToImage().toPixelMap()
+                assertEquals(themePalette(settings).Surface.toArgb(), pixels[2, pixels.height / 2].toArgb())
+            }
+            assertSurface()
+            compose.onNodeWithTag("copy-new").performClick()
+            assertSurface()
+            compose.runOnIdle { settings = ThemeSettings(ThemePreset.DARK) }
+            assertSurface()
+            compose.runOnIdle { settings = ThemeSettings(ThemePreset.LIGHT, mapOf("SURFACE" to "#FAF5EE")) }
+            assertSurface()
+        } finally { controller.close() }
+    }
+
     @Test fun dockShowsBalancesBoundContractsAndActivity() {
-        val group = draft.matching(true).group(demo, CopyWords(false))
+        val group = draft.group(demo, CopyWords(false))
         val view = demo.copy(groups = listOf(group), active = setOf(group.id), logs = listOf("12-27 18:00:01  example"),
             bound = mapOf(leader to setOf("NQH7"), child to setOf("NQH27")))
         var paused = ""
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(.7f)) {
                 TradingTheme {
-                    DesktopPanelTheme {
-                        Column(Modifier.requiredSize(360.dp, 696.dp)) {
-                            CopyManager(view, {}, {}, { paused = it }, {}) { _, _ -> }
-                        }
+                    Column(Modifier.requiredSize(360.dp, 696.dp)) {
+                        CopyManager(view, {}, {}, { paused = it }, {}) { _, _ -> }
                     }
                 }
             }
@@ -193,7 +266,9 @@ class CopyEditorUiTest {
     @Test fun explicitSaveAndIndependentProtection() {
         render(draft)
         compose.onNodeWithTag("copy-mode-ORDER").performClick()
-        compose.onNodeWithTag("copy-follower-0-protection").performScrollTo().performClick()
+        openMenu("copy-follower-0-protection")
+        compose.onNodeWithTag("copy-follower-0-protection-DISTANCE").assertIsSelected()
+        compose.onNodeWithTag("copy-follower-0-protection-PRICE").assertIsDisplayed()
         compose.onNodeWithTag("copy-follower-0-protection-INDEPENDENT").performClick()
         compose.onNodeWithTag("copy-save").assertIsNotEnabled()
         compose.onNodeWithTag("copy-follower-0-sl").performScrollTo().performTextInput("24")

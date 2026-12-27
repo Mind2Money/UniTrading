@@ -5,21 +5,25 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.datetime.LocalDate
+import kotlinx.serialization.json.Json
 import java.nio.file.Files
 import kotlin.math.abs
 import kotlin.test.*
 
 private fun instrument(name: String, decimals: Int, tick: Long, value: Long) = Instrument(
     name, name, "期货", decimals, tick, value, minLotsHundredths = 100, lotStepHundredths = 100,
-    futures = FuturesContractSpec(name.dropLast(2), "CME", value / 250000.0)
+    futures = FuturesContractSpec(name.trimEnd { it.isDigit() }.dropLast(1), "CME", value / 250000.0, LocalDate(2027, 3, 19))
 )
 
 private val tdv = instrument("NQH7", 6, 250000L, 5000000L)
-private val rith = instrument("MNQH27", 2, 25L, 500000L)
+private val rith = instrument("NQH27", 2, 25L, 5000000L)
+private val micro = instrument("MNQH27", 2, 25L, 500000L)
 private val from = CopyAccount("tdv", "a")
 private val to = CopyAccount("rith", "b")
-private val same = CopyFollower(to, rith.symbol, maxContracts = 100)
-private val config = CopyGroup(name = "Sim", master = from, symbol = tdv.symbol, followers = listOf(same))
+private val follower = CopyFollower(to, maxContracts = 100)
+private val same = follower.copy(symbol = rith.symbol)
+private val config = CopyGroup(name = "Sim", master = from, followers = listOf(follower))
 
 private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnvironment) : BrokerPlugin, AccountSession {
     override val descriptor = BrokerDescriptor(key.broker, key.broker, "", environment = env)
@@ -110,27 +114,102 @@ class CopyEngineTest {
         CopyLink(a.endpoint, follower.endpoint, CopyPlan(tdv, rith, rule), mode, a.endpoint.frame(),
             follower.endpoint.frame(), { true }, {}, {})
 
-    @Test fun matchingRequiresUniqueMonthAndCompatibleProduct() {
+    @Test fun matchingRequiresUniqueSameProductAndDeliveryMonth() {
         val full = tdv.copy(symbol = "NQH2027")
         val other = tdv.copy(symbol = "NQM27")
-        val choices = listOf(full, rith, other, tdv.copy(symbol = "@NQ", isContinuous = true))
+        val continuous = tdv.copy(symbol = "@NQ", isContinuous = true)
+        val otherExpiry = rith.copy(futures = rith.futures!!.copy(expirationDate = LocalDate(2037, 3, 20)))
+        val choices = listOf(full, micro, other, continuous, otherExpiry)
         assertEquals(full, CopyMatch(tdv, COPY_AUTO).resolve(choices))
-        assertEquals(rith, CopyMatch(tdv, COPY_MICRO).resolve(choices))
-        assertEquals(full, CopyMatch(rith, COPY_STANDARD).resolve(choices))
-        assertNull(CopyMatch(tdv, COPY_AUTO).resolve(listOf(other, rith)))
-        val nextDecade = tdv.copy(symbol = "NQH" + (java.time.Year.now().value + 12))
-        val oneDigit = tdv.copy(symbol = "NQH" + nextDecade.symbol.last())
+        assertEquals(tdv, CopyMatch(rith, COPY_AUTO).resolve(listOf(tdv, micro)))
+        assertNull(CopyMatch(tdv, COPY_AUTO).resolve(listOf(other, micro, continuous, otherExpiry)))
+        assertNull(CopyMatch(micro, COPY_AUTO).resolve(listOf(tdv, rith)))
+        val microTdv = instrument("MNQH7", 6, 250000L, 500000L)
+        assertEquals(micro, CopyMatch(microTdv, COPY_AUTO).resolve(listOf(rith, micro)))
+        assertEquals(100L, CopyPlan(microTdv, micro, same.copy(symbol = micro.symbol)).target(100))
+        val year = java.time.Year.now(java.time.ZoneOffset.UTC).value
+        val noExpiry = tdv.copy(symbol = "NQH$year", futures = tdv.futures!!.copy(expirationDate = null))
+        val short = noExpiry.copy(symbol = "NQH" + year.toString().last())
+        assertEquals(noExpiry, CopyMatch(short, COPY_AUTO).resolve(listOf(noExpiry)))
+        val nextDecade = noExpiry.copy(symbol = "NQH" + (year + 12))
+        val oneDigit = nextDecade.copy(symbol = "NQH" + nextDecade.symbol.last())
         assertNull(CopyMatch(oneDigit, COPY_AUTO).resolve(listOf(nextDecade)))
-        assertFails { CopyMatch(tdv, COPY_AUTO).resolve(choices + tdv) }
-        assertFails { CopyMatch(tdv.copy(symbol = "ZNH7"), COPY_MICRO) }
-        assertFails { CopyMatch(tdv.copy(symbol = "@NQ", isContinuous = true), COPY_AUTO) }
-        assertFails { config.copy(symbol = COPY_AUTO).validate(emptyList()) }
-        assertFails { config.copy(followers = listOf(CopyFollower(to))).validate(emptyList()) }
+        assertFails { CopyMatch(tdv, COPY_AUTO).resolve(choices + rith) }
+        assertFails { CopyMatch(continuous, COPY_AUTO) }
+        assertFails { CopyMatch(tdv, "*micro") }
+        assertFails { CopyMatch(micro, "*standard") }
+    }
+
+    @Test fun retiredSelectorsAndSizingCannotBeSavedOrPlanned() {
+        assertEquals(listOf(CopySize.SAME, CopySize.FIXED, CopySize.RATIO), CopySize.entries.filter { it.supported })
+        assertFalse(config.needsReview)
+        for (legacy in listOf(
+            config.copy(symbol = tdv.symbol, followers = listOf(same)),
+            config.copy(followers = listOf(same)),
+            config.copy(followers = listOf(follower.copy(symbol = "*micro"))),
+            config.copy(followers = listOf(follower.copy(symbol = "*standard"))),
+            config.copy(followers = listOf(follower.copy(size = CopySize.CONTRACT))),
+            config.copy(followers = listOf(follower.copy(size = CopySize.RISK, value = 100.0))),
+        )) {
+            assertTrue(legacy.needsReview)
+            assertFails { legacy.validate(emptyList()) }
+        }
+        for (size in listOf(CopySize.CONTRACT, CopySize.RISK)) {
+            assertFails { CopyPlan(tdv, rith, same.copy(size = size)) }
+        }
+    }
+
+    @Test fun oldRulesRemainEditableButCannotTradeOrFlattenOtherPositions() = runBlocking {
+        val store = MemorySnapshotStore()
+        val old = config.copy(symbol = tdv.symbol, followers = listOf(same.copy(size = CopySize.RISK, value = 100.0)))
+        val c = Sandbox(CopyAccount("second-tdv", "c"), tdv, BrokerEnvironment.REMOTE_DEMO)
+        val d = Sandbox(CopyAccount("second-rith", "d"), rith, BrokerEnvironment.RITHMIC_PAPER)
+        val valid = CopyGroup(name = "Other", master = c.key, followers = listOf(CopyFollower(d.key)))
+        val oldConversion = CopyGroup(name = "Legacy", master = CopyAccount("tdv", "e"), followers = listOf(
+            CopyFollower(CopyAccount("rith", "f"), symbol = "*micro", size = CopySize.CONTRACT)))
+        val groups = listOf(old, oldConversion, valid)
+        store.write("desktop-copy-v1", """{"groups":${Json.encodeToString(groups)},"logs":["prior"]}""")
+        val lock = Files.createTempFile("copy", ".lock")
+        val ctrl = CopyController(TradingRuntime(store, listOf(a, b, c, d)), store, lock)
+        try {
+            withTimeout(10000) {
+                val loaded = ctrl.state.first { it.accounts.size == 4 }
+                assertEquals(groups, loaded.groups)
+                assertTrue(loaded.active.isEmpty())
+                ctrl.start(old.id)
+                val blocked = ctrl.state.first { it.logs.size > loaded.logs.size }
+                assertTrue("旧规则已停用" in blocked.message, blocked.message)
+                assertTrue(blocked.active.isEmpty())
+
+                b.fill(100)
+                ctrl.flatten(old.id, false)
+                val unchanged = ctrl.state.first { it.logs.size > blocked.logs.size }
+                assertEquals(100L, b.net)
+                assertEquals(groups, unchanged.groups)
+                assertEquals("prior", unchanged.logs.last())
+                ctrl.start(valid.id)
+                ctrl.state.first { valid.id in it.active }
+                c.fill(100)
+                d.state.first { it.positions.isNotEmpty() }
+                assertEquals(100L, d.net)
+                assertTrue(b.sent.isEmpty())
+
+                b.fill(0)
+                ctrl.save(config)
+                val saved = ctrl.state.first { config in it.groups }
+                assertEquals(setOf(valid.id), saved.active)
+                ctrl.start(config.id)
+                ctrl.state.first { config.id in it.active }
+                a.fill(200)
+                b.state.first { it.positions.isNotEmpty() }
+                assertEquals(200L, b.sent.single().lotsHundredths)
+            }
+        } finally { ctrl.close(); Files.deleteIfExists(lock) }
     }
 
     private suspend fun exerciseAuto(
         dest: Sandbox = b,
-        group: CopyGroup = config.copy(symbol = COPY_AUTO, followers = listOf(CopyFollower(dest.key, COPY_MICRO))),
+        group: CopyGroup = config,
         block: suspend (CopyController, TradingRuntime, CopyGroup) -> Unit
     ) {
         val store = MemorySnapshotStore()
@@ -160,7 +239,7 @@ class CopyEngineTest {
             assertEquals(listOf(rith.symbol), b.sent.map { it.symbol })
             assertEquals(setOf(tdv.symbol), ctrl.state.value.bound[from])
             assertEquals(setOf(rith.symbol), ctrl.state.value.bound[to])
-            assertTrue(ctrl.state.value.logs.any { "NQH7 → b MNQH27" in it })
+            assertTrue(ctrl.state.value.logs.any { "NQH7 → b NQH27" in it })
             ctrl.pause(g.id)
             ctrl.state.first { it.active.isEmpty() }
             val other = b.state.value.positions.single().copy(id = "other", symbol = "ESH7")
@@ -174,9 +253,9 @@ class CopyEngineTest {
     }
 
     @Test fun autoFindsMissingSameProductAfterOrderAndCancelsWithoutReentry() = runBlocking {
-        val other = Sandbox(to, tdv.copy(symbol = "NQH27"), BrokerEnvironment.RITHMIC_PAPER)
+        val other = Sandbox(to, rith, BrokerEnvironment.RITHMIC_PAPER)
         other.instruments = emptyList()
-        val group = config.copy(symbol = COPY_AUTO, mode = CopyMode.ORDER, followers = listOf(CopyFollower(to)))
+        val group = config.copy(mode = CopyMode.ORDER)
         exerciseAuto(other, group) { ctrl, _, g ->
             ctrl.start(g.id)
             ctrl.state.first { g.id in it.active }
@@ -192,12 +271,12 @@ class CopyEngineTest {
     }
 
     @Test fun automaticOrdersKeepSeparateLedgersAcrossContracts() = runBlocking {
-        val other = tdv.copy(symbol = "ESH7")
-        val micro = rith.copy(symbol = "MESH27")
+        val other = instrument("ESH7", 6, 250000L, 12500000L)
+        val secondSpec = instrument("ESH27", 2, 25L, 12500000L)
         a.instruments += other
-        b.instruments += micro
-        b.market.value = b.market.value.copy(quotes = b.market.value.quotes + (micro.symbol to Quote(b.price, b.price, 100)))
-        val g = config.copy(symbol = COPY_AUTO, mode = CopyMode.ORDER, followers = listOf(CopyFollower(to, COPY_MICRO)))
+        b.instruments += secondSpec
+        b.market.value = b.market.value.copy(quotes = b.market.value.quotes + (secondSpec.symbol to Quote(b.price, b.price, 100)))
+        val g = config.copy(mode = CopyMode.ORDER)
         exerciseAuto(b, g) { ctrl, _, _ ->
             ctrl.start(g.id)
             ctrl.state.first { g.id in it.active }
@@ -206,10 +285,10 @@ class CopyEngineTest {
             val second = first.copy(id = "another", request = first.request.copy(symbol = other.symbol))
             a.state.value = a.state.value.copy(orders = listOf(first, second))
             b.state.first { it.orders.size == 2 }
-            assertEquals(setOf("MNQH27", "MESH27"), b.sent.map { it.symbol }.toSet())
+            assertEquals(setOf("NQH27", "ESH27"), b.sent.map { it.symbol }.toSet())
             a.state.value = a.state.value.copy(orders = listOf(second))
             val remaining = b.state.first { it.orders.size == 1 }
-            assertEquals("MESH27", remaining.orders.single().request.symbol)
+            assertEquals("ESH27", remaining.orders.single().request.symbol)
             a.state.value = a.state.value.copy(orders = emptyList())
             b.state.first { it.orders.isEmpty() }
             assertEquals(2, b.sent.size)
@@ -242,16 +321,16 @@ class CopyEngineTest {
     }
 
     @Test fun autoRefusesWrongProductAndNeverRetries() = runBlocking {
-        val g = config.copy(symbol = COPY_AUTO, followers = listOf(CopyFollower(to)))
-        exerciseAuto(b, g) { ctrl, _, _ ->
+        val wrong = Sandbox(to, micro, BrokerEnvironment.RITHMIC_PAPER)
+        exerciseAuto(wrong) { ctrl, _, g ->
             ctrl.start(g.id)
             ctrl.state.first { g.id in it.active }
             a.fill(100)
             ctrl.state.first { it.status[to]?.startsWith("暂停") == true }
             a.fill(200)
             delay(200)
-            assertEquals(1, b.queries.size)
-            assertTrue(b.sent.isEmpty())
+            assertEquals(listOf("NQH"), wrong.queries)
+            assertTrue(wrong.sent.isEmpty())
             assertTrue(ctrl.state.value.bound.isEmpty())
         }
     }
@@ -288,34 +367,35 @@ class CopyEngineTest {
     }
 
     @Test fun contractsAndPricePrecision() {
-        val plan = CopyPlan(tdv, rith, same.copy(size = CopySize.CONTRACT))
+        val plan = CopyPlan(tdv, rith, same)
         assertEquals(1000000L, plan.price(10000000000L))
-        assertEquals(-2000L, plan.target(-200, null, null))
-        assertEquals(100L, CopyPlan(rith, tdv, same.copy(symbol = tdv.symbol, size = CopySize.CONTRACT)).target(1500, null, null))
+        assertEquals(-200L, plan.target(-200))
+        assertEquals(1500L, CopyPlan(rith, tdv, same.copy(symbol = tdv.symbol)).target(1500))
         assertFails { plan.price(10000000001L) }
-        for (bad in listOf("MNQM27","MNQH28","MESH27","@MNQ"))
+        for (bad in listOf("NQM27", "NQH28", "ESH27", "@NQ"))
             assertFails { CopyPlan(tdv, rith.copy(symbol = bad), same.copy(symbol = bad)) }
+        assertFails { CopyPlan(tdv, micro, same.copy(symbol = micro.symbol)) }
+        assertFails { CopyPlan(micro, tdv, same.copy(symbol = tdv.symbol)) }
         assertFails { CopyPlan(tdv, rith.copy(tickValueMicrosPerLot = 1), same) }
+        assertFails { CopyPlan(tdv, rith.copy(futures = rith.futures!!.copy(pointValue = 2.0)), same) }
     }
 
-    @Test fun riskSizingAndProtection() {
-        val risk = CopyPlan(tdv, rith, same.copy(size = CopySize.RISK, value = 100.0))
-        assertEquals(1000L, risk.target(100, a.price, a.price - 20 * tdv.tickSize))
-        assertFails { risk.target(100, a.price, null) }
-        assertEquals(999525L, risk.protection(Side.BUY, a.price, a.price - 20 * tdv.tickSize, null, 1000025L).first)
+    @Test fun sizingAndProtection() {
+        val distance = CopyPlan(tdv, rith, same)
+        assertEquals(999525L, distance.protection(Side.BUY, a.price, a.price - 20 * tdv.tickSize, null, 1000025L).first)
         val price = CopyPlan(tdv, rith, same.copy(protection = CopyProtection.PRICE))
         assertEquals(999500L, price.protection(Side.BUY, a.price, a.price - 20 * tdv.tickSize, null, 1000025L).first)
         val independent = CopyPlan(tdv, rith, same.copy(protection = CopyProtection.INDEPENDENT, stopTicks = 10, targetTicks = 30))
         assertEquals(1000250L to 999250L, independent.protection(Side.SELL, a.price, null, null, b.price))
-        assertEquals(-300L, CopyPlan(tdv, rith, same.copy(size = CopySize.FIXED, value = 3.0)).target(-1900, null, null))
+        assertEquals(-300L, CopyPlan(tdv, rith, same.copy(size = CopySize.FIXED, value = 3.0)).target(-1900))
     }
 
     @Test fun noCyclesOrDuplicateBindings() {
         config.validate(emptyList())
         assertFails { config.copy(master = to).validate(emptyList()) }
-        assertFails { config.copy(followers = listOf(same,same)).validate(emptyList()) }
+        assertFails { config.copy(followers = listOf(follower, follower)).validate(emptyList()) }
         assertFails { config.copy(id = "other").validate(listOf(config)) }
-        assertFails { config.copy(followers = listOf(same.copy(value = Double.NaN))).validate(emptyList()) }
+        assertFails { config.copy(followers = listOf(follower.copy(value = Double.NaN))).validate(emptyList()) }
         assertFails { link(follower = Sandbox(to, rith, BrokerEnvironment.RITHMIC_LIVE)) }
         a.fill(100)
         assertFails { link() }
@@ -427,7 +507,7 @@ class CopyEngineTest {
         val runtime = TradingRuntime(store, listOf(a,b,deny))
         val lock = Files.createTempFile("copy", ".lock")
         val ctrl = CopyController(runtime, store, lock)
-        val g = config.copy(followers = listOf(same, same.copy(account = deny.key)))
+        val g = config.copy(followers = listOf(follower, follower.copy(account = deny.key)))
         try {
             withTimeout(8000) {
                 ctrl.state.first { it.accounts.size == 3 }
@@ -455,10 +535,10 @@ class CopyEngineTest {
     }
 
     @Test fun rithmicToTradovateAndPartialSnapshots() = runBlocking {
-        val back = same.copy(account = from, symbol = tdv.symbol, size = CopySize.CONTRACT)
+        val back = same.copy(account = from, symbol = tdv.symbol)
         val engine = CopyLink(b.endpoint, a.endpoint, CopyPlan(rith, tdv, back), CopyMode.FILL, b.endpoint.frame(),
             a.endpoint.frame(), { true }, {}, {})
-        b.fill(-2000)
+        b.fill(-200)
         a.state.value = a.state.value.copy(holdingsComplete = false)
         engine.step()
         assertTrue(a.sent.isEmpty())
@@ -485,14 +565,16 @@ class CopyEngineTest {
         assertEquals(200L, b.net)
     }
 
-    @Test fun riskDoesNotWidenAfterStopEdit() = runBlocking {
-        val engine = link(rule = same.copy(size = CopySize.RISK, value = 10.0))
+    @Test fun stopEditDoesNotResizeFixedQuantity() = runBlocking {
+        val engine = link(rule = same.copy(size = CopySize.FIXED, value = 2.0))
         a.fill(100)
         repeat(2) { engine.step() }
         val p = a.state.value.positions.single().copy(stopLoss = a.price - tdv.tickSize * 40)
         a.state.value = a.state.value.copy(positions = listOf(p))
-        assertFails { engine.step() }
-        assertEquals(b.price - rith.tickSize * 20, b.state.value.positions.single().stopLoss)
+        repeat(2) { engine.step() }
+        assertEquals(b.price - rith.tickSize * 40, b.state.value.positions.single().stopLoss)
+        assertEquals(200L, b.net)
+        assertEquals(1, b.sent.size)
     }
 
     @Test fun pauseAndFlattenAreSeparateActions() = runBlocking {

@@ -86,7 +86,6 @@ internal class CopyLink(
     private val destination = CopyLedger(initialChild.fills)
     private val allowed = mutableSetOf<String>()
     private var mirror: Pair<String, String>? = null
-    private var riskTarget = 0L
     private var lastProtection: Pair<Long?, Long?>? = null
     private var waitingSince: Long? = null
     private var lastSource: CopyFrame? = null
@@ -142,10 +141,8 @@ internal class CopyLink(
         if (f.position == null && f.orders.any { it.isProtection } && mirror == null) return pending("保护单清理")
         if (mode == CopyMode.ORDER && resting(m, f)) return
         val p = m.position
-        if (p == null) riskTarget = 0
         if (f.net != 0L && m.net.sign != f.net.sign) {
             close(m, f)
-            riskTarget = 0
             return
         }
         if (p == null) {
@@ -154,8 +151,7 @@ internal class CopyLink(
         }
         if (plan.rule.protection != CopyProtection.INDEPENDENT && p.stopLoss == null && f.position == null)
             return pending("主仓止损，未开仓")
-        val target = if (plan.rule.size == CopySize.RISK && riskTarget.sign == m.net.sign) riskTarget
-            else plan.target(m.net, p.entryPrice, p.stopLoss).also { riskTarget = it }
+        val target = plan.target(m.net)
         if (target == 0L) {
             if (f.net != 0L) close(m, f) else synced("同步 · 目标不足一张")
             return
@@ -196,7 +192,6 @@ internal class CopyLink(
         if (!f.covered()) return pending("保护单归属或数量与仓位不符", 12000)
         if ((levels.second == null) != (protection.second == null))
             return pending("止盈腿不一致，保留现有保护")
-        protection.first?.let { verifyBudget(actual.side, actual.entryPrice, it, actual.lotsHundredths) }
         if (lastProtection != null && levels != lastProtection) error("跟随账户保护价被单独修改，请核对")
         if (levels != protection) {
             val changeStop = levels.first != protection.first
@@ -220,18 +215,7 @@ internal class CopyLink(
         val entry = order.entryPrice ?: requireNotNull(if (order.side == Side.BUY) q?.ask else q?.bid) { "跟随合约缺少报价，请加入自选" }
         val (stop, take) = plan.protection(order.side, basis, sl, tp, entry)
         requireNotNull(stop) { "入场跟单必须有止损" }
-        verifyBudget(order.side, entry, stop, order.lotsHundredths)
         return order.copy(stopLoss = stop, takeProfit = take)
-    }
-
-    private fun verifyBudget(side: Side, entry: Long, stop: Long, qty: Long) {
-        if (plan.rule.size == CopySize.RISK && (entry - stop).sign == side.direction.sign) {
-            val cost = java.math.BigDecimal.valueOf(abs(entry - stop))
-                .multiply(java.math.BigDecimal.valueOf(plan.dest.tickValueMicrosPerLot))
-                .multiply(java.math.BigDecimal.valueOf(qty / 100))
-            require(cost <= java.math.BigDecimal.valueOf(plan.rule.value).movePointRight(6)
-                .multiply(java.math.BigDecimal.valueOf(plan.dest.tickSize))) { "跟随报价超出风险预算" }
-        }
     }
 
     private suspend fun place(m: CopyFrame, f: CopyFrame, order: OrderRequest, increasing: Boolean): String? =
@@ -391,7 +375,7 @@ internal class CopyLink(
     private fun mirrored(leader: PendingOrder): OrderRequest? {
         val r = leader.request
         val entry = requireNotNull(r.entryPrice)
-        val units = plan.target(r.lotsHundredths, entry, r.stopLoss)
+        val units = plan.target(r.lotsHundredths)
         if (units == 0L) return null
         return attach(OrderRequest(plan.dest.symbol, r.side, r.kind, units, plan.price(entry)), entry, r.stopLoss, r.takeProfit)
     }

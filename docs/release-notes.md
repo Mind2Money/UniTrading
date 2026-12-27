@@ -2,8 +2,8 @@
 
 ## 简体中文
 
-- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。新建组默认跟随主账户实际交易的同品种同月合约，可选大小合约转换或指定合约。自动模式请先用空仓且无挂单的券商模拟账户手动启动。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
-- 桌面跟单面板显示主从账户别名、余额和风控状态，跟随账户沿用原有交易限制。右侧依次为警报、社区和跟单，设置固定在底部。可从「设置 → 更多」导出最近 250 条本机跟单日志。
+- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数、固定手数或倍数跟单。使用旧版指定合约、合约转换或固定风险的组须重新确认并保存。请先用空仓且无挂单的券商模拟账户手动启动。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
+- 桌面跟单面板沿用主界面底色，下拉菜单与输入框等宽。面板显示主从账户别名、余额和风控状态，跟随账户沿用原有交易限制。右侧依次为警报、社区和跟单，设置固定在底部。可从「设置 → 更多」导出最近 250 条本机跟单日志。
 
 - 桌面和平板右侧栏新增离线帮助中心，可搜索 02–10 的九份图文手册、放大截图、展开阅读和继续上次阅读。桌面按 F1 可快速搜索，已启用的 F1 交易快捷键优先。
 - 在行情、布局、指标、绘图、警报、回放、交易与风控、下单和交易记录中可查看相关操作。展开持仓遇到“数量不符”或“待核对”时，可直接查看对应的排查步骤。
@@ -67,8 +67,8 @@
 
 ## English
 
-- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Test with paper accounts first. New groups match the actual product and expiry automatically, with optional micro/standard conversion or fixed contracts. Start Auto with all accounts flat and no working orders. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
-- The docked Copy panel shows aliases, confirmed balances and account risk controls. Existing restrictions still apply. The desktop rail places Community and Copy below Alerts and pins Settings at the bottom. Export the latest 250 local Copy events in Settings → More.
+- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Test with paper accounts first. Copy matches only the same product and expiry. Choose the same quantity, a fixed quantity or a multiplier. Review and save groups that previously used fixed contracts, contract conversion or risk sizing before starting. Start with all accounts flat and no working orders. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
+- The Copy panel inherits the workspace background and its menus match the field width. The docked Copy panel shows aliases, confirmed balances and account risk controls. Existing restrictions still apply. The desktop rail places Community and Copy below Alerts and pins Settings at the bottom. Export the latest 250 local Copy events in Settings → More.
 
 - Open the offline Help center from the desktop or tablet sidebar. Search nine illustrated Chinese guides (02–10), enlarge images, expand the reader or resume at the last step. Press F1 to search on desktop unless an active trading shortcut uses that key.
 - Open relevant instructions from watchlists, layouts, indicators, drawings, alerts, replay, risk settings, order entry and trading records. Expanded positions link to separate instructions for size mismatches and unverified protection.
