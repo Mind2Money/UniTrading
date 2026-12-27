@@ -100,32 +100,34 @@ class CopyLimitsTest {
         a.fill(-200, symbol = "ESH7")
         val order = OrderRequest(tdv.symbol, Side.BUY, OrderKind.LIMIT, 300, a.price)
         val snapshot = a.state.value.let { it.copy(orders = it.orders + PendingOrder("working", order, 0)) }
-        assertEquals(CopyLimit(10,5,3,0,2,setOf(b.key)),g.limit(cache, snapshot,0))
+        val setup = CopyTrialSetup(tdv.symbol, g.members().associateWith { 1 })
+        val quotas = requireNotNull(g.quotas(cache, setup)).values
         val ledger = CopyReservations()
+        assertEquals(CopyLimit(10,5,3,0,2,setOf(b.key)),g.limit(cache, setup, snapshot, ledger))
         val first = RiskCheck.Place(order.copy(lotsHundredths = 200))
-        val receipt = ledger.reserve(a.key,snapshot,10,first) {}
+        val receipt = ledger.reserve(a.key,snapshot,quotas,first) {}
         assertEquals(200L, ledger.outstanding(a.key,snapshot))
-        assertFails { ledger.reserve(a.key,snapshot,10,first) {} }
+        assertFails { ledger.reserve(a.key,snapshot,quotas,first) {} }
         receipt!!.finish(TradeResult(true,"accepted","next"))
         assertEquals(200L, ledger.outstanding(a.key,snapshot))
         val received = snapshot.copy(orders = snapshot.orders + PendingOrder("next", first.request, 0))
         assertEquals(0L, ledger.outstanding(a.key,received))
-        assertEquals(0,g.limit(cache,received,0)?.remaining)
-        assertFails { ledger.reserve(a.key,received,10,RiskCheck.Change("working",a.price,400)) {} }
-        assertNull(ledger.reserve(a.key,received,10,RiskCheck.Change("working",a.price,200)) {})
-        assertNull(ledger.reserve(a.key,received,10,RiskCheck.Place(order.copy(side=Side.SELL,kind=OrderKind.MARKET))) {})
-        ledger.reserve(a.key,snapshot,10,first) {}!!.finish(null)
+        assertEquals(0,g.limit(cache,setup,received,ledger)?.remaining)
+        assertFails { ledger.reserve(a.key,received,quotas,RiskCheck.Change("working",a.price,400)) {} }
+        assertNull(ledger.reserve(a.key,received,quotas,RiskCheck.Change("working",a.price,200)) {})
+        assertNull(ledger.reserve(a.key,received,quotas,RiskCheck.Place(order.copy(side=Side.SELL,kind=OrderKind.MARKET))) {})
+        ledger.reserve(a.key,snapshot,quotas,first) {}!!.finish(null)
         assertEquals(200L, ledger.outstanding(a.key,snapshot))
     }
 
     @Test fun onlyConfirmedLowCapCanReplaceUnknownAndOnlyRequestedAccountIsChecked() = runBlocking {
-        b.instruments = emptyList()
+        b.capacity = null
         exercise {
             val g = group(a,b)
             save(g)
             state.first { g in it.groups }
             start(g.id)
-            state.first { it.message.contains("没有可试算") }
+            state.first { it.message.contains("试算无结果") }
             assertTrue(state.value.active.isEmpty())
             confirmLimit(b.key, 4)
             state.first { it.capacities[b.key]?.max == 4 }
@@ -134,7 +136,7 @@ class CopyLimitsTest {
             a.capacity = 900
             recheck(a.key)
             state.first { it.capacities[a.key]?.max == 9 }
-            assertEquals(mapOf("A" to 2), checks)
+            assertEquals(mapOf("A" to 2, "B" to 1), checks)
             confirmLimit(a.key, 10)
             state.first { "不能超过" in it.message }
             assertEquals(9, state.value.capacities[a.key]?.max)
@@ -273,6 +275,160 @@ class CopyLimitsTest {
             a.fill(0)
             b.state.first { it.positions.isEmpty() }
             assertEquals(1,b.sent.size)
+        }
+    }
+
+    @Test fun selectedTrialIsNotFirstQuoteAndEachExpiryHasItsOwnCache() = runBlocking {
+        val g = group(a, b)
+        val store = MemorySnapshotStore()
+        a.instruments += tdv.copy(symbol = "MNQH7")
+        b.instruments += rith.copy(symbol = "MNQH27")
+        a.instruments += tdv.copy(symbol = "NQM7")
+        b.instruments += rith.copy(symbol = "NQM27")
+        val micro = CopyTrialSetup("MNQH7", mapOf(a.key to 10, b.key to 5))
+        val mini = CopyTrialSetup("NQH7", micro.ratios)
+        exercise(store = store) {
+            save(g)
+            state.first { g in it.groups }
+            suspend fun review(setup: CopyTrialSetup): CopyLimit {
+                start(g.id, setup)
+                val active = state.first { g.id in it.active || it.message.startsWith("操作未完成") }
+                assertTrue(g.id in active.active, active.message)
+                val limit = active.limits.getValue(g.id)
+                stopTeam()
+                return limit
+            }
+            val first = review(micro)
+            assertEquals(2, first.miniMax)
+            assertEquals(10, first.microMax)
+            assertEquals(listOf("MNQH7"), a.probes)
+            assertEquals(listOf("MNQH27"), b.probes)
+            assertEquals(1, review(micro.copy(ratios = g.members().associateWith { 10 })).miniMax)
+            assertEquals(50, review(mini).microMax)
+            review(CopyTrialSetup("NQM7", mini.ratios))
+            review(micro)
+            assertEquals(listOf("MNQH7", "NQH7", "NQM7"), a.probes)
+            assertEquals(listOf("MNQH27", "NQH27", "NQM27"), b.probes)
+        }
+        exercise(store = store) {
+            assertEquals(micro, state.value.trialSetups[g.id])
+            start(g.id, mini)
+            state.first { g.id in it.active }
+            assertEquals(mapOf("A" to 3, "B" to 3), checks)
+        }
+    }
+
+    @Test fun selectedPairLimitsLeaderEntryChangesReversalAndExternalFillsUntilPause() = runBlocking {
+        a.instruments += tdv.copy(symbol = "ESH7")
+        b.instruments += rith.copy(symbol = "ESH27")
+        b.market.value = b.market.value.copy(quotes = b.market.value.quotes + ("ESH27" to Quote(b.price, b.price, 100)))
+        exercise { runtime ->
+            val g = group(a,b)
+            arm(g,10)
+            val policy = assertNotNull(runtime.accountRisk.copyPolicy.value)
+            val guard = runtime.accountRisk.guard(a,a)
+            val req = OrderRequest("ESH7", Side.BUY, OrderKind.MARKET, 100)
+            for (symbol in listOf("ESH7", "NQM7", "MNQH8", "NQH37", "@NQ")) {
+                val entry = req.copy(symbol = symbol)
+                assertEquals(0L, policy.room(a, a, entry))
+                assertContains(assertNotNull(runtime.accountRisk.copyRefusal(a,a,RiskCheck.Place(entry))), "MNQH7")
+                assertFalse(guard.placeOrder("blocked", entry).accepted)
+                assertFalse(guard.placeOrder("blocked-limit", entry.copy(kind = OrderKind.LIMIT, entryPrice = a.price)).accepted)
+            }
+            assertNull(policy.room(c, c, req))
+            assertEquals(1000L, policy.room(a, a, req.copy(symbol = "MNQH7")))
+            a.fill(100, symbol = req.symbol)
+            val sell = req.copy(side = Side.SELL)
+            assertFails { policy.reserve(a, a, RiskCheck.Place(req)) }
+            assertFails { policy.reserve(a, a, RiskCheck.Place(sell.copy(lotsHundredths = 200))) }
+            val reduction = assertNotNull(policy.reserve(a, a, RiskCheck.Place(sell)))
+            assertTrue(reduction.validForSend())
+            a.fill(100)
+            b.state.first { it.positions.isNotEmpty() }
+            assertEquals(setOf("NQH7"), state.value.bound[a.key])
+            assertEquals(listOf("NQH27"), b.sent.map { it.symbol })
+            a.fill(0, symbol = req.symbol)
+            assertFalse(reduction.validForSend())
+            val outside = PendingOrder("outside", req.copy(kind = OrderKind.LIMIT, entryPrice = a.price), 0)
+            a.state.value = a.state.value.copy(orders = a.state.value.orders + outside)
+            assertFails { policy.reserve(a, a, RiskCheck.Change("outside", a.price, 200)) }
+            assertFails { policy.reserve(a, a, RiskCheck.Change("outside", a.price, null)) }
+            stopTeam()
+            assertNull(policy.room(a, a, req))
+            assertNull(policy.reserve(a, a, RiskCheck.Place(req)))
+            assertNull(runtime.accountRisk.copyRefusal(a,a,RiskCheck.Place(req)))
+        }
+    }
+
+    @Test fun invalidSetupOrOutOfScopeWorkingOrderStopsBeforeAnyProbe() = runBlocking {
+        exercise {
+            val g = group(a, b)
+            val selected = CopyTrialSetup("NQH7", g.members().associateWith { 10 })
+            save(g)
+            state.first { g in it.groups }
+            suspend fun blocked(setup: CopyTrialSetup) {
+                val logs = state.value.logs
+                start(g.id, setup)
+                val after = state.first { it.logs != logs }
+                assertContains(after.message, "操作未完成")
+                assertTrue(after.active.isEmpty())
+                assertTrue(checks.isEmpty())
+            }
+            blocked(selected.copy(symbol = ""))
+            blocked(selected.copy(contract = "NQH2037"))
+            blocked(selected.copy(ratios = mapOf(a.key to 10)))
+            blocked(selected.copy(ratios = mapOf(a.key to 10,b.key to 101)))
+            a.rest(a.price)
+            val order = a.state.value.orders.single()
+            a.state.value = a.state.value.copy(orders = listOf(order.copy(request = order.request.copy(symbol = "MNQM7"))))
+            blocked(selected)
+            assertContains(state.value.message, "MNQM7")
+            a.rest(a.price)
+            start(g.id, selected)
+            val limit = state.first { g.id in it.active }.limits.getValue(g.id)
+            assertEquals(9, limit.miniRemaining)
+            assertEquals(90, limit.microRemaining)
+            assertTrue(b.sent.isEmpty())
+        }
+    }
+
+    @Test fun miniAndMicroInflightOrdersShareTheTightestAccountBudget() = runBlocking {
+        exercise { runtime ->
+            val g = group(a,b)
+            save(g)
+            state.first { g in it.groups }
+            start(g.id, CopyTrialSetup("NQH7", mapOf(a.key to 10, b.key to 5)))
+            state.first { g.id in it.active }
+            val policy = assertNotNull(runtime.accountRisk.copyPolicy.value)
+            val mini = OrderRequest("NQH7", Side.BUY, OrderKind.MARKET, 900)
+            val micro = mini.copy(symbol = "MNQH7", lotsHundredths = 500)
+            val first = assertNotNull(policy.reserve(a,a,RiskCheck.Place(mini)))
+            assertEquals(500L, policy.room(a,a,micro))
+            assertFails { policy.reserve(a,a,RiskCheck.Place(micro.copy(lotsHundredths = 600))) }
+            val second = assertNotNull(policy.reserve(a,a,RiskCheck.Place(micro)))
+            assertEquals(0L, policy.room(a,a,mini))
+            assertEquals(0L, policy.room(a,a,micro))
+            second.finish(TradeResult(false,"not sent",outcome = CommandOutcome.NOT_SENT))
+            assertEquals(100L, policy.room(a,a,mini))
+            first.finish(TradeResult(false,"not sent",outcome = CommandOutcome.NOT_SENT))
+            assertEquals(5000L, policy.room(a,a,micro))
+            assertEquals(mapOf("A" to 1, "B" to 1), checks)
+        }
+    }
+
+    @Test fun legacyUnscopedLimitsCannotAuthorizeANewContract() = runBlocking {
+        val store = MemorySnapshotStore()
+        val g = group(a,b)
+        val json = kotlinx.serialization.json.Json
+        val members = g.members().map { key ->
+            val env = if (key == a.key) BrokerEnvironment.REMOTE_DEMO else BrokerEnvironment.RITHMIC_PAPER
+            json.encodeToString(StoredCopyLimit.serializer(), StoredCopyLimit(key, env, CopyCapacity(99,"old",1)))
+        }
+        store.write("desktop-copy-v1", """{"groups":[${json.encodeToString(CopyGroup.serializer(), g)}],"limits":$members}""")
+        exercise(store = store) {
+            assertTrue(state.value.capacities.isEmpty())
+            arm(g,10)
+            assertEquals(mapOf("A" to 1, "B" to 1), checks)
         }
     }
 }

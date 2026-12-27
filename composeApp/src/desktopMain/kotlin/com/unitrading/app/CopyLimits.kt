@@ -4,8 +4,6 @@ import com.unitrading.broker.*
 import com.unitrading.rithmic.RithmicBroker
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
-import java.math.BigDecimal
-import java.math.RoundingMode
 
 /** A local ceiling, never an order proof. The broker id contains the login/system.
  * Preserve the environment separately to prevent reusing a demo value in a live session. */
@@ -13,76 +11,83 @@ import java.math.RoundingMode
 internal data class StoredCopyLimit(
     val key: CopyAccount, val environment: BrokerEnvironment, val value: CopyCapacity,
     val brokerMax: Int? = null,
+    val contract: String = "", // unscoped legacy limits must be checked again
 )
 
 internal fun CopyGroup.members() = listOf(master) + followers.map { it.account }
 
-internal fun CopyGroup.ceilings(cached: Map<CopyAccount, CopyCapacity>): Map<CopyAccount, Int>? {
-    if (needsReview) return null
-    val result = mutableMapOf<CopyAccount, Int>()
-    for (member in members()) {
-        val entry = cached[member]?.takeIf { it.valid && it.max in 1..COPY_QTY_CEILING } ?: return null
-        val rule = followers.firstOrNull { it.account == member }
-        val max = minOf(entry.max, rule?.maxContracts ?: COPY_QTY_CEILING)
-        // Sub-unit ratios never relax the raw minimum. Include paused members.
-        result[member] = if (rule?.size == CopySize.RATIO && rule.value > 1.0)
-            BigDecimal.valueOf(max.toLong()).divide(BigDecimal.valueOf(rule.value), 0, RoundingMode.DOWN).intValueExact()
-        else max
-    }
-    return result
-}
-
-/** Both sides are account limits in RMS. Product, micro and single-order limits
- * are still evaluated on the actual order by the broker. Reading these flows makes no request. */
-internal suspend fun RithmicBroker.copyRmsMax(id: String): Int? {
-    val sides = Side.entries.map { ratioInfo(id, "", null, it).first() }
+/** Both sides come from the existing local RMS book. Only account limits are
+ * Mini-equivalent. The product cap is in native contracts, even for a Micro. */
+internal suspend fun RithmicBroker.copyRms(id: String, spec: Instrument, manual: Boolean = false): CopyCapacity? {
+    val sides = Side.entries.map { ratioInfo(id, spec.symbol, spec.futures?.productCode, it).first() }
     require(sides.none { it.incomplete }) { "RMS 额度不完整，请先刷新账户" }
-    if (sides.any { it.accountSide == 0L }) return 0
-    return sides.minOfOrNull { (it.accountSide ?: return null).coerceIn(0L, COPY_QTY_CEILING.toLong()).toInt() }
+    fun Long.clamped() = coerceIn(0L, COPY_QTY_CEILING.toLong()).toInt()
+    val product = sides.mapNotNull { it.productSide }.minOrNull()?.clamped()
+    val max = when {
+        sides.any { it.accountSide == 0L } || product == 0 -> 0
+        // A manually supplied ceiling must still respect every known side.
+        manual -> sides.mapNotNull { it.accountSide }.minOrNull()?.clamped()
+            ?: if (product != null) COPY_QTY_CEILING else return null
+        else -> sides.minOf { (it.accountSide ?: return null).clamped() }
+    }
+    return CopyCapacity(max, "RMS · ${spec.symbol}", System.currentTimeMillis(), max > 0, "Mini", product)
 }
 
 internal suspend fun probeCopyLimit(
     key: CopyAccount, plugin: BrokerPlugin, session: AccountSession, hints: OrderCapacityCache,
-    previous: StoredCopyLimit?,
+    previous: StoredCopyLimit?, spec: Instrument, setup: CopyTrialSetup,
 ): StoredCopyLimit {
     val account = session.state.value
     require(plugin.market.value.tradingReady && plugin.market.value.connected && account.holdingsComplete &&
         account.accountId == key.account && account.positions.isEmpty()) { "${key.account} 请在账户就绪且空仓时试算" }
-    val max: Int
-    val source: String
-    val environment = plugin.descriptor.environment
-    if (plugin is RithmicBroker) {
-        max = requireNotNull(plugin.copyRmsMax(key.account)) { "${key.account} 缺少 RMS 账户上限，请确认本地额度" }
-        source = "RMS"
+    require(spec.copyEligible() && copyDelivery(spec.symbol) == setup.contract) { "试算合约不一致" }
+    val value = if (plugin is RithmicBroker) {
+        requireNotNull(plugin.copyRms(key.account, spec)) { "${key.account} 缺少 RMS 账户上限，请确认本地额度" }
     } else {
-        // One account initialization, using the ordinary throttled search and only a
-        // currently loaded dated contract. No chart changes or background subscriptions.
-        val quotes = plugin.market.value.quotes
-        val specs = plugin.instruments.filter { it.copyEligible() }
-        val spec = requireNotNull(specs.firstOrNull { quotes[it.symbol]?.ask != null } ?: specs.firstOrNull()) {
-            "${key.account} 没有可试算的到期合约，请确认本地额度"
-        }
         val request = OrderRequest(spec.symbol, Side.BUY, OrderKind.MARKET, 100)
         val hint = previous?.value?.max?.times(100L) ?: hints.hint(key.broker, key.account, spec.symbol, request.side)
         val result = session.orderCapacity(request, hint)
         val qty = requireNotNull(result.maximumLotsHundredths) { result.message ?: "试算无结果，请确认本地额度" }
         require(qty >= 0 && qty % 100 == 0L) { "试算数量无效" }
-        max = (qty / 100).coerceAtMost(COPY_QTY_CEILING.toLong()).toInt()
-        source = "TDV · ${spec.symbol} BUY"
+        val max = (qty / 100).coerceAtMost(COPY_QTY_CEILING.toLong()).toInt()
+        CopyCapacity(max, "TDV · ${spec.symbol} BUY", System.currentTimeMillis(), max > 0,
+            if (isCopyMicro(spec.symbol)) "Micro" else "Mini")
     }
-    return StoredCopyLimit(key, environment, CopyCapacity(max, source, System.currentTimeMillis(), max > 0), max)
+    return StoredCopyLimit(key, plugin.descriptor.environment, value, value.max, setup.contract)
+}
+
+internal fun Collection<CopyQuota>.exceeded(snapshot: AccountSnapshot): Boolean {
+    val raw = snapshot.copyUsage() ?: return true
+    return isEmpty() || any { q ->
+        (q.rawCapacity != null && raw.total > q.rawCapacity) ||
+            (q.usage(snapshot)?.total ?: Long.MAX_VALUE) > q.capacity
+    }
 }
 
 internal fun CopyGroup.limit(
-    cached: Map<CopyAccount, CopyCapacity>, snapshot: AccountSnapshot?, pending: Long,
+    cached: Map<CopyAccount, CopyCapacity>, setup: CopyTrialSetup,
+    snapshot: AccountSnapshot?, reservations: CopyReservations,
 ): CopyLimit? {
-    val ceilings = ceilings(cached) ?: return null
-    val max = ceilings.values.min()
-    val limiting = ceilings.filterValues { it == max }.keys
-    val use = snapshot?.copyUsage()
-    val available = if (use == null) 0L else (max * 100L - use.total - pending).coerceAtLeast(0L)
+    val quotas = quotas(cached, setup) ?: return null
+    val raw = snapshot?.copyUsage()
+    val rawUsed = if (raw == null) 0L else raw.total + reservations.outstanding(master, snapshot)
     fun lots(value: Long) = (value / 100).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-    return CopyLimit(max, lots(use?.held ?: 0L), lots(use?.working ?: 0L), lots(pending), lots(available), limiting)
+    val selected = quotas.mapValues { (_, q) -> q.remaining(setup.symbol, 0) }
+    val max = selected.values.min()
+    val limiting = selected.filterValues { it == max }.keys
+    val limitingQuota = quotas.getValue(limiting.first())
+    fun pending(q: CopyQuota) = snapshot?.let { reservations.outstanding(master, it, weight = q::weight) } ?: 0L
+    val use = snapshot?.let(limitingQuota::usage)
+    fun available(q: CopyQuota, weight: Long): Long {
+        val total = snapshot?.let(q::usage)?.total ?: return 0L
+        return q.remaining(weight, total + pending(q), rawUsed)
+    }
+    val mini = lots(quotas.values.minOf { available(it, it.miniWeight.toLong()) })
+    val micro = lots(quotas.values.minOf { available(it, 1L) })
+    return CopyLimit(lots(max), lots(use?.held ?: 0L), lots(use?.working ?: 0L), lots(pending(limitingQuota)),
+        if (isCopyMicro(setup.symbol)) micro else mini, limiting,
+        lots(quotas.values.minOf { it.remaining(it.miniWeight.toLong(), 0) }),
+        lots(quotas.values.minOf { it.remaining(1L, 0) }), mini, micro)
 }
 
 internal data class CopyUsage(val held: Long, val working: Long) {
@@ -91,13 +96,13 @@ internal data class CopyUsage(val held: Long, val working: Long) {
 
 /** Gross across products/expiries. Exclude only positively identified reducing
  * orders and dormant brackets. No credit in advance for a pending reduction. */
-internal fun AccountSnapshot.copyUsage(): CopyUsage? {
+internal fun AccountSnapshot.copyUsage(weight: (String) -> Long = { 1L }): CopyUsage? {
     if (!holdingsComplete) return null
     var held = 0L
     var working = 0L
     for (p in positions) {
         if (p.lotsHundredths !in 1..Int.MAX_VALUE.toLong() || p.lotsHundredths % 100 != 0L) return null
-        held += p.lotsHundredths
+        held += p.lotsHundredths * weight(p.symbol)
     }
     for (o in orders) {
         if (o.reduceOnly) continue
@@ -118,7 +123,7 @@ internal fun AccountSnapshot.copyUsage(): CopyUsage? {
             return null
         }
         if (o.role != OrderRole.ENTRY) return null
-        working += left
+        working += left * weight(o.request.symbol)
     }
     return CopyUsage(held, working)
 }
@@ -135,7 +140,8 @@ internal class CopyReservations {
     @Synchronized fun clear(key: CopyAccount) { entries.remove(key) }
 
     @Synchronized
-    fun outstanding(key: CopyAccount, snapshot: AccountSnapshot, reconcile: Boolean = true): Long {
+    fun outstanding(key: CopyAccount, snapshot: AccountSnapshot, reconcile: Boolean = true,
+                    weight: (String) -> Long = { 1L }): Long {
         val pending = entries[key] ?: return 0L
         fun reflected(item: Pending): Boolean {
             if (!snapshot.holdingsComplete) return false
@@ -151,26 +157,30 @@ internal class CopyReservations {
                 fills.sumOf { it.lotsHundredths } >= item.requested &&
                 net == item.previous + fills.sumOf { it.side.direction * it.lotsHundredths }
         }
-        if (!reconcile) return pending.sumOf { if (reflected(it)) 0L else it.lots }
+        if (!reconcile) return pending.sumOf { if (reflected(it)) 0L else it.lots * weight(it.symbol) }
         pending.removeAll(::reflected)
-        return pending.sumOf { it.lots }
+        return pending.sumOf { it.lots * weight(it.symbol) }
     }
 
     @Synchronized
-    fun room(key: CopyAccount, snapshot: AccountSnapshot, max: Int, order: OrderRequest): Long {
+    fun room(key: CopyAccount, snapshot: AccountSnapshot, quotas: Collection<CopyQuota>, order: OrderRequest): Long {
         val usage = snapshot.copyUsage() ?: return 0
         val pending = outstanding(key, snapshot)
-        val spare = max * 100L - usage.total - pending
         val against = snapshot.positions.singleOrNull { it.symbol == order.symbol && it.side != order.side }
         // Only a market reversal with no competing orders can cross the existing
         // net. No negative credit for an as-yet unconfirmed close or reduction.
         val reversed = if (against != null && order.kind == OrderKind.MARKET && pending == 0L &&
             snapshot.orders.none { it.request.symbol == order.symbol && !it.isProtection }) against.lotsHundredths else 0L
-        return (spare + reversed * 2).coerceAtLeast(0L)
+        return quotas.minOfOrNull { quota ->
+            val weighted = quota.usage(snapshot) ?: return 0L
+            val reserved = outstanding(key, snapshot, weight = quota::weight)
+            reversed + quota.remaining(order.symbol, weighted.total + reserved - reversed * quota.weight(order.symbol),
+                usage.total + pending - reversed)
+        } ?: 0L
     }
 
     @Synchronized
-    fun reserve(key: CopyAccount, snapshot: AccountSnapshot, max: Int, action: RiskCheck,
+    fun reserve(key: CopyAccount, snapshot: AccountSnapshot, quotas: Collection<CopyQuota>, action: RiskCheck,
                 onReject: (String) -> Unit): CopyRiskReservation? {
         val order: OrderRequest
         val changed: String?
@@ -195,8 +205,8 @@ internal class CopyReservations {
             }
             else -> return null
         }
-        require(increase > 0 && increase % 100 == 0L && max > 0 &&
-            increase <= room(key, snapshot, max, order)) { "跟单组开仓上限 ${max} 张，请核对持仓、挂单及在途委托" }
+        require(increase > 0 && increase % 100 == 0L && quotas.isNotEmpty() &&
+            increase <= room(key, snapshot, quotas, order)) { "超过跟单组开仓上限，请核对持仓、挂单及在途委托" }
         val item = Pending(order.symbol, increase, snapshot.positions.singleOrNull { it.symbol == order.symbol }?.net ?: 0L,
             changed, order.lotsHundredths)
         entries.getOrPut(key) { mutableListOf() }.add(item)

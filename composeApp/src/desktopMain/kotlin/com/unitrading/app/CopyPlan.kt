@@ -35,6 +35,23 @@ internal val Side.direction get() = if (this == Side.BUY) 1L else -1L
 internal val Position.net get() = side.direction * lotsHundredths
 
 private val contractCode = Regex("([A-Z0-9]+)([FGHJKMNQUVXZ])([0-9]{1,2}|[0-9]{4})")
+/** Expand the broker's year suffix for cache keys and cross-login comparisons.
+ * A 1-digit year never authorizes another decade. */
+internal fun copyDelivery(symbol: String, year: Int = java.time.Year.now(java.time.ZoneOffset.UTC).value): String? {
+    val (_, root, month, suffix) = contractCode.matchEntire(symbol.uppercase())?.groupValues ?: return null
+    val full = when (suffix.length) {
+        1 -> (year - 1..year + 8).first { it.toString().endsWith(suffix) }
+        2 -> (year - 50..year + 49).first { it.toString().endsWith(suffix) }
+        else -> suffix.toInt()
+    }
+    return root + month + full
+}
+
+internal fun CopyTrialSetup.allows(symbol: String): Boolean {
+    val candidate = copyDelivery(symbol) ?: return false
+    return candidate == contract || candidate == copyTrialPeer(contract)
+}
+
 internal fun Instrument.copyEligible() = !isContinuous && futures != null && currency == "USD" &&
     tickSize > 0 && tickValueMicrosPerLot > 0 && priceDecimals in 0..12 &&
     contractCode.matches(symbol.uppercase())

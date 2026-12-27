@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -30,6 +31,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.text.font.FontWeight
 import com.unitrading.app.*
+import com.unitrading.broker.Instrument
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -114,8 +116,8 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
         contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             if (draft.needsReview) {
-                AlertNote(t("旧规则已停用。保存后仅按成交跟单，匹配所有受支持的同品种、同到期月合约。止盈止损跟随主账户价格，请核对手数并在主账户设好止损。",
-                    "Previous rules are disabled. Only fills are copied for matching products and expiries. Stops and targets use the leader’s prices. Check quantities and set a leader stop."),
+                AlertNote(t("旧规则已停用。启动时选定合约，仅跟随所选合约及同月配对合约的成交。止盈止损跟随主账户价格，请核对手数并在主账户设好止损。",
+                    "Previous rules are disabled. Choose the contract at startup. Only fills in this contract and its same-month counterpart are copied. Stops and targets use the leader’s prices. Check quantities and set a leader stop."),
                     icon = AppIcons.ErrorOutline, tint = c.Caution)
                 AlertCheck(t("已确认新规则", "I confirm the new rules"), "copy-accept-rules", draft.confirmed) {
                     update(draft.copy(confirmed = it))
@@ -179,8 +181,8 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Text(t("添加跟随账户", "Add follower"))
             }
             Spacer(Modifier.height(8.dp))
-            AlertNote(t("启动或恢复时，主账户须空仓，可保留未成交的入场挂单。参与跟单的跟随账户须空仓且无挂单。",
-                "To start or resume, the leader must be flat but may have unfilled entry orders. Participating followers must be flat with no working orders."))
+            AlertNote(t("启动或恢复时，主账户须空仓，可保留跟单范围内且未超额度的入场挂单。参与跟单的跟随账户须空仓且无挂单。",
+                "To start or resume, the leader must be flat but may keep in-scope entry orders within the group limit. Participating followers must be flat with no working orders."))
             Spacer(Modifier.height(8.dp))
             AlertNote(t("每个账户仅可加入一组。冻结期间不能加入。跟随账户须先关闭交易风控，移出组前不能开启风控或手动开仓、加仓和反手。",
                 "One group per account. Frozen accounts cannot join. Disable trading risk rules before joining as a follower. Until removed, followers cannot enable those rules or manually open, add or reverse."))
@@ -255,20 +257,7 @@ private fun CopyAccountField(tag: String, account: CopyAccount?, choices: List<C
         var query by remember { mutableStateOf("") }
         val c = TradingColors
         val matches = choices.filter { t.account(it).contains(query.trim(), ignoreCase = true) }
-        Row(Modifier.fillMaxWidth().padding(4.dp).background(alertFill, MaterialTheme.shapes.small)
-            .heightIn(min = 36.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(AppIcons.Search, null, Modifier.size(17.dp), c.Muted)
-            BasicTextField(query, { query = it.take(96) }, Modifier.weight(1f).testTag("$fieldTag-search"),
-                singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.Ink),
-                cursorBrush = SolidColor(c.Accent), decorationBox = { input ->
-                    Box {
-                        if (query.isEmpty()) Text(t("搜索别名或账号", "Search by alias or ID"), color = c.Muted,
-                            style = MaterialTheme.typography.bodyMedium)
-                        input()
-                    }
-                })
-        }
+        CopyMenuSearch(fieldTag, query, t("搜索别名或账号", "Search by alias or ID")) { query = it }
         if (matches.isEmpty()) Text(if (choices.isEmpty())
             t("没有可用账户，请检查登录、组绑定及实盘权限。", "Check login, group membership and live permissions.")
             else t("没有匹配项", "No matches"), Modifier.padding(12.dp), color = c.Muted, style = MaterialTheme.typography.bodyMedium)
@@ -284,6 +273,106 @@ private fun CopyAccountField(tag: String, account: CopyAccount?, choices: List<C
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CopyMenuSearch(tag: String, query: String, hint: String, change: (String) -> Unit) {
+    val c = TradingColors
+    Row(Modifier.fillMaxWidth().padding(4.dp).background(alertFill, MaterialTheme.shapes.small)
+        .heightIn(min = 36.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(AppIcons.Search, null, Modifier.size(17.dp), c.Muted)
+        BasicTextField(query, { change(it.take(96)) }, Modifier.weight(1f).testTag("$tag-search"),
+            singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.Ink),
+            cursorBrush = SolidColor(c.Accent), decorationBox = { input ->
+                Box {
+                    if (query.isEmpty()) Text(hint, color = c.Muted, style = MaterialTheme.typography.bodyMedium)
+                    input()
+                }
+            })
+    }
+}
+
+internal fun String.copyRatio() = toIntOrNull()?.takeIf { it in 1..100 }
+
+@Composable
+internal fun CopyRatioField(account: CopyAccount, value: String, applyAll: (() -> Unit)? = null,
+                            change: (String) -> Unit) {
+    val t = copyWords()
+    val c = TradingColors
+    val valid = value.copyRatio() != null
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("1 Mini =", color = c.Ink, style = MaterialTheme.typography.bodyMedium)
+            BasicTextField(value, { if (it.length <= 3 && it.all { ch -> ch in '0'..'9' }) change(it) },
+                Modifier.testTag("copy-trial-ratio-${account.broker}-${account.account}")
+                    .semantics { contentDescription = "${account.account} Mini / Micro" }
+                    .width(72.dp).clip(AlertShape).background(alertFill)
+                    .border(1.dp, if (value.isNotEmpty() && !valid) c.Loss else alertBorder, AlertShape).padding(8.dp),
+                singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.Ink, textAlign = TextAlign.Center),
+                cursorBrush = SolidColor(c.Accent), decorationBox = { field ->
+                    Box(contentAlignment = Alignment.Center) {
+                        if (value.isEmpty()) Text("1–100", color = c.Muted, style = MaterialTheme.typography.bodySmall)
+                        field()
+                    }
+                })
+            Text("Micro", color = c.Ink, style = MaterialTheme.typography.bodyMedium)
+            if (applyAll != null) {
+                Spacer(Modifier.weight(1f))
+                TextButton(applyAll, Modifier.testTag("copy-trial-apply-all"), enabled = valid,
+                    contentPadding = PaddingValues(4.dp)) { Text(t("应用到全部账户", "Apply to all")) }
+            }
+        }
+        if (value.isNotEmpty() && !valid) Text(t("请输入 1 至 100 的整数", "Enter a whole number from 1 to 100"),
+            color = c.Loss, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** Select a dated contract already loaded on the reviewed leader. Search is entirely local. */
+@Composable
+internal fun CopyTrialContractField(contracts: List<Instrument>, selected: Instrument?, choose: (Instrument) -> Unit) {
+    val t = copyWords()
+    val c = TradingColors
+    val tag = "copy-trial-contract"
+    val title = t("跟单及试算合约", "Copy and trial contract")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AlertLabel(title)
+        CopyFieldMenu(tag, title, field = {
+            if (selected == null) Text(t("请选择到期合约", "Select a dated contract"),
+                color = c.Muted, style = MaterialTheme.typography.bodyMedium)
+            else TrialContractName(selected)
+        }) { close ->
+            var query by remember { mutableStateOf("") }
+            val matches = remember(contracts, query) { marketSearchResults(contracts, query) }
+            CopyMenuSearch(tag, query, t("搜索合约代码或名称", "Search symbol or name")) { query = it }
+            if (matches.isEmpty()) Text(t("没有匹配的到期合约", "No matching dated contracts"),
+                Modifier.padding(12.dp), color = c.Muted, style = MaterialTheme.typography.bodyMedium)
+            key(query) {
+                LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+                    items(matches, key = { it.symbol }) { spec ->
+                        CopyOption(selected == spec, Modifier.testTag("$tag-${spec.symbol}"), {
+                            close()
+                            choose(spec)
+                        }) { TrialContractName(spec) }
+                    }
+                }
+            }
+        }
+        if (contracts.isEmpty()) Text(t("请先在主账户加载可交易的到期合约。",
+            "Load a tradable dated contract on the leader first."), color = c.Caution, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun TrialContractName(spec: Instrument) {
+    val c = TradingColors
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(spec.symbol, style = MaterialTheme.typography.bodyMedium, color = c.Ink, fontWeight = FontWeight.SemiBold)
+        if (spec.name != spec.symbol) Text(spec.name, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+            color = c.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        spec.futures?.expirationDate?.let { Text(it.toString(), color = c.Muted, style = MaterialTheme.typography.bodySmall) }
     }
 }
 

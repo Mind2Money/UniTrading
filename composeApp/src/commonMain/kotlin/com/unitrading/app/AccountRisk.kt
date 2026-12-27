@@ -398,6 +398,7 @@ internal class AccountRiskController(
     fun copyRefusal(broker: BrokerPlugin, session: AccountSession, check: RiskCheck): String? {
         val policy = copyPolicy.value ?: return null
         if (policy.isFollower(broker, session.account.id)) return followerOrderRefusal(broker, session, check)
+        policy.entryRefusal(broker, session, check)?.let { return it }
         if (check is RiskCheck.Place) {
             val room = policy.room(broker, session, check.request) ?: return null
             if (check.request.lotsHundredths > room && !newOrderExposure(session.state.value, broker.capabilities.hedging, check.request).reduces)

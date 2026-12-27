@@ -1,5 +1,6 @@
 package com.unitrading.app
 
+import com.unitrading.broker.Instrument
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
@@ -79,10 +80,21 @@ internal data class CopyChoice(
     val blocked: Boolean = false,
 )
 @Serializable
-internal data class CopyCapacity(val max: Int, val source: String, val checkedAt: Long, val valid: Boolean = true)
+internal data class CopyCapacity(
+    val max: Int, val source: String, val checkedAt: Long, val valid: Boolean = true,
+    val unit: String = "张", val productMax: Int? = null,
+)
 internal data class CopyLimit(
     val max: Int, val held: Int, val working: Int, val pending: Int, val remaining: Int,
     val limiting: Set<CopyAccount>,
+    val miniMax: Int = max, val microMax: Int = max,
+    val miniRemaining: Int = remaining, val microRemaining: Int = remaining,
+)
+
+/** The reviewed trial contract is separate from the legacy route selector. */
+internal data class CopyTrialSetup(
+    val symbol: String, val ratios: Map<CopyAccount, Int>,
+    val contract: String = copyDelivery(symbol).orEmpty(),
 )
 
 internal data class CopyView(
@@ -97,5 +109,7 @@ internal data class CopyView(
     val runningFollowers: Map<String, Set<CopyAccount>> = emptyMap(),
     val capacities: Map<CopyAccount, CopyCapacity> = emptyMap(),
     val limits: Map<String, CopyLimit> = emptyMap(),
+    val trialContracts: Map<String, List<Instrument>> = emptyMap(),
+    val trialSetups: Map<String, CopyTrialSetup> = emptyMap(),
     val startedGroups: Set<String> = emptySet(), // session only, never auto-resume
 )

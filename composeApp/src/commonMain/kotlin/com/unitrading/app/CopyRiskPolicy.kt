@@ -11,6 +11,9 @@ internal interface CopyRiskPolicy {
     fun isFollower(broker: BrokerPlugin, id: String): Boolean
     fun pauseFollower(broker: BrokerPlugin, id: String)
 
+    /** An active desktop group can restrict entry to its reviewed expiry. */
+    fun entryRefusal(broker: BrokerPlugin, session: AccountSession, action: RiskCheck): String? = null
+
     /** Upper bound in hundredths for a ticket. A preview never consumes any of the room. */
     fun room(broker: BrokerPlugin, session: AccountSession, order: OrderRequest): Long? = null
 

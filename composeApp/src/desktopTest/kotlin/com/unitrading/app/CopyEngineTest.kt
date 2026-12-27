@@ -11,6 +11,13 @@ import java.nio.file.Files
 import kotlin.math.abs
 import kotlin.test.*
 
+// The production start path always requires an explicit reviewed selection.
+internal fun CopyController.start(id: String) {
+    val g = state.value.groups.single { it.id == id }
+    val symbol = state.value.trialContracts[g.master.broker].orEmpty().firstOrNull()?.symbol ?: tdv.symbol
+    start(id, CopyTrialSetup(symbol, g.members().associateWith { 1 }))
+}
+
 private fun instrument(name: String, decimals: Int, tick: Long, value: Long) = Instrument(
     name, name, "期货", decimals, tick, value, minLotsHundredths = 100, lotStepHundredths = 100,
     futures = FuturesContractSpec(name.trimEnd { it.isDigit() }.dropLast(1), "CME", value / 250000.0, LocalDate(2027, 3, 19))
@@ -41,6 +48,7 @@ internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEn
     override val market = MutableStateFlow(MarketSnapshot(mapOf(spec.symbol to Quote(price, price, 100))))
     override val state = MutableStateFlow(AccountSnapshot(key.account, 100000000000))
     val endpoint = CopyEndpoint(this, this, spec, Mutex()) { true }
+    val probes = mutableListOf<String>()
     var capacity: Long? = 10000L
     var result: TradeResult? = null
     var onCheck: suspend () -> Unit = {}
@@ -53,6 +61,7 @@ internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEn
     override fun preview(request: OrderRequest) = OrderPreview(request.entryPrice ?: price)
     override fun previewOrderModification(orderId: String, entryPrice: Long) = OrderPreview(entryPrice)
     override suspend fun orderCapacity(request: OrderRequest, lastKnown: Long?): OrderCapacity {
+        probes += request.symbol
         onCheck()
         return OrderCapacity(capacity)
     }
@@ -607,16 +616,16 @@ class CopyEngineTest {
         }
     }
 
-    @Test fun autoFindsMissingSameProductOnlyAfterActualFill() = runBlocking {
+    @Test fun trialFindsSameProductButDoesNotTradeUntilFill() = runBlocking {
         val other = Sandbox(to, rith, BrokerEnvironment.RITHMIC_PAPER)
         other.instruments = emptyList()
         exerciseAuto(other) { ctrl, _, g ->
-            ctrl.confirmLimit(other.key, 100)
             ctrl.start(g.id)
             ctrl.state.first { g.id in it.active }
             a.rest(a.price - tdv.tickSize)
             a.cancelOrder("manual", "entry")
-            assertTrue(other.queries.isEmpty())
+            assertEquals(listOf("NQH"), other.queries)
+            assertTrue(other.sent.isEmpty())
             a.fill(100)
             other.state.first { it.positions.isNotEmpty() }
             assertEquals(listOf("NQH"), other.queries)
@@ -628,8 +637,8 @@ class CopyEngineTest {
     }
 
     @Test fun automaticFillsKeepSeparateLedgersAcrossContracts() = runBlocking {
-        val other = instrument("ESH7", 6, 250000L, 12500000L)
-        val secondSpec = instrument("ESH27", 2, 25L, 12500000L)
+        val other = instrument("MNQH7", 6, 250000L, 500000L)
+        val secondSpec = instrument("MNQH27", 2, 25L, 500000L)
         a.instruments += other
         b.instruments += secondSpec
         b.market.value = b.market.value.copy(quotes = b.market.value.quotes + (secondSpec.symbol to Quote(b.price, b.price, 100)))
@@ -639,10 +648,10 @@ class CopyEngineTest {
             a.fill(100)
             a.fill(-200, symbol = other.symbol)
             val opened = b.state.first { it.positions.size == 2 }
-            assertEquals(mapOf("NQH27" to 100L, "ESH27" to -200L), opened.positions.associate { it.symbol to it.net })
+            assertEquals(mapOf("NQH27" to 100L, "MNQH27" to -200L), opened.positions.associate { it.symbol to it.net })
             a.fill(0)
             val remaining = b.state.first { it.positions.size == 1 }
-            assertEquals("ESH27", remaining.positions.single().symbol)
+            assertEquals("MNQH27", remaining.positions.single().symbol)
             assertEquals(-200L, remaining.positions.single().net)
             a.fill(0, symbol = other.symbol)
             b.state.first { it.positions.isEmpty() }
@@ -679,11 +688,9 @@ class CopyEngineTest {
         val wrong = Sandbox(to, micro, BrokerEnvironment.RITHMIC_PAPER)
         exerciseAuto(wrong) { ctrl, _, g ->
             ctrl.start(g.id)
-            ctrl.state.first { g.id in it.active }
-            a.fill(100)
-            ctrl.state.first { it.status[to]?.startsWith("暂停") == true }
-            a.fill(200)
-            delay(200)
+            ctrl.state.first { "找不到" in it.message }
+            assertTrue(ctrl.state.value.active.isEmpty())
+            assertTrue(wrong.probes.isEmpty())
             assertEquals(listOf("NQH"), wrong.queries)
             assertTrue(wrong.sent.isEmpty())
             assertTrue(ctrl.state.value.bound.isEmpty())
