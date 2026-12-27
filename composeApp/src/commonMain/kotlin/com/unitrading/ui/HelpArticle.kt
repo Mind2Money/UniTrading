@@ -32,7 +32,10 @@ import org.jetbrains.compose.resources.decodeToImageBitmap
 import unitrading.composeapp.generated.resources.Res
 
 @Composable
-internal fun HelpArticle(topic: HelpTopic, tablet: Boolean, scroll: LazyListState, modifier: Modifier) {
+internal fun HelpArticle(
+    topic: HelpTopic, tablet: Boolean, scroll: LazyListState, modifier: Modifier,
+    book: HelpManual, follow: (String) -> Unit,
+) {
     val c = TradingColors
     val step = topic.step
     var photo by remember(topic.id) { mutableStateOf<ImageBitmap?>(null) }
@@ -72,6 +75,17 @@ internal fun HelpArticle(topic: HelpTopic, tablet: Boolean, scroll: LazyListStat
                             append(text.drop(split))
                         } else append(text)
                     }, style, color = c.Ink, fontSize = 14.sp, lineHeight = 23.sp)
+                }
+            }
+        }
+        if (step.related.isNotEmpty()) {
+            item(key = "more-${topic.id}") {
+                HorizontalDivider(color = c.Border)
+                Text("相关操作", Modifier.padding(top = 12.dp), color = c.Muted, fontSize = 13.sp)
+            }
+            items(step.related, key = { "related-$it" }) { id ->
+                book.find(id)?.let { target ->
+                    HelpRow(id, target.step.title, null, "help-related-$id") { follow(id) }
                 }
             }
         }

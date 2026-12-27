@@ -106,7 +106,7 @@ internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Mo
                 keyboardActions = KeyboardActions(onSearch = { matches.firstOrNull()?.let { select(it.id) } }),
                 decorationBox = { inner ->
                     Box(contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) Text(reviewText("搜索换月、减仓、Pine…", "Search Chinese guides…"),
+                        if (query.isEmpty()) Text(reviewText("搜索登录、休市、缓存、快捷键…", "Search Chinese guides…"),
                             color = c.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         inner()
                     }
@@ -150,6 +150,9 @@ internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Mo
                         Icon(AppIcons.ArrowBack, null, Modifier.size(16.dp))
                         Text(" 全部手册")
                     }
+                    if (state.hasPreviousTopic) TextButton(state::back, Modifier.testTag("help-return-topic")) {
+                        Text("返回原文")
+                    }
                     if (state.returnQuery.isNotBlank()) TextButton({ state.search(state.returnQuery) },
                         Modifier.testTag("help-back-to-results")) { Text("搜索结果") }
                     Text(section.name, Modifier.padding(horizontal = 6.dp), color = c.Muted, fontSize = 12.sp)
@@ -165,7 +168,7 @@ internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Mo
                     }
                     TextButton({ state.contents = false }, Modifier.testTag("help-return-reader")) { Text("继续阅读") }
                 } else {
-                    HelpArticle(topic, tablet, pageScroll, Modifier.fillMaxWidth().weight(1f))
+                    HelpArticle(topic, tablet, pageScroll, Modifier.fillMaxWidth().weight(1f), book, state::follow)
                     HorizontalDivider(color = c.Border)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 3.dp),
                         horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -192,24 +195,34 @@ private fun ColumnScope.HelpDirectory(book: HelpManual, last: HelpTopic?, scroll
         if (last != null) item(key = "resume") {
             HelpRow(last.id, "继续阅读", last.step.title, "help-resume", highlight = true) { read(last.id) }
         }
-        book.chapters.forEach { chapter ->
+        book.chapters.sortedBy { chapter ->
+            when (chapter.id) {
+                "01", "02" -> 0
+                "13", "14" -> 1
+                "11", "12", "15" -> 2
+                else -> 3
+            }
+        }.forEach { chapter ->
             val group = when (chapter.id) {
-                "02" -> "新手入门"
+                "01" -> "新手入门"
+                "13" -> "行情与排查"
+                "11" -> "设置与工具"
                 "03" -> "看盘与图表"
                 "07" -> "交易与风控"
                 "10" -> "成交复盘"
                 else -> null
             }
             if (group != null) item(key = "group-" + chapter.id) {
-                GroupHeading(group, if (chapter.id == "02") "${book.chapters.size} 篇手册 · ${book.topics.size} 小节" else "")
+                GroupHeading(group, if (chapter.id == "01") "${book.chapters.size} 篇手册 · ${book.topics.size} 小节" else "")
             }
             item(key = chapter.id) {
                 HelpRow(chapter.id, chapter.name, chapter.hint, "help-chapter-${chapter.id}",
-                    highlight = last == null && chapter.id == "02") { read(chapter.id + "-" + chapter.steps.first().num) }
+                    highlight = last == null && chapter.id == "01") { read(chapter.id + "-" + chapter.steps.first().num) }
             }
         }
         item(key = "faq") { GroupHeading("常见问题", "") }
-        listOf("03-08", "06-05", "09-13", "09-14").forEach { id ->
+        listOf("01-05", "13-01", "13-07", "14-03", "14-06", "15-04",
+            "11-03", "11-04", "07-14", "12-07", "03-08", "06-05", "09-13", "09-14").forEach { id ->
             book.find(id)?.let { t -> item(key = "faq-$id") {
                 HelpRow(id, t.step.title, null, "help-faq-$id") { read(id) }
             } }
@@ -218,7 +231,7 @@ private fun ColumnScope.HelpDirectory(book: HelpManual, last: HelpTopic?, scroll
     HorizontalDivider(color = TradingColors.Border)
     Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("UniTrading · 图文手册", color = TradingColors.Muted, fontSize = 12.sp)
+        Text("UniTrading · V2.0.1 帮助手册", color = TradingColors.Muted, fontSize = 12.sp)
         Text("离线可读", color = TradingColors.Accent, fontSize = 12.sp)
     }
 }
@@ -234,7 +247,7 @@ private fun GroupHeading(name: String, total: String) {
 }
 
 @Composable
-private fun HelpRow(number: String, name: String, hint: String?, tag: String, highlight: Boolean = false, read: () -> Unit) {
+internal fun HelpRow(number: String, name: String, hint: String?, tag: String, highlight: Boolean = false, read: () -> Unit) {
     val c = TradingColors
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
         .background(if (highlight) c.Selection else c.Surface).testTag(tag).clickable(onClick = read)

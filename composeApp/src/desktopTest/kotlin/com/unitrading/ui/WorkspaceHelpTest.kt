@@ -23,12 +23,21 @@ import kotlin.test.*
 class WorkspaceHelpTest {
     @Test fun allChaptersAndSearchDestinations() = runBlocking {
         val guide = readHelpManual()
-        assertEquals((2..10).map { it.toString().padStart(2, '0') }, guide.chapters.map { it.id })
-        assertEquals(104, guide.topics.size)
+        assertEquals((1..15).map { it.toString().padStart(2, '0') }, guide.chapters.map { it.id })
+        assertEquals(147, guide.topics.size)
         assertTrue(guide.search("  ").isEmpty())
         val destinations = mapOf(
+            "激活" to "01-01", "TDV 登录" to "01-03", "Rithmic" to "01-04",
+            "无行情" to "13-01", "休市" to "13-02", "ETH" to "13-03", "断线重连" to "13-07",
+            "API 限流" to "14-03", "缓存清理" to "14-04", "回放缓存" to "14-05", "导出诊断日志" to "14-06",
+            "快捷键" to "15-01", "交易确认" to "15-04", "全屏" to "15-06", "多窗口" to "15-07",
             "减仓" to "09-09", "数量不符" to "09-13", "保护单数量不符" to "09-13",
             "待核对" to "09-14", "撤单" to "08-08", "换月" to "03-06", "PiNe" to "06-03",
+            "设置" to "11-01", "改配色" to "11-02", "K 线颜色" to "11-03",
+            "TiCks" to "11-04", "Ticks/金额切换" to "11-04", "风控" to "11-05",
+            "品种限制" to "07-13", "冷静期" to "07-14", "硬冻结" to "07-15",
+            "警报" to "12-01", "通知渠道" to "12-05", "警报没响" to "12-07",
+            "平仓记录" to "10-08", "止损单位" to "11-06",
             "09-13" to "09-13", "自动手数" to "10-03",
         )
         destinations.forEach { (query, id) -> assertEquals(id, guide.search(query).first().id, query) }
@@ -40,8 +49,8 @@ class WorkspaceHelpTest {
 
     @Test fun everyScreenshotIsReadable() = runBlocking {
         val images = readHelpManual().topics.flatMap { it.step.blocks }.filter { it.image != null }
-        assertEquals(450, images.size)
-        assertEquals(449, images.distinctBy { it.image }.size)
+        assertEquals(507, images.size)
+        assertEquals(482, images.distinctBy { it.image }.size)
         for (b in images.distinctBy { it.image }) {
             val img = Res.readBytes("$HELP_ROOT/${b.image}.png").decodeToImageBitmap()
             assertEquals(b.width, img.width)
@@ -61,7 +70,16 @@ class WorkspaceHelpTest {
         assertEquals("09-13", state.current)
         state.back()
         assertEquals("数量不符", state.query)
+        state.read("11-05")
+        state.follow("07-14")
+        state.follow("07-15")
+        state.back()
+        assertEquals("07-14", state.current)
+        state.back()
+        assertEquals("11-05", state.current)
+        state.follow("07-13")
         state.read("06-03", linked = true)
+        assertFalse(state.hasPreviousTopic)
         state.back()
         assertEquals("", state.query)
         val restored = WorkspaceHelpState(HelpProgress(store))
@@ -196,7 +214,11 @@ class WorkspaceHelpTest {
         val broker = OfflineOrderBroker()
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
         setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(1f),
+                LocalChartPlatform provides ChartPlatform.DESKTOP,
+                LocalApiExportRow provides { DesktopApiExportRow() },
+            ) {
                 Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
             }
         }
@@ -213,11 +235,28 @@ class WorkspaceHelpTest {
         awaitTag("help-reader-03-06")
         onNodeWithTag("help-close").performClick()
         onNodeWithTag("open-settings").performClick()
+        onNodeWithTag("settings-search").performTextReplacement("API 日志")
+        onNodeWithTag("settings-export-api-log").assertIsDisplayed().assertHasClickAction()
         onNodeWithTag("help-settings").performClick()
-        awaitTag("help-reader-07-02")
+        awaitTag("help-reader-11-01")
+        onNodeWithTag("help-reader-11-01").performScrollToNode(hasTestTag("help-related-11-04"))
+        onNodeWithTag("help-related-11-04").performClick()
+        awaitTag("help-reader-11-04")
+        onNodeWithTag("help-return-topic").performClick()
+        awaitTag("help-reader-11-01")
         onNodeWithTag("help-close").performClick()
         onNodeWithTag("settings-page").assertIsDisplayed()
+        onNodeWithTag("settings-export-api-log").assertIsDisplayed()
         onNodeWithTag("close-settings").performClick()
+        onNodeWithTag("open-alerts").performClick()
+        onNodeWithTag("help-alerts").performClick()
+        awaitTag("help-reader-12-01")
+        onNodeWithTag("help-close").performClick()
+        onNodeWithTag("alert-history").performClick()
+        onNodeWithTag("help-alerts").performClick()
+        awaitTag("help-reader-12-07")
+        onNodeWithTag("help-close").performClick()
+        onNodeWithTag("open-alerts").performClick()
         assertEquals(draft, quantity())
         assertTrue(broker.placed.isEmpty())
     }

@@ -43,6 +43,15 @@ internal class WorkspaceHelpState(
     var returnQuery by mutableStateOf("")
         private set
 
+    private val relatedPath = mutableStateListOf<String>()
+    val hasPreviousTopic get() = relatedPath.isNotEmpty()
+
+    fun follow(id: String) {
+        if (book?.find(id) == null || id == current) return
+        current?.let { relatedPath.add(it) }
+        read(id)
+    }
+
     suspend fun ensureBook() {
         if (book != null) return
         failed = false
@@ -65,13 +74,17 @@ internal class WorkspaceHelpState(
     fun toggle() { if (visible) close() else visible = true }
     fun home() = search("")
     fun search(text: String) {
+        relatedPath.clear()
         current = null
         query = text
         returnQuery = ""
         contents = false
     }
     fun read(id: String, linked: Boolean = false) {
-        if (linked) returnQuery = "" else if (query.isNotBlank()) returnQuery = query
+        if (linked) {
+            relatedPath.clear()
+            returnQuery = ""
+        } else if (query.isNotBlank()) returnQuery = query
         query = ""
         current = id
         contents = false
@@ -84,6 +97,7 @@ internal class WorkspaceHelpState(
     fun back() {
         when {
             contents -> contents = false
+            hasPreviousTopic -> read(relatedPath.removeAt(relatedPath.lastIndex))
             current != null -> search(returnQuery)
             query.isNotEmpty() -> home()
             expanded -> expanded = false

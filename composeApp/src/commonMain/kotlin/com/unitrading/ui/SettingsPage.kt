@@ -275,7 +275,7 @@ internal fun SettingsPage(
             }
             group("其他") {
                 if (onWorkspaceGuide != null) feature("settings-interface-guide", "新手引导 导览 教程 guide")
-                if (exportAvailable) feature("export-api", "导出脱敏 API 日志 export logs")
+                if (exportAvailable) feature(API_LOG_EXPORT_TAG, "导出 Tradovate API 日志 导出日志 导出API日志 脱敏 诊断日志 TDV export logs")
                 feature("open-activity", "活动记录 交易记录 操作记录 activity logs")
             }
         }
@@ -372,7 +372,7 @@ internal fun SettingsPage(
         Column(Modifier.background(colors.Surface).testTag("settings-page")) {
             if (!LocalPhoneWide.current) PageTopBar("设置", panel = desktopPanel || LocalTabletWorkspace.current, actions = {
                 barActions()
-                if (!phone && (desktopPanel || LocalTabletWorkspace.current)) ModalHelpButton("07-02", "help-settings", "子账户风控帮助")
+                if (!phone && (desktopPanel || LocalTabletWorkspace.current)) ModalHelpButton("11-01", "help-settings", "设置与显示帮助")
                 if (onClose != null) ActionIcon(AppIcons.Close, "关闭设置", "close-settings", onClick = onClose)
             })
             if (!LocalPhoneWide.current) DividerLine()
@@ -658,7 +658,7 @@ internal fun SettingsPage(
                 SettingsSection("其他", GuideTarget.SETTINGS_OTHER, Modifier.testTag("settings-other-section")) {
                     if (onWorkspaceGuide != null) SettingsRow("新手引导", "重看主界面、设置和回放说明", AppIcons.Info,
                         "settings-interface-guide", { navigation.detail = SettingsDetail.GUIDES }, navigates = true)
-                    if (showFeature("export-api")) LocalApiExportRow.current?.invoke()
+                    if (showFeature(API_LOG_EXPORT_TAG)) LocalApiExportRow.current?.invoke()
                     SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
                 }
             }
@@ -1335,4 +1335,5 @@ private fun candleCacheSizeLabel(bytes: Long): String {
     return "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')} $unit"
 }
 
+internal const val API_LOG_EXPORT_TAG = "settings-export-api-log"
 internal val LocalApiExportRow = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }

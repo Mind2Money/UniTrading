@@ -37,6 +37,7 @@ internal data class HelpChapter(
 @Serializable
 internal data class HelpStep(
     val num: String, val title: String, val blocks: List<HelpBlock>, val keywords: String = "",
+    val aliases: List<String> = emptyList(), val related: List<String> = emptyList(),
 )
 
 @Serializable
@@ -58,12 +59,14 @@ internal class HelpTopic(val chapter: HelpChapter, val index: Int) {
     val id = chapter.id + "-" + step.num
     val body = step.blocks.joinToString(" ") { it.text + it.cells.joinToString(" ") }
     private val head = step.title.searchKey()
+    private val aliases = step.aliases.map { it.searchKey() }
     private val tags = step.keywords.searchKey()
     private val summary = (chapter.name + chapter.title + chapter.hint).searchKey()
     private val content = ((if (index == 0) chapter.intro else "") + body).searchKey()
 
     fun rank(q: String) = when {
         q == id.searchKey() || q == head -> 120
+        q in aliases -> 115
         q == chapter.id || q == chapter.name.searchKey() -> 110
         q in head -> 100
         q in tags -> 90
@@ -87,6 +90,7 @@ internal class HelpManual(val chapters: List<HelpChapter>) {
     private val ids = topics.associateBy { it.id }
     init {
         require(topics.isNotEmpty() && ids.size == topics.size)
+        require(topics.all { topic -> topic.step.related.all { it != topic.id && it in ids } })
         require(chapters.all { c -> c.steps.isNotEmpty() && c.steps.all { s ->
             s.blocks.isNotEmpty() && s.blocks.all { b ->
                 b.image == null || (b.image >= 0 && b.width > 0 && b.height > 0)

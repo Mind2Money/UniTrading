@@ -121,8 +121,9 @@ class ProtectionUiTest {
         if (finishGuide) runBlocking { runtime.tradingPreferences.finishGuide(com.unitrading.app.InterfaceGuide.WORKSPACE) }
         if (skipConfirmation) runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-100").performClick()
     }
     private fun chart() = compose.onNodeWithTag("trading-chart")
     private fun chartState() = chart().fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
@@ -448,6 +449,9 @@ class ProtectionUiTest {
             publishStandaloneChanges = true)
         render(broker, skipConfirmation = true)
         selectLockedPosition(broker)
+        compose.onNodeWithTag("terminal-expand-${broker.position.id}").performClick()
+        compose.onNodeWithTag("trade-terminal").performScrollToNode(hasTestTag("terminal-details-${broker.position.id}"))
+        compose.onNodeWithTag("pending-order-701").assertExists()
         compose.onNodeWithTag("edit-order-702").assertIsEnabled()
         compose.onNodeWithTag("edit-order-701").assertDoesNotExist()
         startProtectionLineDrag(552000, -25f, broker.spec.tickSize, mouse = false)
