@@ -140,9 +140,10 @@ internal fun CopyView.review(action: CopyAction, group: CopyGroup): CopyReview {
 // The dock is part of the workspace. Inherit its surface, including custom light and dark colours.
 @Composable
 internal fun DesktopCopyPanel(controller: CopyController, close: () -> Unit) {
-    val view by controller.state.collectAsState()
+    val view = controller.state.collectAsState().value
     var review by remember { mutableStateOf<CopyReview?>(null) }
-    CopyManager(view, close, controller::save, controller::pause, controller::checkGroup, controller::setFollowerPaused) { action, group ->
+    CopyManager(view, close, controller::save, controller::pause, controller::checkGroup,
+        { id, account, paused -> controller.setFollowerPaused(id, account, paused, view) }) { action, group ->
         review = view.review(action, group)
     }
     review?.let { snapshot ->
@@ -298,6 +299,8 @@ private fun CopyActivity(logs: List<String>) {
     }
 }
 
+private class PauseRequest(val lastFollower: CopyFollower? = null)
+
 @Composable
 private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause: () -> Unit,
                           check: () -> Unit, setPaused: (CopyFollower, Boolean) -> Unit, review: (CopyAction) -> Unit) {
@@ -305,6 +308,8 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause:
     val c = TradingColors
     val active = g.id in view.active
     val allPaused = g.followers.all { it.paused }
+    val running = view.runningFollowers[g.id] ?: g.followers.filterNot { it.paused }.map { it.account }.toSet()
+    var pendingPause by remember(g, active, running) { mutableStateOf<PauseRequest?>(null) }
     var resume by remember(g, active) { mutableStateOf<CopyFollower?>(null) }
     val trouble = g.needsReview || view.status[g.master]?.copyFault() == true || g.followers.any { view.status[it.account]?.copyFault() == true }
     val status = when {
@@ -337,7 +342,11 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause:
             g.followers.forEachIndexed { index, f ->
                 DividerLine(Modifier.padding(horizontal = 12.dp))
                 CopyAccountRow(view, f.account, f.symbol, f, controlTag = if (g.needsReview) null else "copy-follower-toggle-${g.id}-$index") {
-                    if (active && f.paused) resume = f else setPaused(f, !f.paused)
+                    when {
+                        active && f.paused -> resume = f
+                        active && running.singleOrNull() == f.account -> pendingPause = PauseRequest(f)
+                        else -> setPaused(f, !f.paused)
+                    }
                 }
             }
             DividerLine()
@@ -369,7 +378,7 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause:
                     border = BorderStroke(1.dp, c.Border), shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp)) {
                     Text(t("核对仓位", "Positions"), color = c.Ink)
                 }
-                Button({ if (active) pause() else review(CopyAction.START) },
+                Button({ if (active) pendingPause = PauseRequest() else review(CopyAction.START) },
                     Modifier.testTag("copy-toggle-${g.id}").height(34.dp), enabled = active || !allPaused,
                     shape = MaterialTheme.shapes.small,
                     contentPadding = PaddingValues(horizontal = 10.dp),
@@ -379,6 +388,28 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause:
                     Text(if (active) t("暂停跟单", "Pause") else t("启动跟单", "Start"))
                 }
             }
+        }
+    }
+    pendingPause?.let { request ->
+        val last = request.lastFollower
+        ActionDialog(t("暂停整个跟单组？", "Pause this copy group?"), AppIcons.Pause,
+            t("确认暂停", "Pause group"), { pendingPause = null }, {
+                if (pendingPause === request) {
+                    pendingPause = null
+                    if (last == null) pause() else setPaused(last, true)
+                }
+            }, danger = true, tag = "copy-confirm-pause", cancelTag = "copy-cancel-pause", cancel = t("取消", "Cancel")) {
+            ReviewSummary(g.name, t("运行中的跟随账户 ${running.size} 个 · 确认前继续跟单",
+                "Active followers: ${running.size}. Copying continues until you confirm."))
+            if (last != null) {
+                CopyIdentity(last.account, view.accounts.find { it.account == last.account }, follower = true, showRole = true)
+                Text(t("这是最后一个运行中的跟随账户。暂停后，整组将停止跟单，此账户也会保持暂停。",
+                    "This is the last active follower. Pausing it stops the group and leaves this account paused."))
+            }
+            Text(t("暂停后，整组不再跟随主账户开仓、加减仓、平仓、修改或撤销委托，也不再同步止盈止损。",
+                "Followers will stop copying entries, size changes, exits, order changes and cancellations, including stop and target updates."))
+            ReviewNote(t("暂停不会平仓或撤单。已有挂单、止盈止损和在途委托仍可能执行，请自行管理各账户。",
+                "Pausing leaves positions and orders in place. Working orders, stops, targets and orders already sent can still execute. Manage each account separately."), c.Loss)
         }
     }
     resume?.let { f ->

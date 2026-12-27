@@ -74,4 +74,6 @@ internal data class CopyView(
     val logs: List<String> = emptyList(), // newest first
     val message: String = "",
     val bound: Map<CopyAccount, Set<String>> = emptyMap(),
+    // An enabled follower may have stopped on a disconnect or a safety check.
+    val runningFollowers: Map<String, Set<CopyAccount>> = emptyMap(),
 )

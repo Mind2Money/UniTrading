@@ -264,12 +264,11 @@ class CopyEditorUiTest {
         val group = draft.group(demo, CopyWords(false))
         val view = demo.copy(groups = listOf(group), active = setOf(group.id), logs = listOf("12-27 18:00:01  example"),
             bound = mapOf(leader to setOf("NQH7"), child to setOf("NQH27")))
-        var paused = ""
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(.7f)) {
                 TradingTheme {
                     Column(Modifier.requiredSize(360.dp, 696.dp)) {
-                        CopyManager(view, {}, {}, { paused = it }, {}) { _, _ -> }
+                        CopyManager(view, {}, {}, {}, {}) { _, _ -> }
                     }
                 }
             }
@@ -278,12 +277,64 @@ class CopyEditorUiTest {
         compose.onNodeWithText("Rithmic · 202").assertIsDisplayed()
         compose.onNodeWithText("$5,212.00").assertIsDisplayed()
         compose.onNodeWithText("NQH27", substring = true).assertIsDisplayed()
-        compose.onNodeWithTag("copy-toggle-${group.id}").performClick()
-        compose.runOnIdle { assertEquals(group.id, paused) }
         compose.onNodeWithTag("copy-log-toggle").performClick()
         compose.onNodeWithText("example").assertIsDisplayed()
         compose.onNodeWithTag("copy-back").performClick()
         compose.onNodeWithTag("copy-groups").assertIsDisplayed()
+    }
+
+    private fun renderPauseControls(
+        view: () -> CopyView,
+        pause: (String) -> Unit = { fail("Unexpected group pause") },
+        setFollowerPaused: (String, CopyAccount, Boolean) -> Unit = { _, _, _ -> fail("Unexpected follower pause") },
+    ) {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(.65f)) {
+                TradingTheme {
+                    Column(Modifier.requiredSize(408.dp, 750.dp)) {
+                        CopyManager(view(), {}, {}, pause, {}, setFollowerPaused) { _, _ -> fail("Unexpected group action") }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun groupPauseRequiresConfirmationAndOnlyTargetsTheSelectedGroup() {
+        val first = draft.group(demo, CopyWords(false))
+        val second = CopyGroup(name = "B", master = CopyAccount("tdv", "303"),
+            followers = listOf(CopyFollower(CopyAccount("rithmic", "404"))))
+        val paused = mutableListOf<String>()
+        val view = demo.copy(groups = listOf(first, second), active = setOf(first.id, second.id),
+            accounts = demo.accounts + listOf(CopyChoice(second.master, "Gamma", false, true),
+                CopyChoice(second.followers.single().account, "Delta", false, true)))
+        renderPauseControls({ view }, pause = { paused += it })
+        val confirm = compose.onNodeWithTag("copy-confirm-pause")
+        compose.onNodeWithTag("copy-toggle-${first.id}").performClick()
+        confirm.assertIsDisplayed()
+        compose.runOnIdle { assertTrue(paused.isEmpty()) }
+        compose.onNodeWithTag("copy-cancel-pause").performClick()
+        confirm.assertDoesNotExist()
+        compose.runOnIdle { assertTrue(paused.isEmpty()) }
+
+        compose.onNodeWithTag("copy-groups").performScrollToIndex(1)
+        compose.onNodeWithTag("copy-toggle-${second.id}").performScrollTo().performClick()
+        confirm.assertIsDisplayed()
+        compose.runOnIdle { assertTrue(paused.isEmpty()) }
+        confirm.performClick()
+        confirm.assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(second.id), paused) }
+    }
+
+    @Test fun stoppingGroupWhilePauseDialogIsOpenDiscardsThePendingAction() {
+        val group = draft.group(demo, CopyWords(false))
+        var view by mutableStateOf(demo.copy(groups = listOf(group), active = setOf(group.id)))
+        renderPauseControls({ view })
+        compose.onNodeWithTag("copy-toggle-${group.id}").performClick()
+        compose.onNodeWithTag("copy-confirm-pause").assertIsDisplayed()
+        compose.runOnIdle { view = view.copy(active = emptySet()) }
+        compose.onNodeWithTag("copy-confirm-pause").assertDoesNotExist()
+        compose.runOnIdle { view = view.copy(active = setOf(group.id)) }
+        compose.onNodeWithTag("copy-confirm-pause").assertDoesNotExist()
     }
 
     @Test fun bothModesAlwaysFollowLeaderPricesWithoutAnEditableProtectionControl() {
@@ -309,25 +360,18 @@ class CopyEditorUiTest {
         val calls = mutableListOf<Pair<CopyAccount, Boolean>>()
         var view by mutableStateOf(demo.copy(groups = listOf(group), active = setOf(group.id),
             accounts = demo.accounts + CopyChoice(other, "Gamma", false, true)))
-        compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(.65f)) {
-                TradingTheme {
-                    Column(Modifier.requiredSize(408.dp, 750.dp)) {
-                        CopyManager(view, {}, {}, { fail("Group pause") }, {}, { id, key, pause ->
-                            assertEquals(group.id, id)
-                            calls += key to pause
-                            val current = view.groups.single()
-                            view = view.copy(groups = listOf(current.copy(followers = current.followers.map {
-                                if (it.account == key) it.copy(paused = pause) else it
-                            })))
-                        }) { _, _ -> fail("Group action") }
-                    }
-                }
-            }
+        renderPauseControls({ view }) { id, key, pause ->
+            assertEquals(group.id, id)
+            calls += key to pause
+            val current = view.groups.single()
+            view = view.copy(groups = listOf(current.copy(followers = current.followers.map {
+                if (it.account == key) it.copy(paused = pause) else it
+            })))
         }
         val first = "copy-follower-toggle-${group.id}-0"
         val second = "copy-follower-toggle-${group.id}-1"
         compose.onNodeWithTag(first).performScrollTo().performClick()
+        compose.onNodeWithTag("copy-confirm-pause").assertDoesNotExist()
         compose.onNodeWithTag(first).assertTextEquals("恢复")
         compose.onNodeWithTag(second).assertTextEquals("暂停")
         compose.onNodeWithTag(first).performClick()
@@ -340,5 +384,44 @@ class CopyEditorUiTest {
             assertEquals(listOf(child to true, child to false), calls)
             assertEquals(group, view.groups.single())
         }
+    }
+
+    @Test fun lastRunningFollowerRequiresReviewEvenWhenAnotherIsEnabledButOffline() {
+        val other = CopyAccount("tdv", "303")
+        val group = draft.group(demo, CopyWords(false)).copy(followers = listOf(CopyFollower(child), CopyFollower(other)))
+        var view by mutableStateOf(demo.copy(groups = listOf(group), active = setOf(group.id),
+            runningFollowers = mapOf(group.id to setOf(child)),
+            accounts = demo.accounts + CopyChoice(other, "Gamma", false, false)))
+        renderPauseControls({ view })
+        compose.onNodeWithTag("copy-follower-toggle-${group.id}-0").performScrollTo().performClick()
+        compose.onNodeWithTag("copy-confirm-pause").assertIsDisplayed()
+        compose.runOnIdle { view = view.copy(message = "tick") }
+        compose.onNodeWithTag("copy-confirm-pause").assertIsDisplayed()
+        compose.runOnIdle { view = view.copy(runningFollowers = mapOf(group.id to setOf(child, other))) }
+        compose.onNodeWithTag("copy-confirm-pause").assertDoesNotExist()
+    }
+
+    @Test fun pausingTheLastEnabledFollowerRequiresConfirmationButKeepsTheFollowerAction() {
+        val other = CopyAccount("tdv", "303")
+        val group = draft.group(demo, CopyWords(false)).copy(followers = listOf(
+            CopyFollower(child, paused = true), CopyFollower(other)))
+        val view = demo.copy(groups = listOf(group), active = setOf(group.id),
+            accounts = demo.accounts + CopyChoice(other, "Gamma", false, true))
+        val calls = mutableListOf<Triple<String, CopyAccount, Boolean>>()
+        renderPauseControls({ view }) { id, key, pause -> calls += Triple(id, key, pause) }
+
+        val last = compose.onNodeWithTag("copy-follower-toggle-${group.id}-1")
+        val confirm = compose.onNodeWithTag("copy-confirm-pause")
+        last.performScrollTo().performClick()
+        confirm.assertIsDisplayed()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        compose.onNodeWithTag("copy-cancel-pause").performClick()
+        confirm.assertDoesNotExist()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+
+        last.performClick()
+        confirm.performClick()
+        confirm.assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(Triple(group.id, other, true)), calls) }
     }
 }

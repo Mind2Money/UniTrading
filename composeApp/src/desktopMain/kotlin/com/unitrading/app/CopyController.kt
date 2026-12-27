@@ -81,7 +81,8 @@ internal class CopyController(
     }
 
     private fun publish(message: String) = mutable.update {
-        it.copy(groups = disk.groups, logs = disk.logs, message = message, active = jobs.keys.toSet())
+        it.copy(groups = disk.groups, logs = disk.logs, message = message, active = jobs.keys.toSet(),
+            runningFollowers = jobs.mapValues { (_, running) -> running.keys.toSet() })
     }
 
     private fun record(text: String, groups: List<CopyGroup> = disk.groups) {
@@ -330,8 +331,7 @@ internal class CopyController(
         task.start()
     }
 
-    fun setFollowerPaused(id: String, account: CopyAccount, paused: Boolean) {
-        val shown = state.value
+    fun setFollowerPaused(id: String, account: CopyAccount, paused: Boolean, shown: CopyView = state.value) {
         runAction {
             val g = group(id)
             val before = shown.groups.singleOrNull { it.id == id }
@@ -346,9 +346,13 @@ internal class CopyController(
             val groups = disk.groups.map { if (it.id == id) next else it }
             val label = "${g.name} · ${account.account}"
             if (paused) {
+                // An ordinary click must not silently become a group pause while queued.
+                val running = jobs[id]
+                require(running?.keys?.singleOrNull() != account || shown.runningFollowers[id]?.singleOrNull() == account) {
+                    "仅剩一个跟随账户运行，请重新点击并确认暂停整组"
+                }
                 // Invalidate queued broker writes before any file I/O. Keep matched symbols
                 // available for explicit position review or a separately confirmed flatten.
-                val running = jobs[id]
                 val task = running?.remove(account)
                 if (running != null && running.isEmpty()) {
                     jobs.remove(id)
@@ -371,6 +375,7 @@ internal class CopyController(
                 mutable.update { it.copy(bound = it.bound - account) }
                 launchFollower(next, main, child, rule)
                 updateQuotes()
+                publish(state.value.message)
             }
         }
     }
@@ -466,6 +471,7 @@ internal class CopyController(
     }
 
     fun pause(id: String) = runAction(false) {
+        if (id !in jobs) return@runAction
         val g = group(id)
         stop(g)
         if (channel != null) record("${g.name} 已暂停，未撤销券商委托")
