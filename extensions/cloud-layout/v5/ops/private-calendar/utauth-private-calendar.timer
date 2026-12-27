@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule UniTrading private calendar retention in Chicago time
+
+[Timer]
+OnCalendar=*-*-* 00:00:00 America/Chicago
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

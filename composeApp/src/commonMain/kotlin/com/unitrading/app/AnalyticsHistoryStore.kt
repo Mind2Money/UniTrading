@@ -14,6 +14,7 @@ import kotlin.time.Clock
 internal data class HistoryCheck(
     val symbol: String?, val fromMs: Long, val untilMs: Long, val checkedMs: Long,
     val pages: Int, val pagesComplete: Boolean, val gap: HistoryGap?, val fills: Int,
+    val query: HistoryQuery? = null, // Older caches have coverage but no selection identity.
 ) {
     fun coversContract(contract: String?) = symbol == null || symbol == contract
     val complete get() = pagesComplete && pages > 0 && gap == null && fromMs < untilMs
@@ -38,10 +39,31 @@ internal data class HistoryBook(
         if (cursor < range.untilMs) result += HistoryRange(cursor, range.untilMs)
         return result
     }
-    fun last(symbol: String?, range: HistoryRange) = checks.lastOrNull { it.coversContract(symbol) && it.intersects(range) }
+    // Only verified coverage can be reused by arbitrary overlapping selections.
+    fun hasEvidence(symbol: String?, window: HistoryRange) = checks.any {
+        val target = it.query?.target
+        it.coversContract(symbol) && it.intersects(window) && (it.complete ||
+            target == window || target == null && it.fromMs >= window.fromMs && it.untilMs <= window.untilMs)
+    }
+
+    fun last(query: HistoryQuery) = checks.lastOrNull { it.query == query }
+
+    fun retryAt(query: HistoryQuery, nowMs: Long): Long {
+        // TDV's current day and month buttons can trigger exactly the same read. Share
+        // that cooldown, never the other selection's result, page count or error.
+        val previous = checks.lastOrNull {
+            if (it.checkedMs > nowMs) return@lastOrNull false
+            val prior = it.query ?: return@lastOrNull false
+            prior == query || (query.sessionStartMs != null && query.sessionStartMs == prior.sessionStartMs &&
+                prior.symbol == query.symbol && prior.fromMs == query.fromMs &&
+                minOf(prior.target.untilMs, it.checkedMs) == minOf(query.target.untilMs, it.checkedMs))
+        } ?: return 0L
+        if (previous.complete && query.target.untilMs <= previous.checkedMs) return 0L
+        return previous.checkedMs + if (previous.gap == HistoryGap.RATE_LIMIT) 60_000L else 30_000L
+    }
 }
 
-internal enum class HistoryResult { SAVED, BUSY, COOLDOWN, COVERED, FAILED, STALE, EMPTY, EXPIRED }
+internal enum class HistoryResult { SAVED, BUSY, COOLDOWN, COVERED, FAILED, STALE, EMPTY, EXPIRED, ARCHIVED }
 
 private data class PairKey(val symbol: String, val a: String, val b: String)
 private fun ClosedTrade.pairKey(): PairKey? {
@@ -54,7 +76,7 @@ private fun ClosedTrade.pairKey(): PairKey? {
 
 private data class AllocationKey(val symbol: String, val id: String)
 private fun Execution.fillKey() = AllocationKey(symbol, id)
-private fun Execution.sameFill(other: Execution) =
+internal fun Execution.sameFill(other: Execution) =
     orderId == other.orderId && side == other.side && timeMs == other.timeMs &&
         price == other.price && lotsHundredths == other.lotsHundredths &&
         (tradingDay == null || other.tradingDay == null || tradingDay == other.tradingDay)
@@ -153,7 +175,8 @@ internal class AnalyticsHistoryStore(private val store: SnapshotStore, private v
     private var loaded = false
     private var generation = 0L
     private val active = mutableSetOf<String>()
-    private val retry = mutableMapOf<String, Long>()
+    private val retry = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val backoff = retry.asStateFlow()
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun loadLocked() {
@@ -179,7 +202,7 @@ internal class AnalyticsHistoryStore(private val store: SnapshotStore, private v
     suspend fun clear(login: String?) = withContext(Dispatchers.Default + NonCancellable) {
         lock.withLock {
             generation++
-            if (login == null) retry.clear() else retry.remove(login)
+            retry.value = if (login == null) emptyMap() else retry.value - login
             if (!loaded && store.read(KEY) == null) { loaded = true; return@withLock }
             if (login != null) runCatching { loadLocked() }
             val next = if (login == null) emptyMap() else data.value - login
@@ -210,20 +233,26 @@ internal class AnalyticsHistoryStore(private val store: SnapshotStore, private v
     /** Each click takes just the newest uncovered interval. The adapter owns any required paging.
      * The app never retries a rate-limited call in a loop and never asks a disconnected login to trade. */
     suspend fun check(scope: LedgerAccount, symbol: String?, target: HistoryRange, provider: AnalyticsHistoryProvider?,
+        current: () -> List<ClosedTrade> = { emptyList() }): HistoryResult =
+        check(scope, HistoryQuery(symbol, target), provider, current)
+
+    suspend fun check(scope: LedgerAccount, query: HistoryQuery, provider: AnalyticsHistoryProvider?,
         current: () -> List<ClosedTrade> = { emptyList() }): HistoryResult = withContext(Dispatchers.Default) {
         val login = scope.broker.id
+        val symbol = query.symbol
+        val target = query.target
         val (version, range) = lock.withLock {
             loadLocked()
             val now = clock.now().toEpochMilliseconds()
             val cutoff = analyticsCutoffMs(now)
             if (target.untilMs <= cutoff) return@withContext HistoryResult.EXPIRED
-            if (target.fromMs >= now) return@withContext HistoryResult.EMPTY
-            val request = HistoryRange(maxOf(target.fromMs, cutoff), minOf(now, target.untilMs))
+            if (query.archived) return@withContext HistoryResult.ARCHIVED
+            if (query.fromMs >= now) return@withContext HistoryResult.EMPTY
+            val request = HistoryRange(maxOf(query.fromMs, cutoff), minOf(now, target.untilMs))
             if (login in active) return@withContext HistoryResult.BUSY
             val book = book(scope)
             val gap = book.missing(symbol, request).lastOrNull() ?: return@withContext HistoryResult.COVERED
-            val previous = book.last(symbol, gap)
-            if (now < (retry[login] ?: 0) || previous != null && now - previous.checkedMs in 0L until 30_000L)
+            if (now < maxOf(retry.value[login]?.takeIf { it - now <= 60_000L } ?: 0L, book.retryAt(query, now)))
                 return@withContext HistoryResult.COOLDOWN
             active += login
             generation to gap
@@ -256,7 +285,7 @@ internal class AnalyticsHistoryStore(private val store: SnapshotStore, private v
                 fun stamp(a: Long, b: Long, problem: HistoryGap?, returned: Boolean) {
                     if (a >= b) return
                     checks += HistoryCheck(symbol, a, b, at, if (returned) batch.pages else 0,
-                        returned && batch.pagesComplete, problem, if (returned) fills.size else 0)
+                        returned && batch.pagesComplete, problem, if (returned) fills.size else 0, query)
                 }
                 if (valid) {
                     stamp(range.fromMs, start, HistoryGap.WINDOW, false)
@@ -264,13 +293,15 @@ internal class AnalyticsHistoryStore(private val store: SnapshotStore, private v
                     stamp(start, end, reason, true)
                 } else stamp(range.fromMs, range.untilMs, reason ?: HistoryGap.WINDOW, false)
                 val prior = before.checks.filterNot { old ->
-                    !old.complete && checks.any { it.symbol == old.symbol && it.fromMs <= old.fromMs && it.untilMs >= old.untilMs }
+                    !old.complete && (old.query == query || old.query == null && old.symbol == symbol &&
+                        old.fromMs == range.fromMs && old.untilMs == range.untilMs)
                 }
                 val all = (before.executions + fills).distinct()
-                retry[login] = at + when (reason) {
-                    HistoryGap.RATE_LIMIT -> 60_000L
-                    HistoryGap.FAILED, HistoryGap.NO_PERMISSION -> 30_000L
-                    else -> 2_000L
+                // Only transport and permission failures warrant a login-wide pause.
+                retry.value = when (reason) {
+                    HistoryGap.RATE_LIMIT -> retry.value + (login to at + 60_000L)
+                    HistoryGap.FAILED, HistoryGap.NO_PERMISSION -> retry.value + (login to at + 30_000L)
+                    else -> retry.value - login
                 }
                 save(scope, HistoryBook(prior + checks, merged.rows, all))
                 HistoryResult.SAVED

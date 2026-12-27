@@ -15,7 +15,6 @@ import com.unitrading.app.*
 import com.unitrading.broker.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
-import kotlinx.datetime.TimeZone
 import org.junit.Rule
 import org.junit.Test
 import java.nio.file.Files
@@ -307,7 +306,7 @@ class AnalyticsCacheUiTest {
         compose.onNodeWithTag("nav-4").performClick()
         compose.onNodeWithTag("account-tab-2").performClick()
         compose.onNodeWithTag("analytics-range-all").performClick()
-        val day = cachedOnly.closeDate(TimeZone.of("America/Chicago"))
+        val day = AnalysisDates(true, chicagoZone, CmeTradingCalendars.snapshots.value).close(cachedOnly).date
         compose.onNodeWithTag("analytics-coverage").assertTextContains("券商已同步记录 + 本机缓存（自 $day 起，仅含本机运行并选中该子账户时同步到的记录）", substring = true)
         compose.onNodeWithTag("account-analytics").performScrollToNode(hasText("盈利 2 · 亏损 0 · 持平 0 · 待确认 0"))
         compose.onNodeWithText("盈利 2 · 亏损 0 · 持平 0 · 待确认 0").assertExists()

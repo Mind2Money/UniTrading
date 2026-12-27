@@ -184,9 +184,8 @@ internal fun AnalysisRules(data: AnalysisSnapshot, status: String) {
     AnalysisPanel {
         AnalysisTitle(reviewText("数据范围", "Data coverage"))
         AnalysisLabel(status, Modifier.padding(vertical = 6.dp), c.Ink)
-        AnalysisLabel(if (data.dates.trading) reviewText("按平仓交易日归类。优先采用券商日期，再查交易所时段。无法归属时保留芝加哥自然日，并在明细中标注。",
-            "Use broker trading dates, then exchange sessions. Unresolved dates use the Chicago calendar and are marked in details.")
-            else reviewText("按 ${data.zone.id} 的平仓自然日归类。", "Calendar day of the close in ${data.zone.id}."))
+        AnalysisLabel(reviewText("按平仓所属的 CME 交易日归类，夜盘计入对应交易日。时间以芝加哥时区显示。无法确认的交易日会在明细中标注。",
+            "Closes are grouped by CME trade date, including overnight sessions. Times are shown in Chicago. Unresolved dates are flagged in details."))
         AnalysisLabel(reviewText("交易所日历只能说明交易时段。仅在整段成交历史已核实且没有成交时显示无交易。",
             "Market hours do not prove account activity. No trades requires complete coverage and zero fills."))
         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = c.Border)

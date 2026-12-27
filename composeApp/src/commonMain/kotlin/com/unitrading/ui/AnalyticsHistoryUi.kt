@@ -21,12 +21,14 @@ import com.unitrading.app.*
 import com.unitrading.broker.*
 import kotlinx.coroutines.*
 import kotlinx.datetime.LocalDate
+import kotlin.time.Clock
 
 internal val LocalStatementPicker = staticCompositionLocalOf { false }
 
 internal class AnalysisHistory(
     val book: HistoryBook, val scope: LedgerAccount, val supported: Boolean, val working: Boolean,
-    val feedback: HistoryResult?, val refresh: (String?, HistoryRange) -> Unit,
+    val feedback: HistoryResult?, val requested: HistoryQuery?, val backoffUntil: Long,
+    val refresh: (HistoryQuery) -> Unit,
     val preview: suspend (String, AnalysisSnapshot) -> StatementPreview,
     val confirm: suspend (String, StatementPreview, AnalysisSnapshot) -> HistoryResult,
 )
@@ -37,23 +39,26 @@ internal fun rememberAnalysisHistory(
     rows: List<ClosedTrade>, fills: List<Execution>,
 ): AnalysisHistory = key(store, scope.broker.id, scope.accountId) {
     val books by store.books.collectAsState()
+    val backoff by store.backoff.collectAsState()
     val latestRows by rememberUpdatedState(rows)
     val latestFills by rememberUpdatedState(fills)
     val book = books[scope.broker.id]?.get(scope.accountId) ?: HistoryBook()
     val jobs = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var result by remember { mutableStateOf<HistoryResult?>(null) }
+    var requested by remember { mutableStateOf<HistoryQuery?>(null) }
     LaunchedEffect(store) {
         try { store.load() } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { result = HistoryResult.FAILED }
         finally { loading = false }
     }
-    AnalysisHistory(book, scope, provider != null, loading, result, refresh = { symbol, range ->
+    AnalysisHistory(book, scope, provider != null, loading, result, requested, backoff[scope.broker.id] ?: 0L, refresh = { query ->
         if (!loading) {
             loading = true
             result = null
+            requested = query
             jobs.launch {
-                try { result = store.check(scope, symbol, range, provider) { latestRows } }
+                try { result = store.check(scope, query, provider) { latestRows } }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { result = HistoryResult.FAILED }
                 finally { loading = false }
@@ -74,8 +79,8 @@ internal fun dateBasisName(basis: DateBasis) = when (basis) {
     DateBasis.BROKER -> reviewText("券商交易日", "Broker trade date")
     DateBasis.EXCHANGE -> reviewText("交易所时段", "Exchange session")
     DateBasis.TEMPLATE -> reviewText("本地交易时段", "Local session template")
-    DateBasis.CALENDAR -> reviewText("自然日", "Calendar day")
-    DateBasis.FALLBACK -> reviewText("交易日待核对 · 暂按芝加哥自然日", "Unresolved session · Chicago calendar")
+    DateBasis.CALENDAR -> reviewText("CME 交易日", "CME trade date")
+    DateBasis.FALLBACK -> reviewText("CME 交易日待核对", "CME session requires review")
 }
 
 @Composable
@@ -112,11 +117,37 @@ internal fun analysisCoverageCaption(data: AnalysisSnapshot): String {
 }
 
 @Composable
+private fun historyCooldown(until: Long): Long {
+    fun remaining() = ((until - Clock.System.now().toEpochMilliseconds() + 999L) / 1000L).takeIf { it in 1L..60L } ?: 0L
+    var seconds by remember(until) { mutableLongStateOf(remaining()) }
+    LaunchedEffect(until) {
+        while (seconds > 0L) {
+            withContext(Dispatchers.Default) { delay(1_000L) }
+            seconds = remaining()
+        }
+    }
+    return seconds
+}
+
+@Composable
 internal fun HistoryActions(data: AnalysisSnapshot, select: (LocalDate?) -> Unit) {
     val history = data.history ?: return
     val c = TradingColors
-    val range = remember(data.dates, data.symbol, data.month, data.day) { data.dates.range(data.month, data.day, data.symbol) }
-    val last = range?.let { history.book.last(data.symbol, it) }
+    val environment = history.scope.broker.environment
+    val tdv = environment == BrokerEnvironment.REMOTE_DEMO || environment == BrokerEnvironment.LIVE
+    val now = Clock.System.now().toEpochMilliseconds()
+    fun selection(at: Long) = data.dates.query(data.month, data.day, data.symbol, tdv, at)
+    // A panel may stay open across the Chicago evening session boundary.
+    var revision by remember { mutableIntStateOf(0) }
+    val query = remember(data.dates, data.symbol, data.month, data.day, data.today, tdv, revision, now / 60_000L) {
+        selection(now)
+    }
+    val last = query?.let(history.book::last)
+    val archived = query?.archived == true
+    val allowed = history.supported && query != null && !archived
+    val backoff = if (allowed && history.backoffUntil - now <= 60_000L) history.backoffUntil else 0L
+    val retry = if (allowed) history.book.retryAt(query, now) else 0L
+    val wait = historyCooldown(maxOf(backoff, retry))
     val title = data.day?.toString() ?: data.month.toString().take(7)
     var showStatement by remember { mutableStateOf(false) }
     AnalysisPanel(Modifier.testTag("history-panel")) {
@@ -129,21 +160,33 @@ internal fun HistoryActions(data: AnalysisSnapshot, select: (LocalDate?) -> Unit
             Modifier.padding(vertical = 5.dp))
         val hint = when {
             !history.supported -> gapText(HistoryGap.UNAVAILABLE)
-            history.scope.broker.environment in listOf(BrokerEnvironment.RITHMIC_LIVE, BrokerEnvironment.RITHMIC_PAPER, BrokerEnvironment.RITHMIC_TEST) ->
+            query == null -> reviewText("该 CME 交易日休市，请检查日期或导入对账单。", "No CME session. Check the date or import a statement.")
+            archived -> reviewText("该时段已超出 TDV 当前交易日的查询范围。请按标准 CSV 格式导入对账单。",
+                "This interval is outside TDV’s current trade date. Import it using the CSV template.")
+            tdv -> reviewText("TDV 仅补查当前交易日的可见配对。未返回配对时，仍无法确认有无交易。",
+                "TDV only returns current trade date pairs. An empty response cannot rule out trades.")
+            environment in listOf(BrokerEnvironment.RITHMIC_LIVE, BrokerEnvironment.RITHMIC_PAPER, BrokerEnvironment.RITHMIC_TEST) ->
                 reviewText("Rithmic 仅补查最近 7 天。回放持仓核对通过后才补入平仓。", "Rithmic checks the last seven days. Closes require a matching position.")
-            else -> reviewText("TDV 仅返回可见配对，不能据空列表判定无交易。", "TDV returns visible pairs. An empty list cannot certify no trades.")
+            else -> reviewText("仅补查所选范围内的缺口。", "Checks only gaps in this selection.")
         }
-        AnalysisLabel(hint)
+        AnalysisLabel(hint, if (archived) Modifier.testTag("history-archived") else Modifier)
         if (last != null) {
             val span = timestamp(last.fromMs, data.zone) + " – " + timestamp(last.untilMs - 1, data.zone)
             val page = if (last.pagesComplete) reviewText("翻页完成", "Pages complete") else reviewText("完整性未证实", "Not verified")
-            AnalysisLabel(span, Modifier.padding(top = 6.dp), c.Ink)
+            AnalysisLabel(reviewText("上次返回时段 · ", "Last interval · ") + span, Modifier.testTag("history-span").padding(top = 6.dp), c.Ink)
             AnalysisLabel(reviewText("${last.pages} 页 · $page · ${last.fills} 笔成交", "${last.pages} pages · $page · ${last.fills} fills"))
             AnalysisLabel(gapText(last.gap), Modifier.testTag("history-gap"), if (last.complete) c.UpText else c.Caution)
         }
         if (data.conflicts > 0) AnalysisLabel(reviewText("${data.conflicts} 笔与已加载记录冲突，未重复计入。", "${data.conflicts} conflicts excluded."), color = c.Caution)
-        val message = when (history.feedback) {
-            HistoryResult.COOLDOWN -> reviewText("刚刚查询过，请稍后再试。", "Recent request. Please retry later.")
+        if (wait > 0L) {
+            val countdown = when {
+                backoff >= retry -> reviewText("此登录暂缓补查，$wait 秒后可重试。", "Checks paused on this login for ${wait}s.")
+                tdv -> reviewText("刚查过当前交易日，$wait 秒后可刷新。", "Current trade date checked. Refresh in ${wait}s.")
+                else -> reviewText("刚查过该时段，$wait 秒后可刷新。", "Interval checked. Refresh in ${wait}s.")
+            }
+            AnalysisLabel(countdown, Modifier.testTag("history-cooldown").padding(top = 4.dp), c.Muted)
+        }
+        val message = when (history.feedback.takeIf { history.requested == null || history.requested == query }) {
             HistoryResult.COVERED -> reviewText("所选时段在缓存保留期内的部分已完整覆盖。", "The part of this interval within retention is already covered.")
             HistoryResult.EXPIRED -> reviewText("所选时段已超出缓存保留期，未发起补查。", "This interval has expired. No request was sent.")
             HistoryResult.EMPTY -> reviewText("所选时段尚未开始。", "Interval has not started.")
@@ -156,14 +199,19 @@ internal fun HistoryActions(data: AnalysisSnapshot, select: (LocalDate?) -> Unit
         Row(Modifier.fillMaxWidth().padding(top = 9.dp).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HistoryButton(if (history.working) reviewText("读取中…", "Reading…") else reviewText("补查缺口", "Check gaps"),
-                "history-check", !history.working && history.supported && range != null) {
-                if (range != null) history.refresh(data.symbol, range)
+                "history-check", !history.working && allowed && wait == 0L) {
+                if (allowed && wait == 0L) {
+                    val latest = selection(Clock.System.now().toEpochMilliseconds())
+                    if (latest != query) revision++
+                    if (latest != null && !latest.archived) history.refresh(latest)
+                }
             }
             HistoryButton(reviewText("导入对账单", "Import CSV"), "statement-open", !history.working, false) { showStatement = true }
         }
         AnalysisLabel(reviewText("本机分析缓存保留 6 个月，仅补查保留期内的记录。清除已保存的登录时一并清除。",
             "Local analysis keeps six months of records. Checks cover this period only. Forgetting saved logins clears these records."),
             Modifier.padding(top = 7.dp))
+        PrivateCalendarControls(data)
     }
     if (showStatement) StatementDialog(history, data) { showStatement = false }
 }

@@ -70,6 +70,22 @@ class AnalyticsHistoryTest {
         assertEquals(LocalDate(2026,3,9), dates.assign(contract, ms("2026-03-08T22:01:00Z")).date)
     }
 
+    @Test fun allContractsUseCmeSessionsAcrossHolidaysAndUnknownSymbols() {
+        val dates = AnalysisDates(true, chicagoZone, calendar())
+        val holiday = LocalDate(2026,11,27)
+        assertEquals(dates.window(holiday, contract), dates.window(holiday, null))
+        assertEquals(ms("2026-11-27T18:45:00Z"), dates.window(holiday, null)?.untilMs)
+        assertNull(dates.window(LocalDate(2026,11,28), null))
+        val overnight = ms("2026-11-30T23:01:00Z")
+        assertEquals(AssignedDate(LocalDate(2026,12,1), DateBasis.TEMPLATE), dates.assign("UNLISTEDZ6", overnight))
+        val month = LocalDate(2026,12,1)
+        val sundayMorning = ms("2026-12-27T11:18:26Z")
+        val monthCheck = assertNotNull(dates.query(month, null, null, true, sundayMorning))
+        assertFalse(monthCheck.archived)
+        assertEquals("CME", monthCheck.basis)
+        assertEquals(ms("2026-12-26T23:00:00Z"), monthCheck.fromMs)
+    }
+
     @Test fun zeroFillsRequiresCompleteVerifiedHistoryForThatContract() {
         val d = LocalDate(2026,12,15)
         val dates = AnalysisDates(false, TimeZone.UTC, calendar())
@@ -85,6 +101,116 @@ class AnalyticsHistoryTest {
         assertEquals(DateCoverage.EMPTY, state(HistoryBook(listOf(stamp.copy(symbol = null)))))
         assertEquals(DateCoverage.FILLS, state(HistoryBook(listOf(stamp)), listOf(row.evidence!!.first)))
         assertEquals(listOf(span), HistoryBook(listOf(stamp)).missing(null, span))
+    }
+
+    @Test fun monthAndOvernightNeighborsDoNotSupplyAnotherDatesResultOrCooldown() = runTest {
+        now = ms("2026-12-27T11:18:26Z")
+        val dates = AnalysisDates(true, chicagoZone, calendar())
+        val month = LocalDate(2026, 12, 1)
+        fun query(day: Int?) = checkNotNull(dates.query(month, day?.let { LocalDate(2026, 12, it) }, null, false, now))
+        val calls = mutableListOf<HistoryRange>()
+        val source = provider { a,b -> calls += HistoryRange(a,b); HistoryBatch(a, b, pages = 1) }
+        for (day in listOf(null, 16, 25, 24)) {
+            val selected = query(day)
+            assertNull(loaded().last(selected))
+            assertEquals(HistoryResult.SAVED, history.check(scope, selected, source))
+            val last = assertNotNull(loaded().last(selected))
+            assertEquals(selected.target.fromMs, last.fromMs)
+            assertEquals(minOf(now, selected.target.untilMs), last.untilMs)
+            now += 1000L
+            assertEquals(HistoryResult.COOLDOWN, history.check(scope, query(day), source))
+        }
+        assertEquals(4, calls.size)
+        assertEquals(ms("2026-12-15T23:00:00Z"), calls[1].fromMs)
+        assertEquals(ms("2026-12-23T23:00:00Z"), calls.last().fromMs)
+        assertEquals(ms("2026-12-24T22:00:00Z"), calls.last().untilMs)
+        assertFalse(calls[2].overlaps(calls[3]))
+        assertFalse(loaded().hasEvidence(null, query(23).target))
+        val restored = AnalyticsHistoryStore(storage, clock)
+        restored.load()
+        assertEquals(HistoryResult.COOLDOWN, restored.check(scope, query(null), source))
+        assertEquals(HistoryResult.COOLDOWN, restored.check(scope, query(25), source))
+        assertNull(loaded(restored).last(query(25).copy(basis = "UTC")))
+        assertEquals(HistoryResult.SAVED, restored.check(scope.copy(accountId = "SIM-B"), query(25), source))
+        now += 30_000L
+        assertEquals(HistoryResult.SAVED, restored.check(scope, query(25), source))
+        assertEquals(6, calls.size)
+        assertEquals(4, loaded(restored).checks.size)
+    }
+
+    @Test fun tdvSkipsArchivesAndSharesOnlyTheSameCurrentSessionRead() = runTest {
+        val dates = AnalysisDates(true, chicagoZone, calendar())
+        val month = LocalDate(2026, 12, 1)
+        fun query(day: Int?) = checkNotNull(dates.query(month, day?.let { LocalDate(2026, 12, it) }, null, true, now))
+        val calls = mutableListOf<HistoryRange>()
+        val source = provider { a,b -> calls += HistoryRange(a,b); HistoryBatch(a, b, pages = 1) }
+        now = ms("2026-12-27T11:18:26Z")
+        for (day in listOf(16, 24, 25)) {
+            assertTrue(query(day).archived)
+            assertEquals(HistoryResult.ARCHIVED, history.check(scope, query(day), source))
+        }
+        assertTrue(calls.isEmpty())
+        now = ms("2026-12-28T02:00:00Z") // Sunday evening in Chicago belongs to Monday.
+        val open = ms("2026-12-27T23:00:00Z")
+        assertNull(dates.query(month, LocalDate(2026,12,27), null, true, now)) // no Sunday CME trade date
+        val civil = AnalysisDates(false, chicagoZone, calendar())
+        val sunday = assertNotNull(civil.query(month, LocalDate(2026,12,27), null, true, now))
+        assertEquals(open, sunday.fromMs)
+        assertFalse(sunday.archived)
+        assertEquals(HistoryResult.SAVED, history.check(scope, query(null), source))
+        assertEquals(listOf(HistoryRange(open, now)), calls)
+        now += 1_000L
+        assertNull(loaded().last(query(28)))
+        assertEquals(HistoryResult.COOLDOWN, history.check(scope, query(28), source))
+        assertEquals(HistoryResult.COOLDOWN, history.check(scope, sunday, source))
+        assertEquals(1, calls.size)
+        now += 29_000L
+        assertEquals(HistoryResult.SAVED, history.check(scope, query(28), source))
+        assertEquals(2, calls.size)
+        assertFalse(loaded().last(query(28))!!.complete)
+    }
+
+    @Test fun sessionRolloverAndClockRollbackDoNotReuseTheOldCooldown() = runTest {
+        val dates = AnalysisDates(true, chicagoZone, calendar())
+        val month = LocalDate(2026,12,1)
+        fun query(day: LocalDate? = null) = checkNotNull(dates.query(month, day, null, true, now))
+        now = ms("2026-12-28T22:59:59Z")
+        val old = query()
+        val source = provider { a,b -> HistoryBatch(a, b, pages = 1) }
+        assertEquals(HistoryResult.SAVED, history.check(scope, old, source))
+        assertTrue(loaded().retryAt(old, now) > now)
+        assertEquals(0L, loaded().retryAt(old, now - 3_600_000L))
+        now += 2000L
+        assertTrue(query(LocalDate(2026,12,28)).archived)
+        assertNotEquals(old.sessionStartMs, query().sessionStartMs)
+        assertNull(loaded().last(query()))
+        assertEquals(HistoryResult.SAVED, history.check(scope, query(), source))
+        assertEquals(ms("2026-12-28T23:00:00Z"), loaded().last(query())?.fromMs)
+    }
+
+    @Test fun loginRateLimitStillSpansDatesAndExpiresWithoutAutomaticRetries() = runTest {
+        var calls = 0
+        val source = provider { a,b -> calls++; HistoryBatch(a, b, gap = HistoryGap.RATE_LIMIT) }
+        val other = HistoryRange(span.untilMs, span.untilMs + 10_000L)
+        assertEquals(HistoryResult.SAVED, history.check(scope, contract, span, source))
+        now += 59_999L
+        assertEquals(HistoryResult.COOLDOWN, history.check(scope, null, other, source))
+        assertEquals(HistoryResult.COOLDOWN, history.check(scope, contract, span, source))
+        assertEquals(1, calls)
+        now++
+        assertEquals(HistoryResult.SAVED, history.check(scope, null, other, source))
+        assertEquals(2, calls)
+    }
+
+    @Test fun oldCacheWithoutSelectionKeepsCoverageButCannotBorrowStatus() = runTest {
+        val old = HistoryCheck(null, span.fromMs, span.untilMs, now, 1, true, null, 0)
+        val previous = mapOf(scope.broker.id to mapOf(scope.accountId to HistoryBook(listOf(old))))
+        val json = kotlinx.serialization.json.Json.encodeToString(previous)
+        assertFalse(json.contains("query"))
+        storage.write("analytics-history-v1", json)
+        history.load()
+        assertNull(loaded().last(HistoryQuery(null, span)))
+        assertTrue(loaded().missing(contract, span).isEmpty())
     }
 
     @Test fun overlappingQueriesOnlyFetchUncoveredTailAndDoNotResubmit() = runTest {
@@ -157,7 +283,8 @@ class AnalyticsHistoryTest {
     @Test fun partialReadAndRetryNeverCountTheSamePairTwice() = runTest {
         val source = provider { a,b -> HistoryBatch(a,b,listOf(row), listOf(row.evidence!!.first), pages = 1) }
         assertEquals(HistoryResult.SAVED, history.check(scope, null, span, source))
-        assertEquals(HistoryResult.COOLDOWN, history.check(scope, contract, span, source))
+        assertEquals(HistoryResult.COOLDOWN, history.check(scope, null, span, source))
+        assertEquals(HistoryResult.SAVED, history.check(scope, contract, span, source))
         now += 60_000
         history.check(scope, null, span, source)
         val book = loaded()

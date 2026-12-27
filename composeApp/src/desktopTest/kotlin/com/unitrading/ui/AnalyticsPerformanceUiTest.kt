@@ -32,8 +32,8 @@ class AnalyticsPerformanceUiTest {
                 }
             }
         }
-        onNodeWithTag("analytics-filter-zone").performClick()
-        onNodeWithTag("date-chicago").performClick()
+        onNodeWithTag("analytics-cme", useUnmergedTree = true).assertTextEquals("CME 交易日")
+        onNodeWithTag("analytics-filter-zone").assertDoesNotExist()
         onNodeWithTag("analytics-filter-range").performClick()
         onNodeWithTag("analytics-range-all").performClick()
         onNodeWithTag("analytics-tab-performance").performClick()

@@ -1459,7 +1459,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
 
         val workspaceHelp = remember(runtime) { WorkspaceHelpState(runtime.helpProgress) }
-        CompositionLocalProvider(LocalTicketEditor provides ticket, LocalManualProgress provides runtime.helpProgress) {
+        val privateCalendar = rememberPersonalCalendar(runtime)
+        CompositionLocalProvider(LocalTicketEditor provides ticket, LocalManualProgress provides runtime.helpProgress,
+            LocalPersonalCalendar provides privateCalendar) {
         Surface(Modifier.fillMaxSize(), color = colors.Shell) {
             val density = LocalDensity.current
             val imeBottom = WindowInsets.ime.getBottom(density)
@@ -1528,6 +1530,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val tablet = !nativeDesktop && minOf(sizeWithBars.width, sizeWithBars.height) >= 600.dp
                 val desktop = tablet || (maxWidth >= 900.dp && layoutHeight >= 600.dp)
                 val desktopStyle = nativeDesktop || tablet
+                if (desktopStyle) PersonalCalendarWorker(privateCalendar, plugin.descriptor.id, mainAccountId)
                 val panelMode by runtime.tradingPreferences.desktopOrderMode.collectAsState()
                 val floatingMode = desktopStyle && panelMode == com.unitrading.app.DesktopOrderMode.FLOATING
                 val phoneScreen = !nativeDesktop && !tablet && !desktop

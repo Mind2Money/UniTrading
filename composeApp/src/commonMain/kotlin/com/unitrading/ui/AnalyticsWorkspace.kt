@@ -58,7 +58,7 @@ private enum class AnalysisTab(val id: String, val cn: String, val en: String) {
 @Composable
 internal fun AnalysisWorkspace(
     data: AnalysisSnapshot, modifier: Modifier,
-    chooseSymbol: (String?) -> Unit, chooseZone: (String) -> Unit,
+    chooseSymbol: (String?) -> Unit,
     chooseMonth: (LocalDate) -> Unit, chooseRange: (Boolean) -> Unit,
     chooseDay: (LocalDate?) -> Unit, choosePlot: (Boolean) -> Unit,
 ) {
@@ -66,7 +66,7 @@ internal fun AnalysisWorkspace(
     var tab by remember { mutableStateOf(AnalysisTab.OVERVIEW) }
     val filters = remember { LedgerFilters() }
     val colors = TradingColors
-    val controls = AnalysisControls(filters, chooseSymbol, chooseZone, chooseMonth, chooseRange, chooseDay,
+    val controls = AnalysisControls(filters, chooseSymbol, chooseMonth, chooseRange, chooseDay,
         choosePlot, { tab = it }, { expanded = !expanded })
     Box(modifier.background(colors.Shell).testTag("analytics-dashboard")) {
         if (expanded) {
@@ -83,7 +83,7 @@ internal fun AnalysisWorkspace(
 
 private class AnalysisControls(
     val filters: LedgerFilters,
-    val symbol: (String?) -> Unit, val zone: (String) -> Unit, val month: (LocalDate) -> Unit,
+    val symbol: (String?) -> Unit, val month: (LocalDate) -> Unit,
     val range: (Boolean) -> Unit, val day: (LocalDate?) -> Unit, val plot: (Boolean) -> Unit,
     val tab: (AnalysisTab) -> Unit, val toggle: () -> Unit,
 )
@@ -135,7 +135,7 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
                 .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(status, Modifier.weight(1f), color = c.Muted, fontSize = 11.sp,
                     lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (data.dates.trading) reviewText("交易日", "Session") else reviewText("自然日", "Calendar day"), color = c.Muted, fontSize = 11.sp)
+                Text(reviewText("CME 交易日", "CME trade date"), Modifier.testTag("analytics-cme"), color = c.Muted, fontSize = 11.sp)
                 Icon(AppIcons.ChevronRight, null, Modifier.size(15.dp), tint = c.Muted)
             }
             key(tab) {
@@ -266,8 +266,6 @@ private fun AnalysisFilters(data: AnalysisSnapshot, change: AnalysisControls) {
     val all = reviewText("全部合约", "All symbols")
     val month = data.month.toString().take(7)
     val allDates = reviewText("全部已加载", "All loaded")
-    val chicago = reviewText("芝加哥", "Chicago")
-    val zoneName = if (data.dates.trading) reviewText("交易日", "Session") else if (data.zone.id == "UTC") "UTC" else chicago
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         AnalysisPicker(data.symbol ?: all, "symbol") { dismiss ->
@@ -276,14 +274,6 @@ private fun AnalysisFilters(data: AnalysisSnapshot, change: AnalysisControls) {
                 DropdownMenuItem(text = { Text(symbol) }, onClick = { change.symbol(symbol); dismiss() },
                     modifier = Modifier.testTag("analytics-symbol-$symbol"))
             }
-        }
-        AnalysisPicker(zoneName, "zone") { dismiss ->
-            DropdownMenuItem(text = { Text(reviewText("交易日 · 券商 / 交易所", "Session · broker / exchange")) },
-                modifier = Modifier.testTag("date-trading"), onClick = { change.zone("CME"); dismiss() })
-            DropdownMenuItem(text = { Text(reviewText("自然日 · 芝加哥", "Calendar · Chicago")) },
-                modifier = Modifier.testTag("date-chicago"), onClick = { change.zone("America/Chicago"); dismiss() })
-            DropdownMenuItem(text = { Text(reviewText("自然日 · UTC", "Calendar · UTC")) },
-                modifier = Modifier.testTag("date-utc"), onClick = { change.zone("UTC"); dismiss() })
         }
         AnalysisPicker(if (data.monthOnly) month else allDates, "range") { dismiss ->
             DropdownMenuItem(text = { Text(reviewText("日历月份", "Shown month") + " · $month") }, modifier = Modifier.testTag("analytics-range-month"),

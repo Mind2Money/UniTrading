@@ -35,6 +35,7 @@ internal fun analyticsCutoffMs(nowMs: Long): Long =
  */
 internal class AnalyticsTradeCache(private val store: SnapshotStore, private val clock: Clock = Clock.System) {
     val history = AnalyticsHistoryStore(store, clock)
+    val calendarBindings = CalendarBindings(store)
     private val mutex = Mutex()
     private var loaded = false
     private val mutableRows = MutableStateFlow<Map<String, Map<String, List<ClosedTrade>>>>(emptyMap())

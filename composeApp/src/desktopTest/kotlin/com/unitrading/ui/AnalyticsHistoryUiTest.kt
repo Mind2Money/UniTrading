@@ -12,6 +12,7 @@ import com.unitrading.app.*
 import com.unitrading.broker.*
 import kotlinx.datetime.*
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.imageio.ImageIO
 import kotlin.test.*
 import kotlin.time.Clock
@@ -29,7 +30,102 @@ class AnalyticsHistoryUiTest {
         ImageIO.write(onNodeWithTag(tag).captureToImage().toAwtImage(), "png", out)
     }
 
-    @Test fun onDemandHistoryOnlyRefreshesAnalyticsAndKeepsNaturalDateToggle() =
+    @Test fun desktopMonthAndAdjacentDaysHaveIndependentChecks() = checkOverlappingWindows(tablet = false)
+
+    @Test fun tabletMonthAndAdjacentDaysHaveIndependentChecks() = checkOverlappingWindows(tablet = true)
+
+    private fun checkOverlappingWindows(tablet: Boolean) =
+        runDesktopComposeUiTest(width = 1080, height = 960) {
+            val historical = scope.copy(broker = scope.broker.copy(environment = BrokerEnvironment.RITHMIC_PAPER))
+            val requests = CopyOnWriteArrayList<HistoryRange>()
+            val source = object : AnalyticsHistoryProvider {
+                override suspend fun analyticsHistory(accountId: String, symbol: String?, fromMs: Long, untilMs: Long): HistoryBatch {
+                    assertEquals(scope.accountId, accountId)
+                    assertNull(symbol)
+                    requests.add(HistoryRange(fromMs, untilMs))
+                    return HistoryBatch(fromMs, untilMs, pages = 1, gap = HistoryGap.UNKNOWN_COVERAGE)
+                }
+            }
+            val dates = AnalysisDates(true, chicagoZone, CmeTradingCalendars.snapshots.value)
+            val today = dates.assign("ES", Clock.System.now().toEpochMilliseconds()).date
+            // Two months back is inside retention, fully elapsed even at a trading-month boundary.
+            val month = LocalDate(today.year, today.month, 1).minus(2, DateTimeUnit.MONTH)
+            val (earlier, later) = (1..26).map { LocalDate(month.year, month.month, it) }
+                .zipWithNext().first { (one, two) -> dates.window(one, null) != null && dates.window(two, null) != null }
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f), LocalTabletWorkspace provides tablet,
+                    LocalChartPlatform provides if (tablet) ChartPlatform.ANDROID else ChartPlatform.DESKTOP) {
+                    TradingTheme {
+                        AccountAnalyticsPage(account, emptyList(), Modifier.requiredSize(if (tablet) 360.dp else 1000.dp, 900.dp),
+                            showHeading = false, ledgerAccount = historical, snapshot = live, instruments = listOf(spec),
+                            historyStore = store, historyProvider = source)
+                    }
+                }
+            }
+            onNodeWithTag("analytics-tab-calendar").performClick()
+            onNodeWithTag("analytics-cme", useUnmergedTree = true).assertTextContains("CME 交易日", substring = true)
+            onNodeWithTag("analytics-filter-zone").assertDoesNotExist()
+            repeat(2) { onNodeWithTag("calendar-previous").performClick() }
+            val list = onNodeWithTag("account-analytics")
+            val expected = mutableListOf<HistoryRange>()
+            for (day in listOf(null, later, earlier)) {
+                if (day != null) {
+                    list.performScrollToIndex(0)
+                    onNodeWithTag("calendar-day-$day").performScrollTo().performClick()
+                }
+                list.performScrollToNode(hasTestTag("history-check"))
+                waitUntil(timeoutMillis = 10_000) {
+                    onAllNodes(hasTestTag("history-check") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                }
+                // Month and adjacent CME sessions have independent results and cooldowns.
+                onNodeWithTag("history-gap").assertDoesNotExist()
+                onNodeWithTag("history-cooldown").assertDoesNotExist()
+                assertEquals(expected.toList(), requests.toList())
+                expected.add(checkNotNull(dates.range(month, day, null)))
+                onNodeWithTag("history-check").performScrollTo().performClick()
+                waitUntil(timeoutMillis = 15_000) {
+                    onAllNodesWithTag("history-cooldown").fetchSemanticsNodes().isNotEmpty()
+                }
+                onNodeWithTag("history-gap").assertExists()
+                onNodeWithTag("history-check").performScrollTo().assertIsNotEnabled().performTouchInput { click() }
+                waitForIdle()
+                assertEquals(expected.toList(), requests.toList())
+            }
+        }
+
+    @Test fun desktopArchivedTdvSelectionOffersImportWithoutARequest() = checkArchivedTdv(false)
+
+    @Test fun tabletArchivedTdvSelectionOffersImportWithoutARequest() = checkArchivedTdv(true)
+
+    private fun checkArchivedTdv(tablet: Boolean) = runDesktopComposeUiTest(width = 1080, height = 960) {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val source = object : AnalyticsHistoryProvider {
+            override suspend fun analyticsHistory(accountId: String, symbol: String?, fromMs: Long, untilMs: Long): HistoryBatch {
+                calls.incrementAndGet()
+                return HistoryBatch(fromMs, untilMs, pages = 1)
+            }
+        }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalTabletWorkspace provides tablet,
+                LocalChartPlatform provides if (tablet) ChartPlatform.ANDROID else ChartPlatform.DESKTOP) {
+                TradingTheme {
+                    AccountAnalyticsPage(account, emptyList(), Modifier.requiredSize(if (tablet) 360.dp else 1000.dp, 900.dp),
+                        showHeading = false, ledgerAccount = scope, snapshot = live, instruments = listOf(spec),
+                        historyStore = store, historyProvider = source)
+                }
+            }
+        }
+        onNodeWithTag("analytics-tab-calendar").performClick()
+        repeat(2) { onNodeWithTag("calendar-previous").performClick() }
+        onNodeWithTag("account-analytics").performScrollToNode(hasTestTag("history-check"))
+        onNodeWithTag("history-archived").assertExists()
+        onNodeWithTag("history-check").performScrollTo().assertIsNotEnabled().performTouchInput { click() }
+        onNodeWithTag("statement-open").performScrollTo().assertIsEnabled().performClick()
+        onNodeWithTag("statement-dialog").assertExists()
+        assertEquals(0, calls.get())
+    }
+
+    @Test fun onDemandHistoryOnlyRefreshesAnalyticsAndUsesCmeDates() =
         runDesktopComposeUiTest(width = 1060, height = 960) {
             val now = Clock.System.now().toEpochMilliseconds()
             val filledAt = now - 600000
@@ -54,12 +150,10 @@ class AnalyticsHistoryUiTest {
                     }
                 }
             }
-            onNodeWithTag("analytics-filter-zone").assertTextContains("交易日")
-            onNodeWithTag("analytics-filter-zone").performClick()
-            onNodeWithTag("date-utc").performClick()
-            onNodeWithTag("analytics-filter-zone").assertTextContains("UTC")
-            onNodeWithTag("analytics-filter-zone").performClick()
-            onNodeWithTag("date-trading").performClick()
+            onNodeWithTag("analytics-cme", useUnmergedTree = true).assertTextEquals("CME 交易日")
+            onNodeWithTag("analytics-filter-zone").assertDoesNotExist()
+            onNodeWithTag("date-utc").assertDoesNotExist()
+            onNodeWithTag("date-chicago").assertDoesNotExist()
             onNodeWithTag("analytics-tab-review").performClick()
             waitUntil(timeoutMillis = 10000) { onAllNodes(hasTestTag("history-check") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
             assertEquals(0, requests.get())

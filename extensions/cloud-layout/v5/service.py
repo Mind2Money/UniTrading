@@ -731,6 +731,8 @@ def social_schema(db):
     community_extra.schema(db)
     import community_studio
     community_studio.schema(db)
+    import private_calendar
+    private_calendar.schema(db)
     # A committed change invalidates the public ranking in every worker, even
     # when a share is withdrawn, made private or its author is suspended.
     for table in ('social_day', 'access_state', 'users'):
@@ -781,6 +783,9 @@ def community_social(db, now, who, data=None):
     enabled=extra.ENABLED
     if db.execute("SELECT 1 FROM social_muted WHERE name=?",(who,)).fetchone():
         return reply('DENIED',403)
+    if op == 'privateCalendar':
+        import private_calendar
+        return private_calendar.handle(db, now, who, data, reply)
     import community_studio as studio
     if op=='forgetStats':
         db.execute("DELETE FROM community_history WHERE author=?",(who,))
