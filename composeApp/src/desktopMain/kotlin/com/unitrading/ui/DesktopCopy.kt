@@ -3,6 +3,7 @@ package com.unitrading.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,6 +13,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -85,12 +89,53 @@ internal fun DesktopCopyRail(controller: CopyController, open: Boolean, toggle: 
     val view by controller.state.collectAsState()
     val running by remember(controller) { derivedStateOf { view.active.size } }
     val alert by remember(controller) { derivedStateOf { view.copyFaults().isNotEmpty() } }
+    CopyRailButton(open, running, alert, toggle)
+}
+
+@Composable
+internal fun CopyRailButton(open: Boolean, running: Int, alert: Boolean, toggle: () -> Unit) {
+    // Ask before switching docks. Closing the panel, including during a fault, stays immediate.
+    var warning by remember(open) { mutableStateOf(false) }
     val name = reviewText("跟单", "Copy")
     RailToggle(AppIcons.CopyTrading, when {
         alert -> "$name !"
         running > 0 -> "$name · $running"
         else -> name
-    }, "rail-copy", open, onToggle = toggle)
+    }, "rail-copy", open) {
+        if (open) toggle() else warning = true
+    }
+    if (warning) {
+        val t = copyWords()
+        val c = TradingColors
+        val focus = remember { FocusRequester() }
+        ActionDialog(t("跟单风险提示", "Copy trading risk warning"), AppIcons.ErrorOutline,
+            t("我已知晓，进入跟单", "I understand, open Copy"), { warning = false }, {
+                if (warning) {
+                    warning = false
+                    toggle()
+                }
+            }, danger = true, tag = "copy-warning-continue", cancelTag = "copy-warning-cancel",
+            cancel = t("取消", "Cancel"), width = 448.dp,
+            modifier = Modifier.focusRequester(focus).onPreviewKeyEvent {
+                if (it.key != Key.Escape) return@onPreviewKeyEvent false
+                if (it.type == KeyEventType.KeyDown) warning = false
+                true
+            }.focusable()) {
+            LaunchedEffect(focus) { focus.requestFocus() }
+            Text(t("Copy 仍在测试中，请勿使用实盘账户。", "Copy is still in testing. Do not use live accounts."),
+                Modifier.testTag("copy-warning-message"), style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold, color = c.Loss)
+            Text(t("请确认主账户和跟随账户均为模拟或测试账户。延迟、断线或拒单可能导致漏跟或平仓不同步，造成资金损失。",
+                "Use demo or test accounts for both the leader and all followers. Delays, disconnects or rejected orders can cause missed trades, missed exits and financial losses."))
+            if (running > 0) {
+                ReviewNote(t("当前有 ${running} 组跟单正在运行。取消或关闭面板不会暂停跟单。",
+                    "Active copy groups: $running. Cancelling or closing the panel will not pause them."), c.Caution)
+            } else {
+                ReviewNote(t("进入面板不会自动启动跟单。暂停跟单不会自动撤单或平仓。",
+                    "Opening the panel does not start copying. Pausing leaves orders and positions in place."))
+            }
+        }
+    }
 }
 
 @Composable
