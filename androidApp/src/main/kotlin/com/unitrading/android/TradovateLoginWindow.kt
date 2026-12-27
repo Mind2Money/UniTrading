@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
@@ -56,6 +57,20 @@ class AndroidTradovateLogin(
 internal const val TRADOVATE_LOGIN_ORIGIN = "https://trader.tradovate.com"
 internal const val TRADOVATE_LOGIN_PAGE = "$TRADOVATE_LOGIN_ORIGIN/welcome"
 
+private const val LOGIN_MINIMUM_MS = 5_000L
+private const val LOGIN_PROMPT_LIMIT_MS = 60_000L
+
+/** Continue waiting if a system dialog holds focus after the countdown. */
+internal fun loginReturnSeconds(elapsedMs: Long, focused: Boolean): Int {
+    val deadline = when {
+        elapsedMs < LOGIN_MINIMUM_MS -> LOGIN_MINIMUM_MS
+        focused -> return 0
+        else -> LOGIN_PROMPT_LIMIT_MS
+    }
+    val remaining = (deadline - elapsedMs).coerceAtLeast(0L)
+    return ((remaining + 999L) / 1_000L).toInt()
+}
+
 /** Where the login window's main frame may go, whichever browser shows it. */
 internal fun isOfficialLoginAddress(uri: Uri) =
     uri.scheme == "https" && uri.port in listOf(-1, 443) && uri.userInfo == null && uri.host in setOf("trader.tradovate.com", "auth.tradovate.com", "login.tradovate.com")
@@ -73,6 +88,9 @@ abstract class TradovateLoginWindow : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var done: Button
     private var autofill: AutofillManager? = null
+    private lateinit var autofillNotice: TextView
+    private lateinit var autofillSettings: Button
+    private lateinit var cancel: Button
 
     /** Called once the frame is on screen; ends by calling [addBrowser], or [showStatus] when no browser can be shown. */
     protected abstract fun openBrowser(environment: TradovateEnvironment)
@@ -98,15 +116,45 @@ abstract class TradovateLoginWindow : ComponentActivity() {
         status = TextView(this).apply { text = caption("Tradovate ${environment.wire} · 官方网页登录\n$TRADOVATE_LOGIN_ORIGIN"); setTextColor(Color.WHITE); textSize = 14f }
         val actions = LinearLayout(this)
         done = Button(this).apply { text = caption("立即返回"); isEnabled = false; setOnClickListener { completeLogin() } }
-        val cancel = Button(this).apply { text = caption("取消"); setOnClickListener { finish() } }
+        cancel = Button(this).apply { text = caption("取消"); setOnClickListener { finish() } }
         actions.addView(done); actions.addView(cancel)
         frame.addView(status); frame.addView(actions)
         autofill = getSystemService(AutofillManager::class.java)
-        val autofillEnabled = autofill?.isEnabled == true
-        showNotice(if (autofillEnabled) "系统密码服务负责保存和自动填充。登录后可选择保存密码。" else "系统自动填充尚未启用，请到系统设置选择密码或自动填充服务。")
-        if (!autofillEnabled) frame.addView(Button(this).apply { text = caption("系统自动填充设置"); setOnClickListener { startActivity(Intent(Settings.ACTION_SETTINGS)) } })
+        autofillNotice = TextView(this).apply { setTextColor(Color.LTGRAY); textSize = 12f }
+        autofillSettings = Button(this).apply {
+            text = caption("系统自动填充设置")
+            setOnClickListener { openAutofillSettings() }
+        }
+        frame.addView(autofillNotice)
+        frame.addView(autofillSettings)
+        refreshAutofill()
         setContentView(frame)
         openBrowser(environment)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::autofillNotice.isInitialized && !sessionCaptured) refreshAutofill()
+    }
+
+    private fun refreshAutofill() {
+        val enabled = autofill?.isEnabled == true
+        autofillNotice.text = caption(if (enabled) "系统密码服务负责保存和自动填充。登录后可选择保存密码。"
+            else "系统自动填充尚未启用，请到系统设置选择密码或自动填充服务。")
+        autofillSettings.visibility = if (enabled) View.GONE else View.VISIBLE
+    }
+
+    private fun openAutofillSettings() {
+        // Some vendor ROMs lack the preferred service picker. Never require a particular provider.
+        val actions = buildList {
+            if (Build.VERSION.SDK_INT >= 35) add(Settings.ACTION_CREDENTIAL_PROVIDER)
+            add("android.settings.AUTOFILL_SETTINGS")
+            add(Settings.ACTION_SETTINGS)
+        }
+        for (action in actions) {
+            if (runCatching { startActivity(Intent(action)) }.isSuccess) return
+        }
+        showStatus("请到系统设置选择密码或自动填充服务。")
     }
 
     protected fun addBrowser(browser: View) = frame.addView(browser, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -117,22 +165,34 @@ abstract class TradovateLoginWindow : ComponentActivity() {
 
     /** A message from the login script. The browser has already confirmed that it came from the official origin. */
     protected fun receiveAuth(message: String, origin: String, mainFrame: Boolean) {
-        if (!accumulator.accept(message, origin, mainFrame)) return
-        done.isEnabled = true
+        if (isFinishing || delivered || !accumulator.accept(message, origin, mainFrame)) return
+        // Continue accepting session details, but submit the save request only once.
+        if (sessionCaptured) return
         sessionCaptured = true
-        if (autoReturn?.isActive == true || delivered) return
-        status.text = caption("网页登录已成功，正在自动返回交易终端…")
-        LoginTransfer.progress?.invoke(status.text.toString())
-        runCatching { autofill?.commit() }
+        done.isEnabled = true
+        cancel.visibility = View.GONE
+        autofillSettings.visibility = View.GONE
+        if (autofill?.isEnabled == true) runCatching { autofill?.commit() }
         autoReturn = loginScope.launch {
             val started = SystemClock.elapsedRealtime()
-            delay(1_500)
-            while (!hasWindowFocus() && SystemClock.elapsedRealtime() - started < 60_000) {
-                val seconds = ((60_000 - (SystemClock.elapsedRealtime() - started)) / 1000).coerceAtLeast(0)
-                status.text = caption("登录成功，等待系统提示保存密码，最多再等 ${seconds} 秒")
-                LoginTransfer.progress?.invoke(status.text.toString())
+            var previous = -1
+            while (isActive && !isFinishing && !delivered) {
+                val elapsed = SystemClock.elapsedRealtime() - started
+                val remaining = loginReturnSeconds(elapsed, hasWindowFocus())
+                if (remaining == 0) break
+                if (remaining != previous) {
+                    val messageText = if (elapsed < LOGIN_MINIMUM_MS) {
+                        "登录成功，${remaining} 秒后自动返回"
+                    } else {
+                        "登录成功，等待系统提示保存密码，最多再等 ${remaining} 秒"
+                    }
+                    status.text = caption(messageText)
+                    LoginTransfer.progress?.invoke(status.text.toString())
+                    previous = remaining
+                }
                 delay(250)
             }
+            if (!isActive || isFinishing || delivered) return@launch
             LoginTransfer.progress?.invoke("已收到登录信息，正在自动返回…")
             completeLogin()
         }
@@ -140,6 +200,7 @@ abstract class TradovateLoginWindow : ComponentActivity() {
 
     private fun completeLogin() {
         if (delivered || isFinishing) return
+        autoReturn?.cancel()
         try {
             val session = accumulator.result()
             saveBrowserState()
