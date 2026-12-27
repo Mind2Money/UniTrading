@@ -170,14 +170,20 @@ internal fun DesktopWorkspace(
                 else -> false
             }
             val layout = if (overlayDock) measurePanels(false) else measured
-            val compactRail = tablet || (copyDock != null && maxHeight < 840.dp)
+            val compactRail = tablet || (desktop && maxHeight < 840.dp)
             val reading = help?.takeIf { it.visible && !socialVisible }
             val placement = reading?.let {
                 helpPlacement(maxWidth - railWidth.dp, if (orderInline) (layout.order.value + PANEL_DIVIDER).dp else 0.dp,
                     tablet, overlay, flowInline, it.expanded)
             }
             val helpDock = placement?.docked == true
-            val pinHelp = maxHeight >= 530.dp
+            // Let the lower actions scroll in short desktop windows so Settings stays next to Copy.
+            val scrollFooter = desktop && maxHeight < 680.dp
+            val pinHelp = !scrollFooter && maxHeight >= 530.dp
+            @Composable fun resetButton() {
+                if (onResetLayout != null)
+                    RailToggle(WorkspaceIcons.resetLayout, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
+            }
             @Composable fun helpButton() {
                 if (help != null) RailToggle(WorkspaceIcons.help, reviewText("帮助", "Help"), "rail-help", reading != null) {
                     showSocial(false)
@@ -341,20 +347,20 @@ internal fun DesktopWorkspace(
                         if (showAlerts) onOpenAlerts?.invoke()
                         copyOpen = !showCopy
                     }
+                    if (desktop && onOpenSettings != null)
+                        RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = { showSocial(false); onOpenSettings() })
                     if (orderFlow != null) RailToggle(WorkspaceIcons.orderFlow, "订单流", "rail-order-flow", flowOpen) {
                         onOrderFlowOpenChange(!flowOpen)
                     }
                     if (!pinHelp) helpButton()
+                    if (scrollFooter) resetButton()
                     }
                     if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER || toggleFloatingOrder == null) && (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) },
                         { panel -> setDetached(panel, panel !in detached) }, windowMenuExtra)
                     if (pinHelp) helpButton()
-                    if (onResetLayout != null)
-                        RailToggle(WorkspaceIcons.resetLayout, "重置布局", "reset-desktop-layout", false, onToggle = onResetLayout)
+                    if (!scrollFooter) resetButton()
                     if (integrated && !preferred.fundsOpen)
                         RestoreFundsButton("rail-funds") { setOpen(DesktopPanel.FUNDS, true) }
-                    if (desktop && onOpenSettings != null)
-                        RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = { showSocial(false); onOpenSettings() })
                     }
                 }
             }

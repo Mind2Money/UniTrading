@@ -1,22 +1,19 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.mutableStateOf
-import com.unitrading.app.UiLanguage
-import com.unitrading.broker.CmeSnapshot
-import com.unitrading.broker.CmeSyncStatus
-import com.unitrading.chart.isRithmicChartSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.unitrading.ui.LocalizedText as Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -24,21 +21,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import com.unitrading.broker.Instrument
-import com.unitrading.broker.CmeTradingCalendars
+import com.unitrading.app.UiLanguage
 import com.unitrading.broker.BrokerEnvironment
+import com.unitrading.broker.CmeElectronicSession
+import com.unitrading.broker.CmeSnapshot
+import com.unitrading.broker.CmeSyncStatus
+import com.unitrading.broker.CmeTradingCalendars
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.MarketSessionCalendar
 import com.unitrading.broker.MarketSnapshot
 import com.unitrading.broker.Quote
-import com.unitrading.broker.MarketSessionCalendar
+import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.futuresProductCode
 import com.unitrading.broker.usesCmeElectronicSession
+import com.unitrading.chart.isRithmicChartSource
+import com.unitrading.chart.pine.pineCmeSchedule
 import com.unitrading.chart.pine.pineCmeSessionAt
-import kotlinx.coroutines.delay
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
-import kotlin.time.Instant
+import com.unitrading.ui.LocalizedText as Text
 import kotlin.time.Clock
+import kotlin.time.Instant
+import kotlinx.coroutines.delay
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.offsetAt
+import kotlinx.datetime.plus
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
 
 /** An inference for display only. It must never authorize an order or resolve a continuous contract. */
 internal enum class MarketSessionState(val label: String) {
@@ -120,6 +133,62 @@ internal fun rememberOrderMarketSession(instrument: Instrument, market: MarketSn
 internal data class CalendarContext(val timeMs: Long, val environment: BrokerEnvironment,
     val brokerCalendar: MarketSessionCalendar?)
 
+internal data class MarketReopening(val openMs: Long, val day: ReopeningDay?)
+
+internal data class ReopeningDay(
+    val opening: LocalDateTime,
+    val utcOffsetHours: Int,
+    val openPosition: Float,
+    val nowPosition: Float?,
+    val sessions: List<ClosedFloatingPointRange<Float>>,
+)
+
+// The local calendar indexes a night session by its trading date, usually the following day.
+private fun localSessions(symbol: String, now: Long): List<CmeElectronicSession> {
+    val calendar = pineCmeSchedule(symbol)
+    val today = Instant.fromEpochMilliseconds(now).toLocalDateTime(chicago).date
+    return (0..7).flatMap { delta ->
+        val date = today.plus(delta, DateTimeUnit.DAY)
+        if (date in calendar?.skippedDates.orEmpty()) emptyList()
+        else calendar?.date(date)?.sessions ?: listOfNotNull(
+            cmeElectronicSessionAt(LocalDateTime(date, LocalTime(12, 0)).toInstant(chicago).toEpochMilliseconds())
+        )
+    }
+}
+
+/** Display only. Use the same source precedence and dated contract as the status badge. */
+internal fun marketReopening(instrument: Instrument, context: CalendarContext, snapshot: CmeSnapshot): MarketReopening? {
+    val symbol = instrument.priceSymbol ?: instrument.symbol
+    val now = context.timeMs
+    val schedule = snapshot.schedule(symbol)
+    val broker = context.brokerCalendar
+    if (now <= 0 || broker?.ready == false) return null
+    val sessions = when {
+        schedule != null && schedule.covers(now) -> {
+            // Include both sides of a daily break and all windows of a split trading date.
+            val index = schedule.lastCompletedIndex(now) + 1
+            schedule.days.subList(maxOf(index - 1, 0), minOf(index + 2, schedule.days.size)).flatMap { it.intervals }
+        }
+        broker != null && broker.brokerClosedAt(symbol, now) != null -> broker.byContract[symbol].orEmpty()
+        localClosedAt(symbol, now) == true -> localSessions(symbol, now)
+        else -> return null
+    }
+    if (sessions.any { it.contains(now) }) return null
+    val next = sessions.firstOrNull { it.openMs > now }?.openMs ?: return null
+    if (schedule == null && !usesCmeElectronicSession(symbol) && futuresProductCode(symbol) !in additionalGlobexRoots)
+        return MarketReopening(next, null)
+
+    // Show the civil day of the reopening, not the trade date. DST days can be 23 or 25 hours.
+    val instant = Instant.fromEpochMilliseconds(next)
+    val opening = instant.toLocalDateTime(chicago)
+    val start = opening.date.atStartOfDayIn(chicago).toEpochMilliseconds()
+    val end = opening.date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(chicago).toEpochMilliseconds()
+    fun position(ms: Long) = (ms.coerceIn(start, end) - start).toFloat() / (end - start)
+    val windows = sessions.filter { it.openMs < end && it.closeMs > start }.map { position(it.openMs)..position(it.closeMs) }
+    return MarketReopening(next, ReopeningDay(opening, chicago.offsetAt(instant).totalSeconds / 3600,
+        position(next), if (now in start until end) position(now) else null, windows))
+}
+
 internal fun calendarDetails(instrument: Instrument, context: CalendarContext, zoneId: String,
     snapshot: CmeSnapshot, health: CmeSyncStatus, english: Boolean): List<String> = buildList {
     fun label(zh: String, en: String) = if (english) en else zh
@@ -170,27 +239,41 @@ internal fun MarketSessionBadge(state: MarketSessionState, instrument: Instrumen
     val language = LocalLanguage.current
     val colors = TradingColors
     val ink = if (state == MarketSessionState.OPEN) colors.Profit else colors.Muted
-    var expanded by remember(instrument.symbol, context?.environment) { mutableStateOf(false) }
+    val closed = state == MarketSessionState.CLOSED
+    var expanded by remember(instrument.symbol, context?.environment, closed) { mutableStateOf(false) }
     Box {
         Row(Modifier.background(ink.copy(alpha = .12f), RoundedCornerShape(50))
             .testTag("chart-market-session").semantics { contentDescription = language.render("市场状态：${state.label}") }
             .then(if (context != null) Modifier.clickable(onClickLabel = language.render("交易日历")) { expanded = true } else Modifier)
             .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Box(Modifier.size(if (state == MarketSessionState.OPEN) 6.dp else 10.dp, if (state == MarketSessionState.OPEN) 6.dp else 3.dp)
+            if (closed) ClosedMarketIcon(14.dp)
+            else Box(Modifier.size(if (state == MarketSessionState.OPEN) 6.dp else 10.dp, if (state == MarketSessionState.OPEN) 6.dp else 3.dp)
                 .background(ink, RoundedCornerShape(50)))
             Text(state.label, color = ink, style = MaterialTheme.typography.labelSmall)
         }
         if (expanded && context != null) {
             val snapshot by CmeTradingCalendars.snapshots.collectAsState()
-            val health by CmeTradingCalendars.syncStatus.collectAsState()
-            val lines = calendarDetails(instrument, context, zoneId, snapshot, health, language == UiLanguage.ENGLISH)
+            val english = language == UiLanguage.ENGLISH
+            var details by remember(instrument.priceSymbol) { mutableStateOf(false) }
             DropdownMenu(expanded = true, onDismissRequest = { expanded = false },
-                modifier = Modifier.testTag("cme-calendar-info")) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    lines.forEachIndexed { index, line ->
-                        Text(line, color = if (index == 1) colors.Accent else if (index == 0) colors.Ink else colors.Muted,
-                            style = if (index < 2) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall)
+                modifier = Modifier.testTag("cme-calendar-info").then(if (closed) Modifier.width(340.dp) else Modifier),
+                offset = DpOffset(0.dp, 4.dp), shape = MaterialTheme.shapes.medium,
+                containerColor = colors.Surface, tonalElevation = 0.dp, shadowElevation = 8.dp,
+                border = BorderStroke(1.dp, colors.Border)) {
+                if (closed) {
+                    val reopening = remember(instrument, context, snapshot) { marketReopening(instrument, context, snapshot) }
+                    MarketClosedCard(reopening, context.timeMs, english, details) { details = !details }
+                }
+                if (!closed || details) {
+                    val health by CmeTradingCalendars.syncStatus.collectAsState()
+                    val lines = calendarDetails(instrument, context, zoneId, snapshot, health, english)
+                    if (closed) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.Border)
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        lines.forEachIndexed { index, line ->
+                            Text(line, color = if (index == 1) colors.Accent else if (index == 0) colors.Ink else colors.Muted,
+                                style = if (index < 2) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }

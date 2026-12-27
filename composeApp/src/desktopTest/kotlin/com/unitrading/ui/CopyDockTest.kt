@@ -122,9 +122,10 @@ class CopyDockTest {
             render()
             assertNotSame(AppIcons.Link, AppIcons.CopyTrading)
             val rail = bounds("desktop-panel-rail")
-            val order = listOf("open-alerts", "open-community", "rail-copy", "rail-order-flow", "reset-desktop-layout", "open-settings")
+            val order = listOf("open-alerts", "open-community", "rail-copy", "open-settings", "rail-order-flow", "rail-help", "reset-desktop-layout")
             order.zipWithNext { before, after -> assertTrue(bounds(before).bottom <= bounds(after).top) }
-            assertTrue(rail.bottom - bounds("open-settings-item").bottom < 16f)
+            assertEquals(bounds("rail-copy-item").bottom, bounds("open-settings-item").top, 1f)
+            assertTrue(rail.bottom - bounds("reset-desktop-layout-item").bottom < 16f)
             val saved = controller.preferences.value
             openCopy()
             onNodeWithTag("rail-copy").assertIsOn()
@@ -167,6 +168,8 @@ class CopyDockTest {
     @Test fun narrowOverlayLeavesTheRailAndSettingsReachable() =
         runDesktopComposeUiTest(width = 800, height = 592) {
             render()
+            onNodeWithTag("open-settings").assertIsDisplayed()
+            assertEquals(bounds("rail-copy-item").bottom, bounds("open-settings-item").top, 1f)
             val settings = bounds("open-settings")
             openCopy()
             onNodeWithTag("desktop-sidebar").assertDoesNotExist()
@@ -176,6 +179,8 @@ class CopyDockTest {
             assertEquals(settings, bounds("open-settings"))
             onNodeWithTag("rail-copy").performClick()
             onNodeWithTag("desktop-copy").assertDoesNotExist()
+            onNodeWithTag("rail-help").performScrollTo().assertIsDisplayed()
+            onNodeWithTag("reset-desktop-layout").performScrollTo().assertIsDisplayed()
         }
 
     @Test fun tabletCannotShowCopyEvenWithADesktopProvider() =

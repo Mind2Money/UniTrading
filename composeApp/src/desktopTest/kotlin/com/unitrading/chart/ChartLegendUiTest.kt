@@ -58,23 +58,41 @@ class ChartLegendUiTest {
             assertEquals(2, attempts.value)
         }
 
-    @Test fun calendarBadgeOpensFeedDetailsWithoutSendingAnOrder() =
+    @Test fun calendarBadgeShowsLiveReopeningAndOptionalDetailsWithoutSendingAnOrder() =
         runDesktopComposeUiTest(width = 540, height = 350) {
             val spec = Instrument("@MNQ", "Micro Nasdaq", "连续合约", 2, tickValueMicrosPerLot = 1000,
                 isContinuous = true, tradeSymbol = "MNQH7")
             var action: Side? = null
+            val state = androidx.compose.runtime.mutableStateOf(MarketSessionState.CLOSED)
+            val now = androidx.compose.runtime.mutableLongStateOf(Instant.parse("2026-12-27T14:16:00Z").toEpochMilliseconds())
             setContent {
                 TradingTheme {
                     ChartLegend(spec, Timeframe.M5, null, null, null, true, false, {}, { action = it },
-                        marketState = MarketSessionState.CLOSED,
-                        calendarContext = CalendarContext(Instant.parse("2026-12-26T12:31:22Z").toEpochMilliseconds(),
-                            BrokerEnvironment.RITHMIC_PAPER, null))
+                        marketState = state.value,
+                        calendarContext = CalendarContext(now.longValue, BrokerEnvironment.RITHMIC_PAPER, null))
                 }
             }
             onNodeWithTag("chart-market-session").performClick()
-            onNodeWithTag("cme-calendar-info").assertExists()
+            onNodeWithTag("cme-calendar-info").assertIsDisplayed()
+            onNodeWithText("休市").assertIsDisplayed()
+            onNodeWithTag("market-closed-countdown").assertTextEquals("市场已关闭，它将在8小时44分钟后重新开放。")
+            onNodeWithText("周日").assertIsDisplayed()
+            onNodeWithText("17:00").assertIsDisplayed()
+            onNodeWithText("交易所时区：芝加哥 (UTC-6)").assertIsDisplayed()
+            onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertDoesNotExist()
+            runOnIdle { now.longValue += 60_000 }
+            onNodeWithTag("market-closed-countdown").assertTextEquals("市场已关闭，它将在8小时43分钟后重新开放。")
+            onNodeWithTag("market-calendar-details").performClick()
             onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertExists()
             onNodeWithText("备用 · 本地时段规则").assertExists()
+            runOnIdle {
+                now.longValue = Instant.parse("2026-12-27T23:00:00Z").toEpochMilliseconds()
+                state.value = MarketSessionState.OPEN
+            }
+            onNodeWithTag("cme-calendar-info").assertDoesNotExist()
+            onNodeWithTag("chart-market-session").performClick()
+            onNodeWithTag("market-closed-countdown").assertDoesNotExist()
+            onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertExists()
             assertNull(action)
         }
 
