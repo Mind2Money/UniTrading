@@ -8,7 +8,11 @@ enum class BubbleWindow(val millis: Long) {
     SINGLE(0), MS_100(100), MS_250(250), MS_500(500), SECOND(1_000)
 }
 
-data class BubbleSettings(val minimumSize: Long = 30, val window: BubbleWindow = BubbleWindow.SINGLE) {
+data class BubbleSettings(
+    val minimumSize: Long = 30,
+    val window: BubbleWindow = BubbleWindow.SINGLE,
+    val sliding: Boolean = false,
+) {
     init { require(minimumSize > 0) }
 }
 
@@ -28,7 +32,7 @@ data class TradeBubble(
     val count get() = parts.size
 }
 
-/** Epoch-aligned, half-open intervals at exact execution prices, independent of footprint grouping. */
+/** Exact trade prices are independent of the footprint rows. Existing callers keep fixed windows. */
 class BubbleEngine(private val settings: BubbleSettings = BubbleSettings()) {
     private data class Key(val start: Long, val price: Long, val side: Side?, val single: Long?)
     private class Group {
@@ -36,11 +40,14 @@ class BubbleEngine(private val settings: BubbleSettings = BubbleSettings()) {
         var size = 0L
     }
 
+    private val sliding = if (settings.sliding && settings.window != BubbleWindow.SINGLE)
+        SlidingBubbles(settings) else null
     private var contract: TradeContract? = null
     private val groups = mutableMapOf<Key, Group>()
     private val visible = mutableMapOf<Key, TradeBubble>()
 
     fun apply(batch: TradeBatch): List<TradeBubble> {
+        sliding?.let { return it.apply(batch) }
         if (batch.reset || contract != batch.contract) {
             groups.clear()
             visible.clear()

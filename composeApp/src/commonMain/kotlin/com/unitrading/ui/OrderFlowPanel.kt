@@ -49,7 +49,11 @@ internal enum class FlowMetric(val label: String) { PAIR("Bid × Ask"), NET("Del
 internal data class FootprintStyle(
     val candle: Boolean = true, val poc: Boolean = true, val profile: Boolean = true,
     val cvd: Boolean = true, val heat: Float = 1f,
-)
+    val comparison: ImbalanceSettings = ImbalanceSettings(), val showImbalance: Boolean = true,
+    val volumeBars: Boolean = true, val deltaPercent: Boolean = true, val patterns: Boolean = true,
+) {
+    val imbalance: ImbalanceSettings? get() = comparison.takeIf { showImbalance }
+}
 
 internal data class BubbleStyle(
     val candle: Boolean = true, val trace: Boolean = true, val labels: Boolean = true, val scale: Float = 1f,
@@ -67,6 +71,7 @@ private class Controls {
     var grid by mutableStateOf(false)
     var merge by mutableStateOf(false)
     var window by mutableStateOf(BubbleWindow.MS_500)
+    var sliding by mutableStateOf(true)
     var minimum by mutableLongStateOf(30L)
     var bubbleSide by mutableStateOf(FlowSide.ALL)
     var details by mutableStateOf(true)
@@ -75,7 +80,7 @@ private class Controls {
     var bubble by mutableStateOf(BubbleStyle())
 
     fun query(frame: Timeframe) = FlowQuery(period ?: frame, ticks,
-        if (tab == Tool.BUBBLES) BubbleSettings(minimum, if (merge) window else BubbleWindow.SINGLE) else null,
+        if (tab == Tool.BUBBLES) BubbleSettings(minimum, if (merge) window else BubbleWindow.SINGLE, sliding = merge && sliding) else null,
         when (tab) {
             Tool.BUBBLES -> bubbleSide
             Tool.TAPE -> tapeSide
@@ -254,7 +259,7 @@ private fun FlowHeader(s: Controls, data: FlowView, narrow: Boolean, short: Bool
         if (settings) Box {
             var show by remember { mutableStateOf(false) }
             ActionIcon(AppIcons.Settings, "显示设置", "flow-settings", iconSize = 19.dp) { show = true }
-            DropdownMenu(show, { show = false }, Modifier.width(256.dp), containerColor = c.Surface) {
+            DropdownMenu(show, { show = false }, Modifier.width(if (bubble) 268.dp else 312.dp), containerColor = c.Surface) {
                 FlowSettings(s, bubble) { show = false }
             }
         }
@@ -287,9 +292,30 @@ private fun FlowTabs(s: Controls, modifier: Modifier, icons: Boolean) {
 }
 
 @Composable
+private fun ComparisonPicker(s: Controls, tag: String) {
+    val f = s.footprint
+    Pick(tag, f.imbalance?.mode, listOf(ImbalanceMode.DIAGONAL, ImbalanceMode.HORIZONTAL, null), {
+        when (it) {
+            ImbalanceMode.DIAGONAL -> "对角失衡"
+            ImbalanceMode.HORIZONTAL -> "同档失衡"
+            null -> "Delta 热力"
+        }
+    }) { mode ->
+        s.footprint = if (mode == null) f.copy(showImbalance = false)
+            else f.copy(showImbalance = true, comparison = f.comparison.copy(mode = mode))
+    }
+}
+
+@Composable
 private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
     val b = s.bubble
     val f = s.footprint
+    @Composable fun field(label: String, picker: @Composable () -> Unit) {
+        Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowText(label, Modifier.weight(1f), align = TextAlign.Start)
+            picker()
+        }
+    }
     @Composable fun option(name: String, active: Boolean, set: (Boolean) -> Unit) {
         Row(Modifier.fillMaxWidth().height(43.dp).clickable { set(!active) }, verticalAlignment = Alignment.CenterVertically) {
             FlowText(name, Modifier.weight(1f), align = TextAlign.Start)
@@ -304,6 +330,34 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
             option("逐笔价格轨迹", b.trace) { s.bubble = b.copy(trace = it) }
             option("气泡内显示张数", b.labels) { s.bubble = b.copy(labels = it) }
         } else {
+            field("价档着色") { ComparisonPicker(s, "flow-settings-comparison") }
+            f.imbalance?.let { rule ->
+                fun change(next: ImbalanceSettings) { s.footprint = f.copy(comparison = next) }
+                field("失衡比例") {
+                    Pick("flow-ratio", rule.ratioPercent, listOf(150, 200, 250, 300, 400, 500, 600), { "$it%" }) {
+                        change(rule.copy(ratioPercent = it))
+                    }
+                }
+                field("强侧最低量") {
+                    Pick("flow-signal-min", rule.minVolume, listOf(1L, 5L, 10L, 20L, 30L, 50L, 100L), { "$it 张" }) {
+                        change(rule.copy(minVolume = it))
+                    }
+                }
+                field("连续档数") {
+                    Pick("flow-stack-count", rule.stackSize, (2..8).toList(), Int::toString) {
+                        change(rule.copy(stackSize = it))
+                    }
+                }
+                option("允许对侧为零", rule.includeZero) { change(rule.copy(includeZero = it)) }
+                Text("300% 表示强侧至少是对侧的 3 倍。竖线标记连续失衡，缺档会中断比较。",
+                    color = TradingColors.Muted, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+            DividerLine()
+            option("高低点信号", f.patterns) { s.footprint = f.copy(patterns = it) }
+            if (f.patterns) Text("A 吸收候选 · E 衰竭候选 · U 未完成拍卖。仅在 1 tick 且数据完整时显示，未收盘前可能变化。",
+                color = TradingColors.Muted, fontSize = 12.sp, lineHeight = 17.sp)
+            option("单柱分价量条", f.volumeBars) { s.footprint = f.copy(volumeBars = it) }
+            option("Delta %", f.deltaPercent) { s.footprint = f.copy(deltaPercent = it) }
             option("K 线轮廓", f.candle) { s.footprint = f.copy(candle = it) }
             option("单柱 POC 边框", f.poc) { s.footprint = f.copy(poc = it) }
             option("右侧成交量分布", f.profile) { s.footprint = f.copy(profile = it) }
@@ -319,12 +373,12 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
                 }
             }
         }
-        Text(if (bubble) "同一窗口内同价、同向的成交先聚合，再按张数筛选。圆越大，成交量越高。"
+        Text(if (bubble) "聚合只合并同价同向成交。滑动窗口从成交时刻开始，固定窗口按时钟分段。每笔成交只统计一次。"
             else "窄面板自动收起右侧分布，完整数据可在分布页查看。", color = TradingColors.Muted,
             fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(vertical = 8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton({ if (bubble) s.bubble = BubbleStyle() else s.footprint = FootprintStyle() }) { Text("恢复默认") }
-            TextButton(close) { Text("完成") }
+            TextButton(close, Modifier.testTag("flow-settings-done")) { Text("完成") }
         }
     }
 }
@@ -426,7 +480,15 @@ private fun FlowTools(s: Controls, query: FlowQuery, data: FlowView, tight: Bool
                 Tool.FOOTPRINT -> {
                     period()
                     ticks()
-                    FlowMetric.entries.forEach { m -> FlowChip(m.label, s.metric == m, "flow-metric-$m") { s.metric = m } }
+                    if (tight) {
+                        Pick("flow-metric", s.metric, FlowMetric.entries, { it.label }) { s.metric = it }
+                    } else FlowMetric.entries.forEach { m ->
+                        FlowChip(m.label, s.metric == m, "flow-metric-$m") { s.metric = m }
+                    }
+                    ComparisonPicker(s, "flow-comparison")
+                    s.footprint.imbalance?.let { rule ->
+                        FlowText("${rule.ratioPercent}%  ≥ ${rule.minVolume} 张  × ${rule.stackSize} 档", color = c.Muted, size = 11)
+                    }
                     FlowText("   ● Bid 主动卖", color = c.DownText, size = 11)
                     FlowText("  ● Ask 主动买", color = c.UpText, size = 11)
                     if (s.footprint.poc) FlowText("  □ 单柱 POC", color = c.Accent, size = 11)
@@ -475,8 +537,11 @@ private fun FlowTools(s: Controls, query: FlowQuery, data: FlowView, tight: Bool
                     period()
                     FlowChip("单笔", !s.merge, "flow-single") { s.merge = false }
                     FlowChip("聚合", s.merge, "flow-merge") { s.merge = true }
-                    if (s.merge) Pick("flow-window", s.window, BubbleWindow.entries.drop(1),
-                        { if (it == BubbleWindow.SECOND) "1 秒" else "${it.millis} ms" }) { s.window = it }
+                    if (s.merge) {
+                        Pick("flow-alignment", s.sliding, listOf(true, false), { if (it) "滑动窗口" else "固定窗口" }) { s.sliding = it }
+                        Pick("flow-window", s.window, BubbleWindow.entries.drop(1),
+                            { if (it == BubbleWindow.SECOND) "1 秒" else "${it.millis} ms" }) { s.window = it }
+                    }
                     Pick("flow-bubble-min", s.minimum, listOf(5L, 10L, 20L, 30L, 40L, 50L, 60L, 80L, 100L),
                         { "≥ $it 张" }) { s.minimum = it }
                     if (s.grid) ticks()

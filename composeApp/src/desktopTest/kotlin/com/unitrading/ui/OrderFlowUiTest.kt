@@ -168,6 +168,89 @@ class OrderFlowUiTest {
         assertEquals(listOf(mes.symbol), watched.toList())
     }
 
+    @Test fun stackedBuysAndHighAbsorptionShareOneLiveFootprint() = runDesktopComposeUiTest(width = 1100, height = 680) {
+        val minute = Timeframe.M1.millis
+        val first = at - at % minute + minute
+        val context = listOf(-6..-2, -4..0, 1 downTo -3, -4..-1, -2..2, 1 downTo -1)
+        val start = first + context.size * minute
+        val base = 550_000L
+        val high = base + 3 * mes.tickSize
+        val trades = buildList {
+            // Balanced preceding bars give the last minute a price ladder and a CVD history.
+            context.forEachIndexed { i, path ->
+                val time = first + i * minute
+                path.forEachIndexed { j, row ->
+                    val price = base + row * mes.tickSize
+                    if (row != maxOf(path.first, path.last))
+                        add(MarketTrade(time + j * 4_000, price, 11L + (i + 3 * j) % 9, Side.SELL))
+                    if (row != minOf(path.first, path.last))
+                        add(MarketTrade(time + j * 4_000 + 1_000, price, 11L + (3 * i + j) % 9, Side.BUY))
+                }
+            }
+            // Three diagonal comparisons: 15/5, 18/6 and 39/7. The high trades only on the ask.
+            add(MarketTrade(start, base, 5, Side.SELL))
+            add(MarketTrade(start + 5_000, base + mes.tickSize, 15, Side.BUY))
+            add(MarketTrade(start + 10_000, base + mes.tickSize, 6, Side.SELL))
+            add(MarketTrade(start + 15_000, high - mes.tickSize, 18, Side.BUY))
+            add(MarketTrade(start + 20_000, high, 39, Side.BUY))
+            add(MarketTrade(start + 25_000, high - mes.tickSize, 7, Side.SELL))
+        }
+        val watched = CopyOnWriteArrayList<String?>()
+        val flow = MutableStateFlow(snapshot().copy(trades = trades))
+        val broker = plugin(flow) { watched += it }
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+            TradingTheme(ThemeSettings(ThemePreset.LIGHT)) {
+                Box(Modifier.requiredSize(1100.dp, 680.dp)) { OrderFlowPanel(broker, mes, Timeframe.M1, onClose = {}) }
+            }
+        } }
+        loaded("flow-auction-ABSORPTION")
+        onAllNodesWithTag("flow-stack-BUY", useUnmergedTree = true).assertCountEquals(3)
+        val topCell = "flow-cell-$start-$high"
+        onNode(hasTestTag("flow-auction-ABSORPTION") and hasAnyAncestor(hasTestTag(topCell)),
+            useUnmergedTree = true).assertIsDisplayed()
+        // Delta % = (72 - 18) / 90.
+        onNode(hasText("+60.0%") and hasAnyAncestor(hasTestTag("flow-delta-percent")),
+            useUnmergedTree = true).assertIsDisplayed()
+        capture("desktop-stacked-absorption")
+        onNodeWithTag(topCell).performClick()
+        onNodeWithTag("flow-cell-detail").assertIsDisplayed().performClick()
+        // Returning to the high withdraws the candidate without resetting the tape subscription.
+        runOnIdle { flow.value = flow.value.copy(trades = trades + MarketTrade(start + 30_000, high, 4, Side.BUY)) }
+        waitUntil(timeoutMillis = 15_000L) {
+            onAllNodesWithTag("flow-auction-ABSORPTION", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+        }
+        onAllNodesWithTag("flow-stack-BUY", useUnmergedTree = true).assertCountEquals(3)
+        assertEquals(listOf(mes.symbol), watched.toList())
+    }
+
+    @Test fun analysisControlsChangeRulesWithoutResubscribing() = runDesktopComposeUiTest(width = 768, height = 880) {
+        val watched = CopyOnWriteArrayList<String?>()
+        val broker = plugin(MutableStateFlow(snapshot())) { watched += it }
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+            TradingTheme { Box(Modifier.requiredSize(768.dp, 880.dp)) {
+                OrderFlowPanel(broker, mes, Timeframe.M1, onClose = {})
+            } }
+        } }
+        loaded("orderflow-footprint-bars")
+        onNodeWithTag("flow-settings").performClick()
+        loaded("flow-ratio")
+        onNodeWithTag("flow-ratio").performClick()
+        loaded("flow-ratio-400")
+        onNodeWithTag("flow-ratio-400").performClick()
+        onNodeWithTag("flow-ratio").assertTextContains("400%")
+        onNodeWithTag("flow-settings-done").performScrollTo().performClick()
+        onNodeWithTag("flow-comparison").performScrollTo().performClick()
+        loaded("flow-comparison-HORIZONTAL")
+        onNodeWithTag("flow-comparison-HORIZONTAL").performClick()
+        onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
+        onNodeWithTag("flow-merge").performScrollTo().performClick()
+        onNodeWithTag("flow-alignment").performScrollTo().performClick()
+        loaded("flow-alignment-false")
+        onNodeWithTag("flow-alignment-false").performClick()
+        loaded("flow-bubble-plot")
+        assertEquals(listOf(mes.symbol), watched.toList())
+    }
+
     private fun panelTest(width: Int, height: Int, name: String) = runDesktopComposeUiTest(width = width, height = height) {
         val flow = MutableStateFlow(snapshot())
         val broker = plugin(flow)

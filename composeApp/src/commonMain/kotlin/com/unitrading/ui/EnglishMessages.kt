@@ -3,6 +3,59 @@ package com.unitrading.ui
 // Presentation strings only. Keep numeric values, symbols and identifiers outside translations.
 internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     addLabels("""
+对角失衡|Diagonal
+同档失衡|Same price
+Delta 热力|Delta heat
+价档着色|Cell color
+失衡比例|Imbalance ratio
+强侧最低量|Min. dominant volume
+连续档数|Stack length
+允许对侧为零|Allow zero opposite volume
+300% 表示强侧至少是对侧的 3 倍。竖线标记连续失衡，缺档会中断比较。|300% means at least three times the opposite volume. Vertical lines mark stacked levels. Gaps break a stack.
+高低点信号|High and low signals
+A 吸收候选 · E 衰竭候选 · U 未完成拍卖。仅在 1 tick 且数据完整时显示，未收盘前可能变化。|A possible absorption · E possible exhaustion · U unfinished auction. Only shown at 1 tick without flagged gaps. Signals can change before the bar closes.
+单柱分价量条|Bar volume by price
+单柱 Delta %|Bar Delta %
+单柱|Bar
+单柱 POC 边框|Bar POC outline
+显示设置|Display settings
+足迹显示设置|Footprint settings
+气泡显示设置|Bubble settings
+热力强度|Heat level
+气泡大小|Bubble size
+气泡内显示张数|Volume inside bubbles
+逐笔价格轨迹|Trade price trace
+右侧成交量分布|Right volume profile
+底部 CVD 曲线|CVD below footprint
+K 线轮廓|Candle outline
+聚合只合并同价同向成交。滑动窗口从成交时刻开始，固定窗口按时钟分段。每笔成交只统计一次。|Only trades at the same price and on the same side are combined. Sliding windows start at a trade. Fixed windows follow the clock. A trade counts once.
+窄面板自动收起右侧分布，完整数据可在分布页查看。|On narrow panels, use the Profile tab for the full distribution.
+本档买 ÷ 下档卖|Ask ÷ lower bid
+本档卖 ÷ 上档买|Bid ÷ higher ask
+本档买 ÷ 本档卖|Ask ÷ bid
+本档卖 ÷ 本档买|Bid ÷ ask
+缺档|Missing level
+失衡|Imbalance
+连续失衡|Stacked
+高点|High
+低点|Low
+吸收候选|Possible absorption
+衰竭候选|Possible exhaustion
+未完成拍卖|Unfinished auction
+极端价双向成交|Both sides traded at the extreme
+单侧放量后价格回撤|Price retreated after high one-sided volume
+单侧缩量后价格回撤|Price retreated after low one-sided volume
+滑动窗口|Sliding
+固定窗口|Fixed
+聚合|Group
+单笔|Single
+气泡|Bubbles
+每档|Per row
+档|levels
+大单明细|Large trades
+单柱 POC|Bar POC
+""")
+    addLabels("""
 平仓被中断|Flattening interrupted
 指令未受理|Command not accepted
 同一登录收到|This login received

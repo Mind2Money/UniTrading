@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -17,18 +18,37 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.*
-import com.unitrading.broker.orderflow.TradeBubble
+import com.unitrading.broker.orderflow.*
 import com.unitrading.ui.LocalizedIcon as Icon
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 private data class Cell(val time: Long, val price: Long)
 
-private class FootColumn(val bar: FootprintBar, candle: FlowCandle?, step: Long) {
+private class FootColumn(
+    val bar: FootprintBar, candle: FlowCandle?, val step: Long,
+    settings: ImbalanceSettings?, val showAuctions: Boolean,
+) {
     val levels = bar.levels.associateBy { it.price }
-    val poc = bar.levels.maxByOrNull { it.totalVolume }?.price
+    val poc = bar.levels.maxByOrNull { it.totalVolume }
     val open = candle?.open?.floorDiv(step)?.times(step)
     val close = candle?.close?.floorDiv(step)?.times(step)
+    val signals = settings?.let { bar.footprintSignals(step, it) }
+    // Only ungrouped rows describe the actual high and low ticks.
+    val auctions = if (showAuctions && candle != null)
+        auctionSignals(bar, candle.high, candle.low, candle.close, step).associateBy { it.price } else emptyMap()
+}
+
+private fun deltaPercent(delta: Long, volume: Long): String {
+    if (volume == 0L) return "—"
+    return signedPercent(delta.toDouble() / volume)
+}
+
+private fun signedPercent(delta: Double): String {
+    val tenths = (1_000.0 * abs(delta)).roundToInt()
+    val sign = when { tenths == 0 -> ""; delta > 0 -> "+"; else -> "−" }
+    return "$sign${tenths / 10}.${tenths % 10}%"
 }
 
 @Composable
@@ -39,6 +59,7 @@ internal fun Footprint(data: FlowView, spec: Instrument, metric: FlowMetric, sty
     val last = data.last?.floorDiv(step)?.times(step)
     val period = data.query.period.millis
     val pair = bubbles || metric == FlowMetric.PAIR
+    val auctions = style.patterns && data.query.ticks == 1L && !data.frame.gap && !data.frame.truncated
     val dots = remember(data.frame.bubbles, period, step) {
         data.frame.bubbles.groupBy { Cell(it.firstMs.floorDiv(period) * period, it.price.floorDiv(step) * step) }
     }
@@ -47,17 +68,21 @@ internal fun Footprint(data: FlowView, spec: Instrument, metric: FlowMetric, sty
         val short = maxHeight < 220.dp
         val profile = if (maxWidth >= 890.dp && style.profile && !bubbles) 188.dp else 0.dp
         val priceWidth = if (maxWidth < 520.dp) 75.dp else 91.dp
-        val minCell = when { bubbles -> 108.dp; !pair -> 65.dp; maxWidth < 500.dp -> 77.dp; else -> 92.dp }
+        val minCell = (if (pair) 90.dp else 68.dp) + (if (auctions) 14.dp else 0.dp) + (if (bubbles) 18.dp else 0.dp)
         val n = ((maxWidth - profile - priceWidth) / minCell).toInt().coerceIn(1, minOf(12, a.bars.size))
         val pages = a.bars.size - n
         var offset by remember { mutableIntStateOf(0) }
         val start = (pages - offset).coerceAtLeast(0)
         val displayed = a.bars.subList(start, start + n)
-        val cols = remember(displayed, data.candles, step) {
-            val prices = data.candles.takeLast(120).associateBy { it.time }
-            displayed.map { FootColumn(it, prices[it.timeMs], step) }
+        val candles = data.candles.takeLast(120).associateBy { it.time }
+        val cols = displayed.map { bar ->
+            val candle = candles[bar.timeMs]
+            remember(bar, candle, step, style.imbalance, auctions) {
+                FootColumn(bar, candle, step, style.imbalance, auctions)
+            }
         }
-        val peak = displayed.maxOf { bar -> bar.levels.maxOf { abs(it.delta) } }.coerceAtLeast(1L)
+        val peak = if (style.imbalance == null)
+            displayed.maxOf { bar -> bar.levels.maxOf { abs(it.delta) } }.coerceAtLeast(1L) else 1L
         val maxVolume = a.levels.maxOf { it.totalVolume }.coerceAtLeast(1L)
         val prices = a.levels.asReversed()
         val rowHeight = if (short) 26.dp else 31.dp
@@ -104,8 +129,9 @@ internal fun Footprint(data: FlowView, spec: Instrument, metric: FlowMetric, sty
                             val cell = Cell(col.bar.timeMs, price)
                             val item = col.levels[price]
                             if (item == null) Spacer(Modifier.weight(1f).fillMaxHeight().border(.5.dp, c.Grid))
-                            else FootCell(Modifier.weight(1f).fillMaxHeight(), col, item, if (pair) FlowMetric.PAIR else metric,
-                                style, peak, dots[cell]?.maxByOrNull { it.size }, selected == cell) {
+                            else FootCell(Modifier.weight(1f).fillMaxHeight().testTag("flow-cell-${cell.time}-$price"),
+                                col, item, if (pair) FlowMetric.PAIR else metric,
+                                style, peak, bubbles, dots[cell]?.maxByOrNull { it.size }, selected == cell) {
                                 selected = if (selected == cell) null else cell
                             }
                         }
@@ -133,6 +159,15 @@ internal fun Footprint(data: FlowView, spec: Instrument, metric: FlowMetric, sty
                     if (profile > 0.dp) FlowText(if (net) "Delta  ${signedFlow(a.delta)}" else "全日  ${a.totalVolume}",
                         Modifier.width(profile), if (net) c.flowColor(a.delta) else c.Muted, 12)
                 }
+                if (style.deltaPercent) Row(Modifier.fillMaxWidth().height(22.dp).background(c.Surface)
+                    .testTag("flow-delta-percent"), verticalAlignment = Alignment.CenterVertically) {
+                    FlowText("Delta %", Modifier.width(priceWidth), c.Muted, 11)
+                    displayed.forEach { bar ->
+                        FlowText(deltaPercent(bar.delta, bar.totalVolume), Modifier.weight(1f), c.flowColor(bar.delta), 11)
+                    }
+                    if (profile > 0.dp) FlowText(deltaPercent(a.delta, a.totalVolume),
+                        Modifier.width(profile), c.flowColor(a.delta), 11)
+                }
                 if (style.cvd && this@BoxWithConstraints.maxHeight > 285.dp) Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                     FlowText("CVD", Modifier.width(priceWidth), c.Accent, 11, true)
                     CvdLine(displayed, Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp))
@@ -142,17 +177,27 @@ internal fun Footprint(data: FlowView, spec: Instrument, metric: FlowMetric, sty
         }
         val cell = selected
         if (cell != null) {
-            val level = cols.firstOrNull { it.bar.timeMs == cell.time }?.levels?.get(cell.price)
-            if (level != null) {
+            val column = cols.firstOrNull { it.bar.timeMs == cell.time }
+            val level = column?.levels?.get(cell.price)
+            if (column != null && level != null) {
                 val group = dots[cell].orEmpty()
                 val lead = group.maxByOrNull { it.size }
-                Column(Modifier.align(Alignment.BottomCenter).padding(6.dp).widthIn(max = 326.dp)
+                Column(Modifier.align(Alignment.BottomCenter).padding(6.dp).widthIn(max = 370.dp)
                     .background(c.Surface, RoundedCornerShape(9.dp)).border(1.dp, c.Border, RoundedCornerShape(9.dp))
-                    .testTag("flow-cell-detail").clickable { selected = null }.padding(12.dp),
+                    .testTag("flow-cell-detail").clickable { selected = null }
+                    .verticalScroll(rememberScrollState()).padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     FlowText("${quoteTime(cell.time)} UTC   ·   ${spec.formatPrice(cell.price)}    ×", strong = true)
                     FlowText("卖 ${level.sellVolume}    买 ${level.buyVolume}    未知 ${level.unknownVolume}    Δ ${signedFlow(level.delta)}",
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
                         color = c.flowColor(level.delta))
+                    if (short && style.deltaPercent) FlowText("单柱 Delta %   ${deltaPercent(column.bar.delta, column.bar.totalVolume)}",
+                        color = c.flowColor(column.bar.delta))
+                    style.imbalance?.let { settings ->
+                        ComparisonLine(column, cell.price, Side.SELL, settings.mode)
+                        ComparisonLine(column, cell.price, Side.BUY, settings.mode)
+                    }
+                    column.auctions[cell.price]?.let { AuctionDetail(it) }
                     if (bubbles) {
                         FlowText("达标 ${group.size} 组    共 ${group.sumOf { it.size }} 张", color = c.Muted)
                         if (lead != null) FlowText("最大 ${sideName(lead.side)} ${lead.size} 张 · ${printTime(lead.firstMs)}", color = c.sideColor(lead.side))
@@ -164,21 +209,120 @@ internal fun Footprint(data: FlowView, spec: Instrument, metric: FlowMetric, sty
 }
 
 @Composable
+private fun ComparisonLine(col: FootColumn, price: Long, side: Side, mode: ImbalanceMode) {
+    val c = TradingColors
+    val buy = side == Side.BUY
+    val diagonal = mode == ImbalanceMode.DIAGONAL
+    val label = when {
+        buy && diagonal -> "本档买 ÷ 下档卖"
+        diagonal -> "本档卖 ÷ 上档买"
+        buy -> "本档买 ÷ 本档卖"
+        else -> "本档卖 ÷ 本档买"
+    }
+    val raw = col.bar.imbalanceAt(price, side, col.step, mode)
+    val hit = col.signals?.cells?.get(price)
+    val qualified = (if (buy) hit?.buy else hit?.sell) != null
+    val stack = col.signals?.stacks?.firstOrNull { it.side == side && price in it.low..it.high }
+    val tint = if (qualified) c.sideColor(side) else c.Muted
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        FlowText(label, color = c.Muted, size = 11)
+        if (raw == null) FlowText("缺档", color = c.Muted, size = 11)
+        else {
+            // Truncate to avoid displaying a ratio rounded up to a threshold it did not meet.
+            val ratio = if (raw.opposite == 0L) "—" else {
+                val fraction = ((raw.volume % raw.opposite) * 100.0 / raw.opposite).toInt().coerceAtMost(99)
+                "${raw.volume / raw.opposite}.${fraction.toString().padStart(2, '0')}×"
+            }
+            FlowText("${raw.volume} ÷ ${raw.opposite}   $ratio", color = tint, size = 11, strong = qualified)
+            if (raw.opposite > 0L && raw.volume > 0L)
+                FlowText(signedPercent(raw.strength), color = tint, size = 11)
+            if (qualified) FlowText(if (stack == null) "失衡" else "连续失衡 ×${stack.count}",
+                color = tint, size = 11, strong = true)
+        }
+    }
+}
+
+private val AuctionKind.mark get() = when (this) {
+    AuctionKind.ABSORPTION -> "A"
+    AuctionKind.EXHAUSTION -> "E"
+    AuctionKind.UNFINISHED -> "U"
+}
+
+@Composable
+private fun AuctionDetail(signal: AuctionSignal) {
+    val c = TradingColors
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowText(signal.kind.mark, color = c.Accent, strong = true)
+        FlowText(if (signal.atHigh) "高点" else "低点", color = c.Muted)
+        FlowText(when (signal.kind) {
+            AuctionKind.ABSORPTION -> "吸收候选"
+            AuctionKind.EXHAUSTION -> "衰竭候选"
+            AuctionKind.UNFINISHED -> "未完成拍卖"
+        }, strong = true)
+    }
+    FlowText(when (signal.kind) {
+        AuctionKind.ABSORPTION -> "单侧放量后价格回撤"
+        AuctionKind.EXHAUSTION -> "单侧缩量后价格回撤"
+        AuctionKind.UNFINISHED -> "极端价双向成交"
+    }, color = c.Muted, size = 11)
+}
+
+private fun Modifier.signalTag(side: Side, hit: Imbalance?, stacked: Boolean) = when {
+    stacked -> testTag("flow-stack-$side")
+    hit != null -> testTag("flow-signal-$side")
+    else -> this
+}
+
+@Composable
 private fun FootCell(
     modifier: Modifier, col: FootColumn, item: ProfileLevel, mode: FlowMetric, style: FootprintStyle,
-    peak: Long, dot: TradeBubble?, selected: Boolean, click: () -> Unit,
+    peak: Long, bubbles: Boolean, dot: TradeBubble?, selected: Boolean, click: () -> Unit,
 ) {
     val c = TradingColors
-    val strength = abs(item.delta).toFloat() / peak
     val color = c.flowColor(item.delta)
-    val poc = style.poc && col.poc == item.price
-    val bg = if (selected) c.Selection else color.copy(if (item.delta == 0L) .025f else (.045f + .24f * strength) * style.heat)
+    val poc = style.poc && col.poc?.price == item.price
+    val hit = col.signals?.cells?.get(item.price)
+    val auction = col.auctions[item.price]
+    val open = col.open
+    val close = col.close
+    val candle = style.candle && open != null && close != null
+    val bg = when {
+        selected -> c.Selection
+        style.imbalance != null -> Color.Transparent
+        item.delta == 0L -> color.copy(.025f)
+        else -> color.copy((.045f + .24f * abs(item.delta).toFloat() / peak) * style.heat)
+    }
     Row(modifier.background(bg).border(if (selected || poc) 1.5.dp else .5.dp,
         if (selected) c.Accent else if (poc) c.Accent else c.Grid).clickable(onClick = click)
-        .padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-        val open = col.open
-        val close = col.close
-        if (style.candle && open != null && close != null) {
+        .drawBehind {
+            // The two sides can qualify independently, each against a different diagonal neighbor.
+            if (hit != null) {
+                val inset = (if (candle) 5 else 0) + (if (col.showAuctions) 14 else 0) - (if (bubbles) 18 else 0)
+                val split = ((size.width + inset.dp.toPx()) / 2).coerceIn(0f, size.width)
+                fun shade(signal: Imbalance?, stacked: Boolean, buy: Boolean) {
+                    if (signal == null) return
+                    val tint = if (buy) c.Up else c.Down
+                    val alpha = (.06f + .18f * abs(signal.strength).toFloat()) * style.heat
+                    drawRect(tint.copy(alpha), Offset(if (buy) split else 0f, 0f),
+                        Size(if (buy) size.width - split else split, size.height))
+                    if (stacked) {
+                        val band = 3.dp.toPx()
+                        drawRect(tint, Offset(if (buy) size.width - band else 0f, 0f), Size(band, size.height))
+                    }
+                }
+                shade(hit.sell, hit.sellStack, false)
+                shade(hit.buy, hit.buyStack, true)
+            }
+            if (style.volumeBars && col.poc != null) {
+                val fraction = item.totalVolume.toFloat() / col.poc.totalVolume
+                val barWidth = (size.width - 10.dp.toPx()).coerceAtLeast(0f) * fraction
+                drawRect(if (poc) c.Accent else c.Muted.copy(.5f), Offset(5.dp.toPx(), size.height - 4.dp.toPx()),
+                    Size(barWidth, 2.dp.toPx()))
+            }
+        }
+        .padding(horizontal = 4.dp).padding(bottom = if (style.volumeBars) 2.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        if (candle) {
             val body = item.price in minOf(open, close)..maxOf(open, close)
             Box(Modifier.width(5.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
                 val up = close >= open
@@ -190,11 +334,19 @@ private fun FootCell(
                 Box(Modifier.width(if (body) 4.dp else 1.dp).fillMaxHeight().background(tint))
             }
         }
+        if (auction != null) {
+            FlowText(auction.kind.mark, Modifier.width(14.dp).testTag("flow-auction-${auction.kind}"),
+                if (auction.kind == AuctionKind.UNFINISHED) c.Caution else c.Accent, 11, true)
+        } else if (col.showAuctions) Spacer(Modifier.width(14.dp))
         when (mode) {
             FlowMetric.PAIR -> {
-                FlowText(shortVolume(item.sellVolume), Modifier.weight(1f), if (item.sellVolume == 0L) c.Muted else c.DownText, 12, true)
+                val sell = shortVolume(item.sellVolume)
+                val buy = shortVolume(item.buyVolume)
+                FlowText(sell, Modifier.weight(1f).signalTag(Side.SELL, hit?.sell, hit?.sellStack == true),
+                    if (item.sellVolume == 0L) c.Muted else c.DownText, if (sell.length > 4) 10 else 12, true)
                 FlowText("×", color = c.Muted.copy(.7f), size = 10)
-                FlowText(shortVolume(item.buyVolume), Modifier.weight(1f), if (item.buyVolume == 0L) c.Muted else c.UpText, 12, true)
+                FlowText(buy, Modifier.weight(1f).signalTag(Side.BUY, hit?.buy, hit?.buyStack == true),
+                    if (item.buyVolume == 0L) c.Muted else c.UpText, if (buy.length > 4) 10 else 12, true)
             }
             FlowMetric.NET -> FlowText(signedFlow(item.delta), Modifier.weight(1f), color, strong = true)
             FlowMetric.TOTAL -> FlowText(shortVolume(item.totalVolume), Modifier.weight(1f), strong = true)
@@ -202,7 +354,7 @@ private fun FootCell(
         if (dot != null) Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size((sqrt(dot.size.toFloat()) * 2f).coerceIn(6f, 17f).dp)
                 .background(c.sideColor(dot.side), RoundedCornerShape(50)).testTag("flow-footprint-dot"))
-        }
+        } else if (bubbles) Spacer(Modifier.width(18.dp))
     }
 }
 
