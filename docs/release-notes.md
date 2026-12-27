@@ -2,8 +2,9 @@
 
 ## 简体中文
 
-- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数、固定手数或倍数跟单。止盈止损固定跟随主账户价格。使用旧版指定合约、合约转换、固定风险、跟随距离或独立保护的组须重新确认并保存。请先用空仓且无挂单的券商模拟账户手动启动。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
-- 可单独暂停、恢复跟随账户。暂停不撤单、不平仓，其他账户继续运行。恢复须主账户和该账户空仓且无挂单，仅跟随后续交易。
+- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数、固定手数或倍数跟单。止盈止损固定跟随主账户价格。使用旧版指定合约、合约转换、固定风险、跟随距离或独立保护的组须重新确认并保存。请先用券商模拟账户测试。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
+- 桌面跟单只跟随主账户确认后的成交。原「委托跟单」组自动改为成交跟单。主账户有持仓时不可恢复，空仓时可保留未成交的入场挂单。挂单和改撤单不会复制，恢复后成交才跟，不补跟历史成交。
+- 可单独暂停、恢复跟随账户。暂停不撤单、不平仓，其他账户继续运行。参与跟随的账户须空仓且无挂单，单独暂停的账户保持暂停。
 - 手动暂停整组或最后一个运行中的跟随账户时，先弹窗确认。取消后继续跟单。确认暂停后不再跟随主账户平仓或调整止盈止损，已有挂单和保护单仍可能执行。
 - 桌面跟单面板沿用主界面底色，下拉菜单与输入框等宽。面板显示主从账户别名、余额和风控状态，跟随账户沿用原有交易限制。右侧依次为警报、社区和跟单，设置固定在底部。可从「设置 → 更多」导出最近 250 条本机跟单日志。
 
@@ -69,8 +70,9 @@
 
 ## English
 
-- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Test with paper accounts first. Copy matches only the same product and expiry. Choose the same quantity, a fixed quantity or a multiplier. Stops and targets always use the leader’s prices. Review and save groups that previously used fixed contracts, contract conversion, risk sizing, distance tracking or independent protection before starting. Start with all accounts flat and no working orders. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
-- Pause or resume a single follower without interrupting other accounts. Pausing leaves orders and positions in place. Resume requires the leader and follower to be flat with no working orders. Only new trades are copied.
+- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Test with paper accounts first. Copy matches only the same product and expiry. Choose the same quantity, a fixed quantity or a multiplier. Stops and targets always use the leader’s prices. Review and save groups that previously used fixed contracts, contract conversion, risk sizing, distance tracking or independent protection before starting. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
+- Desktop copying now follows confirmed fills only, including for existing order-based groups. The leader must be flat to resume but may have working entry orders. Orders, edits and cancellations are ignored. Only fills after confirmation count.
+- Pause or resume a single follower without interrupting other accounts. Active followers must be flat with no working orders. Individually paused followers stay paused when the group resumes.
 - Pausing a group or its last active follower now asks for confirmation. Cancel to keep copying. Once paused, followers stop copying exits and changes to stops or targets. Existing orders can still execute.
 - The Copy panel inherits the workspace background and its menus match the field width. The docked Copy panel shows aliases, confirmed balances and account risk controls. Existing restrictions still apply. The desktop rail places Community and Copy below Alerts and pins Settings at the bottom. Export the latest 250 local Copy events in Settings → More.
 

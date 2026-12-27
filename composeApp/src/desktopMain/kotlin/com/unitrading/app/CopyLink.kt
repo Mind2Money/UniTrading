@@ -9,6 +9,25 @@ import kotlin.math.abs
 import kotlin.math.sign
 import kotlin.coroutines.EmptyCoroutineContext
 
+// An unfilled entry may have dormant, explicitly linked bracket legs (TDV).
+// Neither those orders nor a history of completed trades constitutes an open position.
+internal fun copyExposure(hasPosition: Boolean, orders: List<PendingOrder>): CopyExposure {
+    if (hasPosition) return CopyExposure.POSITION
+    if (orders.isEmpty()) return CopyExposure.FLAT
+    val entries = orders.filter { it.role == OrderRole.ENTRY }
+    if (entries.isEmpty() || entries.any { it.request.kind == OrderKind.MARKET || it.filledLotsHundredths != 0L })
+        return CopyExposure.REVIEW
+    for (leg in orders) {
+        if (leg.role == OrderRole.ENTRY) continue
+        if (!leg.isProtection || leg.positionId != null || leg.filledLotsHundredths != 0L ||
+            entries.none { entry ->
+                entry.request.symbol == leg.request.symbol && entry.request.side != leg.request.side &&
+                    leg.id == (if (leg.role == OrderRole.STOP_LOSS) entry.stopLossOrderId else entry.takeProfitOrderId)
+            }) return CopyExposure.REVIEW
+    }
+    return CopyExposure.WORKING
+}
+
 internal data class CopyFrame(
     val position: Position?, val orders: List<PendingOrder>, val fills: List<Execution>
 ) {
@@ -77,7 +96,7 @@ internal fun TradeResult.requireCopyAccepted(): String? {
 /** One sequential worker per binding. New snapshots are coalesced, never queued as orders. */
 internal class CopyLink(
     private val master: CopyEndpoint, private val child: CopyEndpoint, private val plan: CopyPlan,
-    private val mode: CopyMode, initialMaster: CopyFrame, initialChild: CopyFrame,
+    initialMaster: CopyFrame, initialChild: CopyFrame,
     private val enabled: () -> Boolean,
     private val report: (String) -> Unit,
     private val audit: (String) -> Unit
@@ -85,7 +104,6 @@ internal class CopyLink(
     private val source = CopyLedger(initialMaster.fills)
     private val destination = CopyLedger(initialChild.fills)
     private val allowed = mutableSetOf<String>()
-    private var mirror: Pair<String, String>? = null
     private var lastProtection: Pair<Long?, Long?>? = null
     private var waitingSince: Long? = null
     private var lastSource: CopyFrame? = null
@@ -93,7 +111,9 @@ internal class CopyLink(
     private var settled = false
 
     init {
-        require(initialMaster.clean() && initialChild.clean()) { "启动前主从合约必须空仓且无挂单" }
+        require(copyExposure(initialMaster.position != null, initialMaster.orders).leaderReady && initialChild.clean()) {
+            "主账户须空仓，跟随账户须空仓且无挂单"
+        }
         require(master.live || !child.live) { "模拟账户不能带实盘" }
     }
 
@@ -137,9 +157,8 @@ internal class CopyLink(
         if (source.net != m.net || destination.net != f.net) return pending("持仓与逐笔成交一致")
         if (f.orders.any { it.role == OrderRole.UNRESOLVED } || m.orders.any { it.role == OrderRole.UNRESOLVED })
             return pending("确认委托归属")
-        check(f.entries.all { it.id == mirror?.second }) { "跟随账户出现其他委托，请核对" }
-        if (f.position == null && f.orders.any { it.isProtection } && mirror == null) return pending("保护单清理")
-        if (mode == CopyMode.ORDER && resting(m, f)) return
+        check(f.entries.isEmpty()) { "跟随账户出现其他委托，请核对" }
+        if (f.position == null && f.orders.any { it.isProtection }) return pending("保护单清理")
         val p = m.position
         if (f.net != 0L && m.net.sign != f.net.sign) {
             close(m, f)
@@ -211,10 +230,8 @@ internal class CopyLink(
     }
 
     private fun attach(order: OrderRequest, sl: Long?, tp: Long?): OrderRequest {
-        if (order.entryPrice == null) {
-            val q = child.plugin.market.value.quotes[order.symbol]
-            requireNotNull(if (order.side == Side.BUY) q?.ask else q?.bid) { "跟随合约缺少报价，请加入自选" }
-        }
+        val q = child.plugin.market.value.quotes[order.symbol]
+        requireNotNull(if (order.side == Side.BUY) q?.ask else q?.bid) { "跟随合约缺少报价，请加入自选" }
         val (stop, take) = plan.protection(sl, tp)
         requireNotNull(stop) { "入场跟单必须有止损" }
         return order.copy(stopLoss = stop, takeProfit = take)
@@ -284,101 +301,5 @@ internal class CopyLink(
         destination.observe(after.fills) { it.side != position.side }
         check(destination.net == 0L) { "平仓成交与仓位不一致" }
         lastProtection = null
-    }
-
-    /** Only one outstanding entry per contract. Reserve its full remaining exposure.
-     * Never send a market top-up while its cancel/fill is ambiguous. */
-    private suspend fun AccountSession.cancelMapped(id: String, order: PendingOrder) =
-        if (this is GuardedAccountSession) cancelReviewedOrder(id, order) else cancelOrder(id, order.id)
-
-    private suspend fun resting(m: CopyFrame, f: CopyFrame): Boolean {
-        val entries = m.entries.filter { it.request.kind != OrderKind.MARKET }
-        val binding = mirror
-        if (binding == null) {
-            if (m.position != null || entries.isEmpty()) return false
-            if (f.position != null) return false
-            require(entries.size == 1) { "同一合约有多笔入场委托，暂停核对" }
-            val leader = entries.single()
-            if (leader.filledLotsHundredths != 0L) { pending("部分成交回报"); return true }
-            if (leader.request.stopLoss == null) {
-                pending("等待挂单止损")
-                return true
-            }
-            val request = mirrored(leader)
-            if (request == null) { synced("目标不足一张"); return true }
-            val id = place(m, f, request, true) ?: return true
-            allowed.add(id)
-            mirror = leader.id to id
-            audit("委托映射 ${leader.id} → $id")
-            waitForCopy("跟随委托未确认") {
-                child.frame().let { s -> s.entries.any { it.id == id } || s.fills.any { it.orderId == id } }
-            }
-            return true
-        }
-        val leader = entries.singleOrNull { it.id == binding.first }
-        val follower = f.entries.singleOrNull { it.id == binding.second }
-        if (leader == null) {
-            if (follower != null) {
-                mutate(m, f, "撤销剩余委托") { cancelMapped(it, follower) } ?: return true
-                waitForCopy("撤单尚未确认") { child.frame().entries.none { it.id == follower.id } }
-                mirror = null
-                return true
-            }
-            if (f.fills.none { it.orderId == binding.second }) error("跟随挂单消失且没有成交，请核对")
-            mirror = null
-            return false
-        }
-        if (follower == null) {
-            if (f.fills.none { it.orderId == binding.second }) error("跟随挂单被单独撤销")
-            pending("跟随先成交，等待主单成交")
-            return true
-        }
-        check(entries.size == 1) { "多笔入场委托冲突" }
-        val desired = requireNotNull(mirrored(leader)) { "修改后目标不足一张，请核对挂单" }
-        val original = follower.request
-        check(original.kind == desired.kind && original.side == desired.side) { "订单方向或类型发生变化" }
-        val price = requireNotNull(desired.entryPrice)
-        val resize = original.lotsHundredths != desired.lotsHundredths
-        if (resize) {
-            check(m.net == 0L && f.net == 0L && follower.filledLotsHundredths == 0L && leader.filledLotsHundredths == 0L) {
-                "部分成交后不自动修改数量"
-            }
-            mutate(m, f, "改量前撤单") { cancelMapped(it, follower) } ?: return true
-            waitForCopy("改量原单撤销") { child.frame().entries.none { it.id == follower.id } }
-            mirror = null
-            check(child.frame().let { it.fills == f.fills && it.clean() }) { "撤单期间账户变化，未重挂" }
-            return true
-        }
-        if (original != desired) {
-            if (original.stopLoss == null || (original.takeProfit == null) != (desired.takeProfit == null)) {
-                pending("等待挂单保护腿一致")
-                return true
-            }
-            val move = price != original.entryPrice
-            val editStop = original.stopLoss != desired.stopLoss
-            val profit = if (editStop) original.takeProfit else desired.takeProfit
-            mutate(m, f, "修改跟随委托") { id ->
-                when {
-                    move -> modifyOrder(id, follower.id, follower.version, price)
-                    else -> modifyOrderProtection(id, follower.id, follower.version, desired.stopLoss, profit)
-                }
-            } ?: return true
-            waitForCopy("挂单修改未确认") {
-                val now = child.frame().entries.singleOrNull { it.id == follower.id }?.request
-                now == null || when {
-                    move -> now.entryPrice == price
-                    else -> now.stopLoss == desired.stopLoss && now.takeProfit == profit
-                }
-            }
-        } else synced("已挂单 · ${binding.second} · 净仓 ${f.net / 100}")
-        return true
-    }
-
-    private fun mirrored(leader: PendingOrder): OrderRequest? {
-        val r = leader.request
-        val entry = requireNotNull(r.entryPrice)
-        val units = plan.target(r.lotsHundredths)
-        if (units == 0L) return null
-        return attach(OrderRequest(plan.dest.symbol, r.side, r.kind, units, plan.price(entry)), r.stopLoss, r.takeProfit)
     }
 }

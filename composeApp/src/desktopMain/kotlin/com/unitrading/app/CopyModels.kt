@@ -2,8 +2,10 @@ package com.unitrading.app
 
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonTransformingSerializer
@@ -13,7 +15,9 @@ import java.util.UUID
 internal const val COPY_AUTO = "*"
 
 @Serializable internal data class CopyAccount(val broker: String, val account: String)
-@Serializable internal enum class CopyMode { FILL, ORDER }
+// Read the retired v1 value without accepting unknown future modes or writing ORDER again.
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable internal enum class StoredCopyMode { @JsonNames("ORDER") FILL }
 // Keep retired values readable in desktop-copy-v1 so the user can review each old group.
 @Serializable internal enum class CopySize { SAME, FIXED, RATIO, CONTRACT, RISK }
 internal val CopySize.supported get() = this == CopySize.SAME || this == CopySize.FIXED || this == CopySize.RATIO
@@ -50,13 +54,18 @@ internal data class CopyGroup(
     val master: CopyAccount,
     val symbol: String = COPY_AUTO,
     val followers: List<@Serializable(with = StoredFollower::class) CopyFollower>,
-    val mode: CopyMode = CopyMode.FILL,
+    @SerialName("mode") private val storedMode: StoredCopyMode = StoredCopyMode.FILL,
 )
 
 internal val CopyGroup.needsReview: Boolean
     get() = symbol != COPY_AUTO || followers.any {
         it.symbol != COPY_AUTO || !it.size.supported || it.protection != CopyProtection.PRICE
     }
+
+internal enum class CopyExposure {
+    FLAT, WORKING, POSITION, REVIEW;
+    val leaderReady get() = this == FLAT || this == WORKING
+}
 
 internal data class CopyChoice(
     val account: CopyAccount, val label: String, val live: Boolean, val ready: Boolean,
@@ -65,6 +74,7 @@ internal data class CopyChoice(
     val risk: String = "未开启",
     val conflict: Boolean = false,
     val login: String = "",
+    val exposure: CopyExposure = CopyExposure.FLAT,
 )
 internal data class CopyView(
     val groups: List<CopyGroup> = emptyList(),
@@ -76,4 +86,5 @@ internal data class CopyView(
     val bound: Map<CopyAccount, Set<String>> = emptyMap(),
     // An enabled follower may have stopped on a disconnect or a safety check.
     val runningFollowers: Map<String, Set<CopyAccount>> = emptyMap(),
+    val startedGroups: Set<String> = emptySet(), // session only, never auto-resume
 )

@@ -59,6 +59,17 @@ class CopyEditorTest {
         assertFalse(blocked.review(CopyAction.START, group).canStart())
     }
 
+    @Test fun resumeReviewStaysOpenForPositionUpdatesButRejectsIdentityChanges() {
+        val g = draft.group(demo, t)
+        val view = demo.copy(groups = listOf(g), startedGroups = setOf(g.id))
+        val master = view.accounts.first()
+        val review = view.review(CopyAction.START, g)
+        fun current(choice: CopyChoice) = review.current(view.copy(accounts = listOf(choice, view.accounts.last())))
+        assertTrue(current(master.copy(exposure = CopyExposure.POSITION)))
+        assertFalse(current(master.copy(alias = "Changed")))
+        assertFalse(current(master.copy(account = CopyAccount("tdv", "404"))))
+    }
+
     @Test fun dynamicFlattenReviewRejectsChangedBindingsButAllowsRefreshingBalances() {
         val g = draft.group(demo, t)
         val view = demo.copy(groups = listOf(g), bound = mapOf(child to setOf("NQH7")))
@@ -73,7 +84,7 @@ class CopyEditorTest {
 
     @Test fun roundTripCrossChannelChanges() {
         val leg = draft.legs.single().copy(size = CopySize.RATIO, value = ".5", max = "3")
-        val g = draft.copy(mode = CopyMode.ORDER, legs = listOf(leg)).group(demo, t)
+        val g = draft.copy(legs = listOf(leg)).group(demo, t)
         assertEquals(g, CopyDraft(g).group(demo.copy(groups = listOf(g)), t))
         assertEquals(0.5, g.followers.single().value)
         assertEquals(CopyProtection.PRICE, g.followers.single().protection)
@@ -299,6 +310,54 @@ class CopyEditorUiTest {
         }
     }
 
+    @Test fun resumeReviewRechecksPositionsWithoutAutomaticallyStarting() {
+        val other = CopyAccount("tdv", "303")
+        val group = draft.group(demo, CopyWords(false)).copy(followers = listOf(
+            CopyFollower(child), CopyFollower(other, paused = true)))
+        val flat = demo.copy(groups = listOf(group), startedGroups = setOf(group.id),
+            accounts = demo.accounts + CopyChoice(other, "Gamma", false, true, exposure = CopyExposure.POSITION))
+        fun exposed(account: CopyAccount, exposure: CopyExposure) = flat.copy(accounts = flat.accounts.map {
+            if (it.account == account) it.copy(exposure = exposure) else it
+        })
+        var view by mutableStateOf(exposed(leader, CopyExposure.POSITION))
+        var confirmed = 0
+        compose.setContent {
+            var review by remember { mutableStateOf<CopyReview?>(null) }
+            CompositionLocalProvider(LocalDensity provides Density(.65f)) {
+                TradingTheme {
+                    Column(Modifier.requiredSize(408.dp, 750.dp)) {
+                        CopyManager(view, {}, {}, {}, {}) { action, selected ->
+                            review = view.review(action, selected)
+                        }
+                    }
+                    review?.let { snapshot ->
+                        CopyActionReview(snapshot, view, { review = null }) { confirmed++ }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("copy-toggle-${group.id}").performScrollTo().assertTextEquals("恢复跟单").performClick()
+        val confirm = compose.onNodeWithTag("copy-confirm-START")
+        confirm.assertIsDisplayed().assertIsNotEnabled()
+        compose.runOnIdle { view = flat }
+        confirm.assertIsEnabled()
+        compose.runOnIdle { view = exposed(leader, CopyExposure.WORKING) }
+        confirm.assertIsEnabled()
+        compose.runOnIdle { view = exposed(leader, CopyExposure.POSITION) }
+        confirm.assertIsNotEnabled()
+        compose.runOnIdle { view = exposed(child, CopyExposure.POSITION) }
+        confirm.assertIsNotEnabled()
+        compose.runOnIdle { view = exposed(child, CopyExposure.WORKING) }
+        confirm.assertIsNotEnabled()
+        compose.runOnIdle { view = exposed(leader, CopyExposure.REVIEW) }
+        confirm.assertIsNotEnabled()
+        compose.runOnIdle { view = flat }
+        confirm.assertIsEnabled()
+        compose.runOnIdle { assertEquals(0, confirmed) }
+        confirm.performClick()
+        compose.runOnIdle { assertEquals(1, confirmed) }
+    }
+
     @Test fun groupPauseRequiresConfirmationAndOnlyTargetsTheSelectedGroup() {
         val first = draft.group(demo, CopyWords(false))
         val second = CopyGroup(name = "B", master = CopyAccount("tdv", "303"),
@@ -337,19 +396,18 @@ class CopyEditorUiTest {
         compose.onNodeWithTag("copy-confirm-pause").assertDoesNotExist()
     }
 
-    @Test fun bothModesAlwaysFollowLeaderPricesWithoutAnEditableProtectionControl() {
+    @Test fun fillsAndLeaderProtectionPricesAreFixedWithoutModeSelectors() {
         render(draft)
-        for (mode in CopyMode.entries) {
-            compose.onNodeWithTag("copy-mode-${mode.name}").performClick()
-            compose.onNodeWithTag("copy-price-protection").assertTextEquals("跟随价格").assertIsDisplayed()
-            for (field in listOf("protection", "sl", "tp"))
-                compose.onNodeWithTag("copy-follower-0-$field").assertDoesNotExist()
-        }
+        compose.onNodeWithTag("copy-fill-only").assertTextEquals("成交跟单").assertIsDisplayed()
+        compose.onNodeWithTag("copy-mode-ORDER").assertDoesNotExist()
+        compose.onNodeWithTag("copy-mode-FILL").assertDoesNotExist()
+        compose.onNodeWithTag("copy-price-protection").assertTextEquals("跟随价格").assertIsDisplayed()
+        for (field in listOf("protection", "sl", "tp"))
+            compose.onNodeWithTag("copy-follower-0-$field").assertDoesNotExist()
         compose.onNodeWithTag("copy-save").assertIsEnabled()
         assertNull(saved)
         compose.onNodeWithTag("copy-save").performClick()
         compose.runOnIdle {
-            assertEquals(CopyMode.ORDER, saved?.mode)
             assertEquals(CopyFollower(child, protection = CopyProtection.PRICE), saved?.followers?.single())
         }
     }

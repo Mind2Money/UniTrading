@@ -54,22 +54,26 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
         onCheck()
         return OrderCapacity(capacity)
     }
-    fun fill(netAfter: Long, id: String = "manual", sl: Long? = null, tp: Long? = null) {
+    fun fill(netAfter: Long, id: String = "manual", sl: Long? = null, tp: Long? = null, symbol: String = spec.symbol) {
         val previous = state.value
+        val net = previous.positions.singleOrNull { it.symbol == symbol }?.net ?: 0L
         val amount = netAfter - net
         val side = if (netAfter > 0) Side.BUY else Side.SELL
-        val pos = Position("p", spec.symbol, side, abs(netAfter), price, 0,
+        val suffix = if (symbol == spec.symbol) "" else "-$symbol"
+        val pos = Position("p$suffix", symbol, side, abs(netAfter), price, 0,
             sl ?: price - side.direction * spec.tickSize * 20, takeProfit = tp, marginMicros = 0,
-            stopLossOrderId = "sl", takeProfitOrderId = tp?.let { "tp" })
-        val leg = PendingOrder("sl", OrderRequest(spec.symbol, if (side == Side.BUY) Side.SELL else Side.BUY,
+            stopLossOrderId = "sl$suffix", takeProfitOrderId = tp?.let { "tp$suffix" })
+        val leg = PendingOrder("sl$suffix", OrderRequest(symbol, if (side == Side.BUY) Side.SELL else Side.BUY,
             OrderKind.STOP, abs(netAfter), pos.stopLoss), 0, role = OrderRole.STOP_LOSS, positionId = pos.id)
-        val target = tp?.let { leg.copy(id = "tp", role = OrderRole.TAKE_PROFIT,
+        val target = tp?.let { leg.copy(id = "tp$suffix", role = OrderRole.TAKE_PROFIT,
             request = leg.request.copy(kind = OrderKind.LIMIT, entryPrice = it)) }
-        val fill = Execution("fill${previous.executions.size}", spec.symbol,
+        val fill = Execution("fill${previous.executions.size}", symbol,
             if (amount > 0) Side.BUY else Side.SELL, abs(amount), price, 1, id)
-        state.value = previous.copy(positions = listOfNotNull(pos.takeUnless { netAfter == 0L }),
-            executions = previous.executions + fill, orders = previous.orders.filterNot { it.id == id || it.isProtection } +
-                if (netAfter == 0L) emptyList() else listOfNotNull(leg, target))
+        val otherOrders = previous.orders.filterNot { it.request.symbol == symbol && (it.id == id || it.isProtection) }
+        state.value = previous.copy(
+            positions = previous.positions.filterNot { it.symbol == symbol } + listOfNotNull(pos.takeUnless { netAfter == 0L }),
+            executions = previous.executions + fill,
+            orders = otherOrders + if (netAfter == 0L) emptyList() else listOfNotNull(leg, target))
     }
     fun rest(entry: Long, qty: Long = 100L) {
         val req = OrderRequest(spec.symbol, Side.BUY, OrderKind.LIMIT, qty, entry, entry - 20 * spec.tickSize)
@@ -81,8 +85,9 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
         sent += request
         result?.let { return it }
         val id = "copy-${sent.size}"
-        if (request.kind == OrderKind.MARKET) fill(net + request.side.direction * request.lotsHundredths, id, request.stopLoss, request.takeProfit)
-        else state.value = state.value.copy(orders = state.value.orders + PendingOrder(id, request, 0))
+        assertEquals(OrderKind.MARKET, request.kind)
+        val current = state.value.positions.singleOrNull { it.symbol == request.symbol }?.net ?: 0L
+        fill(current + request.side.direction * request.lotsHundredths, id, request.stopLoss, request.takeProfit, request.symbol)
         return TradeResult(true, "ok", id)
     }
     override suspend fun modifyOrder(requestId: String, orderId: String, expectedVersion: Long, entryPrice: Long): TradeResult {
@@ -96,7 +101,7 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
         return TradeResult(true,"")
     }
     override suspend fun closePosition(requestId: String, positionId: String): TradeResult {
-        fill(0, "liquidate")
+        fill(0, "liquidate", symbol = state.value.positions.single { it.id == positionId }.symbol)
         return TradeResult(true, "")
     }
     override suspend fun cancelOrder(requestId: String, orderId: String): TradeResult {
@@ -113,9 +118,21 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
 class CopyEngineTest {
     private val a = Sandbox(from, tdv, BrokerEnvironment.REMOTE_DEMO)
     private val b = Sandbox(to, rith, BrokerEnvironment.RITHMIC_PAPER)
-    private fun link(mode: CopyMode = CopyMode.FILL, rule: CopyFollower = same, follower: Sandbox = b) =
-        CopyLink(a.endpoint, follower.endpoint, CopyPlan(tdv, rith, rule), mode, a.endpoint.frame(),
+    private fun link(rule: CopyFollower = same, follower: Sandbox = b) =
+        CopyLink(a.endpoint, follower.endpoint, CopyPlan(tdv, rith, rule), a.endpoint.frame(),
             follower.endpoint.frame(), { true }, {}, {})
+
+    @Test fun storedOrderAndFillModesMigrateToFillsOnly() {
+        val expected = config.copy(followers = listOf(follower.copy(paused = true)))
+        val saved = Json.encodeToString(CopyGroup.serializer(), expected)
+        assertFalse("\"mode\"" in saved)
+        for (old in listOf("ORDER", "FILL")) {
+            val legacy = """{"mode":"$old",${saved.drop(1)}"""
+            val migrated = Json.decodeFromString(CopyGroup.serializer(), legacy)
+            assertEquals(expected, migrated)
+            assertEquals(saved, Json.encodeToString(CopyGroup.serializer(), migrated))
+        }
+    }
 
     @Test fun matchingRequiresUniqueSameProductAndDeliveryMonth() {
         val full = tdv.copy(symbol = "NQH2027")
@@ -268,14 +285,13 @@ class CopyEngineTest {
     }
 
     private suspend fun withTwoFollowers(
-        mode: CopyMode = CopyMode.FILL,
         block: suspend (CopyController, CopyGroup, Sandbox) -> Unit,
     ) {
         val c = Sandbox(CopyAccount("second-rith", "c"), rith, BrokerEnvironment.RITHMIC_PAPER)
         val store = MemorySnapshotStore()
         val lock = Files.createTempFile("copy", ".lock")
         val ctrl = CopyController(TradingRuntime(store, listOf(a, b, c)), store, lock)
-        val g = config.copy(mode = mode, followers = listOf(follower, follower.copy(account = c.key)))
+        val g = config.copy(followers = listOf(follower, follower.copy(account = c.key)))
         try {
             withTimeout(15000) {
                 ctrl.state.first { it.accounts.size == 3 }
@@ -324,31 +340,113 @@ class CopyEngineTest {
         }
     }
 
-    @Test fun groupPauseKeepsWorkingOrdersAndRestartRespectsIndividualPause() = runBlocking {
-        withTwoFollowers(CopyMode.ORDER) { ctrl, g, c ->
-            a.rest(a.price - tdv.tickSize)
-            val first = b.state.first { it.orders.isNotEmpty() }
-            val second = c.state.first { it.orders.isNotEmpty() }
+    private suspend fun CopyController.expectGroupRestartBlocked(id: String) {
+        val logs = state.value.logs
+        start(id)
+        val after = state.first { view ->
+            id in view.active || view.logs.take(view.logs.size - logs.size).any { "操作未完成" in it }
+        }
+        assertFalse(id in after.active)
+        assertNull(after.runningFollowers[id])
+    }
+
+    @Test fun groupRestartRequiresFlatLeaderAndIgnoresClosedTrades() = runBlocking {
+        withTwoFollowers { ctrl, g, c ->
+            ctrl.pause(g.id)
+            ctrl.state.first { g.id !in it.active }
+            val children = listOf(b, c)
+            val original = children.map { it.state.value }
+
+            // A fill can arrive after the user saw a flat leader. The position alone
+            // must prevent restart, even with no working orders.
+            a.fill(200)
+            a.state.value = a.state.value.copy(orders = emptyList())
+            ctrl.expectGroupRestartBlocked(g.id)
+            assertEquals(original, children.map { it.state.value })
+
+            a.fill(0)
+            assertEquals(2, a.state.value.executions.size)
+            ctrl.start(g.id)
+            ctrl.state.first { g.id in it.active }
+            assertTrue(children.all { it.sent.isEmpty() })
+            a.fill(-100)
+            for (child in children) {
+                child.state.first { it.positions.isNotEmpty() }
+                assertEquals(-100L, child.net)
+                assertEquals(100L, child.sent.single().lotsHundredths)
+            }
+        }
+    }
+
+    @Test fun onlyUnfilledEntriesAndTheirDormantBracketsAreSafeForAFlatLeader() {
+        a.rest(a.price - tdv.tickSize, 200)
+        val entry = a.state.value.orders.single().copy(stopLossOrderId = "sl", takeProfitOrderId = "tp")
+        val stop = PendingOrder("sl", OrderRequest(tdv.symbol, Side.SELL, OrderKind.STOP, 200, a.price - 20 * tdv.tickSize),
+            0, role = OrderRole.STOP_LOSS)
+        val target = PendingOrder("tp", OrderRequest(tdv.symbol, Side.SELL, OrderKind.LIMIT, 200, a.price + 20 * tdv.tickSize),
+            0, role = OrderRole.TAKE_PROFIT)
+        val bracket = listOf(entry, stop, target)
+        assertEquals(CopyExposure.WORKING, copyExposure(false, bracket))
+        assertEquals(CopyExposure.POSITION, copyExposure(true, bracket))
+        assertEquals(CopyExposure.WORKING, copyExposure(false, listOf(entry.copy(request = entry.request.copy(kind = OrderKind.STOP)))))
+        for (unsafe in listOf(
+            listOf(stop),
+            listOf(entry, stop.copy(positionId = "p")),
+            listOf(entry, target.copy(id = "orphan")),
+            listOf(entry.copy(role = OrderRole.UNRESOLVED)),
+            listOf(entry.copy(filledLotsHundredths = 100)),
+            listOf(entry.copy(request = entry.request.copy(kind = OrderKind.MARKET))),
+        )) assertEquals(CopyExposure.REVIEW, copyExposure(false, unsafe))
+    }
+
+    @Test fun groupRestartAllowsWorkingLeaderEntryAndCopiesOnlyItsSubsequentFill() = runBlocking {
+        withTwoFollowers { ctrl, g, c ->
+            ctrl.pause(g.id)
+            ctrl.state.first { g.id !in it.active }
+            a.rest(a.price - tdv.tickSize, 200)
+            ctrl.start(g.id)
+            ctrl.state.first { g.id in it.active }
+            assertTrue(ctrl.state.value.bound.isEmpty())
+            a.modifyOrder("move", "entry", 1L, a.price - 2 * tdv.tickSize)
+            a.fill(200, "entry")
+            for (child in listOf(b, c)) {
+                child.state.first { it.positions.isNotEmpty() }
+                assertEquals(200L, child.net)
+                assertEquals(OrderKind.MARKET, child.sent.single().kind)
+            }
+        }
+    }
+
+    @Test fun groupPauseKeepsFollowerOrdersAndRestartChecksOnlyParticipatingFollowers() = runBlocking {
+        withTwoFollowers { ctrl, g, c ->
+            b.rest(b.price - rith.tickSize)
+            c.rest(c.price - rith.tickSize)
+            val first = b.state.value
+            val second = c.state.value
             ctrl.setFollowerPaused(g.id, to, true)
             ctrl.state.first { it.paused(to) }
             ctrl.pause(g.id)
             val paused = ctrl.state.first { g.id !in it.active }
             assertTrue(paused.paused(to))
             assertFalse(paused.paused(c.key))
-            a.cancelOrder("manual", "entry")
+            ctrl.expectGroupRestartBlocked(g.id)
             assertEquals(first, b.state.value)
             assertEquals(second, c.state.value)
 
-            c.cancelOrder("manual", second.orders.single().id)
+            c.fill(100, "entry")
+            c.state.value = c.state.value.copy(orders = emptyList())
+            ctrl.expectGroupRestartBlocked(g.id)
+            assertEquals(100L, c.net)
+            c.fill(0)
             ctrl.start(g.id)
             val restarted = ctrl.state.first { g.id in it.active }
             assertTrue(restarted.paused(to))
             assertFalse(restarted.paused(c.key))
-            a.rest(a.price - 2 * tdv.tickSize)
-            c.state.first { it.orders.isNotEmpty() }
+            a.fill(100)
+            c.state.first { it.positions.isNotEmpty() }
             assertEquals(first, b.state.value)
-            assertEquals(1, b.sent.size)
-            assertEquals(2, c.sent.size)
+            assertTrue(b.sent.isEmpty())
+            assertEquals(1, c.sent.size)
         }
     }
 
@@ -392,22 +490,26 @@ class CopyEngineTest {
         }
     }
 
-    @Test fun singlePausePreservesWorkingOrderAndDoesNotStopSiblingCancellation() = runBlocking {
-        withTwoFollowers(CopyMode.ORDER) { ctrl, g, c ->
-            a.rest(a.price - tdv.tickSize)
-            val working = b.state.first { it.orders.isNotEmpty() }
-            c.state.first { it.orders.isNotEmpty() }
+    @Test fun singlePausePreservesManualWorkingOrderUntilFollowerIsClean() = runBlocking {
+        withTwoFollowers { ctrl, g, c ->
+            b.rest(b.price - rith.tickSize)
+            val working = b.state.value
             ctrl.setFollowerPaused(g.id, to, true)
             ctrl.state.first { it.paused(to) }
-            a.state.value = a.state.value.copy(orders = emptyList())
-            c.state.first { it.orders.isEmpty() }
             ctrl.expectResumeBlocked(g.id)
             assertEquals(working, b.state.value)
-            b.state.value = b.state.value.copy(orders = emptyList())
-            a.rest(a.price - 2 * tdv.tickSize)
-            c.state.first { it.orders.isNotEmpty() }
-            ctrl.expectResumeBlocked(g.id)
-            assertEquals(1, b.sent.size)
+            a.fill(200)
+            c.state.first { it.positions.isNotEmpty() }
+            assertEquals(working, b.state.value)
+            assertTrue(b.sent.isEmpty())
+            a.fill(0)
+            c.state.first { it.positions.isEmpty() }
+            b.cancelOrder("manual", "entry")
+            ctrl.setFollowerPaused(g.id, to, false)
+            ctrl.state.first { !it.paused(to) }
+            a.fill(100)
+            b.state.first { it.positions.isNotEmpty() }
+            assertEquals(100L, b.sent.single().lotsHundredths)
         }
     }
 
@@ -494,45 +596,44 @@ class CopyEngineTest {
         }
     }
 
-    @Test fun autoFindsMissingSameProductAfterOrderAndCancelsWithoutReentry() = runBlocking {
+    @Test fun autoFindsMissingSameProductOnlyAfterActualFill() = runBlocking {
         val other = Sandbox(to, rith, BrokerEnvironment.RITHMIC_PAPER)
         other.instruments = emptyList()
-        val group = config.copy(mode = CopyMode.ORDER)
-        exerciseAuto(other, group) { ctrl, _, g ->
+        exerciseAuto(other) { ctrl, _, g ->
             ctrl.start(g.id)
             ctrl.state.first { g.id in it.active }
-            assertTrue(other.queries.isEmpty())
             a.rest(a.price - tdv.tickSize)
-            other.state.first { it.orders.isNotEmpty() }
+            a.cancelOrder("manual", "entry")
+            assertTrue(other.queries.isEmpty())
+            a.fill(100)
+            other.state.first { it.positions.isNotEmpty() }
             assertEquals(listOf("NQH"), other.queries)
             assertEquals("NQH27", other.sent.single().symbol)
-            a.state.value = a.state.value.copy(orders = emptyList())
-            other.state.first { it.orders.isEmpty() }
-            assertTrue(other.state.value.positions.isEmpty())
+            a.fill(0)
+            other.state.first { it.positions.isEmpty() }
+            assertEquals(1, other.sent.size)
         }
     }
 
-    @Test fun automaticOrdersKeepSeparateLedgersAcrossContracts() = runBlocking {
+    @Test fun automaticFillsKeepSeparateLedgersAcrossContracts() = runBlocking {
         val other = instrument("ESH7", 6, 250000L, 12500000L)
         val secondSpec = instrument("ESH27", 2, 25L, 12500000L)
         a.instruments += other
         b.instruments += secondSpec
         b.market.value = b.market.value.copy(quotes = b.market.value.quotes + (secondSpec.symbol to Quote(b.price, b.price, 100)))
-        val g = config.copy(mode = CopyMode.ORDER)
-        exerciseAuto(b, g) { ctrl, _, _ ->
+        exerciseAuto { ctrl, _, g ->
             ctrl.start(g.id)
             ctrl.state.first { g.id in it.active }
-            a.rest(a.price - tdv.tickSize)
-            val first = a.state.value.orders.single()
-            val second = first.copy(id = "another", request = first.request.copy(symbol = other.symbol))
-            a.state.value = a.state.value.copy(orders = listOf(first, second))
-            b.state.first { it.orders.size == 2 }
-            assertEquals(setOf("NQH27", "ESH27"), b.sent.map { it.symbol }.toSet())
-            a.state.value = a.state.value.copy(orders = listOf(second))
-            val remaining = b.state.first { it.orders.size == 1 }
-            assertEquals("ESH27", remaining.orders.single().request.symbol)
-            a.state.value = a.state.value.copy(orders = emptyList())
-            b.state.first { it.orders.isEmpty() }
+            a.fill(100)
+            a.fill(-200, symbol = other.symbol)
+            val opened = b.state.first { it.positions.size == 2 }
+            assertEquals(mapOf("NQH27" to 100L, "ESH27" to -200L), opened.positions.associate { it.symbol to it.net })
+            a.fill(0)
+            val remaining = b.state.first { it.positions.size == 1 }
+            assertEquals("ESH27", remaining.positions.single().symbol)
+            assertEquals(-200L, remaining.positions.single().net)
+            a.fill(0, symbol = other.symbol)
+            b.state.first { it.positions.isEmpty() }
             assertEquals(2, b.sent.size)
         }
     }
@@ -683,26 +784,21 @@ class CopyEngineTest {
         assertEquals(1, b.sent.size)
     }
 
-    @Test fun pendingOrderWaitsForStopAndCopiesBothLeaderPrices() = runBlocking {
-        val engine = link(CopyMode.ORDER)
+    @Test fun pendingOrderProtectionEditsAreIgnoredUntilTheEntryFills() = runBlocking {
+        val engine = link()
         a.rest(a.price - 2 * tdv.tickSize)
-        val entry = a.state.value.orders.single()
-        fun levels(sl: Long?, tp: Long) {
-            a.state.value = a.state.value.copy(orders = listOf(entry.copy(
-                request = entry.request.copy(stopLoss = sl, takeProfit = tp))))
-        }
-        levels(null, a.price)
+        val sl = a.price - 4 * tdv.tickSize
+        val tp = a.price + 4 * tdv.tickSize
+        a.modifyOrderProtection("edit", "entry", 1L, null, tp)
+        engine.step()
+        a.modifyOrderProtection("edit", "entry", 1L, sl, tp)
         engine.step()
         assertTrue(b.sent.isEmpty())
-        levels(a.price - 20 * tdv.tickSize, a.price + 20 * tdv.tickSize)
-        engine.step()
-        assertEquals(999500L, b.sent.single().stopLoss)
-        assertEquals(1000500L, b.sent.single().takeProfit)
-        levels(a.price - 4 * tdv.tickSize, a.price + 4 * tdv.tickSize)
+        assertTrue(b.state.value.orders.isEmpty())
+        a.fill(100, "entry", sl, tp)
         repeat(3) { engine.step() }
-        val adjusted = b.state.value.orders.single().request
-        assertEquals(999900L, adjusted.stopLoss)
-        assertEquals(1000100L, adjusted.takeProfit)
+        assertEquals(999900L, b.sent.single().stopLoss)
+        assertEquals(1000100L, b.sent.single().takeProfit)
     }
 
     @Test fun noCyclesOrDuplicateBindings() {
@@ -774,34 +870,41 @@ class CopyEngineTest {
         assertEquals(1, b.sent.size)
     }
 
-    @Test fun orderMoveResizeCancel() = runBlocking {
-        val engine = link(CopyMode.ORDER)
-        a.rest(a.price - tdv.tickSize)
-        repeat(3) { engine.step() }
-        assertEquals(1, b.sent.size)
-        a.rest(a.price - 2 * tdv.tickSize)
-        repeat(4) { engine.step() }
-        assertEquals(b.price - 2 * rith.tickSize, b.state.value.orders.single().request.entryPrice)
-        a.rest(a.price - 2 * tdv.tickSize, 300)
-        repeat(3) { engine.step() }
-        assertEquals(300L, b.state.value.orders.single().request.lotsHundredths)
-        a.state.value = a.state.value.copy(orders = emptyList())
-        repeat(2) { engine.step() }
-        assertTrue(b.state.value.orders.isEmpty())
-        assertEquals(2, b.sent.size)
+    @Test fun leaderEntryMoveResizeAndCancellationDoNotSendFollowerOrders() = runBlocking {
+        val engine = link()
+        val initial = b.state.value
+        for (kind in listOf(OrderKind.LIMIT, OrderKind.STOP)) {
+            a.rest(a.price - tdv.tickSize)
+            val pending = a.state.value.orders.single()
+            a.state.value = a.state.value.copy(orders = listOf(pending.copy(request = pending.request.copy(kind = kind))))
+            engine.step()
+            a.modifyOrder("edit", "entry", 1L, a.price - 2 * tdv.tickSize)
+            engine.step()
+            val moved = a.state.value.orders.single()
+            a.state.value = a.state.value.copy(orders = listOf(moved.copy(request = moved.request.copy(lotsHundredths = 300))))
+            engine.step()
+            a.cancelOrder("cancel", "entry")
+            engine.step()
+        }
+        assertEquals(initial, b.state.value)
+        assertTrue(b.sent.isEmpty())
     }
 
-    @Test fun restingPartialThenCancelOnlyCopiesDifference() = runBlocking {
-        val engine = link(CopyMode.ORDER)
+    @Test fun partialLeaderFillCopiesExecutedSizeOnlyAndCancellationDoesNotClose() = runBlocking {
+        val engine = link()
         a.rest(a.price - tdv.tickSize, 300)
         engine.step()
-        val order = b.state.value.orders.single()
-        b.fill(100, order.id)
-        b.state.value = b.state.value.copy(orders = b.state.value.orders + order.copy(filledLotsHundredths = 100))
-        a.fill(300, "entry")
-        repeat(4) { engine.step() }
-        assertEquals(listOf(300L,200L), b.sent.map { it.lotsHundredths })
-        assertEquals(300L, b.net)
+        assertTrue(b.sent.isEmpty())
+        val order = a.state.value.orders.single()
+        a.fill(100, "entry")
+        a.state.value = a.state.value.copy(orders = a.state.value.orders + order.copy(filledLotsHundredths = 100))
+        repeat(3) { engine.step() }
+        assertEquals(100L, b.net)
+        a.cancelOrder("manual", "entry")
+        repeat(3) { engine.step() }
+        assertEquals(100L, b.net)
+        assertEquals(100L, b.sent.single().lotsHundredths)
+        assertTrue(b.state.value.orders.all { it.isProtection })
     }
 
     @Test fun burstLedgerOneHundredThousandAndRevision() {
@@ -851,7 +954,7 @@ class CopyEngineTest {
 
     @Test fun rithmicToTradovateAndPartialSnapshots() = runBlocking {
         val back = same.copy(account = from, symbol = tdv.symbol)
-        val engine = CopyLink(b.endpoint, a.endpoint, CopyPlan(rith, tdv, back), CopyMode.FILL, b.endpoint.frame(),
+        val engine = CopyLink(b.endpoint, a.endpoint, CopyPlan(rith, tdv, back), b.endpoint.frame(),
             a.endpoint.frame(), { true }, {}, {})
         b.fill(-200)
         a.state.value = a.state.value.copy(holdingsComplete = false)

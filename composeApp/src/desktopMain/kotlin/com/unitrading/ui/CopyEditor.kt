@@ -16,7 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -61,19 +60,18 @@ internal data class CopyDraft(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "",
     val master: CopyAccount? = null,
-    val mode: CopyMode = CopyMode.FILL,
     val legs: List<CopyLegDraft> = listOf(CopyLegDraft()),
     val needsReview: Boolean = false,
     val confirmed: Boolean = false,
     val paused: Set<CopyAccount> = emptySet(),
 ) {
-    constructor(g: CopyGroup) : this(g.id, g.name, g.master, g.mode, g.followers.map(::CopyLegDraft), g.needsReview,
+    constructor(g: CopyGroup) : this(g.id, g.name, g.master, g.followers.map(::CopyLegDraft), g.needsReview,
         paused = g.followers.filter { it.paused }.mapTo(mutableSetOf()) { it.account })
 
     fun group(view: CopyView, t: CopyWords): CopyGroup {
         require(!needsReview || confirmed) { t("请确认新的跟单规则", "Confirm the new copy rules") }
         val leader = requireNotNull(master) { t("请选择主账户", "Choose a leader") }
-        val group = CopyGroup(id, name.trim(), leader, COPY_AUTO, legs.map { it.follower(t, it.account in paused) }, mode)
+        val group = CopyGroup(id, name.trim(), leader, COPY_AUTO, legs.map { it.follower(t, it.account in paused) })
         group.validate(view.groups)
         require(id !in view.active) { t("请先暂停此组", "Pause the group first") }
         fun ready(key: CopyAccount) = requireNotNull(view.accounts.find { it.account == key && it.ready }) {
@@ -108,39 +106,23 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
         contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             if (draft.needsReview) {
-                AlertNote(t("旧规则已停用。保存后将匹配主账户所有受支持的同品种、同到期月合约。止盈止损统一跟随主账户价格，请核对手数并在主账户设好止损。",
-                    "Previous rules are disabled. Match all supported leader trades by product and expiry. Stops and targets use the leader’s prices. Check quantities and set a leader stop."),
+                AlertNote(t("旧规则已停用。保存后仅按成交跟单，匹配所有受支持的同品种、同到期月合约。止盈止损跟随主账户价格，请核对手数并在主账户设好止损。",
+                    "Previous rules are disabled. Only fills are copied for matching products and expiries. Stops and targets use the leader’s prices. Check quantities and set a leader stop."),
                     icon = AppIcons.ErrorOutline, tint = c.Caution)
                 AlertCheck(t("已确认新规则", "I confirm the new rules"), "copy-accept-rules", draft.confirmed) {
                     update(draft.copy(confirmed = it))
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                AlertInput(t("组名", "Group name"), "copy-name", draft.name, Modifier.weight(1f)) {
-                    if (it.length <= 48) update(draft.copy(name = it))
-                }
-                Column(Modifier.weight(1.52f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AlertLabel(t("跟单方式", "Copy mode"))
-                    Row(Modifier.fillMaxWidth().height(42.dp).selectableGroup().background(alertFill, AlertShape).padding(3.dp)) {
-                        for (mode in CopyMode.entries) {
-                            val selected = draft.mode == mode
-                            val shape = MaterialTheme.shapes.small
-                            Box(Modifier.weight(1f).fillMaxHeight().then(if (selected) Modifier.shadow(2.dp, shape)
-                                .background(c.Surface) else Modifier.clip(shape)).testTag("copy-mode-${mode.name}")
-                                .selectable(selected, role = Role.Tab) { update(draft.copy(mode = mode)) },
-                                contentAlignment = Alignment.Center) {
-                                Text(t.mode(mode), color = if (selected) c.Accent else c.Muted,
-                                    style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
+            AlertInput(t("组名", "Group name"), "copy-name", draft.name, Modifier.fillMaxWidth(), labelAction = {
+                Text(t("成交跟单", "On fill"), Modifier.testTag("copy-fill-only"),
+                    style = MaterialTheme.typography.labelLarge, color = c.Accent)
+            }) {
+                if (it.length <= 48) update(draft.copy(name = it))
             }
             Spacer(Modifier.height(6.dp))
-            Text(if (draft.mode == CopyMode.FILL)
-                t("按主账户成交后的净仓跟随，成交价可能不同。", "Follow filled net positions. Fill prices may differ.")
-            else t("同步委托、改价与撤单。各账户可能独立成交。", "Mirror orders, changes and cancellations. Fills can differ."),
+            Text(t("主账户的入场挂单不会同步。成交后才按净仓跟随，成交价可能不同。",
+                "Working entry orders are not copied. Followers track the leader’s net position after fills. Fill prices may differ."),
                 color = c.Muted, style = MaterialTheme.typography.bodySmall)
         }
         item {
@@ -178,6 +160,9 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Spacer(Modifier.width(6.dp))
                 Text(t("添加跟随账户", "Add follower"))
             }
+            Spacer(Modifier.height(8.dp))
+            AlertNote(t("启动或恢复时，主账户须空仓，可保留未成交的入场挂单。参与跟单的跟随账户须空仓且无挂单。",
+                "To start or resume, the leader must be flat but may have unfilled entry orders. Participating followers must be flat with no working orders."))
             Spacer(Modifier.height(8.dp))
             AlertNote(t("每个账户仅可加入一组。跟随账户可开启限额和亏损冷静，金额保护或风险手数会与跟单冲突。",
                 "One group per account. Followers can keep limits and loss cooldowns. Account brackets and risk sizing conflict with copying."))

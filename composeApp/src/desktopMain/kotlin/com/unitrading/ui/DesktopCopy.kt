@@ -22,10 +22,7 @@ import kotlinx.coroutines.delay
 
 internal class CopyWords(private val english: Boolean) {
     operator fun invoke(zh: String, en: String) = if (english) en else zh
-    fun mode(mode: CopyMode) = when (mode) {
-        CopyMode.FILL -> invoke("成交跟单", "On fill")
-        CopyMode.ORDER -> invoke("委托跟单", "On order")
-    }
+    fun mode() = invoke("成交跟单", "On fill")
     fun size(size: CopySize) = when (size) {
         CopySize.SAME -> invoke("相同手数", "Same quantity")
         CopySize.FIXED -> invoke("固定手数", "Fixed quantity")
@@ -115,18 +112,45 @@ internal data class CopyReview(
     val bindings: List<CopyChoice?>,
     val bound: Map<CopyAccount, Set<String>>,
 ) {
-    fun current(view: CopyView) = group in view.groups && when (action) {
-        CopyAction.REMOVE -> group.id !in view.active
-        CopyAction.START -> !group.needsReview && group.id !in view.active && this == view.review(action, group)
-        else -> !group.needsReview && this == view.review(action, group)
+    fun current(view: CopyView): Boolean {
+        if (group !in view.groups) return false
+        if (action == CopyAction.REMOVE) return group.id !in view.active
+        if (group.needsReview || (action == CopyAction.START && group.id in view.active)) return false
+        val latest = view.review(action, group)
+        // Positions change while the dialog is open. Recheck them live without unpinning identity.
+        fun identities(rows: List<CopyChoice?>) = rows.map { it?.copy(exposure = CopyExposure.FLAT) }
+        return bound == latest.bound && identities(bindings) == identities(latest.bindings)
     }
 
-    fun canStart() = !group.needsReview && group.followers.any { !it.paused } &&
-        bindings.firstOrNull()?.ready == true && group.followers.withIndex().all { (index, follower) ->
-            val choice = bindings.getOrNull(index + 1)
-            follower.paused || (choice != null && choice.ready && !choice.conflict)
+    fun canStart() = !group.needsReview && group.followers.any { !it.paused } && startIssue() == null
+
+    fun startIssue(): CopyStartIssue? {
+        bindings.firstOrNull().startIssue(leader = true)?.let { return it }
+        group.followers.forEachIndexed { index, follower ->
+            if (!follower.paused) bindings.getOrNull(index + 1).startIssue(leader = false)?.let { return it }
         }
+        return null
+    }
 }
+
+internal class CopyStartIssue(val account: CopyChoice?, val leader: Boolean) {
+    fun message(t: CopyWords): String {
+        val who = if (leader) t("主账户", "Leader") else t("跟随账户", "Follower")
+        val name = account?.let { it.alias.ifBlank { it.account.account } }.orEmpty()
+        val reason = when {
+            account?.ready != true -> t("交易或持仓数据未就绪，请核对连接。", "Check the connection and position data.")
+            account.exposure == CopyExposure.POSITION -> t("仍有持仓，请在全部合约平仓后重试。", "Close all open positions before continuing.")
+            leader -> t("委托状态待核对，请检查券商回报。", "Check outstanding orders with the broker.")
+            account.exposure != CopyExposure.FLAT -> t("仍有挂单，请先处理。", "Resolve working orders before continuing.")
+            else -> t("风控设置与跟单冲突。", "Risk settings conflict with copying.")
+        }
+        return "$who $name · $reason"
+    }
+}
+
+private fun CopyChoice?.startIssue(leader: Boolean) =
+    if (this?.ready == true && (if (leader) exposure.leaderReady else !conflict && exposure == CopyExposure.FLAT))
+        null else CopyStartIssue(this, leader)
 
 internal fun CopyView.review(action: CopyAction, group: CopyGroup): CopyReview {
     val members = listOf(group.master) + group.followers.map { it.account }
@@ -148,7 +172,9 @@ internal fun DesktopCopyPanel(controller: CopyController, close: () -> Unit) {
     }
     review?.let { snapshot ->
         CopyActionReview(snapshot, view, onDismiss = { review = null }) {
-            if (!snapshot.current(controller.state.value)) return@CopyActionReview
+            val latest = controller.state.value
+            if (!snapshot.current(latest) || (snapshot.action == CopyAction.START &&
+                    !latest.review(CopyAction.START, snapshot.group).canStart())) return@CopyActionReview
             review = null
             val id = snapshot.group.id
             when (snapshot.action) {
@@ -326,7 +352,7 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause:
                 Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
                     Text(g.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2,
                         overflow = TextOverflow.Ellipsis)
-                    Text(if (g.needsReview) t.mode(g.mode) else t.mode(g.mode) + " · " + t("同品种同月", "Same product & expiry"),
+                    Text(if (g.needsReview) t.mode() else t.mode() + " · " + t("同品种同月", "Same product & expiry"),
                         style = MaterialTheme.typography.bodySmall, color = c.Muted)
                 }
                 StatusDot(tint, size = 7.dp)
@@ -385,7 +411,11 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause:
                     colors = if (active) ButtonDefaults.buttonColors(containerColor = c.Selection, contentColor = c.Accent) else brandButtonColors()) {
                     Icon(if (active) AppIcons.Pause else AppIcons.PlayArrow, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (active) t("暂停跟单", "Pause") else t("启动跟单", "Start"))
+                    Text(when {
+                        active -> t("暂停跟单", "Pause")
+                        g.id in view.startedGroups -> t("恢复跟单", "Resume")
+                        else -> t("启动跟单", "Start")
+                    })
                 }
             }
         }
@@ -406,8 +436,8 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause:
                 Text(t("这是最后一个运行中的跟随账户。暂停后，整组将停止跟单，此账户也会保持暂停。",
                     "This is the last active follower. Pausing it stops the group and leaves this account paused."))
             }
-            Text(t("暂停后，整组不再跟随主账户开仓、加减仓、平仓、修改或撤销委托，也不再同步止盈止损。",
-                "Followers will stop copying entries, size changes, exits, order changes and cancellations, including stop and target updates."))
+            Text(t("暂停后，整组不再跟随主账户开仓、加减仓或平仓，也不再同步止盈止损。",
+                "Followers will stop copying entries, size changes, exits and updates to stops and targets."))
             ReviewNote(t("暂停不会平仓或撤单。已有挂单、止盈止损和在途委托仍可能执行，请自行管理各账户。",
                 "Pausing leaves positions and orders in place. Working orders, stops, targets and orders already sent can still execute. Manage each account separately."), c.Loss)
         }
@@ -415,20 +445,20 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, edit: () -> Unit, pause:
     resume?.let { f ->
         val child = view.accounts.find { it.account == f.account }
         val leader = view.accounts.find { it.account == g.master }
-        val ready = leader?.ready == true && child?.ready == true && !child.conflict
+        val issue = leader.startIssue(leader = true) ?: child.startIssue(leader = false)
         ActionDialog(t("恢复账户跟单", "Resume follower"), AppIcons.PlayArrow,
             t("确认恢复", "Resume"), { resume = null }, {
                 resume = null
                 setPaused(f, false)
-            }, danger = true, tag = "copy-confirm-resume", cancelTag = "copy-cancel-resume", enabled = ready) {
-            ReviewSummary(g.name, t.mode(g.mode))
+            }, danger = true, tag = "copy-confirm-resume", cancelTag = "copy-cancel-resume", enabled = issue == null) {
+            ReviewSummary(g.name, t.mode())
             CopyIdentity(g.master, leader, follower = false, showRole = true)
             DividerLine()
             CopyIdentity(f.account, child, follower = true, showRole = true)
             Text(t.detail(f))
-            ReviewNote(t("请确认主账户和此账户均空仓、无挂单。恢复后只跟随新交易，止盈止损跟随主账户价格。",
-                "Both accounts must be flat with no working orders. Only new trades will be copied, using the leader’s stop and target prices."), c.Loss)
-            if (!ready) ReviewNote(t("请检查账户连接和跟随账户风控。", "Check account connections and follower risk settings."), c.Loss)
+            ReviewNote(t("主账户须空仓，可保留未成交的入场挂单。此跟随账户须空仓且无挂单。只跟随恢复后的成交，止盈止损跟随主账户价格。",
+                "The leader must be flat and may have unfilled entries. This follower must be flat with no orders. Only subsequent fills are copied, using the leader’s stop and target prices."))
+            issue?.let { ReviewNote(it.message(t), c.Loss) }
         }
     }
 }
@@ -534,8 +564,11 @@ private fun CopyAccountRow(view: CopyView, account: CopyAccount, symbol: String,
 internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () -> Unit, confirm: () -> Unit) {
     val t = copyWords()
     val g = review.group
+    val starting = review.action == CopyAction.START
+    val resuming = starting && g.id in view.startedGroups
+    val live = if (starting) view.review(CopyAction.START, g) else review
     val action = when (review.action) {
-        CopyAction.START -> t("启动跟单", "Start copying")
+        CopyAction.START -> if (resuming) t("恢复跟单", "Resume copying") else t("启动跟单", "Start copying")
         CopyAction.REMOVE -> t("删除跟单组", "Delete group")
         CopyAction.FOLLOWERS -> t("跟随账户平仓", "Flatten followers")
         CopyAction.ALL -> t("整组平仓", "Flatten all")
@@ -543,28 +576,38 @@ internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () 
     val same = review.current(view)
     val flatten = review.action == CopyAction.FOLLOWERS || review.action == CopyAction.ALL
     val ready = when {
-        review.action == CopyAction.START -> review.canStart()
+        starting -> live.canStart()
         flatten -> review.bound.values.any { it.isNotEmpty() }
         else -> true
     }
-    ActionDialog(action, AppIcons.ErrorOutline, action, onDismiss, confirm, danger = true, enabled = same && ready,
+    ActionDialog(action, if (starting) AppIcons.PlayArrow else AppIcons.ErrorOutline,
+        if (resuming) t("确认恢复", "Resume") else action, onDismiss, confirm, danger = true, enabled = same && ready,
         width = 560.dp, tag = "copy-confirm-${review.action.name}") {
-        ReviewSummary(g.name, t.mode(g.mode))
+        ReviewSummary(g.name, if (starting) t("成交跟单 · 同品种同月 · 止盈止损跟随价格",
+            "On fill · Same product and expiry · Leader’s stop and target prices") else t.mode())
         val warning = when (review.action) {
             CopyAction.REMOVE -> t("只删除本地配置。持仓和委托保持不变。", "Deletes local settings only. Positions and orders stay unchanged.")
-            CopyAction.START -> t("仅匹配同品种、同到期月，止盈止损跟随主账户价格。已暂停的账户不会参与。请确认主账户与参与账户空仓、无挂单，并关闭其他跟单工具。成交价可能不同。",
-                "Only matching products and expiries are copied, using the leader’s stop and target prices. Paused followers are skipped. Start flat with no working orders on participating accounts. Disable other copiers. Fills can differ.")
+            CopyAction.START -> t("主账户须空仓，可保留未成交的入场挂单。只跟随确认后的成交，不复制挂单、不补历史成交。参与跟随的账户须空仓且无挂单，已暂停的账户将跳过。",
+                "The leader must be flat but may have unfilled entry orders. Only subsequent fills are copied. Working orders and past fills are skipped. Active followers must be flat with no orders. Paused followers are skipped.")
             else -> t("将暂停跟单，尝试撤销以下合约的挂单并平掉全部持仓，包括已暂停账户的匹配合约和手动交易。请逐户核对结果。",
                 "Copying will pause. This attempts to cancel orders and close positions on the contracts below, including paused followers and manual trades. Verify every account.")
         }
-        ReviewNote(warning, TradingColors.Loss)
+        ReviewNote(warning, if (starting) TradingColors.Muted else TradingColors.Loss)
+        if (starting && same) {
+            val issue = live.startIssue()
+            if (issue != null) ReviewNote(issue.message(t), TradingColors.Loss)
+            else if (live.bindings.firstOrNull()?.exposure == CopyExposure.WORKING)
+                ReviewNote(t("主账户已空仓。已有入场挂单将在实际成交后触发跟单。",
+                    "The leader is flat. Existing entry orders trigger copying only when filled."), TradingColors.Accent)
+        }
+        if (starting) Text(t("请关闭其他跟单工具。跟随账户的成交价可能不同。",
+            "Disable other copiers. Fill prices may differ."), style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
         if (review.action != CopyAction.FOLLOWERS) CopyAccountRow(view, g.master, g.symbol, flatten = flatten)
         g.followers.forEach {
             DividerLine()
             CopyAccountRow(view, it.account, it.symbol, it, flatten)
         }
-        if (!ready) ReviewNote(if (flatten) t("当前没有已匹配的合约。", "No matched contracts.")
-            else t("请检查账户连接及跟随账户风控冲突。", "Check connectivity and follower risk conflicts."), TradingColors.Loss)
+        if (!ready && flatten) ReviewNote(t("当前没有已匹配的合约。", "No matched contracts."), TradingColors.Loss)
         if (!same) ReviewNote(t("账户、配置或已匹配合约有变，请返回重新核对。", "Account, configuration or matched contracts changed. Review again."), TradingColors.Loss)
     }
 }

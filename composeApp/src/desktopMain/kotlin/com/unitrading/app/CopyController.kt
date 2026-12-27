@@ -82,7 +82,8 @@ internal class CopyController(
 
     private fun publish(message: String) = mutable.update {
         it.copy(groups = disk.groups, logs = disk.logs, message = message, active = jobs.keys.toSet(),
-            runningFollowers = jobs.mapValues { (_, running) -> running.keys.toSet() })
+            runningFollowers = jobs.mapValues { (_, running) -> running.keys.toSet() },
+            startedGroups = it.startedGroups + jobs.keys)
     }
 
     private fun record(text: String, groups: List<CopyGroup> = disk.groups) {
@@ -145,7 +146,8 @@ internal class CopyController(
         return CopyChoice(CopyAccount(id, a.id), "$login · $alias (${a.id})", broker.descriptor.environment.live,
             market.tradingReady && snapshot != null && snapshot.holdingsComplete && a.currency == "USD",
             alias, snapshot?.takeIf { a.currency == "USD" && it.balanceKnown && it.balanceConfirmed }?.balanceMicros,
-            summary, rule.brackets.enabled || risk.storageUnreadable.value, login)
+            summary, rule.brackets.enabled || risk.storageUnreadable.value, login,
+            snapshot?.let { copyExposure(it.positions.isNotEmpty(), it.orders) } ?: CopyExposure.REVIEW)
     }
 
     private inner class Participant(val key: CopyAccount) {
@@ -153,10 +155,10 @@ internal class CopyController(
             ?: error("请先登录 ${key.account} 所属通道")
         val account = requireNotNull(plugin.accounts.singleOrNull { it.id == key.account && !it.readOnly }) { "账户不存在或只读" }
         val session = runtime.accountRisk.guard(plugin, plugin.openSession(key.account))
-        val baseline = session.state.value
+        private lateinit var baseline: AccountSnapshot
 
         init {
-            require(session.account == account && account.currency == "USD" && baseline.accountId == key.account) {
+            require(session.account == account && account.currency == "USD" && session.state.value.accountId == key.account) {
                 "账户不匹配或不支持该币种"
             }
         }
@@ -164,11 +166,18 @@ internal class CopyController(
         fun current() = runtime.registry.plugins.any { it === plugin } && plugin.accounts.contains(account) &&
             plugin.market.value.connected && session.state.value.accountId == key.account
 
-        fun arm() {
-            require(current() && plugin.market.value.tradingReady && baseline.holdingsComplete) { "${key.account} 交易或持仓数据未就绪" }
-            require(baseline.positions.isEmpty() && baseline.orders.isEmpty()) {
-                "自动模式要求 ${key.account} 全部合约空仓且无挂单"
+        fun arm(leader: Boolean) {
+            // Re-read the broker flow at confirmation. The panel can be one refresh behind.
+            val now = session.state.value
+            require(current() && now.accountId == key.account && plugin.market.value.tradingReady && now.holdingsComplete) {
+                "${key.account} 交易或持仓数据未就绪"
             }
+            val exposure = copyExposure(now.positions.isNotEmpty(), now.orders)
+            if (leader) {
+                require(exposure != CopyExposure.POSITION) { "主账户 ${key.account} 仍有持仓，请在全部合约空仓后重试" }
+                require(exposure.leaderReady) { "主账户 ${key.account} 存在待核对的委托，请先核对券商回报" }
+            } else require(exposure == CopyExposure.FLAT) { "跟随账户 ${key.account} 须全部合约空仓且无挂单" }
+            baseline = now
         }
 
         fun endpoint(symbol: String): CopyEndpoint {
@@ -179,12 +188,8 @@ internal class CopyController(
             }
         }
 
-        fun initial(symbol: String): CopyFrame {
-            require(baseline.positions.none { it.symbol == symbol } && baseline.orders.none { it.request.symbol == symbol }) {
-                "启动前 $symbol 须空仓且无挂单"
-            }
-            return CopyFrame(null, emptyList(), baseline.executions.filter { it.symbol == symbol })
-        }
+        fun initial(symbol: String) = CopyFrame(null, baseline.orders.filter { it.request.symbol == symbol },
+            baseline.executions.filter { it.symbol == symbol })
 
         suspend fun match(source: Instrument, selector: String): CopyEndpoint {
             val match = CopyMatch(source, selector)
@@ -208,7 +213,7 @@ internal class CopyController(
 
     private fun clearBindings(g: CopyGroup) {
         val keys = g.members(true).toSet()
-        mutable.update { it.copy(bound = it.bound - keys, status = it.status - keys) }
+        mutable.update { it.copy(bound = it.bound - keys, status = it.status - keys, startedGroups = it.startedGroups - g.id) }
     }
 
     private fun bind(main: CopyEndpoint, child: CopyEndpoint) {
@@ -266,12 +271,12 @@ internal class CopyController(
         }.map { key -> runtime.registry.get(key.broker).descriptor.environment to key.account }
         require(identities.distinct().size == identities.size) { "不同登录重复绑定了同一交易账户" }
         require(!runtime.accountRisk.storageUnreadable.value) { "无法读取风控记录，暂停跟单" }
-        return Participant(g.master).also { it.arm() }
+        return Participant(g.master)
     }
 
     private fun prepareChild(main: Participant, rule: CopyFollower): Participant {
         val child = Participant(rule.account)
-        child.arm()
+        child.arm(leader = false)
         require(main.plugin.descriptor.environment.live || !child.plugin.descriptor.environment.live) { "模拟账户不能带实盘" }
         require(compatible(child)) { "${rule.account.account} 的金额保护或风险手数与跟单保护冲突" }
         return child
@@ -285,12 +290,14 @@ internal class CopyController(
         require(enabled.isNotEmpty()) { "全部跟随账户已暂停，请先恢复至少一个账户" }
         val main = prepareLeader(g)
         val children = enabled.map { it to prepareChild(main, it) }
-        record("${g.name} · 已开启本机跟单 · 同品种同月")
+        main.arm(leader = true)
+        val action = if (id in state.value.startedGroups) "已恢复" else "已启动"
+        record("${g.name} · ${action}成交跟单 · 同品种同月")
         clearBindings(g)
         status(g.master, "自动 · 等待主账户交易")
         children.forEach { (rule, child) -> launchFollower(g, main, child, rule) }
         updateQuotes()
-        publish("${g.name} · 已启动")
+        publish("${g.name} · $action")
     }
 
     private fun launchFollower(g: CopyGroup, main: Participant, child: Participant, rule: CopyFollower) {
@@ -371,6 +378,7 @@ internal class CopyController(
                 // Take fresh, flat baselines only for this pair. Never replay the pause interval.
                 val main = prepareLeader(next)
                 val child = prepareChild(main, rule)
+                main.arm(leader = true)
                 record("$label · 已恢复跟单，仅跟随后续交易", groups)
                 mutable.update { it.copy(bound = it.bound - account) }
                 launchFollower(next, main, child, rule)
@@ -407,10 +415,9 @@ internal class CopyController(
             check(compatible(child)) { "跟随账户金额保护发生变化" }
             val snapshot = main.session.state.value
             if (snapshot.holdingsComplete && main.plugin.market.value.tradingReady) {
-                val symbols = snapshot.positions.map { it.symbol } + if (g.mode == CopyMode.ORDER)
-                    snapshot.orders.filter { it.role == OrderRole.ENTRY && it.request.kind != OrderKind.MARKET }
-                        .map { it.request.symbol } else emptyList()
-                for (symbol in symbols) {
+                // Working entries never create a route. CopyLink also requires matching fills.
+                for (position in snapshot.positions) {
+                    val symbol = position.symbol
                     if (!discovered.add(symbol)) continue
                     launch {
                         try {
@@ -440,7 +447,7 @@ internal class CopyController(
         val initial = child.initial(dst.spec.symbol)
         val routeJob = currentCoroutineContext().job
         routeJob.ensureActive()
-        val link = CopyLink(src, dst, CopyPlan(src.spec, dst.spec, rule), g.mode, baseline, initial,
+        val link = CopyLink(src, dst, CopyPlan(src.spec, dst.spec, rule), baseline, initial,
             { routeJob.isActive && g.id in state.value.active && compatible(child) }, report, { record("$route · $it") })
         val before = dst.frame()
         check(before.clean() && initial.fills.toHashSet().containsAll(before.fills)) { "跟随合约已出现其他交易" }
