@@ -202,6 +202,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                 PanelSearch(query, "搜索指标", "indicator-search") { query = it }
                             }
                         }
+                        if (!phone) ModalHelpButton("06-03", "help-indicators", "指标与 Pine 帮助")
                         if (chart.indicators.size > 1) ActionIcon(AppIcons.DragIndicator, "调整指标顺序", "indicator-sort",
                             enabled = !working, onClick = { sorting = true })
                         ActionIcon(AppIcons.Close, "关闭指标", "close-indicator-picker", enabled = !working, onClick = onDismiss)

@@ -1,0 +1,244 @@
+package com.unitrading.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.unitrading.app.*
+import kotlinx.coroutines.runBlocking
+import org.jetbrains.compose.resources.decodeToImageBitmap
+import unitrading.composeapp.generated.resources.Res
+import java.io.File
+import javax.imageio.ImageIO
+import kotlin.test.*
+
+@OptIn(ExperimentalTestApi::class)
+class WorkspaceHelpTest {
+    @Test fun allChaptersAndSearchDestinations() = runBlocking {
+        val guide = readHelpManual()
+        assertEquals((2..10).map { it.toString().padStart(2, '0') }, guide.chapters.map { it.id })
+        assertEquals(104, guide.topics.size)
+        assertTrue(guide.search("  ").isEmpty())
+        val destinations = mapOf(
+            "减仓" to "09-09", "数量不符" to "09-13", "保护单数量不符" to "09-13",
+            "待核对" to "09-14", "撤单" to "08-08", "换月" to "03-06", "PiNe" to "06-03",
+            "09-13" to "09-13", "自动手数" to "10-03",
+        )
+        destinations.forEach { (query, id) -> assertEquals(id, guide.search(query).first().id, query) }
+        assertTrue(guide.search("自动手数").any { it.id == "07-09" })
+        assertTrue(guide.search("跳过交易确认").any { it.id == "02-01" })
+        assertTrue(guide.search("no result 918231").isEmpty())
+        assertTrue(guide.topics.all { it.step.blocks.isNotEmpty() })
+    }
+
+    @Test fun everyScreenshotIsReadable() = runBlocking {
+        val images = readHelpManual().topics.flatMap { it.step.blocks }.filter { it.image != null }
+        assertEquals(450, images.size)
+        assertEquals(449, images.distinctBy { it.image }.size)
+        for (b in images.distinctBy { it.image }) {
+            val img = Res.readBytes("$HELP_ROOT/${b.image}.png").decodeToImageBitmap()
+            assertEquals(b.width, img.width)
+            assertEquals(b.height, img.height)
+        }
+    }
+
+    @Test fun resumeIsStableAndDoesNotStoreQueries() = runBlocking {
+        val store = MemorySnapshotStore()
+        val state = WorkspaceHelpState(HelpProgress(store))
+        state.ensureBook()
+        state.search("数量不符")
+        state.read("09-13")
+        state.record(checkNotNull(state.book?.find("09-13")))
+        state.contents = true
+        state.back()
+        assertEquals("09-13", state.current)
+        state.back()
+        assertEquals("数量不符", state.query)
+        state.read("06-03", linked = true)
+        state.back()
+        assertEquals("", state.query)
+        val restored = WorkspaceHelpState(HelpProgress(store))
+        restored.ensureBook()
+        assertEquals("09-13", restored.last)
+        assertEquals(listOf("help-reading-v1"), store.keys())
+        assertEquals("09-13", store.read("help-reading-v1"))
+    }
+
+    @Test fun badResourceOrReadOnlyDiskDoesNotBlockRecovery() = runBlocking {
+        val disk = object : SnapshotStore {
+            override fun read(key: String): String = error("unavailable")
+            override fun write(key: String, value: String) = error("read-only")
+        }
+        var fail = true
+        val state = WorkspaceHelpState(HelpProgress(disk)) {
+            if (fail) error("missing guide")
+            readHelpManual()
+        }
+        state.ensureBook()
+        assertTrue(state.failed)
+        fail = false
+        state.ensureBook()
+        assertFalse(state.failed)
+        assertNull(state.last)
+        state.record(checkNotNull(state.book?.find("04-06")))
+        assertEquals("04-06", state.last)
+    }
+
+    @Test fun geometryPreservesChartAndOrder() {
+        assertEquals(HelpPlacement(400.dp, true), helpPlacement(1359.dp, 334.dp, false, false, false, false))
+        assertEquals(HelpPlacement(360.dp, true), helpPlacement(1215.dp, 286.dp, true, false, false, false))
+        assertEquals(HelpPlacement(360.dp, false), helpPlacement(735.dp, 0.dp, true, true, false, false))
+        assertFalse(helpPlacement(1199.dp, 300.dp, true, false, false, true).docked)
+        assertFalse(helpPlacement(910.dp, 310.dp, false, false, true, false).docked)
+    }
+
+    @Test fun desktopReadsAndRestoresTheTradingWorkspace() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        runBlocking { runtime.tradingPreferences.finishGuide(InterfaceGuide.WORKSPACE) }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        val prefs = runtime.desktopLayout.preferences.value
+        fun awaitTag(id: String) = waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag(id).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("rail-help").assertIsDisplayed().performClick()
+        awaitTag("help-chapter-02")
+        onNodeWithTag("help-dock").assertIsDisplayed()
+        capture("directory")
+        onNodeWithTag("help-search").performTextInput("数量不符")
+        onNodeWithTag("help-result-09-13").assertIsDisplayed().performClick()
+        awaitTag("help-reader-09-13")
+        onNodeWithTag("help-expand").performClick()
+        onNodeWithTag("help-overlay").assertIsDisplayed()
+        onNodeWithTag("help-toc").performClick()
+        onNodeWithTag("help-step-09-14").performScrollTo().performClick()
+        onNodeWithTag("help-reader-09-14").assertIsDisplayed()
+        onNodeWithTag("help-prev").performClick()
+        onNodeWithTag("help-back-to-results").performClick()
+        onNodeWithTag("help-search").assertTextContains("数量不符")
+        onNodeWithTag("help-clear").performClick()
+        onNodeWithTag("help-resume").performClick()
+        onNodeWithTag("help-reader-09-13").assertIsDisplayed()
+        onNodeWithTag("help-close").performClick()
+        onNodeWithTag("help-center").assertDoesNotExist()
+        onNodeWithTag("trading-chart").performKeyInput { pressKey(Key.F1) }
+        awaitTag("help-center")
+        onNodeWithTag("help-search").assertIsFocused()
+        onNodeWithTag("help-search").performTextInput("换")
+        onNodeWithTag("help-search").assertIsFocused().performTextInput("月")
+        onNodeWithTag("help-result-03-06").assertIsDisplayed()
+        onNodeWithTag("rail-help").performClick()
+        onNodeWithTag("help-center").assertDoesNotExist()
+        assertEquals(prefs, runtime.desktopLayout.preferences.value)
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun customF1KeepsItsChartAction() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        runBlocking {
+            runtime.tradingPreferences.finishGuide(InterfaceGuide.WORKSPACE)
+            assertTrue(runtime.tradingPreferences.setShortcuts(TradingShortcuts(mapOf(TradingAction.PRESET_3 to "F1"))))
+            assertTrue(runtime.tradingPreferences.setKeyboardTrading(true))
+        }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        onNodeWithTag("trading-chart").performMouseInput { moveTo(center * 1.4f); press(); release() }
+        waitForIdle()
+        onNodeWithTag("trading-chart").performKeyInput { pressKey(Key.F1) }
+        onNodeWithTag("help-center").assertDoesNotExist()
+        onNodeWithTag("order-quantity").assertTextContains("3")
+        onNodeWithTag("rail-help").performClick()
+        onNodeWithTag("help-center").assertIsDisplayed()
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun portraitOpensLinkedPicturesAndKeepsItsPlace() = runDesktopComposeUiTest(width = 800, height = 1280) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1.15f), LocalChartPlatform provides ChartPlatform.ANDROID) {
+                Box(Modifier.requiredSize(800.dp, 1280.dp)) { TradingScreen(runtime) }
+            }
+        }
+        onNodeWithTag("workspace-guide").assertIsDisplayed()
+        onNodeWithTag("rail-help").assertIsDisplayed().performClick()
+        waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("help-chapter-02").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("workspace-guide").assertDoesNotExist()
+        onNodeWithTag("help-overlay").assertIsDisplayed()
+        onNodeWithTag("help-chapter-02").performClick()
+        waitUntil(timeoutMillis = 15_000) { onAllNodes(hasTestTag("help-picture-0") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("help-picture-0").performScrollTo().performClick()
+        onNodeWithTag("help-zoom-in").performClick()
+        onNodeWithTag("help-photo-close").performClick()
+        onNodeWithTag("help-next").performClick()
+        onNodeWithTag("help-reader-02-02").assertIsDisplayed()
+        capture("portrait")
+        onNodeWithTag("help-scrim").performMouseInput { click(androidx.compose.ui.geometry.Offset(12f, 25f)) }
+        onNodeWithTag("help-center").assertDoesNotExist()
+        onNodeWithTag("workspace-guide").assertIsDisplayed()
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun orderDraftAndSettingsSurviveContextHelp() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        fun awaitTag(id: String) = waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag(id).fetchSemanticsNodes().isNotEmpty() }
+        fun quantity() = onNodeWithTag("order-quantity").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        awaitTag("order-quantity")
+        onNodeWithTag("quantity-increase").performClick()
+        val draft = quantity()
+        onNodeWithTag("help-order").assertIsDisplayed().performClick()
+        awaitTag("help-reader-08-03")
+        onNodeWithTag("help-close").performClick()
+        assertEquals(draft, quantity())
+        onNodeWithTag("help-watchlist").assertIsDisplayed().performClick()
+        awaitTag("help-reader-03-06")
+        onNodeWithTag("help-close").performClick()
+        onNodeWithTag("open-settings").performClick()
+        onNodeWithTag("help-settings").performClick()
+        awaitTag("help-reader-07-02")
+        onNodeWithTag("help-close").performClick()
+        onNodeWithTag("settings-page").assertIsDisplayed()
+        onNodeWithTag("close-settings").performClick()
+        assertEquals(draft, quantity())
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun warningLinksHaveDifferentTargets() = runDesktopComposeUiTest(width = 800, height = 600) {
+        val help = WorkspaceHelpState(HelpProgress(MemorySnapshotStore()))
+        var warning by mutableStateOf(ExitState.SIZE)
+        setContent { TradingTheme {
+            CompositionLocalProvider(LocalWorkspaceHelp provides help) { ProtectionHelp(warning) }
+        } }
+        onNodeWithTag("help-protection-09-13").performClick()
+        assertEquals("09-13", help.current)
+        runOnIdle { warning = ExitState.VERIFY }
+        onNodeWithTag("help-protection-09-14").performClick()
+        assertEquals("09-14", help.current)
+        runOnIdle { warning = ExitState.BOTH }
+        onNodeWithTag("help-protection-09-14").assertDoesNotExist()
+    }
+
+    private fun DesktopComposeUiTest.capture(name: String) {
+        val out = File("../artifacts/help").apply { mkdirs() }
+        ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", File(out, "$name.png"))
+    }
+}

@@ -31,6 +31,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.testTag
@@ -1457,7 +1458,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             pendingEdit = PendingEntryEdit(current, spec.formatPrice(price))
         }
 
-        CompositionLocalProvider(LocalTicketEditor provides ticket) {
+        val workspaceHelp = remember(runtime) { WorkspaceHelpState(runtime.helpProgress) }
+        CompositionLocalProvider(LocalTicketEditor provides ticket, LocalManualProgress provides runtime.helpProgress) {
         Surface(Modifier.fillMaxSize(), color = colors.Shell) {
             val density = LocalDensity.current
             val imeBottom = WindowInsets.ime.getBottom(density)
@@ -1480,10 +1482,25 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 ((detachedFullscreen.keys + detachedFullscreenTicket.keys) - detachedWorkspaces).forEach { detachedFullscreen.remove(it); detachedFullscreenTicket.remove(it) }
             }
             val fullscreenFocus = remember { FocusRequester() }
+            val workspaceHasFocus = remember { mutableStateOf(false) }
+            val desktopKeyboard = LocalChartPlatform.current == ChartPlatform.DESKTOP
+            LaunchedEffect(workspaceHelp.visible, desktopKeyboard) {
+                if (desktopKeyboard && !workspaceHelp.visible) {
+                    // BoxWithConstraints removes the reader during layout, after this effect starts.
+                    // Wait for its focus to leave, then preserve any active order field.
+                    withFrameNanos { }
+                    if (workspaceHelp.mounted && !workspaceHasFocus.value) fullscreenFocus.requestFocus()
+                }
+            }
             ChartFullscreenEffect(chartFullscreen && !replayActive)
             LaunchedEffect(chartFullscreen) { if (chartFullscreen) fullscreenFocus.requestFocus() }
-            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(windowChromeInsets).focusRequester(fullscreenFocus).onPreviewKeyEvent { event ->
-                if (!replayActive && chartFullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown &&
+            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(windowChromeInsets).focusRequester(fullscreenFocus)
+                .onFocusChanged { workspaceHasFocus.value = it.hasFocus }.onPreviewKeyEvent { event ->
+                if (!replayActive && !chartFullscreen && !showCommunity && !showSettings &&
+                    !showIndicators && confirmation == null &&
+                    !(event.key == Key.F1 && tradingPreferences.keyboardTrading &&
+                        tradingPreferences.shortcuts?.ownerOf("F1") != null) && workspaceHelp.key(event)) true
+                else if (!replayActive && chartFullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown &&
                     !runtime.drawingsForChart(activeChart).capturesEscape) {
                     chartFullscreen = false; fullscreenTicket = false; true
                 } else false
@@ -3538,6 +3555,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                         } else DesktopWorkspace(runtime.desktopLayout, wide || contextOrderSidebar, Modifier.weight(1f).fillMaxWidth(),
                             socialVisible = showCommunity && !nativeDesktop, showSocial = ::showSocialTab, socialView = socialWindow,
+                            help = workspaceHelp.takeIf { desktopStyle },
                             contextOrderRequest = contextOrderRequest,
                             floatingOrder = fullscreenTicket,
                             toggleFloatingOrder = if (floatingMode) ({
@@ -3579,7 +3597,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             analytics = if (desktopStyle) { { m, close ->
                                 Column(m.background(colors.Shell)) {
                                     PanelHeader("交易分析", Modifier.background(colors.Surface), subtitle = aliases.account(plugin.descriptor.id, mainSession.account),
-                                        actions = { ActionIcon(AppIcons.Close, "关闭分析", "close-desktop-analytics", onClick = close) })
+                                        actions = {
+                                            HelpShortcut("10-08", "help-analysis", 36.dp, "查找平仓记录")
+                                            ActionIcon(AppIcons.Close, "关闭分析", "close-desktop-analytics", onClick = close)
+                                        })
                                     DividerLine()
                                     key(plugin, mainAccountId) {
                                         AccountAnalyticsPage(mainSession.account, mainAnalyticsTrades, Modifier.weight(1f).fillMaxWidth(),
@@ -3919,7 +3940,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (desktopStyle) InterfaceGuideOverlay(guideAnchors, workspaceSteps,
                     "workspace-guide", offer = showWorkspaceGuide, request = workspaceGuideRequest,
                     // The introductory card must not cover the chart legend while editing a compact order.
-                    visible = !showCommunity && !replayActive && (desktop || chartFirst && !orderOnChart) && !showSettings && !showOverview &&
+                    visible = !workspaceHelp.visible && !showCommunity && !replayActive &&
+                        (desktop || chartFirst && !orderOnChart) && !showSettings && !showOverview &&
                         !dialogsOpen && !chartFullscreen && activeWindow == null &&
                         !(tablet && (alertDockOpen || fullscreenTicket ||
                             (tabletSlot?.drawer == true && tabletSlot.pane != null))),

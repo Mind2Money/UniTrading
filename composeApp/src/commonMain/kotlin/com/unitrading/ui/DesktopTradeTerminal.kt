@@ -309,6 +309,12 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
             Spacer(Modifier.width(5.dp))
             TerminalFilterPicker(view, width)
         }
+        if (!showSearch && width >= 640f) HelpShortcut(when (view.section) {
+            TerminalSection.POSITIONS -> "09-07"
+            TerminalSection.ORDERS -> "08-06"
+            TerminalSection.EXECUTIONS -> "10-09"
+            TerminalSection.CLOSED_TRADES -> "10-08"
+        }, "help-terminal", touchSize, reviewText("交易记录与持仓帮助", "Trading panel help"))
         TerminalSettings(view, ticks, controls)
         controls?.maximize?.let { toggle ->
             ActionIcon(if (controls.maximized) AppIcons.FullscreenExit else AppIcons.Fullscreen,

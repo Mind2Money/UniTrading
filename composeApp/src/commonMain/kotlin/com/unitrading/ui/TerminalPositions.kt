@@ -327,6 +327,7 @@ private fun PositionDetails(row: PositionRow, spec: Instrument, busy: Boolean, a
         }
         if (row.state == ExitState.SIZE) TerminalNote(reviewText("保护单数量与当前持仓不符，请核对下方委托。", "Exit sizes differ from this position. Check the orders below."))
         if (row.state == ExitState.VERIFY) TerminalNote(reviewText("保护单关联或执行状态尚未确认。", "Exit linkage or status is unconfirmed."))
+        ProtectionHelp(row.state)
         if (row.orders.isNotEmpty()) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             row.orders.forEach { order ->
                 val estimate = order.request.entryPrice?.let { estimatedExitPnl(spec, p, order.request.lotsHundredths, it) }
