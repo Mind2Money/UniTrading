@@ -28,8 +28,6 @@ internal fun CopyGroup.validateStored(others: List<CopyGroup>) {
         require(f.maxContracts in 1..10000) { "请填写 1 至 10000 张的上限" }
         require(f.value.isFinite() && f.value > 0 && f.value <= 1e6 &&
             (f.size != CopySize.FIXED || f.value % 1 == 0.0 && f.value <= f.maxContracts)) { "手数或倍数无效" }
-        require(f.stopTicks in 0..1000000 && f.targetTicks in 0..1000000 &&
-            (f.protection != CopyProtection.INDEPENDENT || f.stopTicks > 0)) { "独立保护需要正数止损 Tick" }
     }
 }
 
@@ -90,6 +88,8 @@ internal class CopyPlan(val source: Instrument, val dest: Instrument, val rule: 
             "主从合约月份或到期日期不符"
         }
         require(a == b) { "主从合约品种不符" }
+        require(!rule.paused) { "跟随账户已暂停" }
+        require(rule.protection == CopyProtection.PRICE) { "旧保护方式已停用，请重新确认跟随价格" }
         require(rule.size.supported) { "旧手数方式已停用，请重新设置" }
         require(srcTick.compareTo(dstTick) == 0 && from.pointValue > 0 && to.pointValue > 0 &&
             from.pointValue.isFinite() && to.pointValue.isFinite()) { "合约最小变动单位或乘数异常" }
@@ -117,22 +117,9 @@ internal class CopyPlan(val source: Instrument, val dest: Instrument, val rule: 
         return count.longValueExact() * net.sign * 100
     }
 
-    fun protection(side: Side, sourceEntry: Long, stop: Long?, take: Long?, actualEntry: Long): Pair<Long?, Long?> {
-        fun level(value: Long?, config: Int, direction: Long): Long? {
-            if (rule.protection == CopyProtection.PRICE) return value?.let(::price)
-            val offset = if (rule.protection == CopyProtection.INDEPENDENT) {
-                if (config == 0) return null
-                BigDecimal.valueOf(config * direction * side.direction)
-            } else {
-                if (value == null) return null
-                BigDecimal.valueOf(value - sourceEntry).divide(BigDecimal.valueOf(source.tickSize), 16, RoundingMode.HALF_UP)
-            }
-            val rounded = BigDecimal.valueOf(actualEntry).add(offset.multiply(BigDecimal.valueOf(dest.tickSize)))
-                .divide(BigDecimal.valueOf(dest.tickSize), 0, RoundingMode.HALF_UP).longValueExact()
-            return Math.multiplyExact(rounded, dest.tickSize).also { require(it > 0) { "保护价无效" } }
-        }
-        return level(stop, rule.stopTicks, -1) to level(take, rule.targetTicks, 1)
-    }
+    /** Match the leader's actual levels, irrespective of the follower's fill price. */
+    fun protection(stop: Long?, take: Long?): Pair<Long?, Long?> =
+        stop?.let(::price) to take?.let(::price)
 }
 
 /** Ignore the pre-arm snapshot, then demand agreement between incremental fills and net positions. */

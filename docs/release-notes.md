@@ -2,7 +2,8 @@
 
 ## 简体中文
 
-- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数、固定手数或倍数跟单。使用旧版指定合约、合约转换或固定风险的组须重新确认并保存。请先用空仓且无挂单的券商模拟账户手动启动。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
+- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数、固定手数或倍数跟单。止盈止损固定跟随主账户价格。使用旧版指定合约、合约转换、固定风险、跟随距离或独立保护的组须重新确认并保存。请先用空仓且无挂单的券商模拟账户手动启动。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
+- 可单独暂停、恢复跟随账户。暂停不撤单、不平仓，其他账户继续运行。恢复须主账户和该账户空仓且无挂单，仅跟随后续交易。
 - 桌面跟单面板沿用主界面底色，下拉菜单与输入框等宽。面板显示主从账户别名、余额和风控状态，跟随账户沿用原有交易限制。右侧依次为警报、社区和跟单，设置固定在底部。可从「设置 → 更多」导出最近 250 条本机跟单日志。
 
 - 桌面和平板右侧栏新增离线帮助中心，可搜索 02–10 的九份图文手册、放大截图、展开阅读和继续上次阅读。桌面按 F1 可快速搜索，已启用的 F1 交易快捷键优先。
@@ -67,7 +68,8 @@
 
 ## English
 
-- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Test with paper accounts first. Copy matches only the same product and expiry. Choose the same quantity, a fixed quantity or a multiplier. Review and save groups that previously used fixed contracts, contract conversion or risk sizing before starting. Start with all accounts flat and no working orders. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
+- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Test with paper accounts first. Copy matches only the same product and expiry. Choose the same quantity, a fixed quantity or a multiplier. Stops and targets always use the leader’s prices. Review and save groups that previously used fixed contracts, contract conversion, risk sizing, distance tracking or independent protection before starting. Start with all accounts flat and no working orders. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
+- Pause or resume a single follower without interrupting other accounts. Pausing leaves orders and positions in place. Resume requires the leader and follower to be flat with no working orders. Only new trades are copied.
 - The Copy panel inherits the workspace background and its menus match the field width. The docked Copy panel shows aliases, confirmed balances and account risk controls. Existing restrictions still apply. The desktop rail places Community and Copy below Alerts and pins Settings at the bottom. Export the latest 250 local Copy events in Settings → More.
 
 - Open the offline Help center from the desktop or tablet sidebar. Search nine illustrated Chinese guides (02–10), enlarge images, expand the reader or resume at the last step. Press F1 to search on desktop unless an active trading shortcut uses that key.

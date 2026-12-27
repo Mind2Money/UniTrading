@@ -22,7 +22,9 @@ internal class CopyController(
     private val store: SnapshotStore,
     private val lockPath: Path = Path.of(System.getProperty("user.home"), ".unitrading-local-copy.lock")
 ) {
-    private val jobs = mutableMapOf<String, Job>()
+    // Accessed only on the controller dispatcher. Each follower owns its own discovery,
+    // connection monitors and all contract workers, so siblings never need to restart.
+    private val jobs = mutableMapOf<String, MutableMap<CopyAccount, Job>>()
     private val queues = mutableMapOf<String, Mutex>()
     private val searches = mutableMapOf<String, Mutex>()
     private val actions = Mutex()
@@ -238,8 +240,10 @@ internal class CopyController(
         members(includeMaster).flatMap { key -> view.bound[key].orEmpty().map { key to it } }
 
     private fun updateQuotes() {
-        val demand = disk.groups.filter { it.id in jobs }.flatMap { it.targets(true) }
-            .groupBy({ it.first.broker }, { it.second }).mapValues { it.value.toSet() }
+        val demand = disk.groups.flatMap { g ->
+            val running = jobs[g.id] ?: return@flatMap emptyList()
+            g.targets(true).filter { (key, _) -> key == g.master || key in running }
+        }.groupBy({ it.first.broker }, { it.second }).mapValues { it.value.toSet() }
         runtime.alerts.setCopyDemand(demand)
     }
 
@@ -254,65 +258,121 @@ internal class CopyController(
     private fun compatible(child: Participant) =
         !runtime.accountRisk.rule(child.plugin, child.key.account).brackets.enabled
 
+    private fun prepareLeader(g: CopyGroup): Participant {
+        val bindings = disk.groups.filter { it.id in jobs && it.id != g.id } + g
+        val identities = bindings.flatMap { group ->
+            listOf(group.master) + group.followers.filterNot { it.paused }.map { it.account }
+        }.map { key -> runtime.registry.get(key.broker).descriptor.environment to key.account }
+        require(identities.distinct().size == identities.size) { "不同登录重复绑定了同一交易账户" }
+        require(!runtime.accountRisk.storageUnreadable.value) { "无法读取风控记录，暂停跟单" }
+        return Participant(g.master).also { it.arm() }
+    }
+
+    private fun prepareChild(main: Participant, rule: CopyFollower): Participant {
+        val child = Participant(rule.account)
+        child.arm()
+        require(main.plugin.descriptor.environment.live || !child.plugin.descriptor.environment.live) { "模拟账户不能带实盘" }
+        require(compatible(child)) { "${rule.account.account} 的金额保护或风险手数与跟单保护冲突" }
+        return child
+    }
+
     fun start(id: String) = reviewed(id) {
         val g = group(id)
         g.validate(disk.groups)
         check(id !in jobs) { "已在运行" }
-        val bindings = disk.groups.filter { it.id in jobs || it.id == id }.flatMap { it.members(true) }
-        val identities = bindings.map { key ->
-            runtime.registry.get(key.broker).descriptor.environment to key.account
-        }
-        require(identities.distinct().size == identities.size) { "不同登录重复绑定了同一交易账户" }
-        val main = Participant(g.master)
-        main.arm()
-        require(!runtime.accountRisk.storageUnreadable.value) { "无法读取风控记录，暂停跟单" }
-        val children = g.followers.map { rule ->
-            val child = Participant(rule.account)
-            child.arm()
-            require(main.plugin.descriptor.environment.live || !child.plugin.descriptor.environment.live) { "模拟账户不能带实盘" }
-            require(compatible(child)) { "${rule.account.account} 的金额保护或风险手数与跟单保护冲突" }
-            rule to child
-        }
+        val enabled = g.followers.filterNot { it.paused }
+        require(enabled.isNotEmpty()) { "全部跟随账户已暂停，请先恢复至少一个账户" }
+        val main = prepareLeader(g)
+        val children = enabled.map { it to prepareChild(main, it) }
         record("${g.name} · 已开启本机跟单 · 同品种同月")
         clearBindings(g)
         status(g.master, "自动 · 等待主账户交易")
-        children.forEach { (_, child) -> status(child.key, "等待主账户交易") }
-        val task = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                supervisorScope {
-                    children.map { (rule, child) ->
-                        launch {
-                            try {
-                                coroutineScope {
-                                    val worker = currentCoroutineContext().job
-                                    val monitors = listOf(main, child).map { account ->
-                                        launch {
-                                            account.plugin.market.first { !it.connected }
-                                            worker.cancel(CancellationException("连接中断"))
-                                        }
-                                    }
-                                    try {
-                                        discover(g, main, child, rule)
-                                    } finally { monitors.forEach { it.cancel() } }
-                                }
-                            } catch (e: Exception) {
-                                if (e is CancellationException && !isActive) throw e
-                                failed(g, child.key, e)
-                            }
-                        }
-                    }.joinAll()
-                }
-            } finally {
-                jobs.remove(id)
-                updateQuotes()
-                status(g.master, "已停止")
-                publish(state.value.message)
-            }
-        }
-        jobs[id] = task
+        children.forEach { (rule, child) -> launchFollower(g, main, child, rule) }
         updateQuotes()
         publish("${g.name} · 已启动")
+    }
+
+    private fun launchFollower(g: CopyGroup, main: Participant, child: Participant, rule: CopyFollower) {
+        val running = jobs.getOrPut(g.id) { mutableMapOf() }
+        check(!rule.paused && child.key !in running)
+        status(child.key, "等待主账户交易")
+        val task = scope.launch(start = CoroutineStart.LAZY) {
+            val taskJob = currentCoroutineContext().job
+            try {
+                coroutineScope {
+                    val worker = currentCoroutineContext().job
+                    val monitors = listOf(main, child).map { account ->
+                        launch {
+                            account.plugin.market.first { !it.connected }
+                            worker.cancel(CancellationException("连接中断"))
+                        }
+                    }
+                    try {
+                        discover(g, main, child, rule)
+                    } finally { monitors.forEach { it.cancel() } }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException && !isActive) throw e
+                failed(g, child.key, e)
+            } finally {
+                if (running[child.key] === taskJob) {
+                    running.remove(child.key)
+                    if (running.isEmpty()) {
+                        jobs.remove(g.id)
+                        status(g.master, "已停止")
+                    }
+                    updateQuotes()
+                    publish(state.value.message)
+                }
+            }
+        }
+        running[child.key] = task
         task.start()
+    }
+
+    fun setFollowerPaused(id: String, account: CopyAccount, paused: Boolean) {
+        val shown = state.value
+        runAction {
+            val g = group(id)
+            val before = shown.groups.singleOrNull { it.id == id }
+            val old = requireNotNull(g.followers.singleOrNull { it.account == account }) { "跟随账户已变更" }
+            if (old.paused == paused) return@runAction
+            // A queued resume must never turn into a live start after a group change.
+            require(if (paused) before?.master == g.master && old in before.followers
+                else before == g && (id in shown.active) == (id in jobs)) { "跟单组已变化，请重新确认" }
+            val rule = old.copy(paused = paused)
+            val next = g.copy(followers = g.followers.map { if (it.account == account) rule else it })
+            next.validate(disk.groups)
+            val groups = disk.groups.map { if (it.id == id) next else it }
+            val label = "${g.name} · ${account.account}"
+            if (paused) {
+                // Invalidate queued broker writes before any file I/O. Keep matched symbols
+                // available for explicit position review or a separately confirmed flatten.
+                val running = jobs[id]
+                val task = running?.remove(account)
+                if (running != null && running.isEmpty()) {
+                    jobs.remove(id)
+                    status(g.master, "已停止")
+                }
+                task?.cancelAndJoin()
+                status(account, "已暂停 · 请核对挂单和持仓")
+                updateQuotes()
+                // Even if the disk is full, keep this account disabled for the current session.
+                disk = disk.copy(groups = groups)
+                record("$label · 已暂停跟单，未撤单或平仓", groups)
+            } else if (id !in jobs) {
+                record("$label · 已恢复，整组手动启动后生效", groups)
+                status(account, "等待启动")
+            } else {
+                // Take fresh, flat baselines only for this pair. Never replay the pause interval.
+                val main = prepareLeader(next)
+                val child = prepareChild(main, rule)
+                record("$label · 已恢复跟单，仅跟随后续交易", groups)
+                mutable.update { it.copy(bound = it.bound - account) }
+                launchFollower(next, main, child, rule)
+                updateQuotes()
+            }
+        }
     }
 
     private fun failed(g: CopyGroup, key: CopyAccount, e: Exception, symbol: String = ""): String {
@@ -373,8 +433,10 @@ internal class CopyController(
         val route = "${g.name} · ${main.key.account} $symbol → ${child.key.account} ${dst.spec.symbol}"
         val baseline = main.initial(symbol)
         val initial = child.initial(dst.spec.symbol)
+        val routeJob = currentCoroutineContext().job
+        routeJob.ensureActive()
         val link = CopyLink(src, dst, CopyPlan(src.spec, dst.spec, rule), g.mode, baseline, initial,
-            { g.id in state.value.active && compatible(child) }, report, { record("$route · $it") })
+            { routeJob.isActive && g.id in state.value.active && compatible(child) }, report, { record("$route · $it") })
         val before = dst.frame()
         check(before.clean() && initial.fills.toHashSet().containsAll(before.fills)) { "跟随合约已出现其他交易" }
         bind(src, dst)
@@ -392,9 +454,12 @@ internal class CopyController(
     }
 
     private suspend fun stop(g: CopyGroup) {
-        val job = jobs[g.id] ?: return
-        job.cancelAndJoin()
-        jobs.remove(g.id)
+        val running = jobs.remove(g.id) ?: return
+        val tasks = running.values.toList()
+        running.clear()
+        tasks.forEach { it.cancel() }
+        tasks.joinAll()
+        status(g.master, "已停止")
         updateQuotes()
         g.followers.forEach { status(it.account, "已暂停 · 请核对挂单") }
         publish("${g.name} 已暂停，未撤销券商委托")

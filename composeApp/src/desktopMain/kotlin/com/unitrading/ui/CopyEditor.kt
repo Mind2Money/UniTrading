@@ -40,17 +40,12 @@ internal data class CopyLegDraft(
     val size: CopySize = CopySize.SAME,
     val value: String = "",
     val max: String = "10",
-    val protection: CopyProtection = CopyProtection.DISTANCE,
-    val stop: String = "",
-    val target: String = "0",
     val key: String = UUID.randomUUID().toString(),
 ) {
     constructor(f: CopyFollower) : this(f.account, f.size,
-        if (f.size.supported) f.value.toBigDecimal().stripTrailingZeros().toPlainString() else "", f.maxContracts.toString(),
-        f.protection, f.stopTicks.toString(), f.targetTicks.toString())
+        if (f.size.supported) f.value.toBigDecimal().stripTrailingZeros().toPlainString() else "", f.maxContracts.toString())
 
-    fun follower(t: CopyWords): CopyFollower {
-        val independent = protection == CopyProtection.INDEPENDENT
+    fun follower(t: CopyWords, paused: Boolean): CopyFollower {
         val amount = when (size) {
             CopySize.SAME -> 1.0
             CopySize.FIXED -> value.toIntOrNull()?.toDouble()
@@ -58,8 +53,7 @@ internal data class CopyLegDraft(
             else -> throw IllegalArgumentException(t("请重新选择手数方式", "Choose a new sizing method"))
         }
         return CopyFollower(requireNotNull(account) { t("请选择跟随账户", "Choose a follower") }, COPY_AUTO, size,
-            amount ?: 0.0, max.toIntOrNull() ?: 0, protection, if (independent) stop.toIntOrNull() ?: -1 else 0,
-            if (independent) target.toIntOrNull() ?: -1 else 0)
+            amount ?: 0.0, max.toIntOrNull() ?: 0, paused = paused)
     }
 }
 
@@ -71,13 +65,15 @@ internal data class CopyDraft(
     val legs: List<CopyLegDraft> = listOf(CopyLegDraft()),
     val needsReview: Boolean = false,
     val confirmed: Boolean = false,
+    val paused: Set<CopyAccount> = emptySet(),
 ) {
-    constructor(g: CopyGroup) : this(g.id, g.name, g.master, g.mode, g.followers.map(::CopyLegDraft), g.needsReview)
+    constructor(g: CopyGroup) : this(g.id, g.name, g.master, g.mode, g.followers.map(::CopyLegDraft), g.needsReview,
+        paused = g.followers.filter { it.paused }.mapTo(mutableSetOf()) { it.account })
 
     fun group(view: CopyView, t: CopyWords): CopyGroup {
         require(!needsReview || confirmed) { t("请确认新的跟单规则", "Confirm the new copy rules") }
         val leader = requireNotNull(master) { t("请选择主账户", "Choose a leader") }
-        val group = CopyGroup(id, name.trim(), leader, COPY_AUTO, legs.map { it.follower(t) }, mode)
+        val group = CopyGroup(id, name.trim(), leader, COPY_AUTO, legs.map { it.follower(t, it.account in paused) }, mode)
         group.validate(view.groups)
         require(id !in view.active) { t("请先暂停此组", "Pause the group first") }
         fun ready(key: CopyAccount) = requireNotNull(view.accounts.find { it.account == key && it.ready }) {
@@ -85,6 +81,7 @@ internal data class CopyDraft(
         }
         val source = ready(leader)
         for (leg in group.followers) {
+            if (leg.paused) continue
             val dest = ready(leg.account)
             require(!dest.conflict) { t("跟随账户风控冲突，请检查金额保护和风险手数。", "Check follower brackets and risk sizing.") }
             require(source.live || !dest.live) { t("模拟账户不能带实盘跟单", "A simulated account cannot lead a live account") }
@@ -111,8 +108,8 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
         contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             if (draft.needsReview) {
-                AlertNote(t("旧规则已停用。保存后将跟随主账户交易的所有受支持到期合约，仅匹配同品种、同到期月。请核对每个账户的手数。",
-                    "Previous rules are disabled. Saving enables matching all supported leader trades by product and expiry. Check each follower’s quantity."),
+                AlertNote(t("旧规则已停用。保存后将匹配主账户所有受支持的同品种、同到期月合约。止盈止损统一跟随主账户价格，请核对手数并在主账户设好止损。",
+                    "Previous rules are disabled. Match all supported leader trades by product and expiry. Stops and targets use the leader’s prices. Check quantities and set a leader stop."),
                     icon = AppIcons.ErrorOutline, tint = c.Caution)
                 AlertCheck(t("已确认新规则", "I confirm the new rules"), "copy-accept-rules", draft.confirmed) {
                     update(draft.copy(confirmed = it))
@@ -155,11 +152,20 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
             }
             CopyAccountField("copy-master", draft.master, choices.filter { it.account == draft.master || it.account !in used },
                 follower = false) { update(draft.copy(master = it)) }
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(t("止盈止损", "Targets and stops"), Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium, color = c.Ink)
+                Text(t("跟随价格", "Same price"), Modifier.testTag("copy-price-protection"),
+                    style = MaterialTheme.typography.labelLarge, color = c.Accent)
+            }
+            Text(t("主账户需设止损，5 秒内未收到止损回报将暂停相应合约跟单。",
+                "Set a leader stop. If unconfirmed for 5 seconds, copying pauses for that contract."),
+                Modifier.padding(top = 4.dp), color = c.Muted, style = MaterialTheme.typography.bodySmall)
         }
         items(draft.legs, key = { it.key }) { leg ->
             val i = draft.legs.indexOf(leg)
             val eligible = choices.filter { (leader?.live != false || !it.live) && (it.account !in used || it.account == leg.account) }
-            CopyLegEditor(leg, i, eligible, draft.legs.size > 1, remove = { update(draft.copy(legs = draft.legs - leg)) }) { replacement ->
+            CopyLegEditor(leg, i, eligible, leg.account in draft.paused, draft.legs.size > 1, remove = { update(draft.copy(legs = draft.legs - leg)) }) { replacement ->
                 update(draft.copy(legs = draft.legs.map { if (it.key == leg.key) replacement else it }))
             }
         }
@@ -190,7 +196,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
 }
 
 @Composable
-private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, removable: Boolean,
+private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, paused: Boolean, removable: Boolean,
                           remove: () -> Unit, change: (CopyLegDraft) -> Unit) {
     val t = copyWords()
     val c = TradingColors
@@ -200,6 +206,7 @@ private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, re
         Row(Modifier.heightIn(min = 26.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(t("跟随账户 ${i + 1}", "Follower ${i + 1}"), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold)
+            if (paused) StatusBadge(t("已暂停", "Paused"), c.Caution)
             if (removable) TextButton(remove, Modifier.testTag("$tag-remove").height(28.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp)) { Text(t("移除", "Remove"), color = c.Loss) }
         }
@@ -207,33 +214,18 @@ private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, re
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             CopySelect(t("手数方式", "Sizing"), "$tag-size", f.size, CopySize.entries.filter { it.supported }, t::size,
                 Modifier.weight(1f)) { if (f.size != it) change(f.copy(size = it, value = "")) }
-            CopySelect(t("止损止盈", "Protection"), "$tag-protection", f.protection, CopyProtection.entries, t::protection,
-                Modifier.weight(1f)) { change(f.copy(protection = it)) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (f.size == CopySize.FIXED || f.size == CopySize.RATIO) {
-                val ratio = f.size == CopySize.RATIO
-                CopyNumber(if (ratio) t("倍数", "Multiple") else t("手数", "Qty"), f.value,
-                    Modifier.weight(1f), "$tag-value", decimal = ratio) { change(f.copy(value = it)) }
-            }
             CopyNumber(t("上限（张）", "Max qty"), f.max, Modifier.weight(1f), "$tag-max") { change(f.copy(max = it)) }
         }
-        if (f.protection == CopyProtection.INDEPENDENT) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                CopyNumber(t("止损 Tick", "Stop ticks"), f.stop, Modifier.weight(1f), "$tag-sl") { change(f.copy(stop = it)) }
-                CopyNumber(t("止盈 Tick（0 关闭）", "Target ticks (0 = off)"), f.target, Modifier.weight(1f), "$tag-tp") { change(f.copy(target = it)) }
+        if (f.size == CopySize.FIXED || f.size == CopySize.RATIO) {
+            val ratio = f.size == CopySize.RATIO
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                CopyNumber(if (ratio) t("倍数", "Multiple") else t("手数", "Qty"), f.value,
+                    Modifier.weight(1f), "$tag-value", decimal = ratio) { change(f.copy(value = it)) }
+                Text(if (ratio) t("按主账户净仓乘倍数，向零取整。", "Multiply the leader’s net position and round toward zero.")
+                    else t("主账户有仓位时，目标为固定张数。", "Target a fixed position while the leader has exposure."),
+                    Modifier.weight(1f), color = c.Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (f.protection != CopyProtection.INDEPENDENT)
-            Text(t("主账户需设止损，5 秒内未收到止损回报将暂停此账户跟单。",
-                "A leader stop is required. Copying pauses for this follower if the stop is missing after 5 seconds."),
-                color = c.Muted, style = MaterialTheme.typography.bodySmall)
-        val note = when (f.size) {
-            CopySize.RATIO -> t("按主账户净仓乘倍数，向零取整。", "Multiply the leader’s net position and round toward zero.")
-            CopySize.FIXED -> t("主账户有仓位时，目标为固定张数。", "Target a fixed position while the leader has exposure.")
-            else -> null
-        }
-        if (note != null) Text(note, color = c.Muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 

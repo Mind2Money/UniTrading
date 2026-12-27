@@ -149,7 +149,7 @@ internal class CopyLink(
             lastProtection = null
             return synced("同步 · 空仓")
         }
-        if (plan.rule.protection != CopyProtection.INDEPENDENT && p.stopLoss == null && f.position == null)
+        if (p.stopLoss == null && f.position == null)
             return pending("主仓止损，未开仓")
         val target = plan.target(m.net)
         if (target == 0L) {
@@ -160,12 +160,12 @@ internal class CopyLink(
             val delta = target - f.net
             val side = if (delta > 0) Side.BUY else Side.SELL
             val order = OrderRequest(plan.dest.symbol, side, OrderKind.MARKET, abs(delta))
-            val request = if (f.position != null) order else attach(order, p.entryPrice, p.stopLoss, p.takeProfit)
+            val request = if (f.position != null) order else attach(order, p.stopLoss, p.takeProfit)
             val growth = abs(target) > abs(f.net) && f.position != null
             if (growth) {
                 if (!f.covered())
                     return pending("加仓前核对已有保护")
-                if (plan.rule.protection != CopyProtection.INDEPENDENT && p.stopLoss == null)
+                if (p.stopLoss == null)
                     return pending("主仓止损未确认，不追加仓位")
             }
             val before = child.session.state.value
@@ -183,7 +183,7 @@ internal class CopyLink(
             return
         }
         val actual = requireNotNull(f.position)
-        val protection = plan.protection(actual.side, p.entryPrice, p.stopLoss, p.takeProfit, actual.entryPrice)
+        val protection = plan.protection(p.stopLoss, p.takeProfit)
         val levels = actual.stopLoss to actual.takeProfit
         if (protection.first == null && levels.first != null) return pending("主仓止损已撤，保留跟随止损")
         if (protection.first != null && levels.first == null && !actual.protectionEditable)
@@ -210,10 +210,12 @@ internal class CopyLink(
         synced("同步 · ${target / 100} 张")
     }
 
-    private fun attach(order: OrderRequest, basis: Long, sl: Long?, tp: Long?): OrderRequest {
-        val q = child.plugin.market.value.quotes[order.symbol]
-        val entry = order.entryPrice ?: requireNotNull(if (order.side == Side.BUY) q?.ask else q?.bid) { "跟随合约缺少报价，请加入自选" }
-        val (stop, take) = plan.protection(order.side, basis, sl, tp, entry)
+    private fun attach(order: OrderRequest, sl: Long?, tp: Long?): OrderRequest {
+        if (order.entryPrice == null) {
+            val q = child.plugin.market.value.quotes[order.symbol]
+            requireNotNull(if (order.side == Side.BUY) q?.ask else q?.bid) { "跟随合约缺少报价，请加入自选" }
+        }
+        val (stop, take) = plan.protection(sl, tp)
         requireNotNull(stop) { "入场跟单必须有止损" }
         return order.copy(stopLoss = stop, takeProfit = take)
     }
@@ -298,7 +300,7 @@ internal class CopyLink(
             require(entries.size == 1) { "同一合约有多笔入场委托，暂停核对" }
             val leader = entries.single()
             if (leader.filledLotsHundredths != 0L) { pending("部分成交回报"); return true }
-            if (plan.rule.protection != CopyProtection.INDEPENDENT && leader.request.stopLoss == null) {
+            if (leader.request.stopLoss == null) {
                 pending("等待挂单止损")
                 return true
             }
@@ -377,6 +379,6 @@ internal class CopyLink(
         val entry = requireNotNull(r.entryPrice)
         val units = plan.target(r.lotsHundredths)
         if (units == 0L) return null
-        return attach(OrderRequest(plan.dest.symbol, r.side, r.kind, units, plan.price(entry)), entry, r.stopLoss, r.takeProfit)
+        return attach(OrderRequest(plan.dest.symbol, r.side, r.kind, units, plan.price(entry)), r.stopLoss, r.takeProfit)
     }
 }

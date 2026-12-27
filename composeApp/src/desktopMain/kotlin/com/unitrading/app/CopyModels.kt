@@ -1,6 +1,12 @@
 package com.unitrading.app
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 import java.util.UUID
 
 // Persist the automatic selector. Only resolved, dated contracts may reach the broker.
@@ -11,7 +17,8 @@ internal const val COPY_AUTO = "*"
 // Keep retired values readable in desktop-copy-v1 so the user can review each old group.
 @Serializable internal enum class CopySize { SAME, FIXED, RATIO, CONTRACT, RISK }
 internal val CopySize.supported get() = this == CopySize.SAME || this == CopySize.FIXED || this == CopySize.RATIO
-@Serializable internal enum class CopyProtection { DISTANCE, PRICE, INDEPENDENT }
+// DISTANCE and INDEPENDENT are only for reading pre-price-only groups.
+@Serializable internal enum class CopyProtection { PRICE, DISTANCE, INDEPENDENT }
 
 @Serializable
 internal data class CopyFollower(
@@ -20,10 +27,21 @@ internal data class CopyFollower(
     val size: CopySize = CopySize.SAME,
     val value: Double = 1.0, // contracts or multiple
     val maxContracts: Int = 10,
-    val protection: CopyProtection = CopyProtection.DISTANCE,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault val protection: CopyProtection = CopyProtection.PRICE,
     val stopTicks: Int = 0,
     val targetTicks: Int = 0,
+    val paused: Boolean = false,
 )
+
+// Old v1 files omitted the previous default (DISTANCE). Make it explicit before decoding
+// so saving a log or an unrelated group can never silently switch those accounts to PRICE.
+private object StoredFollower : JsonTransformingSerializer<CopyFollower>(CopyFollower.serializer()) {
+    override fun transformDeserialize(element: JsonElement) =
+        if (element is JsonObject && "protection" !in element)
+            JsonObject(element + ("protection" to JsonPrimitive(CopyProtection.DISTANCE.name)))
+        else element
+}
 
 @Serializable
 internal data class CopyGroup(
@@ -31,12 +49,14 @@ internal data class CopyGroup(
     val name: String = "",
     val master: CopyAccount,
     val symbol: String = COPY_AUTO,
-    val followers: List<CopyFollower>,
+    val followers: List<@Serializable(with = StoredFollower::class) CopyFollower>,
     val mode: CopyMode = CopyMode.FILL,
 )
 
 internal val CopyGroup.needsReview: Boolean
-    get() = symbol != COPY_AUTO || followers.any { it.symbol != COPY_AUTO || !it.size.supported }
+    get() = symbol != COPY_AUTO || followers.any {
+        it.symbol != COPY_AUTO || !it.size.supported || it.protection != CopyProtection.PRICE
+    }
 
 internal data class CopyChoice(
     val account: CopyAccount, val label: String, val live: Boolean, val ready: Boolean,

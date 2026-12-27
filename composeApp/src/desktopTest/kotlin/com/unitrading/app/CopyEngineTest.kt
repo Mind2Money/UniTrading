@@ -43,7 +43,7 @@ private class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEnv
     val endpoint = CopyEndpoint(this, this, spec, Mutex()) { true }
     var capacity: Long? = 10000L
     var result: TradeResult? = null
-    var onCheck: () -> Unit = {}
+    var onCheck: suspend () -> Unit = {}
     val sent = mutableListOf<OrderRequest>()
     val net get() = endpoint.frame().net
     override fun openSession(accountId: String) = this
@@ -207,6 +207,44 @@ class CopyEngineTest {
         } finally { ctrl.close(); Files.deleteIfExists(lock) }
     }
 
+    @Test fun implicitDistanceAndIndependentRulesDoNotSilentlyBecomePriceRulesOnReload() = runBlocking {
+        // v1 omitted protection for its then-default DISTANCE. An explicitly stored PRICE is already valid.
+        val store = MemorySnapshotStore()
+        store.write("desktop-copy-v1", """
+            {"groups":[
+                {"id":"implicit","name":"A","master":{"broker":"tdv","account":"a"},
+                    "followers":[{"account":{"broker":"rith","account":"b"}}]},
+                {"id":"ticks","name":"B","master":{"broker":"tdv","account":"c"},
+                    "followers":[{"account":{"broker":"rith","account":"d"},"protection":"INDEPENDENT","stopTicks":8}]},
+                {"id":"price","name":"C","master":{"broker":"tdv","account":"e"},
+                    "followers":[{"account":{"broker":"rith","account":"f"},"protection":"PRICE"}]}
+            ]}
+        """.trimIndent())
+        val lock = Files.createTempFile("copy", ".lock")
+        val ctrl = CopyController(TradingRuntime(store, listOf(a, b)), store, lock)
+        try {
+            withTimeout(10000) {
+                val loaded = ctrl.state.first { it.accounts.size == 2 }
+                assertEquals(listOf("implicit", "ticks"), loaded.groups.filter { it.needsReview }.map { it.id })
+                assertEquals("price", loaded.groups.single { !it.needsReview }.id)
+                ctrl.start("implicit")
+                val blocked = ctrl.state.first { it.logs.isNotEmpty() }
+                assertTrue(blocked.active.isEmpty())
+                assertTrue(blocked.groups.first().needsReview)
+                val corrected = config.copy(id = "implicit")
+                ctrl.save(corrected)
+                ctrl.state.first { corrected in it.groups }
+            }
+        } finally { ctrl.close() }
+        val next = CopyController(TradingRuntime(store, listOf(a, b)), store, lock)
+        try {
+            val loaded = withTimeout(5000) { next.state.first { it.accounts.size == 2 } }
+            assertEquals(listOf("ticks"), loaded.groups.filter { it.needsReview }.map { it.id })
+            assertEquals(CopyProtection.PRICE, loaded.groups.first().followers.single().protection)
+            assertTrue(loaded.active.isEmpty())
+        } finally { next.close(); Files.deleteIfExists(lock) }
+    }
+
     private suspend fun exerciseAuto(
         dest: Sandbox = b,
         group: CopyGroup = config,
@@ -224,6 +262,145 @@ class CopyEngineTest {
                 block(ctrl, runtime, group)
             }
         } finally { ctrl.close(); Files.deleteIfExists(lock) }
+    }
+
+    private suspend fun withTwoFollowers(
+        mode: CopyMode = CopyMode.FILL,
+        block: suspend (CopyController, CopyGroup, Sandbox) -> Unit,
+    ) {
+        val c = Sandbox(CopyAccount("second-rith", "c"), rith, BrokerEnvironment.RITHMIC_PAPER)
+        val store = MemorySnapshotStore()
+        val lock = Files.createTempFile("copy", ".lock")
+        val ctrl = CopyController(TradingRuntime(store, listOf(a, b, c)), store, lock)
+        val g = config.copy(mode = mode, followers = listOf(follower, follower.copy(account = c.key)))
+        try {
+            withTimeout(15000) {
+                ctrl.state.first { it.accounts.size == 3 }
+                ctrl.save(g)
+                ctrl.state.first { g in it.groups }
+                ctrl.start(g.id)
+                ctrl.state.first { g.id in it.active }
+                block(ctrl, g, c)
+            }
+        } finally { ctrl.close(); Files.deleteIfExists(lock) }
+    }
+
+    private fun CopyView.paused(key: CopyAccount) = groups.single().followers.single { it.account == key }.paused
+
+    private suspend fun CopyController.expectResumeBlocked(id: String) {
+        val old = state.value.logs
+        setFollowerPaused(id, to, false)
+        val after = state.first { view ->
+            !view.paused(to) || view.logs.take(view.logs.size - old.size).any { "操作未完成" in it }
+        }
+        assertTrue(after.paused(to), after.message)
+        assertTrue(id in after.active)
+    }
+
+    @Test fun singlePauseLeavesPositionAndProtectionAndResumeStartsAtFreshBaseline() = runBlocking {
+        withTwoFollowers { ctrl, g, c ->
+            a.fill(100)
+            val held = b.state.first { it.positions.isNotEmpty() }
+            c.state.first { it.positions.isNotEmpty() }
+            ctrl.setFollowerPaused(g.id, to, true)
+            val paused = ctrl.state.first { it.paused(to) }
+            assertTrue(g.id in paused.active)
+            assertFalse(paused.paused(c.key))
+            a.fill(200)
+            c.state.first { it.positions.singleOrNull()?.lotsHundredths == 200L }
+            a.fill(0)
+            c.state.first { it.positions.isEmpty() }
+            assertEquals(held, b.state.value)
+            ctrl.expectResumeBlocked(g.id) // follower still holds the original position
+            b.fill(0)
+            a.fill(-100)
+            c.state.first { it.positions.singleOrNull()?.side == Side.SELL }
+            ctrl.expectResumeBlocked(g.id) // leader currently has a position
+            a.fill(0)
+            c.state.first { it.positions.isEmpty() }
+            ctrl.setFollowerPaused(g.id, to, false)
+            ctrl.state.first { !it.paused(to) && g.id in it.active }
+            a.fill(300)
+            b.state.first { it.positions.singleOrNull()?.lotsHundredths == 300L }
+            c.state.first { it.positions.singleOrNull()?.lotsHundredths == 300L }
+            assertEquals(listOf(100L, 300L), b.sent.map { it.lotsHundredths })
+        }
+    }
+
+    @Test fun singlePausePreservesWorkingOrderAndDoesNotStopSiblingCancellation() = runBlocking {
+        withTwoFollowers(CopyMode.ORDER) { ctrl, g, c ->
+            a.rest(a.price - tdv.tickSize)
+            val working = b.state.first { it.orders.isNotEmpty() }
+            c.state.first { it.orders.isNotEmpty() }
+            ctrl.setFollowerPaused(g.id, to, true)
+            ctrl.state.first { it.paused(to) }
+            a.state.value = a.state.value.copy(orders = emptyList())
+            c.state.first { it.orders.isEmpty() }
+            ctrl.expectResumeBlocked(g.id)
+            assertEquals(working, b.state.value)
+            b.state.value = b.state.value.copy(orders = emptyList())
+            a.rest(a.price - 2 * tdv.tickSize)
+            c.state.first { it.orders.isNotEmpty() }
+            ctrl.expectResumeBlocked(g.id)
+            assertEquals(1, b.sent.size)
+        }
+    }
+
+    @Test fun pauseDuringCapacityCheckCancelsOnlyThatFollowersWrite() = runBlocking {
+        val checking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        b.onCheck = {
+            checking.complete(Unit)
+            release.await()
+        }
+        withTwoFollowers { ctrl, g, c ->
+            a.fill(100)
+            checking.await()
+            ctrl.setFollowerPaused(g.id, to, true)
+            ctrl.state.first { it.paused(to) }
+            release.complete(Unit)
+            c.state.first { it.positions.isNotEmpty() }
+            a.fill(200)
+            c.state.first { it.positions.singleOrNull()?.lotsHundredths == 200L }
+            assertTrue(b.sent.isEmpty())
+            assertTrue(g.id in ctrl.state.value.active)
+        }
+    }
+
+    @Test fun lastPauseStopsGroupAndRestartRetainsOptOutUntilExplicitEnable() = runBlocking {
+        val store = MemorySnapshotStore()
+        val lock = Files.createTempFile("copy", ".lock")
+        val ctrl = CopyController(TradingRuntime(store, listOf(a, b)), store, lock)
+        try {
+            withTimeout(10000) {
+                ctrl.state.first { it.accounts.size == 2 }
+                ctrl.save(config)
+                ctrl.state.first { config in it.groups }
+                ctrl.start(config.id)
+                ctrl.state.first { config.id in it.active }
+                ctrl.setFollowerPaused(config.id, to, true)
+                val stopped = ctrl.state.first { it.paused(to) && it.active.isEmpty() }
+                ctrl.start(config.id)
+                val rejected = ctrl.state.first { it.logs.size > stopped.logs.size }
+                assertTrue(rejected.active.isEmpty())
+                assertTrue(rejected.paused(to))
+            }
+        } finally { ctrl.close() }
+        val next = CopyController(TradingRuntime(store, listOf(a, b)), store, lock)
+        try {
+            withTimeout(10000) {
+                val loaded = next.state.first { it.accounts.size == 2 }
+                assertTrue(loaded.paused(to))
+                next.setFollowerPaused(config.id, to, false)
+                val resumed = next.state.first { !it.paused(to) }
+                assertTrue(resumed.active.isEmpty())
+                next.start(config.id)
+                next.state.first { config.id in it.active }
+                a.fill(100)
+                b.state.first { it.positions.isNotEmpty() }
+                assertEquals(1, b.sent.size)
+            }
+        } finally { next.close(); Files.deleteIfExists(lock) }
     }
 
     @Test fun autoUsesFirstFillNotPreviousTradesAndKeepsPauseScoped() = runBlocking {
@@ -380,14 +557,90 @@ class CopyEngineTest {
         assertFails { CopyPlan(tdv, rith.copy(futures = rith.futures!!.copy(pointValue = 2.0)), same) }
     }
 
-    @Test fun sizingAndProtection() {
-        val distance = CopyPlan(tdv, rith, same)
-        assertEquals(999525L, distance.protection(Side.BUY, a.price, a.price - 20 * tdv.tickSize, null, 1000025L).first)
-        val price = CopyPlan(tdv, rith, same.copy(protection = CopyProtection.PRICE))
-        assertEquals(999500L, price.protection(Side.BUY, a.price, a.price - 20 * tdv.tickSize, null, 1000025L).first)
-        val independent = CopyPlan(tdv, rith, same.copy(protection = CopyProtection.INDEPENDENT, stopTicks = 10, targetTicks = 30))
-        assertEquals(1000250L to 999250L, independent.protection(Side.SELL, a.price, null, null, b.price))
+    @Test fun onlyExactProtectionPricesAreAllowed() {
+        val price = CopyPlan(tdv, rith, same)
+        assertEquals(CopyProtection.PRICE, follower.protection)
+        assertFails { CopyPlan(tdv, rith, same.copy(paused = true)) }
+        assertEquals(999500L to 1000250L, price.protection(a.price - 20 * tdv.tickSize, a.price + 10 * tdv.tickSize))
+        assertEquals(1000500L to null, price.protection(a.price + 20 * tdv.tickSize, null))
+        assertFails { price.protection(a.price - 1, null) }
+        assertFails { price.protection(a.price - tdv.tickSize, a.price + 1) }
         assertEquals(-300L, CopyPlan(tdv, rith, same.copy(size = CopySize.FIXED, value = 3.0)).target(-1900))
+        for (mode in listOf(CopyProtection.DISTANCE, CopyProtection.INDEPENDENT)) {
+            val old = follower.copy(protection = mode, stopTicks = 10, targetTicks = 30)
+            assertTrue(config.copy(followers = listOf(old)).needsReview)
+            assertFails { CopyPlan(tdv, rith, old.copy(symbol = rith.symbol)) }
+        }
+    }
+
+    @Test fun priceFollowsLeaderDespiteDifferentQuotesAndFills() = runBlocking {
+        val engine = link()
+        val ask = b.price + 4 * rith.tickSize
+        b.market.value = MarketSnapshot(mapOf(rith.symbol to Quote(ask, ask, 100)))
+        a.fill(100)
+        val source = a.state.value.positions.single().copy(takeProfit = a.price + 10 * tdv.tickSize)
+        a.state.value = a.state.value.copy(positions = listOf(source))
+        engine.step()
+        val placed = b.sent.single()
+        assertEquals(999500L, placed.stopLoss)
+        assertEquals(1000250L, placed.takeProfit)
+        val filled = b.state.value.positions.single().copy(entryPrice = ask, takeProfit = placed.takeProfit, takeProfitOrderId = "tp")
+        val tp = PendingOrder("tp", OrderRequest(rith.symbol, Side.SELL, OrderKind.LIMIT, 100, placed.takeProfit),
+            0, role = OrderRole.TAKE_PROFIT, positionId = filled.id)
+        b.state.value = b.state.value.copy(positions = listOf(filled), orders = b.state.value.orders + tp)
+        engine.step()
+        assertEquals(filled, b.state.value.positions.single())
+        a.state.value = a.state.value.copy(positions = listOf(source.copy(
+            stopLoss = a.price - 8 * tdv.tickSize, takeProfit = a.price + 24 * tdv.tickSize)))
+        repeat(3) { engine.step() }
+        assertEquals(999800L, b.state.value.positions.single().stopLoss)
+        assertEquals(1000600L, b.state.value.positions.single().takeProfit)
+        assertEquals(1, b.sent.size)
+    }
+
+    @Test fun missingLeaderStopCannotOpenIncreaseOrRemoveAnExistingStop() = runBlocking {
+        val engine = link()
+        a.fill(100)
+        val withStop = a.state.value
+        fun removeStop() {
+            a.state.value = a.state.value.copy(orders = emptyList(), positions = listOf(
+                a.state.value.positions.single().copy(stopLoss = null, stopLossOrderId = null)))
+        }
+        removeStop()
+        engine.step()
+        assertTrue(b.sent.isEmpty())
+        a.state.value = withStop
+        engine.step()
+        val existing = b.state.value
+        removeStop()
+        engine.step()
+        a.fill(200)
+        removeStop()
+        engine.step()
+        assertEquals(existing, b.state.value)
+        assertEquals(1, b.sent.size)
+    }
+
+    @Test fun pendingOrderWaitsForStopAndCopiesBothLeaderPrices() = runBlocking {
+        val engine = link(CopyMode.ORDER)
+        a.rest(a.price - 2 * tdv.tickSize)
+        val entry = a.state.value.orders.single()
+        fun levels(sl: Long?, tp: Long) {
+            a.state.value = a.state.value.copy(orders = listOf(entry.copy(
+                request = entry.request.copy(stopLoss = sl, takeProfit = tp))))
+        }
+        levels(null, a.price)
+        engine.step()
+        assertTrue(b.sent.isEmpty())
+        levels(a.price - 20 * tdv.tickSize, a.price + 20 * tdv.tickSize)
+        engine.step()
+        assertEquals(999500L, b.sent.single().stopLoss)
+        assertEquals(1000500L, b.sent.single().takeProfit)
+        levels(a.price - 4 * tdv.tickSize, a.price + 4 * tdv.tickSize)
+        repeat(3) { engine.step() }
+        val adjusted = b.state.value.orders.single().request
+        assertEquals(999900L, adjusted.stopLoss)
+        assertEquals(1000100L, adjusted.takeProfit)
     }
 
     @Test fun noCyclesOrDuplicateBindings() {

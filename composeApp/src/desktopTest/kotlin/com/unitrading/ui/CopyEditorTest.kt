@@ -72,12 +72,37 @@ class CopyEditorTest {
     }
 
     @Test fun roundTripCrossChannelChanges() {
-        val leg = draft.legs.single().copy(size = CopySize.RATIO, value = ".5", max = "3",
-            protection = CopyProtection.INDEPENDENT, stop = "15", target = "0")
+        val leg = draft.legs.single().copy(size = CopySize.RATIO, value = ".5", max = "3")
         val g = draft.copy(mode = CopyMode.ORDER, legs = listOf(leg)).group(demo, t)
         assertEquals(g, CopyDraft(g).group(demo.copy(groups = listOf(g)), t))
         assertEquals(0.5, g.followers.single().value)
-        assertEquals(15, g.followers.single().stopTicks)
+        assertEquals(CopyProtection.PRICE, g.followers.single().protection)
+    }
+
+    @Test fun oldStopsNeedExplicitReviewAndAreClearedOnSave() {
+        val group = draft.group(demo, t)
+        for (old in listOf(CopyProtection.DISTANCE, CopyProtection.INDEPENDENT)) {
+            val saved = group.copy(followers = listOf(CopyFollower(child, protection = old, stopTicks = 15, targetTicks = 25)))
+            assertFalse(demo.review(CopyAction.START, saved).canStart())
+            assertFailsWith<IllegalArgumentException> { CopyDraft(saved).group(demo, t) }
+            assertEquals(group, CopyDraft(saved).copy(confirmed = true).group(demo, t))
+        }
+    }
+
+    @Test fun editingKeepsPauseByAccountAndStartSkipsPausedFollowers() {
+        val offline = CopyAccount("rithmic", "303")
+        val group = draft.group(demo, t).copy(followers = listOf(CopyFollower(offline, paused = true), CopyFollower(child)))
+        val view = demo.copy(groups = listOf(group), bound = mapOf(offline to setOf("NQH27")))
+        val edit = CopyDraft(group)
+        val swapped = edit.copy(legs = listOf(
+            edit.legs.first().copy(account = child), edit.legs.last().copy(account = offline)
+        )).group(view, t)
+        assertEquals(group.followers.reversed(), swapped.followers)
+        assertTrue(view.review(CopyAction.START, group).canStart())
+        assertEquals(setOf("NQH27"), view.review(CopyAction.FOLLOWERS, group).bound[offline])
+        val paused = group.copy(followers = group.followers.map { it.copy(paused = true) })
+        assertFalse(view.review(CopyAction.START, paused).canStart())
+        assertFalse(view.review(CopyAction.START, group).current(view.copy(groups = listOf(paused))))
     }
 
     @Test fun invalidNumbersStayInvalid() {
@@ -88,8 +113,6 @@ class CopyEditorTest {
             leg.copy(size = CopySize.FIXED, value = "12"),
             leg.copy(size = CopySize.RISK, value = "0"),
             leg.copy(max = ""),
-            leg.copy(protection = CopyProtection.INDEPENDENT, stop = ""),
-            leg.copy(protection = CopyProtection.INDEPENDENT, stop = "0"),
         ).forEach { invalid ->
             assertFailsWith<IllegalArgumentException> { draft.copy(legs = listOf(invalid)).group(demo, t) }
         }
@@ -263,21 +286,59 @@ class CopyEditorUiTest {
         compose.onNodeWithTag("copy-groups").assertIsDisplayed()
     }
 
-    @Test fun explicitSaveAndIndependentProtection() {
+    @Test fun bothModesAlwaysFollowLeaderPricesWithoutAnEditableProtectionControl() {
         render(draft)
-        compose.onNodeWithTag("copy-mode-ORDER").performClick()
-        openMenu("copy-follower-0-protection")
-        compose.onNodeWithTag("copy-follower-0-protection-DISTANCE").assertIsSelected()
-        compose.onNodeWithTag("copy-follower-0-protection-PRICE").assertIsDisplayed()
-        compose.onNodeWithTag("copy-follower-0-protection-INDEPENDENT").performClick()
-        compose.onNodeWithTag("copy-save").assertIsNotEnabled()
-        compose.onNodeWithTag("copy-follower-0-sl").performScrollTo().performTextInput("24")
+        for (mode in CopyMode.entries) {
+            compose.onNodeWithTag("copy-mode-${mode.name}").performClick()
+            compose.onNodeWithTag("copy-price-protection").assertTextEquals("跟随价格").assertIsDisplayed()
+            for (field in listOf("protection", "sl", "tp"))
+                compose.onNodeWithTag("copy-follower-0-$field").assertDoesNotExist()
+        }
         compose.onNodeWithTag("copy-save").assertIsEnabled()
         assertNull(saved)
         compose.onNodeWithTag("copy-save").performClick()
         compose.runOnIdle {
             assertEquals(CopyMode.ORDER, saved?.mode)
-            assertEquals(24, saved?.followers?.single()?.stopTicks)
+            assertEquals(CopyFollower(child, protection = CopyProtection.PRICE), saved?.followers?.single())
+        }
+    }
+
+    @Test fun pauseOnlyOneFollowerAndConfirmBeforeLiveResume() {
+        val other = CopyAccount("tdv", "303")
+        val group = draft.group(demo, CopyWords(false)).copy(followers = listOf(CopyFollower(child), CopyFollower(other)))
+        val calls = mutableListOf<Pair<CopyAccount, Boolean>>()
+        var view by mutableStateOf(demo.copy(groups = listOf(group), active = setOf(group.id),
+            accounts = demo.accounts + CopyChoice(other, "Gamma", false, true)))
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(.65f)) {
+                TradingTheme {
+                    Column(Modifier.requiredSize(408.dp, 750.dp)) {
+                        CopyManager(view, {}, {}, { fail("Group pause") }, {}, { id, key, pause ->
+                            assertEquals(group.id, id)
+                            calls += key to pause
+                            val current = view.groups.single()
+                            view = view.copy(groups = listOf(current.copy(followers = current.followers.map {
+                                if (it.account == key) it.copy(paused = pause) else it
+                            })))
+                        }) { _, _ -> fail("Group action") }
+                    }
+                }
+            }
+        }
+        val first = "copy-follower-toggle-${group.id}-0"
+        val second = "copy-follower-toggle-${group.id}-1"
+        compose.onNodeWithTag(first).performScrollTo().performClick()
+        compose.onNodeWithTag(first).assertTextEquals("恢复")
+        compose.onNodeWithTag(second).assertTextEquals("暂停")
+        compose.onNodeWithTag(first).performClick()
+        compose.onNodeWithTag("copy-cancel-resume").performClick()
+        compose.runOnIdle { assertEquals(listOf(child to true), calls) }
+        compose.onNodeWithTag(first).performClick()
+        compose.onNodeWithTag("copy-confirm-resume").performClick()
+        compose.onNodeWithTag(first).assertTextEquals("暂停")
+        compose.runOnIdle {
+            assertEquals(listOf(child to true, child to false), calls)
+            assertEquals(group, view.groups.single())
         }
     }
 }
