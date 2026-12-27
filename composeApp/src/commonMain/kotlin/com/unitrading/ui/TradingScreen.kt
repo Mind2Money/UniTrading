@@ -1521,11 +1521,27 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (!desktop || !desktopStyle) { chartFullscreen = false; fullscreenTicket = false }
                 }
                 val wide = desktop && maxWidth >= 1240.dp
-                val tier = if (tablet) tabletTier(maxWidth) else null
+                val portraitTablet = tablet && sizeWithBars.height > sizeWithBars.width
+                val tier = when {
+                    portraitTablet -> TabletTier.DRAWER
+                    tablet -> tabletTier(maxWidth)
+                    else -> null
+                }
                 var tabletReset by remember { mutableIntStateOf(0) }
+                // Retain the visible ticket when crossing layout tiers. Never write an orientation
+                // change to the user's saved docking or floating preference.
+                val lastOrderVisible = remember(runtime, floatingMode, tabletReset) { mutableStateOf<Boolean?>(null) }
                 val tabletSlot = remember(runtime, tier, floatingMode, tabletReset) {
                     if (tier == null || tier == TabletTier.DUAL) null
-                    else TabletSlot(tier, runtime.desktopLayout.preferences.value, floatingMode)
+                    else TabletSlot(tier, runtime.desktopLayout.preferences.value, floatingMode).apply {
+                        if (!floatingMode && lastOrderVisible.value == true) pane = TabletPane.ORDER
+                        else if (lastOrderVisible.value == false && pane == TabletPane.ORDER) dismiss()
+                    }
+                }
+                if (tablet) {
+                    val panels by runtime.desktopLayout.preferences.collectAsState()
+                    val orderVisible = if (tabletSlot != null) tabletSlot.pane == TabletPane.ORDER else panels.orderOpen
+                    SideEffect { lastOrderVisible.value = !floatingMode && orderVisible }
                 }
                 var tabletTools by remember(tabletReset) { mutableStateOf(true) }
                 val compact = !desktop
@@ -1635,6 +1651,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     fullscreenTicket = false
                     detachedFullscreenTicket.clear()
                 }
+                var alertDockOpen by remember(plugin) { mutableStateOf(false) }
                 var contextOrderRequest by remember { mutableIntStateOf(0) }
                 // The sheet and the dock stay on the chart page for as long as an order is being prepared; the popup does not.
                 val orderOnChart = orderActive && !useOrderPopup
@@ -1702,6 +1719,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if ((floatingMode && desktop) || (desktopStyle && workspaceFullscreen(workspace))) {
                         if (workspace in detachedWorkspaces) detachedFullscreenTicket[workspace] = true else fullscreenTicket = true
                     } else if (tabletSlot != null) {
+                        alertDockOpen = false
                         showOrder = false
                         tabletSlot.pane = TabletPane.ORDER
                     } else if (desktop && workspace in detachedWorkspaces)
@@ -1982,7 +2000,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 // A normal desktop/tablet window has one alerts entry on its right rail.
                 // Keep the toolbar shortcut in windows without that rail.
                 fun hasAlertRail(workspace: String) = desktop && desktopStyle && !chartFullscreen && workspace !in detachedWorkspaces
-                var alertDockOpen by remember(plugin) { mutableStateOf(false) }
                 fun openAlertsFor(target: String, spec: Instrument, frame: Timeframe) {
                     alertEntry = AlertEntry(chartSourceId, target, spec, frame, chartFeed.market.value.quotes[spec.executionSymbol])
                 }
@@ -2350,7 +2367,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onCancelPineInputAnchor = inputPick?.let { pick -> { pineInputPick = null; pick.cancel() } },
                             onDeleteIndicator = { id -> scope.launch { indicatorController.update { items -> items.filterNot { it.id == id } } } },
                             objectLayers = runtime.objectLayersForChart(chartId),
-                            onAlerts = if (!hasAlertRail(chartWorkspace))
+                            onAlerts = if (!hasAlertRail(chartWorkspace) && !(tablet && chartFullscreen))
                                 ({ alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote) }) else null,
                             alertLevels = liveChartLevels(activeAlerts, runtime, chartFeed, shownInstrument, shownQuote, sourceMarket.revision),
                             alertActions = ChartAlertActions(
@@ -2439,7 +2456,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (phoneScreen) chartToolbarEnd(target.takeIf { rangeTicksFor(it) != null }, narrowPhoneCloud)
                         }, phoneLayout = phonePicker,
                         onShare = null,
-                        onAlerts = if (hasAlertRail(workspace)) null else ({ openAlertsFor(target, selectedInstrument, selectedFrame) }),
+                        onAlerts = if (hasAlertRail(workspace) || (tablet && chartFullscreen)) null else ({ openAlertsFor(target, selectedInstrument, selectedFrame) }),
                         chartStyleControl = {
                             ChartStyleMenu(chartPreferences.styleForChart(target), framed = !phoneScreen) { style ->
                                 scope.launch { runtime.chartPreferences.setChartStyleFor(target, style) }
@@ -2557,7 +2574,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     else Modifier.align(Alignment.BottomStart).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
                         .widthIn(max = 420.dp)
                 // Keep the log tab clickable even while a new trigger notification is on screen.
-                val alertsAtRight = nativeDesktop && (alertDockOpen && !chartFullscreen && activeWindow == null ||
+                val alertsAtRight = desktopStyle && (alertDockOpen && !chartFullscreen && activeWindow == null ||
                     alertEntry?.fromBell == true)
                 val notices: @Composable BoxScope.(top: Dp, limit: Dp, end: Boolean) -> Unit = { top, limit, end ->
                 Column(Modifier.align(when {
@@ -2594,7 +2611,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 val tradeDialogs: @Composable () -> Unit = {
                 alertEntry?.let { entry ->
                     val indicators by runtime.indicatorsForChart(entry.chart).settings.collectAsState()
-                    if (nativeDesktop && entry.fromBell) {
+                    if (desktopStyle && entry.fromBell) {
                         // Full-screen and detached charts have no rail.
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
                             AlertDockFrame(Modifier.width(380.dp).fillMaxHeight()) {
@@ -2611,7 +2628,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                     } else {
                         AlertCenter(runtime.alerts, entry, player, indicators.indicators, indicatorLibrarySettings.scripts,
-                            phone = false, editorOnly = nativeDesktop && alertDockOpen && hasAlertRail(workspaceOf(entry.chart))) {
+                            phone = false, editorOnly = desktopStyle && alertDockOpen && hasAlertRail(workspaceOf(entry.chart))) {
                             alertEntry = null
                         }
                     }
@@ -2640,7 +2657,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     // The compact popup closes the way the dock minimizes: by its close button, by back or by a tap beside
                     // it, the draft stays on the chart and "下单" opens it again. Only "取消订单" drops it.
                     val dismissOrder: () -> Unit = { if (popupVisible) orderPanelState = MobileOrderPanelState.MINIMIZED else if (!busy) showOrder = false }
-                    Dialog(onDismissRequest = dismissOrder) {
+                    TabletPanelDialog(dismissOrder, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !tablet),
+                        tablet, width = 420.dp, height = 760.dp) {
                         Box {
                         Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                             OrderTicket(instrument, quote, plugin.capabilities, draft, ::changeDraft, preview, busy, {
@@ -3008,7 +3026,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     openChart()
                 }
                 val chartHost = LocalPanelWindowHost.current
-                val launcher = if (!desktop || communityTabs == null) null else {
+                // Preview/offline hosts can still create clean, copied or template tabs.
+                val offlineTabs = remember { CommunityActions({}, {}).apply { socialOnly = true } }
+                val launchActions = communityTabs ?: (LocalCommunity.current ?: offlineTabs).takeIf { tabletWorkspaces }
+                val launcher = if (!desktop || launchActions == null) null else {
                     val local by runtime.chartTemplates.templates.collectAsState()
                     val latestLocal by rememberUpdatedState(local)
                     val canCreate by rememberUpdatedState(!chartOpening && !cloudOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS)
@@ -3029,14 +3050,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             else -> { selectTitleTab(id); true }
                         }
                     })
-                    DisposableEffect(communityTabs) {
+                    DisposableEffect(launchActions) {
                         val focus: (String) -> Boolean = { focusExisting(it) }
-                        communityTabs.focusTab = focus
-                        onDispose { if (communityTabs.focusTab === focus) communityTabs.focusTab = null }
+                        launchActions.focusTab = focus
+                        onDispose { if (launchActions.focusTab === focus) launchActions.focusTab = null }
                     }
                     val openCloud by rememberUpdatedState<(LayoutEntry) -> Unit>(open@{ item ->
                         if (accountOperationPending() || cloudOpening || chartOpening) return@open
-                        val existing = workspaceOrder.firstOrNull { communityTabs.names[it] == item.title }
+                        val existing = workspaceOrder.firstOrNull { launchActions.names[it] == item.title }
                         if (existing != null) {
                             if (!focusExisting(existing) && notice?.persistent != true && unreadFailures.isEmpty())
                                 showNotice("此布局已打开，请先完成当前操作再切换")
@@ -3053,7 +3074,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             return@open
                         }
                         val next = generateSequence(1) { it + 1 }.map { "c$it" }.first { it !in chartOrder }
-                        val catalog = communityTabs.catalog ?: return@open
+                        val catalog = launchActions.catalog ?: return@open
                         val saver = runtime.desktopWorkspaceSaver
                         cloudOpening = true
                         scope.launch {
@@ -3068,8 +3089,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             } finally { cloudOpening = false }
                         }
                     })
-                    remember(communityTabs,plugin) {
-                        WorkspaceLauncher(communityTabs, { createLocal(false,null) }, { createLocal(true,null) },
+                    remember(launchActions,plugin) {
+                        WorkspaceLauncher(launchActions, { createLocal(false,null) }, { createLocal(true,null) },
                             { openCloud(it) }, { latestLocal }, { createLocal(false,it) }, { canCreate }, current = { workspaceOf(activeChart) })
                     }
                 }
@@ -3197,12 +3218,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
                     isBackEnabled = showCommunity && !keyboardOpen, onBackCompleted = { showCommunity=false })
                 NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None),
-                    isBackEnabled = tabletSlot?.drawer == true && tabletSlot.pane != null && !chartFullscreen &&
-                        !fullscreenTicket && !keyboardOpen && !showCommunity && !dialogsOpen && !showSettings && !showOverview,
-                    onBackCompleted = { tabletSlot?.dismiss() })
+                    isBackEnabled = tablet && !keyboardOpen && !showCommunity && !showSettings && !showOverview &&
+                        !fullscreenTicket && !replayActive && (alertEntry?.fromBell == true ||
+                        (!dialogsOpen && !chartFullscreen && (alertDockOpen || (tabletSlot?.drawer == true && tabletSlot.pane != null)))),
+                    onBackCompleted = {
+                        when {
+                            alertEntry?.fromBell == true -> alertEntry = null
+                            alertDockOpen -> alertDockOpen = false
+                            else -> tabletSlot?.dismiss()
+                        }
+                    })
                 TradingWorkspaceFrame(
                     desktop = desktop,
                     tabletFont = display.fontSize.takeIf { tablet },
+                    tabletPresentation = if (tablet) TabletPresentation(portraitTablet, floatingMode) else null,
                     guideAnchors = guideAnchors.takeIf { trackGuideAnchors },
                     railAtEnd = phoneLandscape && !landscapeLeft,
                     navigationRail = {
@@ -3561,11 +3590,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onNewChartWindow = if (nativeDesktop || tabletWorkspaces) ({ openChart() }) else null,
                             newChartWindowEnabled = !chartOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS,
                             onOpenAlerts = if (hasAlertRail(mainWorkspace)) ({
-                                if (nativeDesktop) alertDockOpen = !alertDockOpen
-                                else openAlertsFor(mainTarget, mainInstrument ?: instrument, mainSlot?.timeframe ?: timeframe)
+                                if (!alertDockOpen) tabletSlot?.dismiss()
+                                alertDockOpen = !alertDockOpen
                             }) else null,
-                            alertsOpen = if (nativeDesktop) alertDockOpen else alertEntry != null,
-                            alerts = if (nativeDesktop && hasAlertRail(mainWorkspace)) { { modifier ->
+                            alertsOpen = alertDockOpen,
+                            alerts = if (hasAlertRail(mainWorkspace)) { { modifier ->
                                 val spec = mainInstrument ?: instrument
                                 val entry = AlertEntry(chartSourceId, mainTarget, spec, mainSlot?.timeframe ?: timeframe,
                                     chartFeed.market.value.quotes[spec.executionSymbol])
@@ -3891,7 +3920,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     "workspace-guide", offer = showWorkspaceGuide, request = workspaceGuideRequest,
                     // The introductory card must not cover the chart legend while editing a compact order.
                     visible = !showCommunity && !replayActive && (desktop || chartFirst && !orderOnChart) && !showSettings && !showOverview &&
-                        !dialogsOpen && !chartFullscreen && activeWindow == null,
+                        !dialogsOpen && !chartFullscreen && activeWindow == null &&
+                        !(tablet && (alertDockOpen || fullscreenTicket ||
+                            (tabletSlot?.drawer == true && tabletSlot.pane != null))),
                     onFinish = { finishGuide(InterfaceGuide.WORKSPACE) })
                 }
             }
@@ -3922,6 +3953,7 @@ internal fun scaledDensity(size: UiFontSize): Density {
 private fun TradingWorkspaceFrame(
     desktop: Boolean,
     tabletFont: UiFontSize?,
+    tabletPresentation: TabletPresentation?,
     guideAnchors: GuideAnchors?,
     railAtEnd: Boolean,
     navigationRail: @Composable () -> Unit,
@@ -3936,6 +3968,7 @@ private fun TradingWorkspaceFrame(
 ) {
     CompositionLocalProvider(LocalGuideAnchors provides guideAnchors,
         LocalTabletWorkspace provides (tabletFont != null),
+        LocalTabletPresentation provides tabletPresentation,
         LocalCompactMenuDensity provides LocalDensity.current.takeIf { tabletFont != null },
         LocalDensity provides scaledDensity(tabletFont ?: UiFontSize.STANDARD)) {
         val content = if (desktop) desktopContent else mobileContent

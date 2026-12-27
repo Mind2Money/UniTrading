@@ -16,7 +16,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.ChartTimeZone
 import com.unitrading.app.UiLanguage
@@ -172,6 +171,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
     var job by remember { mutableStateOf<Job?>(null) }
     val loading = progress != null
     val desktop = desktopReview && !tablet
+    val fixedActions = desktop || tablet
     var expandedRules by remember { mutableStateOf(false) }
     fun finishGuide() {
         if (!guideDismissed) {
@@ -211,14 +211,14 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
             }
         }
     }
-    Dialog(onDismissRequest = { if (!loading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val safe = if (tablet) Modifier.safeDrawingPadding().imePadding().padding(vertical = 8.dp) else Modifier
+    TabletLargeDialog({ if (!loading) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false), tablet, width = 680.dp, height = 716.dp) {
+        val safe = if (tablet) Modifier.padding(vertical = 8.dp) else Modifier
         Surface(safe.widthIn(max = if (tablet) 680.dp else 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface) {
             InterfaceGuideHost(onGuideFinished != null && !guideDismissed, replaySetupGuideSteps, "replay-setup-guide",
                 ::finishGuide, visible = !loading && calendarForStart == null && !chooseStartTime && !chooseTimeZone) {
                 val startActions: @Composable () -> Unit = {
-                    Row(Modifier.fillMaxWidth().then(if (desktop) Modifier.padding(horizontal = 14.dp, vertical = 8.dp) else Modifier), horizontalArrangement = Arrangement.End) {
+                    Row(Modifier.fillMaxWidth().then(if (fixedActions) Modifier.padding(horizontal = 14.dp, vertical = 8.dp) else Modifier), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { job?.cancel(); progress = null; onDismiss() }) { Text(if (loading) "取消加载" else "取消") }
                         Button(onClick = {
                             if (progress != null) return@Button
@@ -478,9 +478,10 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                     progress?.let { Text(it, Modifier.testTag("replay-load-progress"), color = MaterialTheme.colorScheme.primary) }
                     minuteCounts.forEach { (symbol, counts) -> ReplayMinuteHistorySummary(symbol, counts) }
                     error?.let { Text(it, Modifier.testTag("replay-load-error"), color = MaterialTheme.colorScheme.error) }
-                    if (!desktop) startActions()
+                    if (!fixedActions) startActions()
                 }
-                    if (desktop) startActions()
+                    if (tablet) DividerLine()
+                    if (fixedActions) startActions()
 
                 }
             }

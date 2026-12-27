@@ -1,6 +1,8 @@
 package com.unitrading.cloud
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import com.unitrading.chart.TabletPopupFrame
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
@@ -17,7 +19,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.SnapshotStore
 import com.unitrading.app.TradingRuntime
@@ -30,6 +31,7 @@ import java.time.format.DateTimeFormatter
 
 class AndroidLayouts(disk: SnapshotStore) {
     internal val storage = MobileLayoutStore(disk)
+    internal val recent = RecentTabletLayouts()
     val snapshots: SnapshotStore get() = storage
     internal val client = CommunityClient(CommunityHttp)
     internal val revisions = mutableMapOf<String, Pair<String,String>>()
@@ -40,7 +42,11 @@ class AndroidLayouts(disk: SnapshotStore) {
 fun AndroidLayoutHost(runtime: TradingRuntime, layouts: AndroidLayouts, content: @Composable () -> Unit) {
     var tab by remember { mutableStateOf<String?>(null) }
     var fromChart by remember { mutableStateOf(false) }
-    val actions = remember(runtime) {
+    val compact = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let {
+        with(androidx.compose.ui.platform.LocalDensity.current) { minOf(it.width,it.height).toDp() < 600.dp }
+    }
+    var menuOpen by remember { mutableStateOf(false) }
+    val actions = remember(runtime, layouts, compact) {
         CommunityActions({ fromChart=false;tab = runtime.desktopLayoutTarget?.invoke() ?: "main" }, { fromChart=true;tab = it }).apply {
             mobile = true
             aliasSync = { epoch, save, select ->
@@ -53,6 +59,17 @@ fun AndroidLayoutHost(runtime: TradingRuntime, layouts: AndroidLayouts, content:
             drawingTemplates = layouts.client.drawingTemplates
             val device = DeviceLayouts(layouts.storage)
             localNames = device.links()
+            if (!compact) {
+                val owner = this
+                catalog = tabletCatalog(runtime, layouts, owner)
+                menu = { id, dismiss, _ ->
+                    DisposableEffect(owner) {
+                        menuOpen = true
+                        onDispose { menuOpen = false }
+                    }
+                    CloudDialog(runtime, layouts.storage, layouts.client, layouts.revisions, id, true, owner, dismiss)
+                }
+            }
             forgetLocal = { id ->
                 layouts.revisions.remove(id)
                 runCatching { localNames = device.forget(id) }.onFailure { linkWarning = true }
@@ -60,19 +77,27 @@ fun AndroidLayoutHost(runtime: TradingRuntime, layouts: AndroidLayouts, content:
             }
         }
     }
-    val compact = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let {
-        with(androidx.compose.ui.platform.LocalDensity.current) { minOf(it.width,it.height).toDp() < 600.dp }
+    LaunchedEffect(actions) {
+        if (!compact && layouts.client.sessionId() != null) {
+            actions.names = LocalLayoutLinks(layouts.storage).load(layouts.client.user).mapValues { it.value.title }
+        }
     }
-    val monitor = remember(layouts) { CloudAutoSave(layouts.storage,layouts.client).also { it.report = actions::layoutSaving } }
-    LaunchedEffect(runtime,monitor,compact) { monitor.run(runtime,compact) { tab == null } }
-    CompositionLocalProvider(LocalCommunity provides actions) { content() }
+    val monitor = remember(layouts, actions) { CloudAutoSave(layouts.storage,layouts.client).also { it.report = actions::layoutSaving } }
+    LaunchedEffect(runtime,monitor,compact) { monitor.run(runtime,compact) { tab == null && !menuOpen } }
+    CompositionLocalProvider(LocalCommunity provides actions, LocalRecentLayouts provides layouts.recent) { content() }
     tab?.let { id ->
         val theme by runtime.theme.settings.collectAsState()
         TradingTheme(theme) {
-            CloudDialog(runtime, layouts.storage, layouts.client, layouts.revisions, id, fromChart, actions) { tab = null }
+            // This dialog is hosted above TradingScreen. Keep layout confirmations on the same
+            // tablet scale, without applying it to the chart or to the phone's settings.
+            CompositionLocalProvider(LocalTabletWorkspace provides !compact, LocalRecentLayouts provides layouts.recent) {
+                CloudDialog(runtime, layouts.storage, layouts.client, layouts.revisions, id, fromChart, actions) { tab = null }
+            }
         }
     }
 }
+
+private val LocalRecentLayouts = staticCompositionLocalOf<RecentTabletLayouts?> { null }
 
 private enum class Page { SETTINGS, LOCAL, LOGIN, CHANGE, LIST, SAVE, OPEN, OPTIONS, IMPORT, DEVICES, HISTORY, RENAME, COPY }
 
@@ -228,15 +253,45 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
             else -> { selected = null; shareInput = ""; Page.LIST }
         }
     }
-    Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        val safe = if (compact) Modifier else Modifier.safeDrawingPadding()
-        BoxWithConstraints(safe.imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            val panelWidth = when {
-                compact -> 390.dp
-                auth -> 490.dp
-                page == Page.LIST || page == Page.HISTORY -> 720.dp
-                else -> 568.dp
+    val tabletLayout = !compact && !auth && LocalTabletWorkspace.current
+    val menu = tabletLayout && page == Page.SETTINGS
+    val recent = LocalRecentLayouts.current ?: remember { RecentTabletLayouts() }
+    val panelWidth = when {
+        compact -> 390.dp
+        auth -> 490.dp
+        menu -> 310.dp
+        page == Page.LIST || page == Page.HISTORY -> 720.dp
+        else -> 568.dp
+    }
+    @Composable fun shareAction(item: RemoteLayout) {
+        val shared = item.code.isNotEmpty()
+        Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("cloud-share")
+            .toggleable(shared,!busy,Role.Switch) {
+                confirm = Review(if (shared) t("关闭分享", "Revoke sharing") else t("开启分享", "Share layout"), item.title + "\n" + (if (shared) t("关闭分享？已获取的副本不会被删除。","Revoke code? Downloaded copies remain.")
+                else t("持码的社区用户可获取完整副本，可能包含自选、绘图及私人 Pine 源码。仅分享给可信用户。","Anyone signed in with the code can download a full copy, potentially including your watchlist and private Pine source.")), destructive = shared) {
+                    work { replace(withContext(Dispatchers.IO) { client.share(item) }) }
+                }
+            },verticalAlignment = Alignment.CenterVertically) {
+            if (menu) {
+                Icon(AppIcons.Link, null, Modifier.padding(start = 4.dp).size(19.dp), tint = palette.Muted)
+                Spacer(Modifier.width(12.dp))
             }
+            Text(t("分享布局","Share layout"), Modifier.weight(1f),
+                style = if (menu) type.bodyMedium else LocalTextStyle.current)
+            CompactSwitch(shared,null,enabled = !busy)
+        }
+    }
+    @Composable fun window(content: @Composable () -> Unit) {
+        if (menu) {
+            TabletPopupFrame(::dismiss, compact = true, menuDesignWidth = panelWidth, content = content)
+        } else {
+            TabletLargeDialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false), tabletLayout,
+                width = panelWidth + 24.dp, height = 796.dp, content = content)
+        }
+    }
+    window {
+        val safe = if (compact || tabletLayout) Modifier else Modifier.safeDrawingPadding()
+        BoxWithConstraints(if (menu) Modifier else safe.imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
             val panelHeight = if (compact) minOf(552.dp, maxHeight * .94f) else minOf(780.dp, maxHeight)
             Surface(Modifier.widthIn(max = panelWidth).fillMaxWidth()
                 .heightIn(max = panelHeight).testTag("community-dialog"),
@@ -268,8 +323,9 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                     Box(Modifier.fillMaxWidth().height(4.dp)) {
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    Column(Modifier.weight(1f, fill = false).verticalScroll(key(page) { rememberScrollState() }).padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(key(page) { rememberScrollState() })
+                        .padding(if (menu) 8.dp else 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (menu) 1.dp else 10.dp)) {
                         if (note.isNotEmpty()) Text(note, color = palette.Accent, style = type.bodySmall, modifier = Modifier.testTag("cloud-notice"))
                         if (page==Page.SETTINGS) {
                             val linked = bindings[tab]
@@ -281,7 +337,30 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                 else enable(target)
                             }
                             @Composable fun menuRow(cn: String, label: String, tag: String, enabled: Boolean = !busy, run: () -> Unit) {
-                                TextButton(run,Modifier.fillMaxWidth().heightIn(min=if (compact) 38.dp else 48.dp).testTag(tag),enabled=enabled,
+                                if (menu) {
+                                    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = run)
+                                        .testTag(tag).heightIn(min = 40.dp).padding(horizontal = 4.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        val icon = when (tag) {
+                                            "sync-now" -> AppIcons.Sync
+                                            "cloud-view-code" -> AppIcons.Link
+                                            "cloud-copy" -> WorkspaceIcons.copy
+                                            "cloud-rename" -> AppIcons.Edit
+                                            "overwrite-local" -> AppIcons.Download
+                                            "sync-new" -> AppIcons.Add
+                                            "open-layouts" -> AppIcons.Folder
+                                            else -> AppIcons.History
+                                        }
+                                        val tint = if (enabled) palette.Muted else palette.Muted.copy(alpha = .55f)
+                                        Icon(icon, null, Modifier.size(19.dp), tint = tint)
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(t(cn,label), Modifier.weight(1f), style = type.bodyMedium,
+                                            color = if (enabled) palette.Ink else tint)
+                                        if (tag == "open-layouts") {
+                                            Icon(AppIcons.ChevronRight, null, Modifier.size(17.dp), tint = tint)
+                                        }
+                                    }
+                                } else TextButton(run,Modifier.fillMaxWidth().heightIn(min=if (compact) 38.dp else 48.dp).testTag(tag),enabled=enabled,
                                     contentPadding=PaddingValues(horizontal=4.dp,vertical=2.dp)) {
                                     Text(t(cn,label),Modifier.fillMaxWidth(),style=type.bodyMedium,color=palette.Ink)
                                 }
@@ -293,14 +372,18 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         restoreLinks()
                                     } else start()
                                 },verticalAlignment=Alignment.CenterVertically) {
+                                if (menu) {
+                                    Icon(AppIcons.History, null, Modifier.padding(start = 4.dp).size(19.dp), tint = palette.Muted)
+                                    Spacer(Modifier.width(12.dp))
+                                }
                                 Column(Modifier.weight(1f)) {
                                     Text(t("自动保存到云端","Cloud autosave"),style=type.bodyMedium)
                                     (linked?.title ?: actions?.localNames?.get(tab))?.let { Text(it,style=type.bodySmall,color=palette.Muted) }
                                 }
                                 CompactSwitch(auto,null,enabled=!busy)
                             }
-                            if (linked != null || actions?.names?.get(tab) != null) {
-                                menuRow("立即保存到云端","Save to cloud now","sync-now",!busy && linked != null) {
+                            if (linked != null || (!menu && actions?.names?.get(tab) != null)) {
+                                menuRow(if (menu) "立即保存" else "立即保存到云端","Save to cloud now","sync-now",!busy && linked != null) {
                                     work {
                                         val link = checkNotNull(linked)
                                         val epoch = checkNotNull(client.sessionId())
@@ -330,7 +413,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         }
                                     }
                                 }
-                                menuRow("分享与管理布局","Share and manage","manage-linked",!busy && target != null) { selected=target;page=Page.OPTIONS }
+                                if (!menu) menuRow("分享与管理布局","Share and manage","manage-linked",!busy && target != null) { selected=target;page=Page.OPTIONS }
                             }
                             actions?.localNames?.get(tab)?.let { local ->
                                 menuRow("覆盖本地 · $local","Overwrite local · $local","overwrite-local") {
@@ -343,7 +426,55 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     }
                                 }
                             }
+                            if (menu && target != null) {
+                                shareAction(target)
+                                if (target.code.isNotEmpty()) menuRow("查看分享码","View code","cloud-view-code") {
+                                    selected = target; page = Page.OPTIONS
+                                }
+                                if (target.history > 0) menuRow("版本历史…","Version history…","cloud-history") {
+                                    work {
+                                        versions = withContext(Dispatchers.IO) { client.history(target) }
+                                        selected = target; page = Page.HISTORY
+                                    }
+                                }
+                                menuRow("复制…","Duplicate…","cloud-copy") {
+                                    selected = target; title = ""; page = Page.COPY
+                                }
+                                menuRow("重命名…","Rename…","cloud-rename") {
+                                    selected = target; title = target.title; page = Page.RENAME
+                                }
+                                HorizontalDivider(color = palette.Border)
+                            }
                             if(client.user.isNotBlank()) menuRow("新建并开启自动保存…","New and sync…","sync-new") { enable(null) }
+                            if (menu && client.user.isNotBlank() && entries.isNotEmpty()) {
+                                HorizontalDivider(color = palette.Border)
+                                Text(t("最近使用","Recent"), Modifier.padding(start = 6.dp, top = 6.dp),
+                                    style = type.labelMedium, color = palette.Muted)
+                                val shortcuts = recent.ordered(client.sessionId(), entries, linked?.title).take(4)
+                                shortcuts.forEachIndexed { i, item ->
+                                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        val active = linked?.title == item.title
+                                        Row(Modifier.weight(1f).clickable(enabled = !busy) {
+                                            if (!current()) note = ready else {
+                                                note = ""; pending = null; selected = item; page = Page.OPEN
+                                            }
+                                        }.testTag("layout-shortcut-$i").padding(horizontal = 4.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(if (active) AppIcons.Check else AppIcons.ViewQuilt, null, Modifier.size(18.dp),
+                                                tint = if (active) palette.Accent else palette.Muted)
+                                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                                Text(item.title, style = type.bodyMedium, color = if (active) palette.Accent else palette.Ink)
+                                                Text(item.caption.ifBlank { date(item.date) }, style = type.bodySmall, color = palette.Muted)
+                                            }
+                                        }
+                                        ActionIcon(if (item.favorite) AppIcons.Star else AppIcons.StarBorder,
+                                            if (item.favorite) t("取消收藏","Unfavorite") else t("收藏","Favorite"),"layout-star-$i",
+                                            enabled = !busy, iconSize = 18.dp, tint = if (item.favorite) palette.Accent else palette.Muted) {
+                                            work { replace(withContext(Dispatchers.IO) { client.favorite(item) }) }
+                                        }
+                                    }
+                                }
+                            }
                             HorizontalDivider(color=palette.Border)
                             menuRow("打开布局…","Open layout…","open-layouts", enabled = !working) { page=Page.LIST }
                         } else if (page==Page.LOCAL) {
@@ -542,17 +673,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             val item = checkNotNull(selected)
                             Text(item.title,style = type.titleMedium)
                             Text(date(item.date),style = type.bodySmall,color = palette.Muted)
+                            shareAction(item)
                             val shared = item.code.isNotEmpty()
-                            Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("cloud-share")
-                                .toggleable(shared,!busy,Role.Switch) {
-                                    confirm = Review(if (shared) t("关闭分享", "Revoke sharing") else t("开启分享", "Share layout"), item.title + "\n" + (if (shared) t("关闭分享？已获取的副本不会被删除。","Revoke code? Downloaded copies remain.")
-                                    else t("持码的社区用户可获取完整副本，可能包含自选、绘图及私人 Pine 源码。仅分享给可信用户。","Anyone signed in with the code can download a full copy, potentially including your watchlist and private Pine source.")), destructive = shared) {
-                                        work { replace(withContext(Dispatchers.IO) { client.share(item) }) }
-                                    }
-                                },verticalAlignment = Alignment.CenterVertically) {
-                                Text(t("分享布局","Share layout"),Modifier.weight(1f))
-                                CompactSwitch(shared,null,enabled = !busy)
-                            }
                             if (shared) {
                                 OutlinedTextField(item.code,{},Modifier.fillMaxWidth().testTag("cloud-code"),readOnly = true,
                                     textStyle = type.bodySmall, label = { Text(t("长按复制分享码","Hold to copy share code")) })
@@ -650,6 +772,7 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     revisions.entries.removeAll { it.value.first == item?.title }
                                     if (item == null) revisions.remove(tab) else revisions[tab] = item.title to item.rev
                                     persistLinks(item?.let { LocalLink(it.title,it.rev,incoming.flags,false) })
+                                    if (tabletLayout && item != null) recent.opened(client.sessionId(), item.title)
                                     close()
                                 } else {
                                     check(consent)

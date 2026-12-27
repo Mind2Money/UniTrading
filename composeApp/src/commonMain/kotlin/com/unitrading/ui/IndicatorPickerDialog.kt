@@ -29,7 +29,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.UiLanguage
 import com.unitrading.app.IndicatorController
@@ -154,14 +153,13 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
         PineInputConfirmationDialog(pending.title, pending.inputs, onCancel = { confirmation = null }, onApply = pending.apply)
     }
 
-    Dialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false)) {
-        val safeArea = if (tablet) Modifier.safeDrawingPadding() else Modifier
-        BoxWithConstraints(Modifier.fillMaxSize().then(safeArea).padding(8.dp).imePadding(), contentAlignment = Alignment.Center) {
+    TabletPanelDialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false), tablet, width = 752.dp, height = 736.dp) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp).imePadding(), contentAlignment = Alignment.Center) {
             val focus = LocalFocusManager.current
             val narrow = phone || maxWidth < 540.dp
             // Use the full working width for the editor on smaller tablets. Keyboard height
             // must never change the category layout and recreate the focused text field.
-            val topSections = phone || (tablet && maxWidth < 760.dp)
+            val topSections = phone || (tablet && maxWidth < 700.dp)
             val search = !editingLibrary && section != IndicatorSection.COMMUNITY
             val sourceLines = when {
                 phone -> 5
@@ -177,7 +175,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                 val height = if (emptyShelf) 224.dp else if (section == IndicatorSection.COMMUNITY) maxHeight * .94f else (maxHeight * .66f).coerceIn(324.dp, 540.dp)
                 Modifier.widthIn(max = 434.dp).fillMaxWidth(.94f).height(minOf(height, maxHeight))
             } else if (tablet) {
-                Modifier.widthIn(max = 960.dp).fillMaxWidth().height(minOf(maxHeight, 780.dp))
+                Modifier.widthIn(max = 736.dp).fillMaxWidth().height(minOf(maxHeight, 720.dp))
             } else {
                 Modifier.widthIn(max = 920.dp).fillMaxWidth().height(minOf(maxHeight * if (narrow) .98f else .88f, 660.dp))
             }

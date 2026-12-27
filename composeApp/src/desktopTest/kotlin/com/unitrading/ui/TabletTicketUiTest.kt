@@ -58,7 +58,7 @@ class TabletTicketUiTest {
             val initial = ticket.fetchSemanticsNode().boundsInRoot
             assertTrue(abs(initial.center.x - viewport.center.x) <= 1f)
             assertTrue(initial.bottom <= viewport.bottom - 7f && initial.top >= viewport.top + viewport.height * .25f)
-            assertTrue(initial.width in 328f..432f)
+            assertTrue(initial.width in 257f..260f)
             onNodeWithTag("fullscreen-ticket-drag").performTouchInput {
                 down(center); moveBy(Offset(220f, -35f)); up()
             }

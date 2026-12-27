@@ -2,6 +2,8 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import com.unitrading.chart.TabletMenuSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -116,8 +118,8 @@ internal fun ChartLayoutMenu(
                 labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
             border = BorderStroke(1.dp, colors.outlineVariant))
         val tablet = LocalTabletWorkspace.current
-        ChartToolMenu(expanded, { expanded = false }, "布局", AppIcons.ViewQuilt,
-            Modifier.width(if (tablet) 472.dp else 404.dp).testTag("chart-layout-choices")) {
+        if (!expanded) return@Box
+        val choices: @Composable ColumnScope.() -> Unit = {
             Column(Modifier.padding(horizontal = 10.dp)) {
                 ChartSplitLayout.byCount.forEach { (count, options) ->
                     if (count > 1) HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
@@ -143,6 +145,19 @@ internal fun ChartLayoutMenu(
                 ChartSyncOptions(synchronization, onSynchronization)
             }
         }
+        val close = { expanded = false }
+        val tag = Modifier.testTag("chart-layout-choices")
+        if (tablet) {
+            TabletMenuSurface(tag, close, rememberScrollState(), compact = true, layoutPicker = true) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ChartPanelIcon(AppIcons.ViewQuilt)
+                    Text("布局", style = MaterialTheme.typography.titleSmall, color = TradingColors.Ink)
+                }
+                ChartToolDivider()
+                choices()
+            }
+        } else ChartToolMenu(true, close, "布局", AppIcons.ViewQuilt, Modifier.width(404.dp).then(tag), content = choices)
     }
 }
 

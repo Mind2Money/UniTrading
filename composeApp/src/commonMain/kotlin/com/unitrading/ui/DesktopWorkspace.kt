@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -119,7 +120,8 @@ internal fun DesktopWorkspace(
     }
     val maximized = integrated && enlarged && terminalInline && preferred.terminalOpen && chartInline
     val overlay = tabletSlot?.drawer == true
-    val orderSelected = if (tabletSlot != null) tabletSlot.pane == TabletPane.ORDER else wide && preferred.orderOpen
+    val showAlerts = alertsOpen && alerts != null
+    val orderSelected = if (tabletSlot != null) !showAlerts && tabletSlot.pane == TabletPane.ORDER else wide && preferred.orderOpen
     val orderInline = toggleFloatingOrder == null && orderSelected && !overlay && WorkspacePanel.ORDER !in detached
     val marketSelected = if (tabletSlot != null) tabletSlot.pane == TabletPane.MARKET else preferred.marketOpen
     fun closePanel(panel: DesktopPanel) {
@@ -127,7 +129,6 @@ internal fun DesktopWorkspace(
     }
     var analyticsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(contextOrderRequest) { if (contextOrderRequest > 0) analyticsOpen = false }
-    val showAlerts = alertsOpen && alerts != null && !tablet
     var alertsWidth by remember { mutableFloatStateOf(380f) }
     val showAnalytics = !showAlerts && analytics != null &&
         (if (tabletSlot != null) tabletSlot.pane == TabletPane.ANALYSIS else analyticsOpen)
@@ -142,11 +143,12 @@ internal fun DesktopWorkspace(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             fun measurePanels(sidebar: Boolean) = desktopPanelGeometry(maxWidth.value, maxHeight.value, wide || tabletSlot != null,
                 preferred.copy(marketOpen = sidebar, orderOpen = orderInline,
-                    sidebarWidth = if (showAlerts) alertsWidth else preferred.sidebarWidth),
+                    sidebarWidth = if (showAlerts) alertsWidth else preferred.sidebarWidth,
+                    tabletSidebarWidth = if (showAlerts) alertsWidth else preferred.tabletSidebarWidth),
                 flowInline, showAnalytics, railWidth, tablet)
             val measured = measurePanels(sidebarInline)
             // A narrow window cannot fit the chart, order book and a usable alert list side by side.
-            val overlayAlerts = showAlerts && measured.sidebar.value < 280f
+            val overlayAlerts = showAlerts && (overlay || measured.sidebar.value < if (tablet) 320f else 280f)
             val layout = if (overlayAlerts) measurePanels(false) else measured
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -250,7 +252,8 @@ internal fun DesktopWorkspace(
                         modifier = Modifier.guideAnchor(GuideTarget.PANELS)) {
                         showSocial(false)
                         if (showAlerts) onOpenAlerts?.invoke()
-                        if (tabletSlot != null) tabletSlot.toggle(TabletPane.MARKET)
+                        if (tabletSlot != null && showAlerts) tabletSlot.pane = TabletPane.MARKET
+                        else if (tabletSlot != null) tabletSlot.toggle(TabletPane.MARKET)
                         else if (showAnalytics || showAlerts) { analyticsOpen = false; setOpen(DesktopPanel.MARKET, true) }
                         else setOpen(DesktopPanel.MARKET, !preferred.marketOpen)
                     }
@@ -258,10 +261,12 @@ internal fun DesktopWorkspace(
                     if (tabletSlot != null || toggleFloatingOrder != null || wide || WorkspacePanel.ORDER in detached || onCompactOrderOpen != null)
                         RailToggle(AppIcons.OrderEntry, "下单", "rail-order", if (toggleFloatingOrder != null) floatingOrder else orderSelected || (WorkspacePanel.ORDER in detached && preferred.orderOpen)) {
                             showSocial(false)
+                            if (showAlerts && tabletSlot != null) onOpenAlerts?.invoke()
                             if (toggleFloatingOrder != null) {
                                 if (overlay) tabletSlot?.dismiss()
                                 toggleFloatingOrder()
-                            } else if (tabletSlot != null) tabletSlot.toggle(TabletPane.ORDER)
+                            } else if (tabletSlot != null && showAlerts) tabletSlot.pane = TabletPane.ORDER
+                            else if (tabletSlot != null) tabletSlot.toggle(TabletPane.ORDER)
                             else if (onCompactOrderOpen != null && !wide) onCompactOrderOpen()
                             else setOpen(DesktopPanel.ORDER, !preferred.orderOpen)
                         }
@@ -295,11 +300,19 @@ internal fun DesktopWorkspace(
                 }
             }
             if (showAlerts) {
-                val width = if (overlayAlerts) alertsWidth else layout.sidebar.value
+                if (tablet && overlayAlerts) {
+                    Box(Modifier.fillMaxSize().padding(end = railWidth.dp)
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = .18f))
+                        .testTag("tablet-alert-scrim").clickable(onClickLabel = reviewText("收起警报", "Close alerts")) {
+                            onOpenAlerts?.invoke()
+                        })
+                }
+                val width = if (overlayAlerts && tablet) minOf(380f, maxWidth.value - railWidth - 48f)
+                    else if (overlayAlerts) alertsWidth else layout.sidebar.value
                 alerts(Modifier.align(Alignment.CenterEnd).padding(end = railWidth.dp)
                     .width(width.dp).fillMaxHeight())
             }
-            if (tabletSlot != null && overlay && !socialVisible && !floatingOrder) {
+            if (tabletSlot != null && overlay && !showAlerts && !socialVisible && !floatingOrder) {
                 TabletDrawer(tabletSlot, railWidth.dp, market, order, analytics)
             }
             ticketOverlay()

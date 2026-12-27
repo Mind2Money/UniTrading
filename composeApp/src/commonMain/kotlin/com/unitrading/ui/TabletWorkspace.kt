@@ -1,20 +1,29 @@
 package com.unitrading.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.DesktopLayoutPreferences
 
 /** The workspace decides once, using the unobscured window. Dialogs must not reclassify the device. */
 internal val LocalTabletWorkspace = staticCompositionLocalOf { false }
+
+/** The host knows the size before IME padding. A raised keyboard is not a rotation. */
+internal data class TabletPresentation(val portrait: Boolean, val floating: Boolean)
+internal val LocalTabletPresentation = compositionLocalOf<TabletPresentation?> { null }
 
 internal enum class TabletTier { DRAWER, SINGLE, DUAL }
 
@@ -47,10 +56,17 @@ internal fun TabletDrawer(
     analytics: (@Composable (Modifier, () -> Unit) -> Unit)?,
 ) {
     val active = slot.pane ?: return
+    val bottom = active == TabletPane.ORDER && LocalTabletPresentation.current?.portrait == true
     BoxWithConstraints(Modifier.fillMaxSize().padding(end = railWidth)) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = .18f))
             .testTag("tablet-drawer-scrim").clickable(onClickLabel = reviewText("收起面板", "Close panel")) { slot.dismiss() })
         val width = if (active == TabletPane.ANALYSIS) 460.dp else 328.dp
+        if (bottom) {
+            TabletBottomOrder(Modifier.align(Alignment.BottomCenter)) {
+                order(Modifier.fillMaxSize().testTag("desktop-order"), slot::dismiss)
+            }
+            return@BoxWithConstraints
+        }
         Box(Modifier.align(Alignment.CenterEnd).width(minOf(width, maxWidth - 48.dp)).fillMaxHeight()
             .background(TradingColors.Surface).pointerInput(Unit) { /* Block touches through panel gaps. */ }
             .testTag("tablet-drawer")) {
@@ -63,6 +79,21 @@ internal fun TabletDrawer(
                 TabletPane.ANALYSIS -> analytics?.invoke(fill.testTag("desktop-analytics"), slot::dismiss)
             }
         }
+    }
+}
+
+/** Shared by live trading and replay. Keep the chart visible above a portrait ticket. */
+@Composable
+internal fun TabletBottomOrder(modifier: Modifier, content: @Composable () -> Unit) {
+    val slide = remember { Animatable(1f) }
+    LaunchedEffect(Unit) { slide.animateTo(0f, tween(165)) }
+    BoxWithConstraints(modifier.imePadding().widthIn(max = 356.dp).fillMaxWidth()) {
+        val available = if (maxHeight < 540.dp) maxHeight else minOf(680.dp, maxHeight * .62f)
+        Surface(
+            Modifier.fillMaxWidth().height(available).offset { IntOffset(0, (available.toPx() * slide.value).toInt()) }
+                .testTag("tablet-bottom-order"),
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            color = TradingColors.Surface, shadowElevation = 10.dp, content = content)
     }
 }
 

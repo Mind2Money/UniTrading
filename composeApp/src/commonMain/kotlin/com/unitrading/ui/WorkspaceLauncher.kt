@@ -3,6 +3,8 @@ package com.unitrading.ui
 import androidx.compose.foundation.BorderStroke
 import com.unitrading.app.ChartTemplate
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import com.unitrading.chart.TabletMenuSurface
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -50,8 +52,17 @@ internal fun WorkspaceAddButton(modifier: Modifier, enabled: Boolean, launcher: 
         }
         if (launcher != null && expanded && enabled) {
             val tablet = LocalTabletWorkspace.current
-            DropdownMenu(true, { expanded = false }, Modifier.width(if (tablet) 352.dp else 300.dp)
-                .heightIn(max = if (tablet) tabletMenuHeight() else 540.dp).testTag("workspace-new-menu"),
+            if (tablet) {
+                TabletMenuSurface(Modifier.testTag("workspace-new-menu"), { expanded = false },
+                    rememberScrollState(), compact = true, menuDesignWidth = 304.dp) {
+                    Text(if (english) "New tab" else "新建标签页",
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.titleSmall, color = TradingColors.Ink)
+                    HorizontalDivider(color = TradingColors.Border)
+                    WorkspaceChoices(launcher, english) { expanded = false }
+                }
+            } else DropdownMenu(true, { expanded = false }, Modifier.width(300.dp)
+                .heightIn(max = 540.dp).testTag("workspace-new-menu"),
                 shape = RoundedCornerShape(12.dp), containerColor = TradingColors.Surface,
                 border = BorderStroke(1.dp, TradingColors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp) {
                 WorkspaceChoices(launcher, english) { expanded = false }
@@ -62,6 +73,7 @@ internal fun WorkspaceAddButton(modifier: Modifier, enabled: Boolean, launcher: 
 
 @Composable
 internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismiss: () -> Unit) {
+    val tablet = LocalTabletWorkspace.current
     val catalog = action.community.catalog
     val local = action.local().asReversed()
     val canCreate = action.canCreate()
@@ -80,8 +92,8 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
     fun t(cn: String, en: String) = if (english) en else cn
     @Composable fun choice(label: String, icon: ImageVector, tag: String, tint: Color = TradingColors.Muted,
         end: ImageVector? = null, openedElsewhere: Boolean = false, enabled: Boolean = true, select: () -> Unit) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = if (LocalTabletWorkspace.current) 48.dp else 38.dp)
-            .clip(RoundedCornerShape(7.dp)).clickable(enabled = enabled, onClick = select).testTag(tag).padding(horizontal = 10.dp, vertical = 7.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = if (tablet) 41.dp else 38.dp)
+            .clip(RoundedCornerShape(7.dp)).clickable(enabled = enabled, onClick = select).testTag(tag).padding(horizontal = 10.dp, vertical = if (tablet) 4.dp else 7.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(icon, null, Modifier.size(17.dp), tint = tint)
             Text(label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -97,12 +109,20 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
     val desktop = LocalChartPlatform.current == ChartPlatform.DESKTOP
     @Composable fun group(count: Int, heading: String, title: String, icon: ImageVector,
         tag: String, list: @Composable () -> Unit) {
-        if (!desktop || count <= DIRECT_LAYOUT_LIMIT) {
+        if ((!desktop && !tablet) || count <= DIRECT_LAYOUT_LIMIT) {
             caption("$heading  ·  $count")
             list()
             return
         }
         var expanded by remember(action) { mutableStateOf(false) }
+        if (tablet) {
+            // Expand in place, so a long list also fits next to the right edge in portrait.
+            choice("$title  ·  $count", icon, tag, end = if (expanded) AppIcons.ExpandLess else AppIcons.ChevronRight) {
+                expanded = !expanded
+            }
+            if (expanded) Column(Modifier.testTag("$tag-menu").padding(start = 10.dp)) { list() }
+            return
+        }
         Box {
             choice("$title  ·  $count", icon, tag, end = AppIcons.ChevronRight) { expanded = true }
             DropdownMenu(expanded, { expanded = false },
@@ -126,6 +146,7 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
     if (!canCreate) caption(t("标签已满，可切换已打开的云布局","Tab limit reached. Switch to an open layout."))
     val entries = items
     when {
+        tablet && catalog == null -> Unit
         loading -> caption(t("正在读取云布局…", "Loading layouts…"))
         failed -> choice(t("读取失败，点击重试","Could not load. Retry"), AppIcons.Sync,"workspace-retry") { refresh++ }
         entries == null -> choice(t("登录社区查看云布局","Sign in to view layouts"),AppIcons.AccountCircle,"workspace-login") {
@@ -137,7 +158,7 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
                 t("全部云布局", "All cloud layouts"), AppIcons.Folder, "workspace-all") {
                 entries.sortedByDescending { it.favorite }.forEachIndexed { index, entry ->
                     val opened = entry.title in action.community.names.values
-                    val active = !desktop || action.current()?.let { action.community.names[it] } == entry.title
+                    val active = (!desktop && !tablet) || action.current()?.let { action.community.names[it] } == entry.title
                     choice(entry.title, if (entry.favorite) AppIcons.Star else AppIcons.ViewQuilt, "workspace-template-$index",
                         if (entry.favorite) Color(0xffdf9b21) else TradingColors.Accent,
                         end = if (opened && active) AppIcons.Check else null, openedElsewhere = opened && !active, enabled = canCreate || opened) {

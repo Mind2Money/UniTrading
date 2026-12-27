@@ -102,10 +102,10 @@ class RangeWorkspaceUiTest {
         onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("ETH")
         chooseRth()
         waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("main") == ChartSession.REGULAR }
-        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
         if (onAllNodesWithTag("workspace-blank").fetchSemanticsNodes().isNotEmpty()) onNodeWithTag("workspace-blank").performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
-        onNodeWithTag("chart-symbol").performScrollTo().performClick()
+        onNodeWithTag("chart-symbol").assertIsDisplayed().performClick()
         onNodeWithTag("symbol-option-OTHRZ6").performClick()
         chooseRth()
         waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("c1") == ChartSession.REGULAR }
@@ -332,7 +332,7 @@ class RangeWorkspaceUiTest {
         choose(4)
         waitUntil(timeoutMillis = 5_000) { broker.rangeCharts.value.keys == setOf(first) }
         onNodeWithTag("trading-chart").assertExists()
-        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
         if (onAllNodesWithTag("workspace-blank").fetchSemanticsNodes().isNotEmpty()) onNodeWithTag("workspace-blank").performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(setOf(first), broker.rangeCharts.value.keys)

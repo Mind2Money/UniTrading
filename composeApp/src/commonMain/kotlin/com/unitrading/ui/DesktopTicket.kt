@@ -456,11 +456,18 @@ internal fun DesktopTicket(
         // The available height already excludes system bars and the IME. Keep the draft
         // in the same composition while it changes so typing does not clear field focus.
         val short = touch && maxHeight < 400.dp * scale
-        val scrollCard = touch && maxHeight < 260.dp * scale
+        // On a compact tablet the design units can overstate how much physical
+        // space remains above the keyboard. Keep every footer row reachable.
+        val tabletTicket = touch && LocalTabletWorkspace.current
+        val scrollCard = touch && (maxHeight < 260.dp * scale ||
+            (tabletTicket && with(density) { maxHeight.toPx() } < with(tabletPanelHost()) { 200.dp.toPx() }))
         val base = LocalViewConfiguration.current
-        val view = remember(base, touch, scale) {
+        val view = remember(base, touch, scale, tabletTicket) {
             if (!touch) base else object : ViewConfiguration by base {
-                override val minimumTouchTargetSize = DpSize(48.dp / scale, 48.dp / scale)
+                override val minimumTouchTargetSize = if (tabletTicket) DpSize(
+                    maxOf(base.minimumTouchTargetSize.width, 48.dp) / scale,
+                    maxOf(base.minimumTouchTargetSize.height, 48.dp) / scale,
+                ) else DpSize(48.dp / scale, 48.dp / scale)
             }
         }
         CompositionLocalProvider(LocalViewConfiguration provides view,

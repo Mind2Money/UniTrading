@@ -25,12 +25,15 @@ import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class TabletReplayUiTest {
-    private fun DesktopComposeUiTest.openTabletReplaySetup(platform: ChartPlatform, width: Int, height: Int): OfflineOrderBroker {
+    private fun DesktopComposeUiTest.openTabletReplaySetup(platform: ChartPlatform, width: Int, height: Int, floatOrder: Boolean = false): OfflineOrderBroker {
         val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply {
             replayHistoryArchive = broker.replayArchive
             paused.value = true
             theme.settings.value = ThemeSettings(preset = ThemePreset.LIGHT)
+        }
+        if (floatOrder) kotlinx.coroutines.runBlocking {
+            runtime.tradingPreferences.setDesktopOrderMode(com.unitrading.app.DesktopOrderMode.FLOATING)
         }
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
             Box(Modifier.requiredSize(width.dp, height.dp)) { TradingScreen(runtime) }
@@ -40,7 +43,7 @@ class TabletReplayUiTest {
     }
 
     private fun DesktopComposeUiTest.beginTabletReplay() {
-        onNodeWithTag("replay-begin").performScrollTo().performClick()
+        onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
     }
 
@@ -50,7 +53,7 @@ class TabletReplayUiTest {
             trace("open setup")
             openTabletReplaySetup(platform, width, height)
             val setup = onNodeWithTag("replay-setup").fetchSemanticsNode().boundsInRoot
-            assertTrue(setup.width <= 650f && setup.height <= 700f)
+            assertTrue(setup.width in 509f..514f && setup.height <= 563f)
             onNodeWithTag("replay-risk-row").assertExists()
             trace("capture setup")
             val out = File("../artifacts/tablet-replay").also { it.mkdirs() }
@@ -83,7 +86,7 @@ class TabletReplayUiTest {
             val review = ticketNode("review-order").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             assertTrue(fields.bottom <= review.top + 1f && review.bottom <= panel.bottom + 1f)
             if (height > width) {
-                assertTrue(panel.width <= 430f && panel.top >= height * .25f && panel.bottom <= height + 1f)
+                assertTrue(panel.width <= 357f && panel.top >= height * .25f && panel.bottom <= height + 1f)
             } else {
                 assertTrue(panel.width <= 368f && panel.left >= width / 2f)
             }
@@ -172,6 +175,17 @@ class TabletReplayUiTest {
             onNodeWithText("关闭回放？").assertExists()
             mainClock.autoAdvance = true
         }
+
+    @Test fun portraitRespectsFloatingPreference() = runDesktopComposeUiTest(width = 800, height = 1200) {
+        val broker = openTabletReplaySetup(ChartPlatform.ANDROID, 800, 1200, floatOrder = true)
+        beginTabletReplay()
+        onNodeWithTag("tablet-bottom-order").assertDoesNotExist()
+        onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
+        onNodeWithTag("fullscreen-ticket-drag").assertIsDisplayed()
+        onNodeWithTag("replay-order-collapse").performClick()
+        onNodeWithTag("replay-order-ticket").assertDoesNotExist()
+        assertTrue(broker.placed.isEmpty())
+    }
 
     @Test fun androidLandscape() = checkTablet(ChartPlatform.ANDROID, 1024, 768)
     @Test fun androidPortrait() = checkTablet(ChartPlatform.ANDROID, 800, 1200)

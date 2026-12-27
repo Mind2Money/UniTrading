@@ -31,13 +31,14 @@ internal fun FullscreenOrderOverlay(symbol: String, onClose: () -> Unit, compact
         val ime = WindowInsets.ime.getBottom(density) > 0
         var unobscured by remember(maxWidth) { mutableStateOf(maxHeight) }
         if (tablet && !ime && maxHeight != unobscured) SideEffect { unobscured = maxHeight }
-        val portrait = tablet && (if (ime) maxOf(unobscured, maxHeight) else maxHeight) > maxWidth
+        val portrait = tablet && (LocalTabletPresentation.current?.portrait
+            ?: ((if (ime) maxOf(unobscured, maxHeight) else maxHeight) > maxWidth))
         val colors = TradingColors
         val cardWidth = when {
             tablet -> {
                 val target = maxWidth * (if (portrait) .48f else .36f)
                 // Leave part of the chart available for adjusting entry and protection lines.
-                minOf(maxWidth * .68f, target.coerceIn(328.dp, 384.dp) * density.fontScale.coerceIn(1f, 1.125f))
+                minOf(maxWidth * .68f, target.coerceIn(328.dp, 384.dp) * TabletPanelScale * density.fontScale.coerceIn(1f, 1.125f))
             }
             compact -> 288.dp
             integrated -> 420.dp
@@ -51,7 +52,8 @@ internal fun FullscreenOrderOverlay(symbol: String, onClose: () -> Unit, compact
             integrated -> w * (876f / 520f)
             else -> 720.dp
         }
-        val h = minOf(cardHeight, (maxHeight - 16.dp).coerceAtLeast(1.dp))
+        val available = (maxHeight - 16.dp).coerceAtLeast(1.dp)
+        val h = minOf(cardHeight, available) * if (tablet && available >= 480.dp) TabletPanelScale else 1f
         val margin = with(density) { if (tablet) 8.dp.toPx() else 0f }
         val maxX = with(density) { ((maxWidth - w).toPx() - margin).coerceAtLeast(margin) }
         var measured by remember { mutableIntStateOf(0) }
@@ -78,16 +80,18 @@ internal fun FullscreenOrderOverlay(symbol: String, onClose: () -> Unit, compact
             .testTag("fullscreen-order-ticket"), shape = RoundedCornerShape(if (integrated) 17.dp else 12.dp),
             color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            if (integrated) CompositionLocalProvider(LocalTicketHandle provides handle) {
-                content(Modifier.fillMaxWidth())
-            } else Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().height(44.dp).then(handle).padding(start = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(AppIcons.DragIndicator, null, Modifier.size(18.dp), tint = colors.Muted)
-                    Text("下单 · $symbol", Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                    ActionIcon(AppIcons.Close, "关闭悬浮下单窗", "fullscreen-ticket-close", onClick = onClose)
+            TabletPanelDensity(tablet, host = density) {
+                if (integrated) CompositionLocalProvider(LocalTicketHandle provides handle) {
+                    content(Modifier.fillMaxWidth())
+                } else Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().height(44.dp).then(handle).padding(start = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(AppIcons.DragIndicator, null, Modifier.size(18.dp), tint = colors.Muted)
+                        Text("下单 · $symbol", Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                        ActionIcon(AppIcons.Close, "关闭悬浮下单窗", "fullscreen-ticket-close", onClick = onClose)
+                    }
+                    DividerLine()
+                    content(Modifier.weight(1f).fillMaxWidth())
                 }
-                DividerLine()
-                content(Modifier.weight(1f).fillMaxWidth())
             }
         }
     }

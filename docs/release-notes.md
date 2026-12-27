@@ -2,6 +2,11 @@
 
 ## 简体中文
 
+- 平板点击「＋」可选空白布局、复制当前布局或使用模板。Android 平板还可以在新标签打开云布局。布局设置改为按钮下拉菜单。
+- 平板布局、回放选择和软件设置按 80% 显示。收窄指标列表和参数面板，减小图表快捷菜单行距，移除图表全屏顶栏多余的警报按钮。
+- 平板横屏从右侧下单，竖屏从底部下单。独立浮窗和图表全屏时仍可拖动下单窗，回放也沿用此布局。旋转屏幕保留编辑中的下单内容。
+- 平板警报从右侧展开，设置支持分类和搜索。价格轴、布局、指标、绘图、回放、下单浮窗和平仓弹窗按可用屏幕尺寸限制宽高，键盘弹出时仍可滚动操作。
+
 - 平板沿用桌面多标签工作区，可左右滑动、排序和关闭标签，不能拖出独立窗口。按可用宽度切换双侧栏、单侧栏或抽屉。持仓、挂单、成交、平仓记录和底部资金栏与桌面一致。
 - 平板的浮动下单窗、图表与绘图快捷菜单、Pine 指标、布局及设置窗口随可用空间调整。长按图表可打开快捷菜单，内容较长时可滚动。
 
@@ -55,6 +60,11 @@
 - 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
 
 ## English
+
+- On tablets, tap + to start with a blank layout, a duplicate or a template. Android tablets can also open cloud layouts in a new tab. Layout settings now open below the button.
+- Tablet layout controls, replay setup and settings use 80% scale. Indicator windows are narrower and context menus have less spacing. The extra alert button is gone from the full-screen chart toolbar.
+- On tablets the order ticket opens on the right in landscape and from the bottom in portrait. Floating and fullscreen tickets stay draggable. Replay follows the same preference, and rotating the device retains order edits.
+- Tablet alerts open on the right. Settings now include categories and search. Price menus, layouts, indicators, drawing settings, replay setup, floating tickets and flatten dialogs fit the available screen. Content can scroll when the keyboard is visible.
 
 - Tablets now use the desktop workspace with scrollable, reorderable tabs that stay in the app. Panels switch between two columns, one column and a drawer. Positions, orders, fills, closed trades and the account strip follow the desktop layout.
 - Floating tickets, chart and drawing menus, Pine indicators, layouts and settings adapt to available tablet space. Long-press the chart to open the scrollable context menu.

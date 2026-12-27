@@ -40,17 +40,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalViewConfiguration
-import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.unitrading.app.AccountBrackets
@@ -70,39 +66,21 @@ import com.unitrading.broker.*
 import com.unitrading.chart.indicatorLineEffect
 import com.unitrading.chart.parseHexColor
 
-private const val TabletSettingsScale = .90f
 private val LocalOptionHeight = staticCompositionLocalOf { 34.dp }
 
 /** Only the available window height can resize this surface. Each page scrolls inside it. */
 @Composable
 internal fun SettingsDialogSurface(tablet: Boolean, windowHeight: Dp, content: @Composable () -> Unit) {
-    val scale = if (tablet) TabletSettingsScale else 1f
-    val width = if (tablet) 760.dp else 836.dp
-    val availableHeight = windowHeight * .9f
-    val height = if (tablet) minOf(864.dp, availableHeight) else minOf(780.dp, availableHeight)
-    val safe = if (tablet) Modifier.safeDrawingPadding().imePadding().padding(12.dp) else Modifier
-    Surface(safe.widthIn(max = width).fillMaxWidth().height(height).testTag("settings-window"),
-        shape = RoundedCornerShape(14.dp), color = TradingColors.Surface,
-        border = BorderStroke(1.dp, TradingColors.Border)) {
-        if (tablet) {
-            // Scale layout and text together, preserving the user's font scale and 48dp touch targets.
-            val host = LocalDensity.current
-            val compact = remember(host) { Density(host.density * scale, host.fontScale) }
-            val configuration = LocalViewConfiguration.current
-            val touch = 48.dp / scale
-            val gestures = remember(configuration) {
-                object : ViewConfiguration by configuration {
-                    override val minimumTouchTargetSize = DpSize(touch, touch)
-                }
-            }
-            CompositionLocalProvider(
-                LocalDensity provides compact,
-                LocalViewConfiguration provides gestures,
-                LocalMinimumInteractiveComponentSize provides touch,
-                LocalOptionHeight provides touch,
-                content = content,
-            )
-        } else content()
+    TabletLargeContent(tablet, width = 784.dp, height = 864.dp) {
+        val width = if (tablet) 760.dp else 836.dp
+        val height = minOf(if (tablet) 864.dp else 780.dp, windowHeight * .9f)
+        val safe = if (tablet) Modifier.padding(12.dp) else Modifier
+        Surface(safe.widthIn(max = width).fillMaxWidth().height(height).testTag("settings-window"),
+            shape = RoundedCornerShape(14.dp), color = TradingColors.Surface,
+            border = BorderStroke(1.dp, TradingColors.Border)) {
+            if (tablet) CompositionLocalProvider(LocalOptionHeight provides 54.dp, content = content)
+            else content()
+        }
     }
 }
 
@@ -392,12 +370,14 @@ internal fun SettingsPage(
     val home = rememberSaveableStateHolder()
     val categories: @Composable () -> Unit = {
         Column(Modifier.background(colors.Surface).testTag("settings-page")) {
-            if (!LocalPhoneWide.current) PageTopBar("设置", panel = desktopPanel, actions = {
+            if (!LocalPhoneWide.current) PageTopBar("设置", panel = desktopPanel || LocalTabletWorkspace.current, actions = {
                 barActions()
                 if (onClose != null) ActionIcon(AppIcons.Close, "关闭设置", "close-settings", onClick = onClose)
             })
             if (!LocalPhoneWide.current) DividerLine()
-            if (onWorkspaceGuide != null && !showSettingsGuide && !settingsGuideDismissed && InterfaceGuide.SETTINGS !in tradingPreferences.viewedGuides) {
+            val hideIntroForKeyboard = LocalTabletWorkspace.current && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            if (!hideIntroForKeyboard && onWorkspaceGuide != null && !showSettingsGuide && !settingsGuideDismissed &&
+                InterfaceGuide.SETTINGS !in tradingPreferences.viewedGuides) {
                 Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("settings-guide-intro"),
                     color = scheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -1147,11 +1127,13 @@ private fun SettingsLayout(
     val guidePage = LocalGuideAnchors.current?.activeTarget?.settingsPage
     LaunchedEffect(guidePage) { if (guidePage != null) selected = guidePage }
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val wide = landscape || desktopPanel && maxWidth >= 660.dp
-        val paged = landscape || desktopPanel && (dialog || maxWidth >= 500.dp)
+        val tablet = dialog && LocalTabletWorkspace.current
+        val wide = landscape || desktopPanel && maxWidth >= 660.dp ||
+            tablet && maxWidth >= 660.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val paged = landscape || tablet || desktopPanel && (dialog || maxWidth >= 500.dp)
         val sidebarWidth = if (landscape) (maxWidth*.29f).coerceIn(149.dp,249.dp) else if (LocalLanguage.current == UiLanguage.ENGLISH && maxWidth >= 780.dp) 220.dp else 184.dp
         var query by rememberSaveable { mutableStateOf("") }
-        val search = (landscape || desktopReview) && guidePage == null
+        val search = (landscape || desktopReview || tablet) && guidePage == null
         val words = if (search) query.trim() else ""
         val matches = if (words.isEmpty()) null else findFeatures(words)
         val choices = steps.filter { it.targets.first() == it.targets.first().settingsPage || landscape && it.targets.first() == GuideTarget.SETTINGS_RISK }
@@ -1163,7 +1145,7 @@ private fun SettingsLayout(
                 val target = step.targets.first()
                 val chosen = target == active
                 val size = if (wide) Modifier.fillMaxWidth() else Modifier
-                Row(size.heightIn(min = if(landscape) 38.dp else 42.dp).clip(RoundedCornerShape(8.dp))
+                Row(size.heightIn(min = if(landscape) 38.dp else if (tablet) 48.dp else 42.dp).clip(RoundedCornerShape(8.dp))
                     .background(if (chosen) colors.Selection else Color.Transparent)
                     .testTag("settings-nav-${target.name}")
                     .selectable(chosen, role = Role.Tab) { selected = target; query = "" }

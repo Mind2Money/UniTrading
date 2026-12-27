@@ -177,7 +177,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
         // Keep sufficient room for the platform's minimum touch-target sizing as well.
         maxOf(340.dp, with(density) { widest.toDp() } + 120.dp)
     } else 0.dp
-    val itemSize = if (phone) Modifier else if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
+    val itemSize = if (phone || LocalTabletWorkspace.current) Modifier else if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
         val frame = when {
             phone -> Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu")
@@ -280,7 +280,7 @@ internal fun OrderAction(
     leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null,
     enabled: Boolean = true, side: Side? = null,
 ) {
-    if (compact && LocalPhonePanel.current) {
+    if (compact && (LocalPhonePanel.current || LocalTabletWorkspace.current)) {
         // Material menu rows impose a 48 dp minimum. Keep two-line protection labels legible.
         Row(modifier.fillMaxWidth().clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
             .heightIn(min = 38.dp).padding(horizontal = 12.dp, vertical = 3.dp),
@@ -295,8 +295,7 @@ internal fun OrderAction(
         return
     }
     if (compact) {
-        val row = if (LocalTabletWorkspace.current) modifier.fillMaxWidth().heightIn(min = 48.dp) else modifier
-        DropdownMenuItem(text, onClick, row, leadingIcon, trailingIcon, enabled)
+        DropdownMenuItem(text, onClick, modifier, leadingIcon, trailingIcon, enabled)
         return
     }
     val colors = TradingColors

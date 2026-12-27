@@ -117,6 +117,35 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
         return bytes.toByteArray().let { it + hash(it, it.size) }
     }
 
+    /** Append only the selected chart, without adopting the sender's global preferences,
+     * device bindings, theme, Pine library or drawings synchronized across all layouts. */
+    fun appendTab(target: Map<String, String>, from: String, to: String): Map<String, String> {
+        val base = json.parseToJsonElement(target.getValue(PREF)).jsonObject.toMutableMap()
+        require((base["selectedWorkspace"]?.jsonPrimitive?.content ?: "main") == from)
+        val extras = base["extraCharts"].rows()
+        val ids = listOf("main") + extras.map { it.id() }
+        val id = Regex("c[1-9][0-9]*")
+        require(from in ids && to.matches(id) && to !in ids && extras.size < ChartPreferences.MAX_EXTRA_CHARTS)
+        val order = (base["workspaceOrder"] as? JsonArray).orEmpty().ifEmpty { ids.map { JsonPrimitive(it) } }
+        require(order.none { it.jsonPrimitive.content == to })
+        base["workspaceOrder"] = JsonArray(order + JsonPrimitive(to))
+        base["extraCharts"] = JsonArray(extras + listOf(buildJsonObject { put("id", to) }))
+        val source = json.parseToJsonElement(files.getValue(PREF)).jsonObject
+        val root = source["selectedWorkspace"]?.jsonPrimitive?.content ?: "main"
+        require(root == "main" || root.matches(id))
+        val chart = CloudArchive(0, files.filterKeys { it == PREF || move(it, root, to) != null })
+        val result = chart.transplant(root, to, target + (PREF to JsonObject(base).toString()), false)
+        val prefs = json.parseToJsonElement(result.getValue(PREF)).jsonObject.toMutableMap()
+        for (key in shared) {
+            if (key in base) prefs[key] = base.getValue(key) else prefs.remove(key)
+        }
+        val axis = source["workspaceAxes"].mapOrEmpty()[root] ?: source["priceAxis"] ?: JsonObject(emptyMap())
+        prefs["workspaceAxes"] = JsonObject(base["workspaceAxes"].mapOrEmpty() + (to to axis))
+        val updated = JsonObject(prefs).toString()
+        json.decodeFromString<ChartPreferences>(updated).validate()
+        return result + (PREF to updated)
+    }
+
     /** Mirror Tab.transplant. Reject a Range workspace before changing any phone state. */
     fun transplant(from: String, to: String, target: Map<String, String>, phone: Boolean): Map<String, String> {
         require(from.isNotBlank() && to.isNotBlank())
