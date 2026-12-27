@@ -3606,7 +3606,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         AccountAnalyticsPage(mainSession.account, mainAnalyticsTrades, Modifier.weight(1f).fillMaxWidth(),
                                             name = aliases.account(plugin.descriptor.id, mainSession.account), cachedSinceMs = mainCachedTrades.minOfOrNull { it.closedAtMs }, showHeading = false,
                                             ledgerAccount = LedgerAccount(plugin.descriptor, loginName, mainAccountId),
-                                            snapshot = mainAccount, instruments = catalog.instruments)
+                                            snapshot = mainAccount, instruments = catalog.instruments,
+                                            historyStore = runtime.analyticsCache.history,
+                                            historyProvider = plugin as? com.unitrading.broker.AnalyticsHistoryProvider)
                                     }
                                 }
                             } } else null,

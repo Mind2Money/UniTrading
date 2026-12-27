@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 桌面和平板分析默认按平仓交易日汇总，优先使用券商提供的日期，再按交易所时段归属。可切换芝加哥或 UTC 自然日。月历区分未查、待核对、已见成交和已核实无交易。
+- 在「分析 → 数据核对」按需补查当前账户和合约的缺口。TDV 核实可见成交配对和费用，Rithmic 在近 7 天内重放并核对持仓。缺少完整性证明时保留缺口。可预览并导入[标准 CSV 对账单](analytics-statement.md)，只加入核验通过的新增记录。补查和导入记录仅保存在本机分析中，清除保存的登录时一并删除。
 - 桌面和平板的交易分析侧栏可展开查看，新增紧凑指标栏、并排盈亏图和月历、近期平仓及待确认明细。沿用现有交易记录、时区和统计口径，配色跟随软件主题。
 - 桌面和平板在「交易明细」分别显示委托、成交与平仓。可按开平两端订单号或成交号查找，核对分批成交、配对依据和费用。单边成交不计作平仓，旧记录缺少的编号不推算。
 - Windows 和 Android 手机、平板上的 Tradovate 登录窗口在成功后保留 5 秒，方便确认密码保存提示。点击“立即返回”可跳过倒计时。Android 还会在返回登录页时刷新系统自动填充状态。
@@ -70,6 +72,8 @@
 
 ## English
 
+- Desktop and tablet analytics group closes by the broker trade date or exchange session. Switch to Chicago or UTC calendar days. The calendar distinguishes missing data, partial coverage, executions and verified empty days.
+- Use Analytics → Review for a read-only gap check. TDV checks visible fill pairs and fees. Rithmic replays the last seven days and verifies positions. Incomplete coverage stays flagged. Preview a [normalized CSV statement](analytics-statement.md) to add validated new records only. Supplemental records stay on this device and are removed when saved logins are forgotten.
 - Desktop and tablet analytics now expand from the side panel, with compact metrics, a chart and calendar, recent closes, and pending results. Theme colors, trade data, time zones, and calculation rules are shared with the existing app.
 - Desktop and tablet analytics separate orders, fills and closed trades. Search either order or fill ID to review partial allocations, matching evidence and fees. A single fill never counts as a close. Missing identifiers in older records stay unknown.
 - On Windows and Android phones and tablets, the Tradovate window stays open for five seconds after sign-in so you can respond to a password prompt. Choose “Return now” to skip the countdown. Android also checks the autofill service again when you return from Settings.

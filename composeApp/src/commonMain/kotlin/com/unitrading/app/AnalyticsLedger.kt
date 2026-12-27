@@ -2,7 +2,6 @@ package com.unitrading.app
 
 import com.unitrading.broker.*
 import kotlinx.datetime.*
-import kotlin.time.Instant
 
 /** One login and subaccount only. Identifiers stay opaque, even if a broker embeds separators. */
 internal data class LedgerAccount(val broker: BrokerDescriptor, val login: String, val accountId: String)
@@ -56,12 +55,13 @@ private fun replayDifferences(account: LedgerAccount?, snapshot: AccountSnapshot
 internal fun analyticsLedger(
     account: LedgerAccount?, snapshot: AccountSnapshot?, all: List<ClosedTrade>,
     symbol: String?, month: LocalDate?, zone: TimeZone,
+    dates: AnalysisDates = AnalysisDates(false, zone, CmeTradingCalendars.snapshots.value),
+    historical: List<Execution> = emptyList(),
 ): AnalyticsLedger {
     if (snapshot != null && snapshot.accountId != account?.accountId) return AnalyticsLedger(account, emptyList(), emptyList())
-    fun includes(contract: String, whenMs: Long): Boolean {
+    fun includes(contract: String, date: LocalDate): Boolean {
         if (symbol != null && contract != symbol) return false
         if (month == null) return true
-        val date = Instant.fromEpochMilliseconds(whenMs).toLocalDateTime(zone).date
         return date.month == month.month && date.year == month.year
     }
     val mismatch = replayDifferences(account, snapshot)
@@ -71,10 +71,15 @@ internal fun analyticsLedger(
     val linked = mutableMapOf<FillKey, MutableList<ClosedTrade>>()
     fun register(fill: Execution) {
         val first = originals.getOrPut(fill.key) { fill }
-        if (first != fill) conflicts += fill.key
+        if (first != fill) {
+            if (first.copy(tradingDay = null) != fill.copy(tradingDay = null) ||
+                first.tradingDay != null && fill.tradingDay != null && first.tradingDay != fill.tradingDay) conflicts += fill.key
+            else if (first.tradingDay == null) originals[fill.key] = fill
+        }
     }
     live.forEach(::register)
     val liveKeys = originals.keys.toSet()
+    historical.forEach(::register)
     for (row in all) {
         val pair = row.evidence ?: continue
         for (fill in listOf(pair.first, pair.second)) {
@@ -87,7 +92,7 @@ internal fun analyticsLedger(
     val results = originals.mapNotNull { (key, fill) ->
         val closes = linked[key].orEmpty()
         // A close in this month must also expose the other leg from a previous month.
-        if (!includes(fill.symbol, fill.timeMs) && closes.none { includes(it.symbol, it.closedAtMs) }) return@mapNotNull null
+        if (!includes(fill.symbol, dates.fill(fill)) && closes.none { includes(it.symbol, dates.close(it).date) }) return@mapNotNull null
         val amount = closes.quantity { it.lotsHundredths }
         val problem = when {
             key in conflicts || amount == null || amount !in 0..fill.lotsHundredths -> FillIssue.CONFLICT
@@ -99,7 +104,7 @@ internal fun analyticsLedger(
             key in liveKeys && positions[fill.symbol].orEmpty().any { it.side == fill.side && it.lotsHundredths > 0 } -> null
             else -> FillIssue.NO_PAIR
         }
-        LedgerFill(fill, closes.filter { includes(it.symbol, it.closedAtMs) }, amount.takeUnless { problem == FillIssue.CONFLICT }, problem)
+        LedgerFill(fill, closes.filter { includes(it.symbol, dates.close(it).date) }, amount.takeUnless { problem == FillIssue.CONFLICT }, problem)
     }.sortedByDescending { it.fill.timeMs }
     val byOrder = results.filter { it.fill.orderId.isNotBlank() }.groupBy { OrderKey(it.fill.symbol, it.fill.orderId) }
     val pending = snapshot?.orders.orEmpty().filter { it.id.isNotBlank() }
@@ -107,7 +112,7 @@ internal fun analyticsLedger(
     val orders = (byOrder.keys + pending.keys).mapNotNull { key ->
         val order = pending[key]
         val trades = byOrder[key].orEmpty()
-        if (trades.isEmpty() && (order == null || !includes(key.symbol, order.createdAtMs))) return@mapNotNull null
+        if (trades.isEmpty() && (order == null || !includes(key.symbol, dates.assign(key.symbol, order.createdAtMs).date))) return@mapNotNull null
         LedgerOrder(key, order, trades)
     }.sortedByDescending { it.fills.firstOrNull()?.fill?.timeMs ?: it.pending?.createdAtMs }
     return AnalyticsLedger(account, results, orders)

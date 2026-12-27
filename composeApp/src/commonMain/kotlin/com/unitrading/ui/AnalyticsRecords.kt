@@ -89,13 +89,14 @@ internal fun AnalysisReview(data: AnalysisSnapshot, pending: List<ClosedTrade>, 
             HorizontalDivider(color = TradingColors.Border.copy(alpha = .65f))
             TradeLine(row, data)
         }
-        AnalysisLabel(reviewText("已知净额 $known 笔 · 历史范围受券商返回和本机缓存限制。",
-            "$known known results · History is limited to broker records and the local cache."), Modifier.padding(top = 8.dp))
+        AnalysisLabel(reviewText("已知净额 $known 笔 · 可在数据核对中补查历史。",
+            "$known known results · Check history on the Review tab."), Modifier.padding(top = 8.dp))
     }
 }
 
 @Composable
-internal fun DaySummary(day: LocalDate, rows: List<ClosedTrade>, currency: String) {
+internal fun DaySummary(day: LocalDate, rows: List<ClosedTrade>, data: AnalysisSnapshot) {
+    val currency = data.currency
     val stats = remember(rows) { tradeStatistics(rows) }
     AnalysisPanel(Modifier.testTag("analytics-day-detail")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -103,8 +104,8 @@ internal fun DaySummary(day: LocalDate, rows: List<ClosedTrade>, currency: Strin
             AnalysisNumber((stats.netMicros?.let { money(it, true) } ?: "—") + " $currency",
                 Modifier.horizontalScroll(rememberScrollState()), TradingColors.pnl(stats.netMicros))
         }
-        if (rows.isEmpty()) AnalysisEmpty()
-        else {
+        AnalysisLabel(coverageExplanation(data.coverage[day]), Modifier.padding(top = 5.dp))
+        if (rows.isNotEmpty()) {
             val rate = if (stats.unknown > 0) reviewText("待确认", "Pending") else analyticsRatio(stats.winRate, true)
             AnalysisLabel(reviewText("共 ${stats.total} 笔 · 已知 ${stats.known} 笔 · 胜率 $rate",
                 "${stats.total} closes · ${stats.known} known · Win rate $rate"), Modifier.padding(top = 5.dp))
@@ -183,8 +184,11 @@ internal fun AnalysisRules(data: AnalysisSnapshot, status: String) {
     AnalysisPanel {
         AnalysisTitle(reviewText("数据范围", "Data coverage"))
         AnalysisLabel(status, Modifier.padding(vertical = 6.dp), c.Ink)
-        AnalysisLabel(reviewText("按 ${data.zone.id} 的平仓自然日归类。空白日期仅表示暂无已加载记录，无法确认当天是否有交易。",
-            "Closes are grouped by calendar day in ${data.zone.id}. Blank dates do not establish that no trading took place."))
+        AnalysisLabel(if (data.dates.trading) reviewText("按平仓交易日归类。优先采用券商日期，再查交易所时段。无法归属时保留芝加哥自然日，并在明细中标注。",
+            "Use broker trading dates, then exchange sessions. Unresolved dates use the Chicago calendar and are marked in details.")
+            else reviewText("按 ${data.zone.id} 的平仓自然日归类。", "Calendar day of the close in ${data.zone.id}."))
+        AnalysisLabel(reviewText("交易所日历只能说明交易时段。仅在整段成交历史已核实且没有成交时显示无交易。",
+            "Market hours do not prove account activity. No trades requires complete coverage and zero fills."))
         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = c.Border)
         AnalysisTitle(reviewText("统计口径", "What is counted"))
         AnalysisLabel(reviewText("平仓 ${s.total} 笔 · 已知净额 ${s.known} 笔 · 待确认 ${s.unknown} 笔",

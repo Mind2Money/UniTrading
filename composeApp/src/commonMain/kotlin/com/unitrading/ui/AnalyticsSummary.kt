@@ -189,13 +189,14 @@ internal fun AnalysisCalendar(data: AnalysisSnapshot, change: (LocalDate) -> Uni
                     val inMonth = date.month == data.month.month
                     val st = perDay.getValue(date)
                     val net = st.netMicros.takeIf { inMonth }
-                    val unknown = inMonth && st.unknown > 0
+                    val coverage = data.coverage[date]
+                    val unknown = inMonth && (st.unknown > 0 || coverage == DateCoverage.PARTIAL || coverage == DateCoverage.FILLS)
                     val tint = c.pnl(net)
                     val selected = date == data.day && inMonth
                     val shape = RoundedCornerShape(6.dp)
                     val desc = when {
                         !inMonth -> date.toString()
-                        st.total == 0 -> reviewText("$date，暂无已加载记录", "$date, no records loaded")
+                        st.total == 0 -> "$date · " + coverageExplanation(coverage)
                         else -> "$date  " + (net?.let { money(it, true) } ?: "—") +
                             reviewText("，已知 ${st.known} 笔，待确认 ${st.unknown} 笔", ", ${st.known} known, ${st.unknown} pending")
                     }
@@ -215,6 +216,18 @@ internal fun AnalysisCalendar(data: AnalysisSnapshot, change: (LocalDate) -> Uni
                                 color = if (!inMonth) c.Muted.copy(alpha = .44f) else if (date == data.today) c.Accent else c.Ink)
                             if (unknown) Canvas(Modifier.size(6.dp)) { drawCircle(c.Caution) }
                         }
+                        if (inMonth && st.total == 0) {
+                            val label = when (coverage) {
+                                DateCoverage.EMPTY -> reviewText("无交易", "None")
+                                DateCoverage.FILLS -> reviewText("成交", "Fills")
+                                DateCoverage.PARTIAL -> reviewText("待核", "Check")
+                                DateCoverage.CLOSED -> reviewText("休市", "Closed")
+                                DateCoverage.MISSING -> if (detail) reviewText("未查", "Gap") else "·"
+                                else -> ""
+                            }
+                            if (label.isNotEmpty()) AnalysisNumber(label, Modifier.fillMaxWidth(),
+                                if (unknown) c.Caution else c.Muted, 10, TextAlign.Center)
+                        }
                         if (inMonth && st.total > 0) {
                             val label = net?.let { compactPnl(it).removeSuffix(".00") } ?: "—"
                             AnalysisNumber(label, Modifier.fillMaxWidth(), if (net == null) c.Caution else tint,
@@ -229,7 +242,7 @@ internal fun AnalysisCalendar(data: AnalysisSnapshot, change: (LocalDate) -> Uni
                 val total = remember(data.daily, week) {
                     tradeStatistics(week.filter { it.month == data.month.month }.flatMap { data.daily[it].orEmpty() })
                 }
-                val caption = if (total.unknown > 0) reviewText("周已知净额", "Known weekly net") else reviewText("周汇总", "Week")
+                val caption = if (total.unknown > 0 || week.any { data.coverage[it] in listOf(DateCoverage.PARTIAL, DateCoverage.MISSING, DateCoverage.FILLS) }) reviewText("周已知净额", "Known weekly net") else reviewText("周汇总", "Week")
                 Text("$caption  ${total.netMicros?.let { money(it, true) } ?: "—"}   ·   " + reviewText("${total.total} 笔", "${total.total} trades"),
                     Modifier.fillMaxWidth().padding(vertical = 4.dp), fontSize = 11.sp, lineHeight = 14.sp,
                     textAlign = TextAlign.End, color = c.pnl(total.netMicros))
@@ -237,9 +250,9 @@ internal fun AnalysisCalendar(data: AnalysisSnapshot, change: (LocalDate) -> Uni
         }
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Canvas(Modifier.size(6.dp)) { drawCircle(c.Caution) }
-            Text(reviewText("有待确认记录", "Pending"), fontSize = 11.sp, lineHeight = 16.sp, color = c.Muted)
+            Text(reviewText("待核对", "Check"), fontSize = 11.sp, lineHeight = 16.sp, color = c.Muted)
             Spacer(Modifier.weight(1f))
-            Text(reviewText("空白不代表无交易", "Blank days may have missing data"), fontSize = 11.sp, lineHeight = 16.sp, color = c.Muted)
+            Text(reviewText("· 未查　无交易须完整核实", "· Missing   None = verified"), fontSize = 11.sp, lineHeight = 16.sp, color = c.Muted)
         }
     }
 }

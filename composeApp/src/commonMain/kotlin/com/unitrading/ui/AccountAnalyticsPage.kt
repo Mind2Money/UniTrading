@@ -46,12 +46,24 @@ internal fun analyticsRatio(value: Double?, percent: Boolean = false): String = 
 @Composable
 internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade>, modifier: Modifier = Modifier, name: String = account.name, cachedSinceMs: Long? = null,
     showHeading: Boolean = true, replayMode: Boolean = false,
-    ledgerAccount: LedgerAccount? = null, snapshot: AccountSnapshot? = null, instruments: List<Instrument> = emptyList()) {
+    ledgerAccount: LedgerAccount? = null, snapshot: AccountSnapshot? = null, instruments: List<Instrument> = emptyList(),
+    historyStore: AnalyticsHistoryStore? = null, historyProvider: AnalyticsHistoryProvider? = null) {
     val language = LocalLanguage.current
+    val desktop = desktopReview
+    val workspace = !showHeading && !replayMode && (desktop || LocalTabletWorkspace.current)
+    val tradingScope = ledgerAccount?.takeIf { workspace && it.accountId == account.id && snapshot?.accountId == account.id }
+    val history = if (tradingScope != null && historyStore != null)
+        rememberAnalysisHistory(historyStore, historyProvider, tradingScope, trades, snapshot?.executions.orEmpty()) else null
+    val book = history?.book ?: HistoryBook()
+    val supplemented = remember(trades, book.trades) { mergeHistory(trades, book.trades) }
+    val loaded = supplemented.rows
     var symbol by remember { mutableStateOf<String?>(null) }
-    var zoneId by remember { mutableStateOf("America/Chicago") }
-    val zone = remember(zoneId) { TimeZone.of(zoneId) }
-    val today = Clock.System.now().toLocalDateTime(zone).date
+    var zoneId by remember { mutableStateOf(if (workspace) "CME" else "America/Chicago") }
+    val zone = remember(zoneId) { if (zoneId == "CME") chicagoZone else TimeZone.of(zoneId) }
+    val calendar = if (workspace) CmeTradingCalendars.snapshots.collectAsState().value else CmeTradingCalendars.snapshots.value
+    val dates = remember(zoneId, calendar) { AnalysisDates(zoneId == "CME", zone, calendar) }
+    val now = Clock.System.now().toEpochMilliseconds()
+    val today = dates.assign(symbol ?: "ES", now).date
     val initialDate = if (replayMode) trades.maxByOrNull { it.closedAtMs }?.closeDate(zone) ?: today else today
     var month by remember { mutableStateOf(LocalDate(initialDate.year, initialDate.month, 1)) }
     var monthOnly by remember { mutableStateOf(!replayMode) }
@@ -60,35 +72,35 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
     var showTrades by remember { mutableStateOf(false) }
     val currency = account.currency
     val live = snapshot?.takeIf { it.accountId == account.id && ledgerAccount?.accountId == account.id }
-    val symbols = remember(trades, live?.executions, live?.orders) {
-        (trades.map { it.symbol } + live?.executions.orEmpty().map { it.symbol } +
+    val symbols = remember(loaded, live?.executions, live?.orders, book.executions) {
+        (loaded.map { it.symbol } + book.executions.map { it.symbol } + live?.executions.orEmpty().map { it.symbol } +
             live?.orders.orEmpty().map { it.request.symbol }).distinct().sorted()
     }
     val effectiveSymbol = symbol?.takeIf { it in symbols }
-    val filtered = remember(trades, effectiveSymbol) { trades.filter { effectiveSymbol == null || it.symbol == effectiveSymbol } }
-    val daily = remember(filtered, zone) { filtered.groupBy { it.closeDate(zone) } }
-    val monthRecords = remember(filtered, zone, month) { filtered.filter { val d = it.closeDate(zone); d.year == month.year && d.month == month.month } }
+    val filtered = remember(loaded, effectiveSymbol) { loaded.filter { effectiveSymbol == null || it.symbol == effectiveSymbol } }
+    val daily = remember(filtered, dates) { filtered.groupBy { dates.close(it).date } }
+    val monthRecords = remember(filtered, dates, month) { filtered.filter { val d = dates.close(it).date; d.year == month.year && d.month == month.month } }
     val records = if (monthOnly) monthRecords else filtered
-    val desktop = desktopReview
-    // Only the analysis rail uses the new layout. Phone account pages and replay stay unchanged.
-    val workspace = !showHeading && !replayMode && (desktop || LocalTabletWorkspace.current)
     val pending = remember(records, desktop, workspace) {
         if (desktop || workspace) records.filter { it.netPnlMicros == null } else emptyList()
     }
     val stats = remember(records) { tradeStatistics(records) }
-    val chartDays = remember(records, zone) { records.groupBy { it.closeDate(zone) }.toList().sortedBy { it.first } }
+    val chartDays = remember(records, dates) { records.groupBy { dates.close(it).date }.toList().sortedBy { it.first } }
     if (workspace) {
         val nets = remember(chartDays) { chartDays.map { (date, rows) -> date to tradeStatistics(rows).netMicros } }
         val since = cachedSinceMs?.let { kotlin.time.Instant.fromEpochMilliseconds(it).toLocalDateTime(zone).date }
         val period = month.takeIf { monthOnly }
-        val ledger = remember(ledgerAccount, trades, live?.executions, live?.orders, live?.positions,
-            live?.holdingsComplete, effectiveSymbol, period, zone) {
-            analyticsLedger(ledgerAccount, live, trades, effectiveSymbol, period, zone)
+        val ledger = remember(ledgerAccount, loaded, live?.executions, live?.orders, live?.positions,
+            live?.holdingsComplete, effectiveSymbol, period, dates, book.executions) {
+            analyticsLedger(ledgerAccount, live, loaded, effectiveSymbol, period, zone, dates, book.executions)
+        }
+        val coverage = remember(dates, book, effectiveSymbol, month, daily, ledger, today) {
+            calendarCoverage(dates, book, effectiveSymbol, month, now, daily, ledger.fills.map { it.fill })
         }
         val prices = remember(instruments) { instruments.associateBy { it.symbol } }
         AnalysisWorkspace(
             AnalysisSnapshot(name, currency, since, symbols, effectiveSymbol, zone, month, monthOnly, today,
-                cumulative, selectedDay, stats, records, pending, daily, nets, ledger, prices),
+                cumulative, selectedDay, stats, records, pending, daily, nets, ledger, prices, dates, coverage, history, supplemented.conflicts),
             modifier,
             chooseSymbol = { symbol = it; selectedDay = null },
             chooseZone = { zoneId = it; selectedDay = null },

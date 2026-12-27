@@ -61,6 +61,11 @@ class CmeSchedule internal constructor(val days: List<CmeTradeDate>) {
 class CmeSnapshot internal constructor(val revision: String, private val schedules: Map<String, CmeSchedule>) {
     fun session(symbol: String, timeMs: Long) = cmeSessionOrTemplate(schedule(symbol), timeMs)
 
+    /** Coverage of all contracts must include every published interval of that date. */
+    fun tradingDates(date: LocalDate): List<CmeTradeDate> = schedules.values.distinct().mapNotNull { schedule ->
+        schedule.days.getOrNull(schedule.days.binarySearchBy(date) { it.date })
+    }
+
     fun schedule(symbol: String): CmeSchedule? {
         if (schedules.isEmpty()) return null
         val code = futuresProductCode(symbol)

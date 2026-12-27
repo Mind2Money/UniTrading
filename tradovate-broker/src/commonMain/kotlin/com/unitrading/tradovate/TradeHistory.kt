@@ -1,14 +1,31 @@
 package com.unitrading.tradovate
 
 import com.unitrading.broker.*
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.*
+
+/** Only a trading date attached to this execution is evidence for this execution. */
+internal fun JsonObject.fillTradeDate(): String? {
+    val raw = this["tradeDate"] ?: return null
+    val date = when (raw) {
+        is JsonObject -> {
+            val year = raw.long("year")?.takeIf { it in 1970..9999 } ?: return null
+            val month = raw.long("month")?.takeIf { it in 1..12 } ?: return null
+            val day = raw.long("day")?.takeIf { it in 1..31 } ?: return null
+            runCatching { LocalDate(year.toInt(), month.toInt(), day.toInt()) }.getOrNull()
+        }
+        is JsonPrimitive -> runCatching { LocalDate.parse(raw.content) }.getOrNull()
+        else -> null
+    }
+    return date?.takeIf { it.year in 1970..9999 }?.toString()
+}
 
 // A fill may fund multiple pairs. Keep its actual size separate from the quantity allocated to this trade.
 private fun JsonObject.evidenceLeg(symbol: String, side: Side, price: Long, time: Long): Execution? {
     val id = long("id") ?: return null
     val orderId = long("orderId") ?: return null
     val size = long("qty")?.takeIf { it in 1L..Long.MAX_VALUE / 100 } ?: return null
-    return Execution(id.toString(), symbol, side, size * 100, price, time, orderId.toString())
+    return Execution(id.toString(), symbol, side, size * 100, price, time, orderId.toString(), tradingDay = fillTradeDate())
 }
 
 /** Only server fillPair evidence establishes a closed trade. Never invent FIFO matches. */

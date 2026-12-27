@@ -53,7 +53,7 @@ class RithmicBroker(
     private val automaticHistoryLimit: Int = Int.MAX_VALUE,
     private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
     private val ratioStore: RithmicRatioStore? = null,
-) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ChartHistoryRecovery {
+) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ChartHistoryRecovery, AnalyticsHistoryProvider {
     override val descriptor = BrokerDescriptor(credentials.brokerId,
         if (credentials.systemName.trim().startsWith("Rithmic", ignoreCase = true)) credentials.systemName.trim() else "Rithmic · ${credentials.systemName.trim()}",
         "R | Protocol 行情与净额期货账户", simulated = !credentials.environment.live,
@@ -462,11 +462,75 @@ class RithmicBroker(
         try {
             val end = now() / 1_000
             val rows = order.request(Rt.REQUEST_SHOW_FILL_HISTORY, 30_000) {
-                account(); string(Rf.INDEX_FORMAT, "ssboe"); int32(Rf.START_INDEX, (end - 7 * 86_400).toInt()); int32(Rf.FINISH_INDEX, end.toInt()); int32(Rf.USER_MAX_COUNT, 5_000)
+                account(); string(Rf.INDEX_FORMAT, "ssboe"); int32(Rf.START_INDEX, (end - FILL_HISTORY_SECONDS).toInt()); int32(Rf.FINISH_INDEX, end.toInt()); int32(Rf.USER_MAX_COUNT, FILL_HISTORY_LIMIT)
             }
             lock.withLock { rows.mapNotNull { parseFill(it, now()) }.forEach { fills[it.id] = it }; notifiedFills.addAll(fills.keys) }
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { /* Missing history leaves the execution list shorter, never wrong. */ }
+    }
+
+    /**
+     * Explicit analytics action only. The history reader shares replay slots but never
+     * calls connect/resynchronize, publishes account state or touches live fill tracking.
+     */
+    override suspend fun analyticsHistory(accountId: String, symbol: String?, fromMs: Long, untilMs: Long): HistoryBatch {
+        val end = now() / 1_000
+        val startMs = maxOf(fromMs, (end - FILL_HISTORY_SECONDS) * 1_000L)
+        val stopMs = minOf(untilMs, end * 1_000L)
+        if (startMs >= stopMs || end !in FILL_HISTORY_SECONDS..Int.MAX_VALUE.toLong())
+            return HistoryBatch(fromMs, untilMs, gap = HistoryGap.WINDOW)
+        val start = (startMs / 1_000L).toInt()
+        fun net() = positions.values.filter { it.accountId == accountId && (symbol == null || it.symbol == symbol) }
+            .associate { it.symbol to it.net }
+        fun online() = connected && !stopped && !connecting && !synchronizing && orderPlant?.connected == true && pnlPlant?.connected == true
+        val target = lock.withLock {
+            if (!online()) return HistoryBatch(startMs, stopMs, gap = HistoryGap.UNAVAILABLE)
+            if (accountInfos.none { it.id == accountId }) return HistoryBatch(startMs, stopMs, gap = HistoryGap.NO_PERMISSION)
+            ReplayTarget(marketGeneration, checkNotNull(orderPlant), ticker, fcmId, ibId, net())
+        }
+        fun current() = online() && marketGeneration == target.generation && orderPlant === target.order &&
+            accountInfos.any { it.id == accountId }
+        val beforeSend: suspend () -> Boolean = { lock.withLock { current() } }
+        // To verify an earlier gap, we need its complete suffix through the current net
+        // position. Never report the verification suffix as part of the requested interval.
+        var first = true
+        val replay = readFillReplay(accountId, symbol, start, end.toInt()) { left, right ->
+            if (!first) delay(250)
+            first = false
+            val lease = historyScheduler.acquire { 1 }
+            try {
+                target.order.checkedRequest(Rt.REQUEST_SHOW_FILL_HISTORY, 30_000, beforeSend) {
+                    string(Rf.FCM_ID, target.fcm); string(Rf.IB_ID, target.ib); string(Rf.ACCOUNT_ID, accountId)
+                    string(Rf.INDEX_FORMAT, "ssboe"); int32(Rf.START_INDEX, left); int32(Rf.FINISH_INDEX, right)
+                    int32(Rf.USER_MAX_COUNT, FILL_HISTORY_LIMIT)
+                }
+            } finally { lease.release() }
+        }
+        // Old contracts can be absent from today's catalogue. Keep these reference
+        // reads private to the query so the trading catalogue and subscriptions stay put.
+        val localSpecs = lock.withLock { specs.toMutableMap() }
+        val reference = target.ticker
+        if (reference != null && replay.gap == null) {
+            for ((contract, exchange) in replay.exchanges.filterKeys { it !in localSpecs }.entries.take(4)) {
+                val info = try {
+                    specSlots.withPermit {
+                        reference.checkedRequest(Rt.REQUEST_REFERENCE_DATA, 10_000, beforeSend) {
+                            string(Rf.SYMBOL, contract); string(Rf.EXCHANGE, exchange)
+                        }.lastOrNull { it.str(Rf.SYMBOL) == contract && it.str(Rf.EXCHANGE) == exchange && it.has(Rf.MIN_FPRICE_CHANGE) }
+                    }
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { break }
+                info?.let(::mapInstrument)?.let { localSpecs[contract] = it }
+            }
+        }
+        val state = lock.withLock {
+            if (!current()) return HistoryBatch(startMs, stopMs, gap = HistoryGap.FAILED, pages = replay.pages)
+            val recent = fills.values.filter { it.accountId == accountId && (symbol == null || it.symbol == symbol) &&
+                it.timeMs >= start * 1_000L }
+            val stable = accountId in financials && net() == target.net && recent.none { it.timeMs >= end * 1_000L }
+            ReplayState(orders.filterValues { it.accountId == accountId }, rmsBooks.value[accountId]?.products.orEmpty(), recent, stable)
+        }
+        return replay.reconcileHistory(accountId, startMs, stopMs, localSpecs, state.orders, state.fees, target.net, state.known, state.stable)
     }
 
     private suspend fun refreshBrackets(order: RithmicPlant, accountId: String) {

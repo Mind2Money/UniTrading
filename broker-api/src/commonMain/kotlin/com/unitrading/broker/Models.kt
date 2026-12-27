@@ -314,13 +314,15 @@ data class ClosedTrade(
 @Serializable
 data class TradeEvidence(val first: Execution, val second: Execution, val source: TradeMatch)
 @Serializable
-enum class TradeMatch { TDV_PAIR, RITHMIC_BRACKET, RITHMIC_FIFO }
+enum class TradeMatch { TDV_PAIR, RITHMIC_BRACKET, RITHMIC_FIFO, STATEMENT }
 @Serializable
 data class ActivityEvent(val timeMs: Long, val message: String)
 @Serializable
 data class Execution(val id: String, val symbol: String, val side: Side, val lotsHundredths: Long, val price: Long, val timeMs: Long, val orderId: String,
     /** False for raw fills whose action the broker did not identify. */
-    val sideKnown: Boolean = true)
+    val sideKnown: Boolean = true,
+    /** Explicit ISO trading date from the broker, never inferred from UTC fill time. */
+    val tradingDay: String? = null)
 @Serializable
 data class DailyPnl(
     val totalMicros: Long,

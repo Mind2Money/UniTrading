@@ -219,9 +219,12 @@ internal fun TradeEvidenceDetails(row: ClosedTrade, data: AnalysisSnapshot) {
         TradeMatch.TDV_PAIR -> reviewText("TDV 券商成交配对", "TDV broker fill pair")
         TradeMatch.RITHMIC_BRACKET -> reviewText("Rithmic 保护单关联 · 已核对净持仓", "Rithmic bracket link · Net position checked")
         TradeMatch.RITHMIC_FIFO -> reviewText("Rithmic 重放 · 先进先出，已核对净持仓", "Rithmic replay · FIFO, net position checked")
+        TradeMatch.STATEMENT -> reviewText("对账单导入 · 用户提供", "Imported statement · user supplied")
         null -> reviewText("未记录两端编号", "No recorded leg IDs")
     }
     AnalysisLabel(reviewText("配对依据  ", "Evidence  ") + how)
+    val assigned = data.dates.close(row)
+    AnalysisLabel("${assigned.date}  ·  " + dateBasisName(assigned.basis), color = TradingColors.Accent)
     val allocated = units(row.lotsHundredths)
     AnalysisLabel(reviewText("本次配对  $allocated 手", "Matched size  $allocated"), color = TradingColors.Ink)
     val entry = reviewText("开仓", "Entry")

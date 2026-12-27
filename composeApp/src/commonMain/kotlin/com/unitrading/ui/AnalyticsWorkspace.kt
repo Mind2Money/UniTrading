@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.AnalyticsLedger
+import com.unitrading.app.AnalysisDates
+import com.unitrading.app.DateCoverage
 import com.unitrading.app.TradeStatistics
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.ClosedTrade
@@ -41,6 +43,8 @@ internal class AnalysisSnapshot(
     val stats: TradeStatistics, val rows: List<ClosedTrade>, val pending: List<ClosedTrade>,
     val daily: Map<LocalDate, List<ClosedTrade>>, val nets: List<Pair<LocalDate, Long?>>,
     val ledger: AnalyticsLedger, val prices: Map<String, Instrument>,
+    val dates: AnalysisDates, val coverage: Map<LocalDate, DateCoverage>,
+    val history: AnalysisHistory?, val conflicts: Int,
 )
 
 private enum class AnalysisTab(val id: String, val cn: String, val en: String) {
@@ -91,10 +95,7 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
     val pending = remember(data.pending) { data.pending.sortedByDescending { it.closedAtMs } }
     val uncertain = remember(rows) { rows.filter { !it.directionKnown && it.netPnlMicros != null } }
     val reviewCount = pending.size + uncertain.size + data.ledger.issues.size
-    val coverage = data.since?.let {
-        reviewText("券商已同步记录 + 本机缓存（自 $it 起，仅含本机运行并选中该子账户时同步到的记录）",
-            "Broker records + local cache since $it, limited to records synced while this account was selected.")
-    } ?: reviewText("已加载平仓记录", "Loaded closed trades")
+    val coverage = analysisCoverageCaption(data)
     val status = "${data.name} · $coverage · ${data.currency}"
     val openCalendar: (LocalDate) -> Unit = { controls.day(it); controls.tab(AnalysisTab.CALENDAR) }
     val seeTrades: () -> Unit = { controls.filters.clear(); controls.tab(AnalysisTab.TRADES) }
@@ -131,7 +132,7 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
                 .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(status, Modifier.weight(1f), color = c.Muted, fontSize = 11.sp,
                     lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(reviewText("自然日", "Calendar day"), color = c.Muted, fontSize = 11.sp)
+                Text(if (data.dates.trading) reviewText("交易日", "Session") else reviewText("自然日", "Calendar day"), color = c.Muted, fontSize = 11.sp)
                 Icon(AppIcons.ChevronRight, null, Modifier.size(15.dp), tint = c.Muted)
             }
             key(tab) {
@@ -182,12 +183,14 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
                             val day = data.day
                             if (day != null) {
                                 val selected = data.daily[day].orEmpty()
-                                item { DaySummary(day, selected, data.currency) }
+                                item { DaySummary(day, selected, data) }
                                 items(selected.sortedByDescending { it.closedAtMs }) { AnalysisTrade(it, data) }
                             } else item { AnalysisHint(reviewText("选择日期查看当日平仓明细。", "Select a day for closing details.")) }
+                            if (data.history != null) item { HistoryActions(data, controls.day) }
                         }
                         AnalysisTab.TRADES -> if (matches != null) ledgerRows(matches, data, filters)
                         AnalysisTab.REVIEW -> {
+                            if (data.history != null) item { HistoryActions(data, controls.day) }
                             item { AnalysisSectionTitle(reviewText("净盈亏待确认", "Net P&L pending"), pending.size, data) }
                             if (pending.isEmpty()) item { AnalysisHint(reviewText("已加载记录中没有待确认净额。", "No pending net results in loaded records.")) }
                             items(pending) { AnalysisTrade(it, data, review = true) }
@@ -252,7 +255,7 @@ private fun AnalysisFilters(data: AnalysisSnapshot, change: AnalysisControls) {
     val month = data.month.toString().take(7)
     val allDates = reviewText("全部已加载", "All loaded")
     val chicago = reviewText("芝加哥", "Chicago")
-    val zoneName = if (data.zone.id == "UTC") "UTC" else chicago
+    val zoneName = if (data.dates.trading) reviewText("交易日", "Session") else if (data.zone.id == "UTC") "UTC" else chicago
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         AnalysisPicker(data.symbol ?: all, "symbol") { dismiss ->
@@ -263,8 +266,12 @@ private fun AnalysisFilters(data: AnalysisSnapshot, change: AnalysisControls) {
             }
         }
         AnalysisPicker(zoneName, "zone") { dismiss ->
-            DropdownMenuItem(text = { Text(chicago) }, onClick = { change.zone("America/Chicago"); dismiss() })
-            DropdownMenuItem(text = { Text("UTC") }, onClick = { change.zone("UTC"); dismiss() })
+            DropdownMenuItem(text = { Text(reviewText("交易日 · 券商 / 交易所", "Session · broker / exchange")) },
+                modifier = Modifier.testTag("date-trading"), onClick = { change.zone("CME"); dismiss() })
+            DropdownMenuItem(text = { Text(reviewText("自然日 · 芝加哥", "Calendar · Chicago")) },
+                modifier = Modifier.testTag("date-chicago"), onClick = { change.zone("America/Chicago"); dismiss() })
+            DropdownMenuItem(text = { Text(reviewText("自然日 · UTC", "Calendar · UTC")) },
+                modifier = Modifier.testTag("date-utc"), onClick = { change.zone("UTC"); dismiss() })
         }
         AnalysisPicker(if (data.monthOnly) month else allDates, "range") { dismiss ->
             DropdownMenuItem(text = { Text(reviewText("日历月份", "Shown month") + " · $month") }, modifier = Modifier.testTag("analytics-range-month"),

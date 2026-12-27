@@ -26,6 +26,7 @@ import kotlin.time.Duration.Companion.days
  * connected when the app quits leaves its part until the 30-day trim.
  */
 internal class AnalyticsTradeCache(private val store: SnapshotStore, private val clock: Clock = Clock.System) {
+    val history = AnalyticsHistoryStore(store, clock)
     private val mutex = Mutex()
     private var loaded = false
     private val mutableRows = MutableStateFlow<Map<String, Map<String, List<ClosedTrade>>>>(emptyMap())
@@ -71,6 +72,7 @@ internal class AnalyticsTradeCache(private val store: SnapshotStore, private val
 
     /** Deletes the cached trades of [broker], or of every login when it is null. The file is rewritten even when nothing was read from it. */
     suspend fun clear(broker: String? = null) = mutex.withLock {
+        history.clear(broker)
         val next = if (broker == null) emptyMap() else load() - broker
         loaded = true
         mutableRows.value = next
