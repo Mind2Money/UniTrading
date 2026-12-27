@@ -1485,10 +1485,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             val workspaceHasFocus = remember { mutableStateOf(false) }
             val desktopKeyboard = LocalChartPlatform.current == ChartPlatform.DESKTOP
             LaunchedEffect(workspaceHelp.visible, desktopKeyboard) {
-                // Handle F1 on entry and after closing the last focused reader control.
-                // Never move focus away from an active order field.
-                if (desktopKeyboard && !workspaceHelp.visible && !workspaceHasFocus.value && workspaceHelp.mounted) {
-                    fullscreenFocus.requestFocus()
+                if (desktopKeyboard && !workspaceHelp.visible) {
+                    // BoxWithConstraints removes the reader during layout, after this effect starts.
+                    // Wait for its focus to leave, then preserve any active order field.
+                    withFrameNanos { }
+                    if (workspaceHelp.mounted && !workspaceHasFocus.value) fullscreenFocus.requestFocus()
                 }
             }
             ChartFullscreenEffect(chartFullscreen && !replayActive)
@@ -1496,7 +1497,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(windowChromeInsets).focusRequester(fullscreenFocus)
                 .onFocusChanged { workspaceHasFocus.value = it.hasFocus }.onPreviewKeyEvent { event ->
                 if (!replayActive && !chartFullscreen && !showCommunity && !showSettings &&
-                    !showIndicators && confirmation == null && workspaceHelp.key(event)) true
+                    !showIndicators && confirmation == null &&
+                    !(event.key == Key.F1 && tradingPreferences.keyboardTrading &&
+                        tradingPreferences.shortcuts?.ownerOf("F1") != null) && workspaceHelp.key(event)) true
                 else if (!replayActive && chartFullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown &&
                     !runtime.drawingsForChart(activeChart).capturesEscape) {
                     chartFullscreen = false; fullscreenTicket = false; true

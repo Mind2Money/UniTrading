@@ -102,6 +102,7 @@ class WorkspaceHelpTest {
     @Test fun desktopReadsAndRestoresTheTradingWorkspace() = runDesktopComposeUiTest(width = 1440, height = 900) {
         val broker = OfflineOrderBroker()
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        runBlocking { runtime.tradingPreferences.finishGuide(InterfaceGuide.WORKSPACE) }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
                 Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
@@ -138,6 +139,29 @@ class WorkspaceHelpTest {
         onNodeWithTag("rail-help").performClick()
         onNodeWithTag("help-center").assertDoesNotExist()
         assertEquals(prefs, runtime.desktopLayout.preferences.value)
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun customF1KeepsItsChartAction() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        runBlocking {
+            runtime.tradingPreferences.finishGuide(InterfaceGuide.WORKSPACE)
+            assertTrue(runtime.tradingPreferences.setShortcuts(TradingShortcuts(mapOf(TradingAction.PRESET_3 to "F1"))))
+            assertTrue(runtime.tradingPreferences.setKeyboardTrading(true))
+        }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        onNodeWithTag("trading-chart").performMouseInput { moveTo(center * 1.4f); press(); release() }
+        waitForIdle()
+        onNodeWithTag("trading-chart").performKeyInput { pressKey(Key.F1) }
+        onNodeWithTag("help-center").assertDoesNotExist()
+        onNodeWithTag("order-quantity").assertTextContains("3")
+        onNodeWithTag("rail-help").performClick()
+        onNodeWithTag("help-center").assertIsDisplayed()
         assertTrue(broker.placed.isEmpty())
     }
 
