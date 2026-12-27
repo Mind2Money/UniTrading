@@ -61,7 +61,7 @@ private fun csvColumns(line: String): List<String> {
 }
 
 private fun statementTrade(fields: List<String>, account: LedgerAccount, currency: String,
-    instruments: Map<String, Instrument>, nowMs: Long): ClosedTrade {
+    instruments: Map<String, Instrument>, nowMs: Long, cutoff: Long): ClosedTrade {
     require(fields.size == 20 && fields.all { value ->
         value.isNotBlank() && value.length <= 180 && value == value.trim() && value.none { it.isISOControl() }
     }) { "必须提供 20 个完整字段，不能含首尾空格或控制字符" }
@@ -114,6 +114,7 @@ private fun statementTrade(fields: List<String>, account: LedgerAccount, currenc
     val second = leg(13, if (side == Side.BUY) Side.SELL else Side.BUY)
     require(first.id != second.id && first.orderId != second.orderId) { "开平两端须有不同的订单号和成交号" }
     require(first.timeMs <= second.timeMs) { "平仓早于开仓" }
+    require(second.timeMs >= cutoff) { "平仓时间已超出本机缓存的 6 个月保留期，无法导入" }
     val fee = parseFixed(fields[18], 6)
     val net = parseFixed(fields[19], 6)
     require(fee != null && fee >= 0 && net != null) { "须提供非负手续费和净盈亏，最多 6 位小数" }
@@ -137,6 +138,7 @@ internal fun previewStatement(
 ): StatementPreview {
     fun reject(line: Int, reason: String) = StatementPreview(listOf(StatementRow(line, StatementStatus.CONFLICT, reason)))
     if (text.length > 2_000_000) return reject(1, "文件过大，请分批预览")
+    val cutoff = analyticsCutoffMs(nowMs)
     val rows = mutableListOf<StatementRow>()
     for ((index, line) in text.removePrefix("\uFEFF").lineSequence().withIndex()) {
         if (index > 5000) return reject(index + 1, "每批最多 5000 行数据")
@@ -149,7 +151,7 @@ internal fun previewStatement(
             continue
         }
         rows += try {
-            StatementRow(index + 1, StatementStatus.ADD, "新增", statementTrade(cells, account, currency, instruments, nowMs))
+            StatementRow(index + 1, StatementStatus.ADD, "新增", statementTrade(cells, account, currency, instruments, nowMs, cutoff))
         } catch (e: IllegalArgumentException) {
             StatementRow(index + 1, StatementStatus.CONFLICT, e.message ?: "格式或数值无效")
         }

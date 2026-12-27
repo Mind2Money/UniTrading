@@ -144,7 +144,8 @@ internal fun HistoryActions(data: AnalysisSnapshot, select: (LocalDate?) -> Unit
         if (data.conflicts > 0) AnalysisLabel(reviewText("${data.conflicts} 笔与已加载记录冲突，未重复计入。", "${data.conflicts} conflicts excluded."), color = c.Caution)
         val message = when (history.feedback) {
             HistoryResult.COOLDOWN -> reviewText("刚刚查询过，请稍后再试。", "Recent request. Please retry later.")
-            HistoryResult.COVERED -> reviewText("所选时段已完整覆盖。", "Selected interval already covered.")
+            HistoryResult.COVERED -> reviewText("所选时段在缓存保留期内的部分已完整覆盖。", "The part of this interval within retention is already covered.")
+            HistoryResult.EXPIRED -> reviewText("所选时段已超出缓存保留期，未发起补查。", "This interval has expired. No request was sent.")
             HistoryResult.EMPTY -> reviewText("所选时段尚未开始。", "Interval has not started.")
             HistoryResult.BUSY -> reviewText("此登录正在补查。", "This login has a request in progress.")
             HistoryResult.FAILED -> reviewText("读取或保存历史失败，请检查本地存储。", "Unable to read or save local history.")
@@ -160,7 +161,8 @@ internal fun HistoryActions(data: AnalysisSnapshot, select: (LocalDate?) -> Unit
             }
             HistoryButton(reviewText("导入对账单", "Import CSV"), "statement-open", !history.working, false) { showStatement = true }
         }
-        AnalysisLabel(reviewText("补查及导入仅用于本机分析，清除保存的登录时一并清除。", "Local analysis only. Forgetting saved logins clears these records."),
+        AnalysisLabel(reviewText("本机分析缓存保留 6 个月，仅补查保留期内的记录。清除已保存的登录时一并清除。",
+            "Local analysis keeps six months of records. Checks cover this period only. Forgetting saved logins clears these records."),
             Modifier.padding(top = 7.dp))
     }
     if (showStatement) StatementDialog(history, data) { showStatement = false }

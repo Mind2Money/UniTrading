@@ -41,7 +41,7 @@ internal data class HistoryBook(
     fun last(symbol: String?, range: HistoryRange) = checks.lastOrNull { it.coversContract(symbol) && it.intersects(range) }
 }
 
-internal enum class HistoryResult { SAVED, BUSY, COOLDOWN, COVERED, FAILED, STALE, EMPTY }
+internal enum class HistoryResult { SAVED, BUSY, COOLDOWN, COVERED, FAILED, STALE, EMPTY, EXPIRED }
 
 private data class PairKey(val symbol: String, val a: String, val b: String)
 private fun ClosedTrade.pairKey(): PairKey? {
@@ -127,6 +127,24 @@ internal fun mergeHistory(base: List<ClosedTrade>, extra: List<ClosedTrade>): Hi
 
 private typealias Archive = Map<String, Map<String, HistoryBook>>
 
+/** Keep both legs of a retained close. Standalone fills and verified intervals expire independently. */
+private fun Archive.recent(cutoff: Long): Archive = mapValues { (_, accounts) ->
+    accounts.mapValues { (_, book) ->
+        val executions = book.executions.filter { it.timeMs >= cutoff }
+        val checks = book.checks.mapNotNull { check ->
+            when {
+                check.untilMs <= cutoff -> null
+                check.fromMs >= cutoff -> check
+                // A session straddling the cutoff can no longer be reported as fully covered.
+                else -> check.copy(fromMs = cutoff, fills = executions.count {
+                    it.timeMs < check.untilMs && check.coversContract(it.symbol)
+                })
+            }
+        }
+        HistoryBook(checks, book.trades.filter { it.closedAtMs >= cutoff }, executions)
+    }.filterValues { it.checks.isNotEmpty() || it.trades.isNotEmpty() || it.executions.isNotEmpty() }
+}.filterValues { it.isNotEmpty() }
+
 /** Separate analysis-only file. Forgotten logins and unsaved disconnects invalidate outstanding reads. */
 internal class AnalyticsHistoryStore(private val store: SnapshotStore, private val clock: Clock = Clock.System) {
     private val lock = Mutex()
@@ -139,8 +157,10 @@ internal class AnalyticsHistoryStore(private val store: SnapshotStore, private v
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun loadLocked() {
-        if (loaded) return
-        data.value = store.read(KEY)?.let { json.decodeFromString<Archive>(it) }.orEmpty()
+        val original = if (loaded) data.value else store.read(KEY)?.let { json.decodeFromString<Archive>(it) }.orEmpty()
+        val next = original.recent(analyticsCutoffMs(clock.now().toEpochMilliseconds()))
+        if (next != original) store.write(KEY, json.encodeToString(next))
+        data.value = next
         loaded = true
     }
 
@@ -149,7 +169,9 @@ internal class AnalyticsHistoryStore(private val store: SnapshotStore, private v
     private fun book(scope: LedgerAccount) = data.value[scope.broker.id]?.get(scope.accountId) ?: HistoryBook()
     private fun save(scope: LedgerAccount, value: HistoryBook) {
         val id = scope.broker.id
-        val next = data.value + (id to (data.value[id].orEmpty() + (scope.accountId to value)))
+        val updated = data.value + (id to (data.value[id].orEmpty() + (scope.accountId to value)))
+        // A slow response can arrive after the oldest requested records have expired.
+        val next = updated.recent(analyticsCutoffMs(clock.now().toEpochMilliseconds()))
         store.write(KEY, json.encodeToString(next))
         data.value = next
     }
@@ -190,11 +212,13 @@ internal class AnalyticsHistoryStore(private val store: SnapshotStore, private v
     suspend fun check(scope: LedgerAccount, symbol: String?, target: HistoryRange, provider: AnalyticsHistoryProvider?,
         current: () -> List<ClosedTrade> = { emptyList() }): HistoryResult = withContext(Dispatchers.Default) {
         val login = scope.broker.id
-        val now = clock.now().toEpochMilliseconds()
-        if (target.fromMs >= now) return@withContext HistoryResult.EMPTY
-        val request = HistoryRange(target.fromMs, minOf(now, target.untilMs))
         val (version, range) = lock.withLock {
             loadLocked()
+            val now = clock.now().toEpochMilliseconds()
+            val cutoff = analyticsCutoffMs(now)
+            if (target.untilMs <= cutoff) return@withContext HistoryResult.EXPIRED
+            if (target.fromMs >= now) return@withContext HistoryResult.EMPTY
+            val request = HistoryRange(maxOf(target.fromMs, cutoff), minOf(now, target.untilMs))
             if (login in active) return@withContext HistoryResult.BUSY
             val book = book(scope)
             val gap = book.missing(symbol, request).lastOrNull() ?: return@withContext HistoryResult.COVERED

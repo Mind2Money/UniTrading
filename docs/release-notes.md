@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 桌面和平板「分析 → 绩效分布」新增合约、多空、持仓时长和收益费用拆分。按日、周、月核对已确认净盈亏，点日期可查当日平仓。
+- 本机分析缓存从 30 天延长至 6 个日历月。补查和导入的平仓记录也按相同期限保存。保留期按平仓时间计算，不改变券商的历史查询范围。
 - 桌面和平板分析默认按平仓交易日汇总，优先使用券商提供的日期，再按交易所时段归属。可切换芝加哥或 UTC 自然日。月历区分未查、待核对、已见成交和已核实无交易。
 - 在「分析 → 数据核对」按需补查当前账户和合约的缺口。TDV 核实可见成交配对和费用，Rithmic 在近 7 天内重放并核对持仓。缺少完整性证明时保留缺口。可预览并导入[标准 CSV 对账单](analytics-statement.md)，只加入核验通过的新增记录。补查和导入记录仅保存在本机分析中，清除保存的登录时一并删除。
 - 桌面和平板的交易分析侧栏可展开查看，新增紧凑指标栏、并排盈亏图和月历、近期平仓及待确认明细。沿用现有交易记录、时区和统计口径，配色跟随软件主题。
@@ -72,6 +74,8 @@
 
 ## English
 
+- Desktop and tablet analytics now show confirmed results by contract, side and holding time, with gross P&L and fees. Compare daily, weekly or monthly totals and select a day to review its closes.
+- The local analytics cache now retains six calendar months of closes, including backfilled and imported records. The cutoff uses the close time. Broker history windows are unchanged.
 - Desktop and tablet analytics group closes by the broker trade date or exchange session. Switch to Chicago or UTC calendar days. The calendar distinguishes missing data, partial coverage, executions and verified empty days.
 - Use Analytics → Review for a read-only gap check. TDV checks visible fill pairs and fees. Rithmic replays the last seven days and verifies positions. Incomplete coverage stays flagged. Preview a [normalized CSV statement](analytics-statement.md) to add validated new records only. Supplemental records stay on this device and are removed when saved logins are forgotten.
 - Desktop and tablet analytics now expand from the side panel, with compact metrics, a chart and calendar, recent closes, and pending results. Theme colors, trade data, time zones, and calculation rules are shared with the existing app.

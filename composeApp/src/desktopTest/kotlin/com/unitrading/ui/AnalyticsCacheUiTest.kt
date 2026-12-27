@@ -136,14 +136,14 @@ class AnalyticsCacheUiTest {
         compose.onNodeWithText("查询合约").assertExists("the connection that was not a saved login stays")
     }
 
-    /** Trades past 30 days leave the file when the app starts, also when no login comes back to update the cache. */
-    @Test fun startingTheAppDropsCachedTradesOlderThanThirtyDaysWithoutALogin() {
+    /** Trades past six months leave the file when the app starts, also when no login comes back to update the cache. */
+    @Test fun startingTheAppDropsCachedTradesOlderThanSixMonthsWithoutALogin() {
         val recent = trade("recent", 3, 5_000_000)
-        // Written by a run ten days ago, when the older trade was 21 days old.
+        // Written by a run ten days ago, when the older trade was 176 days old.
         val tenDaysAgo = now - 10.days
         runBlocking {
             AnalyticsTradeCache(store, object : Clock { override fun now() = tenDaysAgo })
-                .update("tradovate-demo-42", "1001", listOf(trade("expired", 31, 1_000_000), recent))
+                .update("tradovate-demo-42", "1001", listOf(trade("expired", 186, 1_000_000), recent))
         }
         assertTrue("expired" in stored())
         val runtime = TradingRuntime(store, credentialStore = SavedLogins())
@@ -155,11 +155,11 @@ class AnalyticsCacheUiTest {
 
     /** The trim runs as the runtime is created, so a start that stays on the license screen, which composes no trading screen, trims too. */
     @Test fun aStartThatStaysOnTheLicenseScreenTrimsTheCache() {
-        // Written by a run ten days ago, when the older trade was 21 days old.
+        // Written by a run ten days ago, when the older trade was 176 days old.
         val tenDaysAgo = now - 10.days
         runBlocking {
             AnalyticsTradeCache(store, object : Clock { override fun now() = tenDaysAgo })
-                .update("tradovate-demo-42", "1001", listOf(trade("expired", 31, 1_000_000), trade("recent", 3, 5_000_000)))
+                .update("tradovate-demo-42", "1001", listOf(trade("expired", 186, 1_000_000), trade("recent", 3, 5_000_000)))
         }
         assertTrue("expired" in stored())
         val runtime = TradingRuntime(store, credentialStore = SavedLogins())
@@ -180,7 +180,7 @@ class AnalyticsCacheUiTest {
             val disk = DesktopSnapshotStore(folder)
             runBlocking {
                 AnalyticsTradeCache(disk, object : Clock { override fun now() = tenDaysAgo })
-                    .update("tradovate-demo-42", "1001", listOf(trade("expired", 31, 1_000_000), trade("recent", 3, 5_000_000)))
+                    .update("tradovate-demo-42", "1001", listOf(trade("expired", 186, 1_000_000), trade("recent", 3, 5_000_000)))
             }
             runBlocking { AnalyticsTradeCache(disk).pruneInBackground().join() }
             val file = Files.readString(folder.resolve("analytics-trades-v1.json"))

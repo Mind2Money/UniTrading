@@ -154,7 +154,7 @@ private fun desktopApplication(args: Array<String>) = application {
     val runtime = remember {
         if (localDemo) TradingRuntime(workspaceStore, alertPlatform = alerts, includeDemoBrokers = true, chartCacheBars = 10_000, chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000).also {
             // The demo keeps its state in memory, so its runtime trims nothing on disk; the trades normal runs cached
-            // still leave the data folder after 30 days.
+            // still leave the data folder after six months.
             AnalyticsTradeCache(DesktopSnapshotStore()).pruneInBackground()
         }
         else {

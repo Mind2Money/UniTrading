@@ -388,9 +388,9 @@ class ChartPreferencesTest {
         })
         // Cache settings and theme are read at startup; the analytics cache is trimmed in the background.
         runtime.analyticsTrim.join()
-        assertEquals(listOf("candle-cache-settings-v1", "theme-v1", "analytics-trades-v1"), reads)
+        assertEquals(listOf("candle-cache-settings-v1", "theme-v1", "analytics-trades-v1", "analytics-history-v1"), reads)
         val controller = runtime.chartPreferences
-        assertEquals(listOf("candle-cache-settings-v1", "theme-v1", "analytics-trades-v1", "chart-v1"), reads)
+        assertEquals(listOf("candle-cache-settings-v1", "theme-v1", "analytics-trades-v1", "analytics-history-v1", "chart-v1"), reads)
         for (minutes in listOf(2, 3, 10, 30, 45, 120, 180, 240)) assertTrue(controller.toggleFavorite(Timeframe.ofMinutes(minutes)))
         assertEquals(ChartPreferences.MAX_FAVORITES, controller.preferences.value.favorites.size)
         assertFalse(controller.toggleFavorite(Timeframe.ofMinutes(360)))

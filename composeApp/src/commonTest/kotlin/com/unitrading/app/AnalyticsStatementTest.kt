@@ -32,6 +32,17 @@ class AnalyticsStatementTest {
         assertEquals(1, preview(STATEMENT_SAMPLE, result.additions).count(StatementStatus.DUPLICATE))
     }
 
+    @Test fun previewRejectsOnlyExpiredClosesAndKeepsEarlierOpeningLegs() {
+        val boundary = line.replace("2026-12-15T15:00:00Z", "2026-04-01T00:00:00Z")
+            .replace("2026-12-15T15:05:00Z", "2026-06-16T00:00:00Z")
+        val expired = boundary.replace("2026-06-16T00:00:00Z", "2026-06-15T23:59:59.999Z")
+        val result = preview(csv(expired, boundary))
+        assertEquals(StatementStatus.CONFLICT, result.rows.first().status)
+        assertTrue("6 个月" in result.rows.first().reason)
+        assertEquals(Instant.parse("2026-04-01T00:00:00Z").toEpochMilliseconds(),
+            result.additions.single().evidence?.first?.timeMs)
+    }
+
     @Test fun providerPairWithAnotherCloseIdIsNotAddedAndChangesCannotReplaceIt() {
         val sample = preview(STATEMENT_SAMPLE).additions.single()
         val legs = checkNotNull(sample.evidence)

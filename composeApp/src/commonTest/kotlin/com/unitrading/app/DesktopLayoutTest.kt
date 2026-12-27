@@ -143,7 +143,7 @@ class DesktopLayoutTest {
         })
         // Startup reads the candle limit and theme, then trims analytics. The layout remains lazy.
         runtime.analyticsTrim.join()
-        assertEquals(listOf(CandleCacheSettings.KEY, "theme-v1", "analytics-trades-v1"), reads)
+        assertEquals(listOf(CandleCacheSettings.KEY, "theme-v1", "analytics-trades-v1", "analytics-history-v1"), reads)
         val layout = runtime.desktopLayout
         layout.update(DesktopLayoutPreferences(sidebarWidth = 280f))
         val first = launch { layout.save() }

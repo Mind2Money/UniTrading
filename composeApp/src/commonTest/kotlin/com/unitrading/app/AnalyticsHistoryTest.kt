@@ -102,6 +102,58 @@ class AnalyticsHistoryTest {
         assertEquals(listOf(HistoryRange(mid, span.untilMs)), loaded(restored).missing("MESH7", span))
     }
 
+    @Test fun startupAndRepeatedLoadsTrimFillsAndCoverageWithoutLosingEvidenceOrCertifyingAnEmptyDay() = runTest {
+        val pair = checkNotNull(row.evidence)
+        val source = provider { a,b -> verified(a,b).copy(trades = listOf(row), executions = listOf(pair.first, pair.second)) }
+        assertEquals(HistoryResult.SAVED, history.check(scope, contract, span, source))
+        now = ms("2027-06-15T15:05:00Z") // The close is exactly six months old. Its opening leg is older.
+        val cache = AnalyticsTradeCache(storage, clock)
+        cache.pruneInBackground().join()
+        val retained = loaded(cache.history)
+        assertEquals(listOf(row), retained.trades)
+        assertEquals(listOf(pair.second), retained.executions)
+        assertEquals(1, retained.checks.single().fills)
+        assertEquals(listOf(HistoryRange(span.fromMs, row.closedAtMs)), retained.missing(contract, span))
+        now++
+        cache.history.load()
+        val trimmed = loaded(cache.history)
+        assertTrue(trimmed.trades.isEmpty() && trimmed.executions.isEmpty())
+        assertEquals(0, trimmed.checks.single().fills)
+        val dates = AnalysisDates(false, TimeZone.UTC, calendar())
+        val statuses = calendarCoverage(dates, trimmed, contract, LocalDate(2026,12,1), now, emptyMap(), emptyList())
+        assertEquals(DateCoverage.PARTIAL, statuses[LocalDate(2026,12,15)])
+        now = ms("2027-06-16T00:00:00Z")
+        cache.prune()
+        assertTrue(cache.history.books.value.isEmpty())
+        assertEquals("{}", storage.read("analytics-history-v1"))
+    }
+
+    @Test fun expiredQueriesAreLocalAndCrossingQueriesOnlyAskForTheRetainedInterval() = runTest {
+        val requests = mutableListOf<HistoryRange>()
+        val source = provider { a,b -> requests += HistoryRange(a,b); verified(a,b) }
+        now = ms("2027-06-15T15:05:00Z")
+        val expired = HistoryRange(span.fromMs, row.closedAtMs)
+        assertEquals(HistoryResult.EXPIRED, history.check(scope, contract, expired, source))
+        assertTrue(requests.isEmpty())
+        assertEquals(HistoryResult.SAVED, history.check(scope, contract, span, source))
+        assertEquals(listOf(HistoryRange(row.closedAtMs, span.untilMs)), requests)
+        assertEquals(listOf(expired), loaded().missing(contract, span))
+    }
+
+    @Test fun statementExpiryIsRecheckedAtConfirmationAndPersistsAcrossRestarts() = runTest {
+        suspend fun add() = history.confirm(scope, preview, STATEMENT_SAMPLE, "USD", specs, { emptyList() }, { emptyList() })
+        now = ms("2027-06-15T15:05:00Z")
+        assertEquals(HistoryResult.SAVED, add())
+        assertEquals(preview.additions, loaded().trades)
+        now++
+        val restored = AnalyticsHistoryStore(storage, clock)
+        restored.load()
+        assertTrue(restored.books.value.isEmpty())
+        assertEquals("{}", storage.read("analytics-history-v1"))
+        assertEquals(HistoryResult.STALE, add())
+        assertTrue(history.books.value.isEmpty())
+    }
+
     @Test fun partialReadAndRetryNeverCountTheSamePairTwice() = runTest {
         val source = provider { a,b -> HistoryBatch(a,b,listOf(row), listOf(row.evidence!!.first), pages = 1) }
         assertEquals(HistoryResult.SAVED, history.check(scope, null, span, source))

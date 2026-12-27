@@ -51,6 +51,7 @@ private enum class AnalysisTab(val id: String, val cn: String, val en: String) {
     OVERVIEW("overview", "分析总览", "Overview"),
     CALENDAR("calendar", "交易日历", "Calendar"),
     TRADES("trades", "交易明细", "Trades"),
+    PERFORMANCE("performance", "绩效分布", "Performance"),
     REVIEW("review", "数据核对", "Review"),
 }
 
@@ -104,6 +105,7 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
         val sideBySide = maxWidth >= 850.dp * scale
         val margin = if (sideBySide) 16.dp else 10.dp
         val gap = if (sideBySide) 14.dp else 10.dp
+        val contentWidth = maxWidth - margin * 2
         Column(Modifier.fillMaxSize().padding(horizontal = margin)) {
             if (expanded) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -114,9 +116,10 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
                     AnalysisIcon(true, controls.toggle)
                 }
             }
+            val compactTabs = contentWidth < 402.dp * scale
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val tabs: @Composable () -> Unit = {
-                    AnalysisTabs(tab, controls.tab, reviewCount, sideBySide)
+                    AnalysisTabs(tab, controls.tab, reviewCount, sideBySide, compactTabs)
                 }
                 if (sideBySide) {
                     tabs()
@@ -189,6 +192,15 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
                             if (data.history != null) item { HistoryActions(data, controls.day) }
                         }
                         AnalysisTab.TRADES -> if (matches != null) ledgerRows(matches, data, filters)
+                        AnalysisTab.PERFORMANCE -> {
+                            item { AnalysisMetrics(data, sideBySide, seeReview) }
+                            item {
+                                PerformanceDashboard(data, sideBySide, contentWidth, seeReview) { day ->
+                                    controls.month(LocalDate(day.year, day.month, 1))
+                                    openCalendar(day)
+                                }
+                            }
+                        }
                         AnalysisTab.REVIEW -> {
                             if (data.history != null) item { HistoryActions(data, controls.day) }
                             item { AnalysisSectionTitle(reviewText("净盈亏待确认", "Net P&L pending"), pending.size, data) }
@@ -224,7 +236,7 @@ private fun AnalysisIcon(expanded: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun AnalysisTabs(selected: AnalysisTab, select: (AnalysisTab) -> Unit, count: Int, wide: Boolean) {
+private fun AnalysisTabs(selected: AnalysisTab, select: (AnalysisTab) -> Unit, count: Int, wide: Boolean, compact: Boolean) {
     val c = TradingColors
     Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(if (wide) 22.dp else 12.dp)) {
@@ -233,8 +245,8 @@ private fun AnalysisTabs(selected: AnalysisTab, select: (AnalysisTab) -> Unit, c
             Box(Modifier.testTag("analytics-tab-${tab.id}").selectable(active, role = Role.Tab) { select(tab) }
                 .heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val small = !wide && LocalDensity.current.fontScale > 1.18f
-                    Text(reviewText(if (small) tab.cn.takeLast(2) else tab.cn, tab.en), color = if (active) c.Accent else c.Muted,
+                    val short = if (tab == AnalysisTab.PERFORMANCE) "绩效" else tab.cn.takeLast(2)
+                    Text(reviewText(if (compact) short else tab.cn, tab.en), color = if (active) c.Accent else c.Muted,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         fontSize = if (wide) 14.sp else 13.sp, maxLines = 1)
                     if (tab == AnalysisTab.REVIEW && count > 0) {

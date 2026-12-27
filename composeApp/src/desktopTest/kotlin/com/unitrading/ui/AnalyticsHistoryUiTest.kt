@@ -90,7 +90,8 @@ class AnalyticsHistoryUiTest {
             waitUntil(timeoutMillis = 10000) { onAllNodes(hasTestTag("statement-open") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
             capture("analytics-dashboard", "narrow")
             onNodeWithTag("statement-open").performClick()
-            val sample = STATEMENT_SAMPLE.replace("2026-12-15", "2024-12-12")
+            val yesterday = Clock.System.now().toLocalDateTime(TimeZone.UTC).date.minus(1, DateTimeUnit.DAY)
+            val sample = STATEMENT_SAMPLE.replace("2026-12-15", yesterday.toString())
             val line = sample.substringAfter('\n')
             val text = sample + "\n" + line + "\n" + line.replace("SIM-A", "SIM-OTHER")
             onNodeWithTag("statement-input").performTextReplacement(text)
