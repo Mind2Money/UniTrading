@@ -174,7 +174,9 @@ class ReplayFullscreenUiTest {
         onNode(hasTestTag("legend-sell") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
         onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
         onNode(hasTestTag("order-side-SELL") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
-        onNodeWithTag("fullscreen-ticket-close").performClick()
+        // Target the replay ticket, not the live workspace ticket underneath the replay.
+        onNode(hasTestTag("fullscreen-ticket-close") and hasAnyAncestor(hasTestTag("replay-order-ticket"))).performClick()
+        onNodeWithTag("fullscreen-order-ticket").assertDoesNotExist()
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-fullscreen-workspace").assertDoesNotExist()
         onNodeWithTag("replay-side-panel").assertExists()
