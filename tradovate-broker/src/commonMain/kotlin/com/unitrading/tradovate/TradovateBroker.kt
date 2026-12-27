@@ -5699,7 +5699,7 @@ class TradovateBroker(
             // publish() marks the market busy for this very command. Require it
             // to be the only pending write and revalidate inside both REST gates.
             val review = currentCoroutineContext()[ReviewedCapacity]?.takeIf { kind == "place" }
-            val gate: (() -> Boolean)? = if (resize != null) ({
+            val brokerGate: (() -> Boolean)? = if (resize != null) ({
                 queuedWrite == key && canResize(account) && protectionResizer.valid(resize)
             }) else review?.let { checked ->
                 {
@@ -5710,7 +5710,15 @@ class TradovateBroker(
                         queuedWrite == key && currentCapacity(record.context, placing = true)
                 }
             }
-            val response = rest("POST", route, body, eligible = gate, onSend = ::registerWrite).jsonObject
+            val copyFence = currentCoroutineContext()[CopyWriteFence]?.takeIf { kind == "place" }
+            val gate = if (copyFence == null) brokerGate else ({
+                canResize(account) && marketReady && queuedWrite == key && brokerGate?.invoke() != false && copyFence.allowsSend()
+            })
+            // Mark every follower write here, including the cancel and replacement of an OCO.
+            // Leave manual requests and native automatic resizing untouched.
+            val outgoing = if (currentCoroutineContext()[CopyOrderOrigin.Key] == null) body
+                else JsonObject(body + ("isAutomated" to JsonPrimitive(true)))
+            val response = rest("POST", route, outgoing, eligible = gate, onSend = ::registerWrite).jsonObject
             // dispatchRest has already rejected tickets on every write route.
             // Malformed or contradictory acknowledgements must keep the duplicate guard.
             val malformed = listOf("errorCode", "errorText", "failureReason", "failureText").any {

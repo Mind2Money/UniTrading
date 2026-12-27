@@ -28,6 +28,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import com.unitrading.ui.DesktopTitleBarSlot
+import com.unitrading.ui.LocalCopyRail
+import com.unitrading.ui.DesktopCopyRail
+import com.unitrading.ui.CopyExitDialog
+import com.unitrading.ui.CopyAlarmEffect
+import com.unitrading.app.CopyController
 import com.unitrading.ui.LocalReplayExitGuard
 import com.unitrading.ui.ReplayExitGuard
 import com.unitrading.ui.LocalDesktopTitleBarSlot
@@ -204,6 +209,8 @@ private fun desktopApplication(args: Array<String>) = application {
     var closing by remember { mutableStateOf(false) }
     var exitError by remember { mutableStateOf<String?>(null) }
     val replayExit = remember { ReplayExitGuard() }
+    var copyController by remember { mutableStateOf<CopyController?>(null) }
+    var confirmCopyExit by remember { mutableStateOf(false) }
     fun finishClose() {
         if (closing) return
         exitError = null
@@ -225,12 +232,20 @@ private fun desktopApplication(args: Array<String>) = application {
         }
     }
     val windowState = rememberWindowState(width = 1440.dp, height = 940.dp)
-    fun requestClose() {
-        val replay = replayExit.tab
-        if (replay == null) finishClose() else {
+    fun checkCopyBeforeExit() {
+        if (copyController?.state?.value?.active.isNullOrEmpty()) finishClose()
+        else {
             inTray = false
             windowState.isMinimized = false
-            replay.requestClose(::finishClose)
+            confirmCopyExit = true
+        }
+    }
+    fun requestClose() {
+        val replay = replayExit.tab
+        if (replay == null) checkCopyBeforeExit() else {
+            inTray = false
+            windowState.isMinimized = false
+            replay.requestClose(::checkCopyBeforeExit)
         }
     }
     LaunchedEffect(updateTarget) { updateTarget?.exit = { withContext(Dispatchers.Main) { requestClose() } } }
@@ -271,7 +286,19 @@ private fun desktopApplication(args: Array<String>) = application {
                     })
                 }
                 LicenseGate(license, runtime.theme, runtime.tradingPreferences) {
+                    val copy = remember(runtime) { CopyController(runtime, workspaceStore) }
+                    DisposableEffect(copy) {
+                        copyController = copy
+                        onDispose {
+                            copyController = null
+                            copy.close()
+                        }
+                    }
+                    if (trayAvailable) CopyAlarmEffect(copy) { message ->
+                        tray.sendNotification(Notification("UniTrading · Copy", message))
+                    }
                     CompositionLocalProvider(com.unitrading.ui.LocalCommunity provides community?.actions,
+                        LocalCopyRail provides { DesktopCopyRail(copy) },
                         com.unitrading.ui.LocalApiExportRow provides { com.unitrading.ui.DesktopApiExportRow() }) {
                         TradingScreen(runtime, login, updates = updates)
                     }
@@ -287,6 +314,16 @@ private fun desktopApplication(args: Array<String>) = application {
                     }
                 }
             } else content()
+            if (confirmCopyExit) {
+                val theme by runtime.theme.settings.collectAsState()
+                TradingTheme(theme) {
+                    CopyExitDialog(onDismiss = { confirmCopyExit = false }) {
+                        confirmCopyExit = false
+                        copyController?.let { copy -> copy.state.value.active.forEach(copy::pause) }
+                        finishClose()
+                    }
+                }
+            }
             exitError?.let { error -> TradingFormDialog(onDismissRequest = { exitError = null },
                 title = { Text("无法退出") }, text = { Text(error) },
                 confirmButton = { DialogActionButton(onClick = ::requestClose, modifier = Modifier.testTag("retry-workspace-exit")) { Text("重试") } },

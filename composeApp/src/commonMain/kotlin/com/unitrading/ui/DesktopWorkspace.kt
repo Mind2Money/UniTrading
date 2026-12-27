@@ -271,6 +271,7 @@ internal fun DesktopWorkspace(
                             else setOpen(DesktopPanel.ORDER, !preferred.orderOpen)
                         }
                     RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { showSocial(false); if (overlay) tabletSlot?.dismiss(); setTerminalOpen(!preferred.terminalOpen) }
+                    if (!tablet && desktopReview) LocalCopyRail.current?.invoke()
                     if (analytics != null) RailToggle(AppIcons.Analytics, "分析", "rail-analytics", showAnalytics) {
                         showSocial(false)
                         if (showAlerts) onOpenAlerts?.invoke()
@@ -397,6 +398,9 @@ private fun TerminalBar(summary: String, open: Boolean, extra: @Composable RowSc
 internal fun RestoreFundsButton(tag: String, onClick: () -> Unit) {
     RailToggle(AppIcons.ExpandLess, reviewText("资金", "Funds"), tag, false, onToggle = onClick)
 }
+
+// Only the licensed desktop host provides the entry. The engine never depends on panel lifetime.
+internal val LocalCopyRail = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
 
 private val LocalRailWidth = staticCompositionLocalOf { (PANEL_RAIL - 1f).dp }
 

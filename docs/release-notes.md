@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。首次使用请先用券商模拟账户，指定合约空仓且无挂单时手动启动。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
+
 - 平板点击「＋」可选空白布局、复制当前布局或使用模板。Android 平板还可以在新标签打开云布局。布局设置改为按钮下拉菜单。
 - 平板布局、回放选择和软件设置按 80% 显示。收窄指标列表和参数面板，减小图表快捷菜单行距，移除图表全屏顶栏多余的警报按钮。
 - 平板横屏从右侧下单，竖屏从底部下单。独立浮窗和图表全屏时仍可拖动下单窗，回放也沿用此布局。旋转屏幕保留编辑中的下单内容。
@@ -60,6 +62,8 @@
 - 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
 
 ## English
+
+- Desktop adds local Copy trading across Tradovate and Rithmic accounts. Test with paper accounts first. Start manually with no positions or working orders on the selected contracts. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
 
 - On tablets, tap + to start with a blank layout, a duplicate or a template. Android tablets can also open cloud layouts in a new tab. Layout settings now open below the button.
 - Tablet layout controls, replay setup and settings use 80% scale. Indicator windows are narrower and context menus have less spacing. The extra alert button is gone from the full-screen chart toolbar.
