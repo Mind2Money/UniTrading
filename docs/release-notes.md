@@ -6,6 +6,9 @@
 - 桌面和平板资金栏显示 Rithmic 当前登录近一小时的 API 请求次数。桌面端原有的「导出 API 日志」同时导出 Tradovate 和 Rithmic 的脱敏明细、接口和分钟统计，按券商区分。
 - Rithmic 使用自选行情的实时成交在本地合成日内 K 线。多窗口共用行情，首次订阅时尝试通过秒线或逐笔历史补齐当前周期，收到官方收线后同步修正相关周期。
 
+- 图表周期改用时间与 Range K 网格，可筛选已收藏周期，按当前品种每跳点数试算 Range。设置中的「子账户风控」统一放在「交易与风控」内，桌面端可在此切换当前交易账户。
+- 桌面跟单组新增「订单详情」，同时列出主从账户各合约的持仓、均价、止损止盈和挂单。上方切换对照合约不会过滤下方明细。
+- 运行中的跟单组可点「核对并恢复」逐个恢复已空仓且核对通过的跟随合约。主账户仍有持仓时，等这一轮平仓后才跟随新开仓。未决委托、残余挂单或数据不完整仍会阻止恢复。手动暂停的账户和组保持暂停。
 - 桌面跟单面板把主账户和跟随账户的持仓、均价与切换按钮放在一起。已有组运行时可从运行组选择主账户，当前已是主账户则直接显示对应组。没有组在运行时保留风险提示。
 - 跟单面板、组设置和日志页新增「交易指南」，说明连续合约多选、止损开关、共享额度、保护同步和异常恢复。帮助中心可直接搜索相关操作。
 - TDV 和 Rithmic 共用新版交易预览。入场价和止盈价分列显示，拖动止损时可查看价格和跳数。
@@ -115,6 +118,9 @@
 - The desktop and tablet account strip shows the last hour of Rithmic requests for the current login. The existing desktop API log export now includes redacted Tradovate and Rithmic requests with separate endpoint and minute totals by broker.
 - Rithmic now builds intraday candles from live watchlist trades and shares them across charts. When a subscription starts mid-bar, the client tries to recover earlier trades from second bars or tick history and applies official closing corrections across timeframes.
 
+- The interval menu groups time and Range bars into grids. Filter favorites and preview tick distances for the chart instrument. Find subaccount controls under Trading & risk and switch the active trading account from that section on desktop.
+- The Order details section in the desktop copy panel lists positions, average prices, stops, targets and working orders across the group. Choosing another comparison contract leaves the full list visible.
+- Check & resume reviews affected follower contracts in a running group. A verified flat contract can resume after outstanding orders clear and trading checks pass. If the leader still holds a position, copying waits for that cycle to close and a new entry. Manually paused accounts and groups stay paused.
 - Desktop Copy now shows leaders and followers together with their positions, average prices and account switches. With active groups, opening Copy offers a choice of leaders or shows the current leader’s group directly. The risk notice remains when no groups are running.
 - Open the Copy guide from the panel, group settings or activity log. Search Help for continuous contract selection, stop requirements, shared limits, protection changes and recovery.
 - TDV and Rithmic order previews show entry and target prices side by side, with the stop price and tick distance in the drag area.

@@ -48,3 +48,10 @@ internal fun CopyBook.details(): String = buildList {
             if (row.unresolved) " · 归属待核对" else "")
     }
 }.joinToString(" / ").ifEmpty { "已核对空仓" }
+
+internal fun CopyBook.summary(): String = when {
+    !complete || rows.any { it.unresolved } -> "持仓或委托未确认"
+    rows.any { it.net != 0L } -> "${rows.count { it.net != 0L }} 个合约有持仓"
+    rows.isNotEmpty() -> "空仓，仍有挂单或保护单"
+    else -> "已核对空仓"
+}

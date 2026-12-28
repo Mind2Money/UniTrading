@@ -102,6 +102,7 @@ internal class CopyLink(
     private val reconciledFlat: () -> Unit = {},
     private val stoppedSnapshot: (CopyFrame) -> Unit = {},
     private val requireStop: Boolean = false,
+    skipOpenCycle: Boolean = false,
     private val cancelledLeg: suspend (CopyEndpoint, String) -> Boolean = { side, id -> side.protectionCancelled(id) },
 ) {
     private class Flight(
@@ -117,7 +118,8 @@ internal class CopyLink(
         var filled = 0L
     }
 
-    private val source = CopyLedger(initialMaster.fills)
+    private var waitingForFlat = skipOpenCycle
+    private val source = CopyLedger(initialMaster.fills, initialMaster.net)
     private val destination = CopyLedger(initialChild.fills)
     private var flight: Flight? = null
     private var lastProtection: Pair<Long?, Long?>? = null
@@ -142,7 +144,9 @@ internal class CopyLink(
     private var rejectedReduction: Long? = null
 
     init {
-        require(copyExposure(initialMaster.position != null, initialMaster.orders).leaderReady && initialChild.clean()) {
+        val sourceReady = if (skipOpenCycle) initialMaster.position != null && initialMaster.orders.none { it.role == OrderRole.UNRESOLVED }
+            else copyExposure(initialMaster.position != null, initialMaster.orders).leaderReady
+        require(sourceReady && initialChild.clean()) {
             "主账户须空仓，跟随账户须空仓且无挂单"
         }
         require(master.live || !child.live) { "模拟账户不能带实盘" }
@@ -214,8 +218,15 @@ internal class CopyLink(
     // Detect a round trip even if StateFlow coalesces the flat snapshot and the next
     // position has exactly the same account, symbol, side and quantity.
     private fun observe(m: CopyFrame, f: CopyFrame) {
-        source.observe(m.fills) { fill ->
+        source.observe(m.fills) sourceFill@{ fill ->
             val net = Math.addExact(source.net, fill.side.direction * fill.lotsHundredths)
+            // A reviewed flat follower never catches up to the old position. Observe
+            // that cycle through its closing fill, even if the next fill is batched
+            // into the same broker snapshot. Only later fills can trigger growth.
+            if (waitingForFlat) {
+                if (net == 0L) waitingForFlat = false
+                return@sourceFill true
+            }
             val changed = net.sign != source.net.sign
             val trigger = CopyTrigger(fill, firstSeen(fill.id) ?: System.nanoTime())
             lastTrigger = trigger
@@ -336,6 +347,10 @@ internal class CopyLink(
         }
         if (!master.ready || !child.ready) return pending("交易通道就绪", 15000)
         if (source.net != m.net) return pending("主仓与逐笔成交一致")
+        if (waitingForFlat) {
+            if (!f.clean()) external("等待主账户平仓期间跟随合约出现持仓或委托")
+            return synced("已恢复 · 等待主账户平仓后新开仓")
+        }
         val target = try { plan.target(m.net) } catch (limit: CopyLimitExceeded) {
             manageOnly(requireNotNull(limit.message))
             f.net

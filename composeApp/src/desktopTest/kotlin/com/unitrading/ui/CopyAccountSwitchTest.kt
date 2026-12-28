@@ -155,6 +155,36 @@ class CopyAccountSwitchTest {
             assertTrue(requests.isEmpty())
         }
 
+    @Test fun allOpenDeliveriesStayVisibleAcrossSelectionAndClearIndependently() =
+        runDesktopComposeUiTest(width = 840, height = 900) {
+            current = a
+            val held = CopyExposureRow("NQH7", 100, 0, 2, true, true, false)
+            val es = held.copy(symbol = "ESH7", net = -200)
+            val pending = held.copy(symbol = "MESH27", net = 0, entries = 1, protections = 0)
+            state = both.copy(books = mapOf(a to CopyBook(listOf(held, es), true),
+                b to CopyBook(listOf(held.copy(symbol = "NQH27"), es.copy(symbol = "ESH27"), pending), true),
+                c to CopyBook(listOf(held.copy(symbol = "CLM7")), true), d to CopyBook(complete = true)),
+                positionPrices = mapOf(CopyRouteKey(b, "ESH27") to CopyPositionPrices("6000.25", "6010.00", "5980.75")),
+                trialSetups = mapOf(one.id to CopyTrialSetup("NQH7", emptyMap(), additional = listOf(CopyTrialContract("ESH7")))))
+            mount()
+            onNodeWithTag("copy-compare-ESH7").performClick()
+            onNodeWithTag("copy-orders-one-NQH7").assertExists()
+            onNodeWithTag("copy-orders-one-NQH27").assertDoesNotExist()
+            onNodeWithTag("copy-order-one-TDV-101-NQH7").assertExists()
+            onNodeWithTag("copy-order-one-Rithmic-202-NQH27").assertExists()
+            onNodeWithTag("copy-order-one-TDV-101-ESH7").assertExists()
+            onNodeWithTag("copy-order-one-Rithmic-202-ESH27").performScrollTo().assertIsDisplayed()
+            onAllNodesWithText("6000.25", useUnmergedTree = true).assertCountEquals(2)
+            onNodeWithText("6010.00", substring = true).assertExists()
+            onNodeWithTag("copy-orders-one-MESH27").assertExists()
+            onNodeWithTag("copy-orders-one-CLM7").assertDoesNotExist()
+            runOnIdle { state = state.copy(books = mapOf(a to CopyBook(listOf(es), true), b to CopyBook(complete = true))) }
+            onNodeWithTag("copy-orders-one-NQH7").assertDoesNotExist()
+            onNodeWithTag("copy-orders-one-ESH7").assertExists()
+            onNodeWithTag("copy-orders-one-MESH27").assertDoesNotExist()
+            assertTrue(requests.isEmpty())
+        }
+
     @Test fun optionalStopDoesNotMaskUnconfirmedProtectionOrRequiredCoverage() {
         val row = CopyExposureRow("NQH27", 100, 0, 0, false, true, false, noStop = true)
         val view = both.copy(books = mapOf(b to CopyBook(listOf(row), true)))

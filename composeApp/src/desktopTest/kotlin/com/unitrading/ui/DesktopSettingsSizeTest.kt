@@ -17,7 +17,7 @@ class DesktopSettingsSizeTest {
     private fun DesktopComposeUiTest.openSettings(platform: ChartPlatform = ChartPlatform.DESKTOP): TradingRuntime {
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(OfflineOrderBroker())).apply { paused.value = true }
         runBlocking { InterfaceGuide.entries.forEach { runtime.tradingPreferences.finishGuide(it) } }
-        setContent { CompositionLocalProvider(LocalChartPlatform provides platform) { TradingScreen(runtime) } }
+        setContent { CompositionLocalProvider(LocalChartPlatform provides platform, LocalRiskMembership provides { _, _ -> }) { TradingScreen(runtime) } }
         val settings = onNodeWithTag("open-settings")
         if (platform != ChartPlatform.DESKTOP) settings.performScrollTo()
         settings.assertIsDisplayed().performClick()
@@ -51,6 +51,10 @@ class DesktopSettingsSizeTest {
             onNodeWithTag("activity-back").performClick()
             assertEquals(page, bounds("settings-page"))
             onNodeWithTag("settings-nav-SETTINGS_TRADING").performClick()
+            onNodeWithTag("risk-account-context").performScrollTo().performClick()
+            onNodeWithText("切换当前交易账户").assertIsDisplayed()
+            val login = runtime.registry.plugins.first()
+            onNodeWithTag("risk-account-${login.descriptor.id}-${login.accounts.first().id}").performClick()
             runBlocking { runtime.tradingPreferences.setLanguage(UiLanguage.ENGLISH) }
             onNodeWithTag("settings-nav-SETTINGS_TRADING").assertTextContains("Trading & risk").assertIsSelected()
             onNodeWithText("Subaccount risk").performScrollTo().assertIsDisplayed()

@@ -214,3 +214,101 @@ internal fun CopyGroupDetails(g: CopyGroup, view: CopyView) {
         Text(t("同一组请仅在一台设备运行。", "Use one device per group."), color = c.Muted, style = MaterialTheme.typography.bodySmall)
     }
 }
+
+/** Every open delivery in this group. The symbol selected in the comparison header
+ * is a viewing preference, never a filter on the live master/follower books. */
+@Composable
+internal fun CopyOrderDetails(g: CopyGroup, view: CopyView, symbols: List<String>) {
+    val t = copyWords()
+    val c = TradingColors
+    val type = MaterialTheme.typography
+    val members = remember(g) { g.members() }
+    val sections = remember(members, view.books, symbols) {
+        val rows = members.flatMap { key -> view.books[key]?.rows.orEmpty().map { key to it } }
+            .groupBy { (_, row) -> delivery(row.symbol) }
+        symbols.mapNotNull { symbol -> rows[delivery(symbol)]?.let { symbol to it } }
+    }
+    val choices = remember(view.accounts) { view.accounts.associateBy { it.account } }
+    val unavailable = members.filter { view.books[it]?.complete != true || choices[it]?.ready != true }
+    Column(Modifier.fillMaxWidth().testTag("copy-orders-${g.id}").padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(t("订单详情", "Order details"), Modifier.weight(1f), color = c.Ink, style = type.titleSmall, fontWeight = FontWeight.SemiBold)
+            val summary = when {
+                sections.isNotEmpty() -> t("${sections.size} 个合约", "${sections.size} contracts")
+                unavailable.isNotEmpty() -> t("数据待确认", "Incomplete")
+                else -> t("暂无持仓或挂单", "No positions or orders")
+            }
+            Text(summary, style = type.bodySmall, color = if (unavailable.isEmpty()) c.Muted else c.Caution)
+        }
+        for ((contract, rows) in sections) key(contract) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, c.Border, RoundedCornerShape(8.dp))
+                .testTag("copy-orders-${g.id}-$contract")) {
+                Row(Modifier.fillMaxWidth().background(c.Raised).padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    val labels = (listOf(contract) + rows.map { it.second.symbol }).distinct()
+                    Text(labels.joinToString(" · "), Modifier.weight(1f), color = c.Ink, style = type.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(t("持仓 / 均价", "Size / avg"), Modifier.width(92.dp), textAlign = TextAlign.Center, color = c.Muted, style = type.labelSmall)
+                    Text("SL / TP", Modifier.weight(1f), textAlign = TextAlign.End, color = c.Muted, style = type.labelSmall)
+                }
+                for ((index, item) in rows.withIndex()) {
+                    val (account, row) = item
+                    val choice = choices[account]
+                    val leader = account == g.master
+                    val uncertain = account in unavailable || row.unresolved
+                    val prices = if (uncertain) null else view.positionPrices[CopyRouteKey(account, row.symbol)]
+                    val size = row.net.toBigDecimal().movePointLeft(2).abs().stripTrailingZeros().toPlainString()
+                    val direction = when {
+                        uncertain -> t("未确认", "Unknown")
+                        row.net > 0 -> t("多 $size 手", "Long $size")
+                        row.net < 0 -> t("空 $size 手", "Short $size")
+                        else -> t("空仓", "Flat")
+                    }
+                    val tint = when {
+                        uncertain -> c.Caution
+                        row.net > 0 -> c.Profit
+                        row.net < 0 -> c.Loss
+                        else -> c.Muted
+                    }
+                    if (index > 0) HorizontalDivider(color = c.Border)
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp)
+                        .testTag("copy-order-${g.id}-${account.broker}-${account.account}-${row.symbol}")) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                val role = if (leader) t("主", "L") else t("跟", "F")
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(role, Modifier.background(if (leader) c.Selection else c.Raised, RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp), color = if (leader) c.Accent else c.Muted,
+                                        style = type.labelSmall, fontWeight = FontWeight.Bold)
+                                    Text(choice?.alias?.takeIf { it.isNotBlank() } ?: account.account, color = c.Ink,
+                                        style = type.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                val login = choice?.login?.takeIf { it.isNotBlank() } ?: account.broker
+                                Text("$login · ${account.account}", color = if (choice?.live == true) c.Loss else c.Muted,
+                                    style = type.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            Column(Modifier.width(92.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(direction, style = type.labelMedium, color = tint, fontWeight = FontWeight.SemiBold)
+                                if (row.net != 0L) Text(prices?.entry ?: "—", style = type.bodySmall, color = c.Muted)
+                            }
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("SL   ${prices?.stop ?: "—"}", color = c.Ink, style = type.bodySmall)
+                                Text("TP   ${prices?.target ?: "—"}", color = c.Ink, style = type.bodySmall)
+                            }
+                        }
+                        val notes = listOfNotNull(
+                            if (!row.inScope) t("范围外", "Outside scope") else null,
+                            if (row.entries > 0) t("挂单 ${row.entries} 笔", "${row.entries} pending") else null,
+                            if (row.net == 0L && row.protections > 0) t("保护单 ${row.protections} 笔", "${row.protections} protective orders") else null,
+                            if (row.noStop && !uncertain) t("无止损", "No stop") else null)
+                        if (notes.isNotEmpty()) Text(notes.joinToString(" · "), Modifier.padding(top = 3.dp),
+                            style = type.labelSmall, color = if (!row.inScope || row.net == 0L && row.protections > 0) c.Caution else c.Muted)
+                    }
+                }
+            }
+        }
+        if (unavailable.isNotEmpty()) Text(t("数据未就绪", "Unavailable") + " · " + unavailable.joinToString { it.account },
+            color = c.Caution, style = type.bodySmall)
+    }
+}
