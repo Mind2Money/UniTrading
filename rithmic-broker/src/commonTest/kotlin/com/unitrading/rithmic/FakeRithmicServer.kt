@@ -66,6 +66,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var aliasBars = 5
     var tradeRoutesListed = true
     var fillHistoryListed = true
+    var fillHistoryOverride: List<ProtoWriter.() -> Unit>? = null
     /** Products answering the product-code request, by exchange. */
     var productCodes = emptyMap<String, List<String>>()
     /** Per-product order limits answering the product RMS request. */
@@ -175,7 +176,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                 RmsUpdates.REJECT -> reply(Rt.RESPONSE_ACCOUNT_RMS_UPDATES, codes = listOf("9", "not supported"))
                 RmsUpdates.SILENT -> {}
             }
-            Rt.REQUEST_SHOW_FILL_HISTORY -> parts(Rt.RESPONSE_SHOW_FILL_HISTORY, if (!fillHistoryListed) emptyList() else listOf {
+            Rt.REQUEST_SHOW_FILL_HISTORY -> parts(Rt.RESPONSE_SHOW_FILL_HISTORY, fillHistoryOverride ?: if (!fillHistoryListed) emptyList() else listOf {
                 string(Rf.FILL_ID, "H1"); string(Rf.BASKET_ID, "H-B1"); string(Rf.ACCOUNT_ID, m.str(Rf.ACCOUNT_ID) ?: ""); string(Rf.SYMBOL, "MESZ6"); string(Rf.EXCHANGE, "CME")
                 string(Rf.TRANSACTION_TYPE, "B"); int64(Rf.FILL_SIZE, 1); double(Rf.FILL_PRICE, 5480.0); int32(Rf.SSBOE, (FAKE_TIME / 1_000 - 3_600).toInt())
             })

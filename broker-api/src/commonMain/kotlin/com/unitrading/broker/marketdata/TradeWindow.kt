@@ -46,6 +46,20 @@ internal class TradeWindow(
         return TradeBatch(contract, status, added = rows.toList(), truncated = truncated, gap = gap)
     }
 
+    /** The final millisecond may still have had prints in flight when the app stopped.
+     * Re-request it as a unit. Rithmic can send identical prints without a trade id. */
+    fun reopenDiskTail(): TradeWindow? {
+        if (!cacheable || truncated) return null
+        if (needsSort) { rows.sortWith(printOrder); needsSort = false }
+        while (rows.lastOrNull()?.trade?.timeMs == throughMs) {
+            val t = rows.removeLast().trade
+            dayVolume -= t.size
+            t.tradeId?.let(ids::remove)
+        }
+        throughMs = rows.lastOrNull()?.trade?.timeMs ?: return null
+        return this
+    }
+
     fun accept(trades: List<MarketTrade>, next: TapeStatus, incomplete: Boolean = false): TradeBatch? {
         val previous = sequence
         val incoming = mutableListOf<TapePrint>()

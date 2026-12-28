@@ -19,6 +19,40 @@ class OrderFlowSweepsTest {
     private fun batch(added: List<TapePrint>, removed: List<TapePrint> = emptyList()) =
         TradeBatch(contract, TapeStatus.LIVE, reset = false, added = added, removed = removed)
 
+    @Test fun cvdExtremaFollowExecutionTimeAndSurviveHistoryPrependingAndRemoval() {
+        val model = FlowAccumulator()
+        val first = trade(1, 0, 0, 7, Side.SELL)
+        val high = trade(2, 60_001, 0, 19)
+        val low = trade(3, 60_002, 0, 34, Side.SELL)
+        val last = trade(4, 60_003, 0, 20)
+        val neutral = trade(5, 60_004, 0, 300, null)
+        val settings = FlowQuery(Timeframe.M1)
+        val current = model.update(settings, batch(listOf(last, neutral)))
+        assertEquals(20L, current.cvd.single().high)
+        val all = model.update(settings, batch(listOf(low, first, high)))
+        fun ohlc(c: Candle) = listOf(c.open, c.high, c.low, c.close)
+        assertEquals(listOf(0L, 0L, -7L, -7L), ohlc(all.cvd.first()))
+        assertEquals(listOf(-7L, 12L, -22L, -2L), ohlc(all.cvd.last()))
+        assertEquals(all.analysis.bars.map { it.cumulativeDelta }, all.cvd.map { it.close })
+        assertEquals(all.cvd, model.update(settings.copy(bubble = BubbleSettings(100L), side = FlowSide.SELL)).cvd)
+        val less = model.update(settings, batch(emptyList(), listOf(low)))
+        assertEquals(listOf(-7L, 32L, -7L, 32L), ohlc(less.cvd.last()))
+        val reset = model.update(settings, TradeBatch(contract, TapeStatus.LIVE, reset = true, added = listOf(neutral)))
+        assertEquals(listOf(0L,0L,0L,0L), ohlc(reset.cvd.single()))
+        assertEquals(300L, reset.cvd.single().volume)
+    }
+
+    @Test fun crosshairSnapsToSharedCandleCentersIncludingTheInset() {
+        val axis = FlowAxis(10, .1f)
+        assertEquals(null, axis.index(0f))
+        assertEquals(null, axis.index(1f))
+        for (i in 0..9) assertEquals(i, axis.index(axis.x(i)))
+        assertEquals(1, FlowAxis(3, .16f).index(.5f))
+        val range = FlowScale().range(54_000.0, 56_000.0)
+        assertEquals(55_000L, range.valueAt(.5f, 25))
+        assertEquals(0L, range.valueAt(.456f, 25) % 25)
+    }
+
     private fun engine(min: Long = 5, price: SweepPrice = SweepPrice.LAST, sliding: Boolean = true) =
         SweepBubbles(BubbleSettings(min, BubbleWindow.MS_100, sliding), price)
 

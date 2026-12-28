@@ -15,6 +15,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.draw.clip
 import com.unitrading.ui.LocalPhonePanel
+import com.unitrading.ui.LocalTabletWorkspace
 import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -147,10 +148,10 @@ internal fun PriceAxisMenu(
                             for ((mode, label) in pair) {
                                 val active = mode == settings.mode
                                 val enabled = available(mode)
-                                Row(Modifier.weight(1f).heightIn(min = 40.dp).clip(MaterialTheme.shapes.small)
+                                Row(Modifier.weight(1f).heightIn(min = if (LocalTabletWorkspace.current) 36.dp else 40.dp).clip(MaterialTheme.shapes.small)
                                     .testTag("axis-menu-" + mode.name)
                                     .selectable(active, enabled, Role.RadioButton) { select(mode) }
-                                    .padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                                    .padding(horizontal = 4.dp, vertical = if (LocalTabletWorkspace.current) 3.dp else 6.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     val ink = if (enabled) TradingColors.Ink else TradingColors.Muted.copy(alpha = .55f)
                                     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = ink)

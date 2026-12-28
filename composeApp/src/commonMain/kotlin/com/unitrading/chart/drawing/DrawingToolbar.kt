@@ -46,6 +46,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import com.unitrading.ui.LocalTicketObstacles
+import com.unitrading.ui.clearTicket
 import com.unitrading.app.UiLanguage
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.ChartToolDivider
@@ -432,25 +437,34 @@ internal fun FavoriteDrawingsBar(drawings: ChartDrawings, modifier: Modifier = M
 @Composable
 internal fun WorkspaceFavoriteDrawingsBar(drawings: ChartDrawings) {
     if (drawings.favorites.isEmpty() || !drawings.favoritesBarVisible) return
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val tickets = LocalTicketObstacles.current
+    var root by remember { mutableStateOf<Any?>(null) }
+    var anchor by remember { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (tickets == null) Modifier else Modifier.onGloballyPositioned {
+        root = it.findRootCoordinates()
+        anchor = it.positionInRoot()
+    })) {
         val density = LocalDensity.current
         var size by remember { mutableStateOf(IntSize.Zero) }
         val saved = drawings.favoriteWorkspacePosition
         var position by remember { mutableStateOf(saved?.let { Offset(it.x * density.density, it.y * density.density) }) }
         val maxX = (constraints.maxWidth - size.width).coerceAtLeast(0).toFloat()
         val maxY = (constraints.maxHeight - size.height).coerceAtLeast(0).toFloat()
-        val startX = (maxX - with(density) { 92.dp.toPx() }).coerceAtLeast(0f)
+        val startX = if (tickets != null) maxX / 2f else (maxX - with(density) { 92.dp.toPx() }).coerceAtLeast(0f)
         val startY = (maxY - with(density) { 38.dp.toPx() }).coerceAtLeast(0f)
         val current = position ?: Offset(startX, startY)
-        val x = current.x.coerceIn(0f, maxX)
-        val y = current.y.coerceIn(0f, maxY)
+        val obstacleRects = tickets?.values?.filter { it.root === root }?.map { it.rect.translate(-anchor) }.orEmpty()
+        val visible = clearTicket(Offset(current.x.coerceIn(0f, maxX), current.y.coerceIn(0f, maxY)),
+            size.width.toFloat(), size.height.toFloat(), maxX, maxY, obstacleRects, with(density) { 8.dp.toPx() })
+        var dragging by remember { mutableStateOf(false) }
         FavoriteDrawingsBar(drawings,
-            Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.onSizeChanged { size = it },
+            Modifier.offset { IntOffset(visible.x.roundToInt(), visible.y.roundToInt()) }.onSizeChanged { size = it },
             onDrag = { delta ->
-                val before = (position ?: Offset(startX, startY)).let { Offset(it.x.coerceIn(0f, maxX), it.y.coerceIn(0f, maxY)) }
+                val before = if (dragging) position ?: visible else visible
+                dragging = true
                 val moved = Offset((before.x + delta.x).coerceIn(0f, maxX), (before.y + delta.y).coerceIn(0f, maxY))
                 position = moved
             },
-            onDragEnd = { position?.let { drawings.setFavoriteWorkspacePosition(it.x / density.density, it.y / density.density) } })
+            onDragEnd = { dragging = false; position?.let { drawings.setFavoriteWorkspacePosition(it.x / density.density, it.y / density.density) } })
     }
 }

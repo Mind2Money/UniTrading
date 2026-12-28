@@ -427,6 +427,7 @@ class TradingScreenTest {
         compose.onNodeWithTag("interval-menu").performClick()
         compose.onNodeWithTag("interval-favorite-30s").performClick()
         compose.waitUntil(5_000) { Timeframe.ofSeconds(30) in runtime.chartPreferences.preferences.value.favorites }
+        compose.onNodeWithTag("interval-custom-unit").performScrollTo().performClick()
         compose.onNodeWithTag("interval-custom-unit-1").performClick()
         compose.onNodeWithTag("interval-custom-count").performTextReplacement("45")
         compose.onNodeWithTag("interval-custom-add").performClick()
@@ -435,6 +436,7 @@ class TradingScreenTest {
         compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.lastTimeframe == Timeframe.ofSeconds(45) }
         compose.onNodeWithTag("interval-menu").performClick()
         compose.onNodeWithTag("interval-option-45s").assertExists("the custom interval is listed with the second intervals")
+        compose.onNodeWithTag("interval-custom-unit").performScrollTo().performClick()
         compose.onNodeWithTag("interval-custom-unit-1").performClick()
         compose.onNodeWithTag("interval-custom-count").performTextReplacement("120")
         compose.onNodeWithTag("interval-custom-add").performClick()

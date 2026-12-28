@@ -149,6 +149,43 @@ class DesktopAccountPickerTest {
         assertTrue(all.all { it.events.isEmpty() })
     }
 
+    @Test fun copyGroupsSwitchTheMainPickerByLoginAndChildWithoutTrading() = runDesktopComposeUiTest(width = 1440, height = 940) {
+        val all = brokers(2)
+        val runtime = TradingRuntime(store, all).apply { paused.value = true }
+        fun group(index: Int) = CopyGroup("g$index", "Group $index", CopyAccount(all[index].descriptor.id, "200"),
+            followers = listOf(CopyFollower(CopyAccount(all[index].descriptor.id, "100"))))
+        val groups = listOf(group(0), group(1))
+        val view = CopyView(groups = groups, active = setOf("g1"), accounts = groups.flatMap { g ->
+            g.members().map { CopyChoice(it, it.account, false, true) }
+        })
+        val dock = CopyDock(rail = { open, toggle -> CopyRailButton(open, 1, false, toggle) }, panel = { close ->
+            CopyManager(view, close, { fail("save") }, { fail("pause") }, { fail("check") }) { _, _ -> fail("group action") }
+        })
+        setContent { CompositionLocalProvider(LocalCopyDock provides dock) { TradingScreen(runtime) } }
+        onNodeWithTag("rail-copy").performScrollTo().performClick()
+        onNodeWithTag("copy-warning-continue").assertDoesNotExist()
+        onNodeWithTag("copy-pick-g0").assertDoesNotExist()
+        onNodeWithTag("copy-pick-g1").assertIsDisplayed().performClick()
+        onNodeWithTag("copy-current-g1").assertIsDisplayed()
+        onNodeWithTag("quick-account-picker").assertTextContains(firms[1]).assertTextContains("50K 考试")
+        onNodeWithTag("copy-close").performClick()
+        onNodeWithTag("rail-copy").performScrollTo().performClick()
+        onNodeWithTag("copy-leader-chooser").assertDoesNotExist()
+        onNodeWithTag("copy-current-g1").assertIsDisplayed()
+        onNodeWithTag("copy-switch-g1-0").performClick()
+        onNodeWithTag("copy-current-g1-0").assertIsDisplayed()
+        waitUntil(timeoutMillis = 5000) { runtime.savedLogins.selectedAccount(all[1].descriptor.id) == "100" }
+        for (index in listOf(0, 1, 0)) {
+            onNodeWithTag("copy-select-g$index").performScrollTo().performClick()
+            onNodeWithTag("copy-switch-g$index").performScrollTo().performClick()
+            onNodeWithTag("copy-current-g$index").assertIsDisplayed().assertHasNoClickAction()
+            onNodeWithTag("quick-account-picker").assertTextContains(firms[index]).assertTextContains("50K 考试")
+            waitUntil(timeoutMillis = 5000) { runtime.savedLogins.selectedAccount(all[index].descriptor.id) == "200" }
+            onNodeWithTag("desktop-copy").assertIsDisplayed()
+        }
+        assertTrue(all.all { it.events.isEmpty() && it.placed.isEmpty() })
+    }
+
     @Test fun loginRequiredAndEnterToRenameStayInsideThePicker() = runDesktopComposeUiTest(width = 900, height = 610) {
         val all = brokers(4)
         val actions = CommunityActions({}, {})

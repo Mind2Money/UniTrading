@@ -3,6 +3,19 @@ package com.unitrading.ui
 // Presentation strings only. Keep numeric values, symbols and identifiers outside translations.
 internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     addLabels("""
+新建订单流|New order flow
+订单流设置未能保存，请检查本地存储空间。|Could not save order flow settings. Check local storage.
+左侧成交量分布|Volume profile on left
+下方 Delta 副图|Delta pane below
+全时段|All
+缩小|Zoom out
+上一段|Previous page
+下一段|Next page
+达标|Qualified
+明细|Details
+返回主图|Back
+专注模式|Focus mode
+退出专注|Exit focus
 历史回补中|Loading history
 历史重试中|Retrying history
 历史无返回|No history returned
@@ -36,6 +49,23 @@ A 吸收候选 · E 衰竭候选 · U 未完成拍卖。仅在 1 tick 且数据�
 显示设置|Display settings
 足迹显示设置|Footprint settings
 气泡显示设置|Bubble settings
+CVD 图形|CVD style
+底部 CVD|CVD pane
+折线|Line
+拖动调整Delta 副图高度，双击恢复默认|Drag to resize Delta, double-click to reset
+聚合筛选|Filters
+分区规则|Zones
+图表模式|Chart type
+成交方式|Trade mode
+聚合方式|Grouping
+时间窗口|Timing
+标记价格|Marker price
+成交方向|Trade side
+气泡透明度|Bubble transparency
+分布宽度|Profile width
+分布透明度|Profile transparency
+隐藏重叠气泡|Hide overlapping bubbles
+拖动副图上边缘调整高度，双击恢复默认。|Drag the top edge to resize Delta. Double-click to reset.
 热力强度|Heat level
 气泡大小|Bubble size
 气泡内显示张数|Volume inside bubbles
@@ -52,7 +82,7 @@ K 线轮廓|Candle outline
 显示张数|Show lots
 气泡数字总开关|Show bubble labels
 整体气泡大小|Overall size
-气泡门槛留空时跟随工具栏。显示张数只控制气泡内数字，留空时从 5 张起显示。|Blank bubble minimum uses the toolbar filter. Show lots only controls marker text. Blank label minimum starts at 5 lots.
+气泡门槛留空时跟随聚合筛选。显示张数只控制气泡内数字，留空时从 5 张起显示。|Blank bubble minimum uses the aggregation filter. Show lots only controls marker text. Blank label minimum starts at 5 lots.
 成交位置|Location
 清空数值后跟随工具栏门槛。|Clear a value to use the toolbar minimum.
 重叠|Overlaps
@@ -70,7 +100,7 @@ K 线轮廓|Candle outline
 相邻间隔|Trade gap
 自动估算|Estimate automatically
 根据当日同向成交估算 1–50 ms，样本不足时使用 5 ms。|Use this session’s same-side trades to estimate 1–50 ms. Defaults to 5 ms with limited data.
-同向成交间隔小于所设毫秒数、单次最多顺向跨 8 跳时合并。点击工具栏的毫秒数可自动估算或手动设置。|Group same-side fills below the selected time gap with moves of up to 8 ticks per step. Tap the milliseconds in the toolbar to estimate or set the gap.
+同向成交间隔小于所设毫秒数、单次最多顺向跨 8 跳时合并。点击毫秒数可自动估算或手动设置。|Group same-side fills below the selected time gap with moves of up to 8 ticks per step. Tap the milliseconds to estimate or set the gap.
 同向扫单按相邻成交间隔小于 5 毫秒、单次最多跨 8 跳聚合。按末笔确定 K 线及分区，放大可看逐价成交。|Same-side sweeps allow gaps under 5 ms and moves up to 8 ticks per print. The last print sets the candle and zone. Zoom in for volume at each price.
 末笔价|Last price
 加权均价|VWAP

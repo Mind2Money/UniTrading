@@ -1,14 +1,29 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.IndicatorController
 import com.unitrading.broker.Candle
@@ -106,35 +121,116 @@ internal fun rememberFlowIndicators(
 internal fun FlowIndicatorStrip(
     menu: FlowIndicatorMenu, configs: List<IndicatorConfig>, computed: FlowIndicators?, delta: Boolean,
 ) {
-    val controller = menu.controller
-    val scope = rememberCoroutineScope()
+    if (configs.isEmpty()) return
+    val touch = LocalChartPlatform.current != ChartPlatform.DESKTOP
+    val height = if (touch) 40.dp else 28.dp
     val c = TradingColors
-    Row(Modifier.fillMaxWidth().height(34.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        configs.forEach { config ->
-            val run = computed?.runs?.get(config.id)
-            val item = computed?.items?.firstOrNull { it.config.id == config.id }
-            val title = item?.title ?: run?.title ?: config.indicatorTitle()
-            val priceOnly = delta && item?.overlay == true && computed.panes.none { it.config.id == config.id }
-            val note = run?.error ?: run?.pending ?: if (priceOnly) "仅价格图" else null
-            Row(Modifier.testTag("flow-indicator-${config.id}"), verticalAlignment = Alignment.CenterVertically) {
-                ActionIcon(if (config.visible) AppIcons.Visibility else AppIcons.VisibilityOff, title,
-                    "flow-visibility-${config.id}", Modifier.size(30.dp), iconSize = 16.dp) {
-                    scope.launch {
-                        controller.update { list -> list.map { if (it.id == config.id) it.copy(visible = !it.visible) else it } }
+    BoxWithConstraints(Modifier.widthIn(max = 368.dp).testTag("flow-indicator-legend")) {
+        // A split chart can have less room than the action icons alone. Anchor a menu there.
+        val compact = maxWidth < 88.dp + height * (if (configs.size > 1) 4 else 3)
+        var collapsed by remember(menu, compact) { mutableStateOf(compact) }
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (configs.size > 1 || compact) {
+                val label = LocalLanguage.current.render(if (collapsed) "展开指标列表" else "收起指标列表")
+                val shape = RoundedCornerShape(6.dp)
+                Row(Modifier.height(height).clip(shape).background(c.Chart.copy(alpha = .9f)).border(1.dp, c.Border, shape)
+                    .testTag("flow-indicator-list-toggle").semantics { contentDescription = label }
+                    .clickable { collapsed = !collapsed }.padding(horizontal = if (touch) 9.dp else 5.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    LocalizedIcon(if (collapsed) AppIcons.ExpandMore else AppIcons.ExpandLess, null, Modifier.size(18.dp), c.Muted)
+                    if (collapsed || compact) {
+                        val caption = remember(configs) {
+                            configs.singleOrNull()?.let { if (it.kind == IndicatorKind.PINE) it.indicatorTitle() else it.label }
+                        }
+                        FlowText(caption ?: configs.size.toString(), Modifier.padding(start = 3.dp), c.Ink, strong = true)
                     }
                 }
-                FlowText(title, Modifier.widthIn(max = 186.dp).clickable { menu.editor = config },
-                    if (config.visible) c.Ink else c.Muted, strong = true)
-                if (note != null) FlowText(note, Modifier.padding(start = 5.dp), if (run?.error != null) c.Caution else c.Muted, 11)
-                ActionIcon(AppIcons.Settings, "设置", "flow-edit-${config.id}", Modifier.size(30.dp), iconSize = 16.dp) {
-                    menu.editor = config
+            }
+            if (compact) {
+                FlowDropdown(!collapsed && menu.editor == null, { collapsed = true }, Modifier.widthIn(max = 320.dp)) {
+                    FlowIndicatorRows(menu, configs, computed, delta, true, height)
                 }
-                ActionIcon(AppIcons.Close, "移除", "flow-remove-${config.id}", Modifier.size(30.dp), iconSize = 16.dp) {
-                    scope.launch { controller.update { list -> list.filterNot { it.id == config.id } } }
+            } else if (!collapsed || configs.size == 1) {
+                // Keep the toggle outside the scrolling region.
+                Column(Modifier.heightIn(max = height * (if (touch) 2 else 3))
+                    .then(if (configs.size > 1) Modifier.verticalScroll(rememberScrollState()) else Modifier)) {
+                    FlowIndicatorRows(menu, configs, computed, delta, touch, height)
                 }
             }
         }
     }
-    DividerLine()
+}
+
+@Composable
+private fun FlowIndicatorRows(
+    menu: FlowIndicatorMenu, configs: List<IndicatorConfig>, computed: FlowIndicators?, delta: Boolean,
+    alwaysShowActions: Boolean, height: Dp,
+) {
+    val items = remember(computed) { computed?.items.orEmpty().groupBy { it.config.id } }
+    val c = TradingColors
+    for (config in configs) key(config.id) {
+        val outputs = items[config.id].orEmpty()
+        val run = computed?.runs?.get(config.id)
+        val title = if (config.kind == IndicatorKind.PINE)
+            outputs.firstOrNull()?.title ?: run?.title ?: remember(config) { config.indicatorTitle() }
+        else config.label
+        val priceOnly = delta && outputs.isNotEmpty() && outputs.all { it.overlay }
+        val note = run?.error ?: run?.pending ?: if (priceOnly) "仅价格图" else null
+        val color = if (!config.visible || priceOnly) c.Muted else outputs.firstNotNullOfOrNull {
+            it.legendColor(computed?.candles?.lastIndex ?: -1)
+        } ?: c.Accent
+        FlowIndicatorRow(menu, config, title, note, run?.error != null, color, alwaysShowActions, height)
+    }
+}
+
+private fun ComputedIndicator.legendColor(lastBar: Int): Color? {
+    val panel = pine ?: return parseHexColor(series.firstOrNull { !it.line.histogram }?.color)
+    val plot = panel.result.plots.firstOrNull { it.displayed } ?: return null
+    return plot.colorAt(lastBar - panel.offset - plot.offset)?.takeIf { it ushr 24 != 0 }?.let { Color(it) }
+}
+
+@Composable
+private fun FlowIndicatorRow(
+    menu: FlowIndicatorMenu, config: IndicatorConfig, title: String, note: String?, error: Boolean,
+    color: Color, alwaysShowActions: Boolean, height: Dp,
+) {
+    val controller = menu.controller
+    val scope = rememberCoroutineScope()
+    val c = TradingColors
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showActions = alwaysShowActions || hovered || focused
+    val shape = RoundedCornerShape(7.dp)
+    val button = Modifier.size(height)
+    val glyph = if (alwaysShowActions) 18.dp else 16.dp
+    Row(Modifier.testTag("flow-indicator-${config.id}").height(height).clip(shape)
+        .hoverable(interaction).onFocusChanged { focused = it.hasFocus }.focusGroup()
+        .background(if (showActions) c.Surface else c.Chart.copy(alpha = .87f))
+        .then(if (hovered || focused) Modifier.border(1.dp, c.Border, shape) else Modifier),
+        verticalAlignment = Alignment.CenterVertically) {
+        ActionIcon(if (config.visible) AppIcons.Visibility else AppIcons.VisibilityOff,
+            if (config.visible) "隐藏 $title" else "显示 $title", "flow-visibility-${config.id}", button, iconSize = glyph) {
+            scope.launch {
+                controller.update { list -> list.map { if (it.id == config.id) it.copy(visible = !it.visible) else it } }
+            }
+        }
+        // A long Pine diagnostic can scroll independently of the three fixed actions.
+        val details = if (note == null) Modifier else Modifier.horizontalScroll(rememberScrollState())
+        Row(Modifier.weight(1f, fill = false).fillMaxHeight().then(details).clickable { menu.editor = config }.padding(end = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Spacer(Modifier.size(18.dp, 2.dp).background(if (error) c.Caution else color, RoundedCornerShape(1.dp)))
+            FlowText(title, Modifier.widthIn(max = if (note == null) 200.dp else 114.dp),
+                if (config.visible) c.Ink else c.Muted, 13)
+            if (note != null) FlowText(note, color = if (error) c.Caution else c.Muted, size = 11)
+        }
+        Row(Modifier.alpha(if (showActions) 1f else 0f)) {
+            ActionIcon(AppIcons.Settings, "设置", "flow-edit-${config.id}", button, iconSize = glyph) {
+                menu.editor = config
+            }
+            ActionIcon(AppIcons.Close, "移除", "flow-remove-${config.id}", button, iconSize = glyph) {
+                scope.launch { controller.update { list -> list.filterNot { it.id == config.id } } }
+            }
+        }
+    }
 }

@@ -1,22 +1,19 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.mutableStateOf
-import com.unitrading.app.UiLanguage
-import com.unitrading.broker.CmeSnapshot
-import com.unitrading.broker.CmeSyncStatus
-import com.unitrading.chart.isRithmicChartSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.unitrading.ui.LocalizedText as Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -24,27 +21,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import com.unitrading.broker.Instrument
-import com.unitrading.broker.CmeTradingCalendars
+import com.unitrading.app.UiLanguage
 import com.unitrading.broker.BrokerEnvironment
+import com.unitrading.broker.CmeElectronicSession
+import com.unitrading.broker.CmeSnapshot
+import com.unitrading.broker.CmeSyncStatus
+import com.unitrading.broker.CmeTradingCalendars
+import com.unitrading.broker.Instrument
+import com.unitrading.broker.MarketSessionCalendar
 import com.unitrading.broker.MarketSnapshot
 import com.unitrading.broker.Quote
-import com.unitrading.broker.MarketSessionCalendar
+import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.futuresProductCode
 import com.unitrading.broker.usesCmeElectronicSession
+import com.unitrading.chart.isRithmicChartSource
+import com.unitrading.chart.pine.pineCmeSchedule
 import com.unitrading.chart.pine.pineCmeSessionAt
-import kotlinx.coroutines.delay
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
-import kotlin.time.Instant
+import com.unitrading.ui.LocalizedText as Text
 import kotlin.time.Clock
+import kotlin.time.Instant
+import kotlinx.coroutines.delay
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.offsetAt
+import kotlinx.datetime.plus
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
 
 /** An inference for display only. It must never authorize an order or resolve a continuous contract. */
 internal enum class MarketSessionState(val label: String) {
     OPEN("开盘"), CLOSED("已休市"), DELAYED("行情延迟"), DISCONNECTED("未连接"), WAITING("等待行情")
 }
 
+private val newYork = TimeZone.of("America/New_York")
 private val chicago = TimeZone.of("America/Chicago")
 private val regularCmeRoots = setOf("ES", "MES", "NQ", "MNQ", "CL", "MCL", "GC", "MGC")
 
@@ -120,6 +134,89 @@ internal fun rememberOrderMarketSession(instrument: Instrument, market: MarketSn
 internal data class CalendarContext(val timeMs: Long, val environment: BrokerEnvironment,
     val brokerCalendar: MarketSessionCalendar?)
 
+internal data class MarketReopening(val openMs: Long, val day: ReopeningDay?)
+
+internal data class ReopeningDay(
+    val opening: LocalDateTime,
+    val utcOffsetHours: Int,
+    val openPosition: Float,
+    val nowPosition: Float?,
+    val sessions: List<ClosedFloatingPointRange<Float>>,
+)
+
+// The local calendar indexes a night session by its trading date, usually the following day.
+private fun localSessions(symbol: String, now: Long): List<CmeElectronicSession> {
+    val calendar = pineCmeSchedule(symbol)
+    val today = Instant.fromEpochMilliseconds(now).toLocalDateTime(chicago).date
+    return (0..7).flatMap { delta ->
+        val date = today.plus(delta, DateTimeUnit.DAY)
+        if (date in calendar?.skippedDates.orEmpty()) emptyList()
+        else calendar?.date(date)?.sessions ?: listOfNotNull(
+            cmeElectronicSessionAt(LocalDateTime(date, LocalTime(12, 0)).toInstant(chicago).toEpochMilliseconds())
+        )
+    }
+}
+
+/** Display only. Use the same source precedence and dated contract as the status badge. */
+private fun calendarWindows(symbol: String, context: CalendarContext, snapshot: CmeSnapshot): List<CmeElectronicSession> {
+    val now = context.timeMs
+    val schedule = snapshot.schedule(symbol)
+    val broker = context.brokerCalendar
+    if (now <= 0 || broker?.ready == false) return emptyList()
+    return when {
+        schedule != null && schedule.covers(now) -> {
+            // Include both sides of a daily break and all windows of a split trading date.
+            val index = schedule.lastCompletedIndex(now) + 1
+            schedule.days.subList(maxOf(index - 1, 0), minOf(index + 2, schedule.days.size)).flatMap { it.intervals }
+        }
+        broker != null && broker.brokerClosedAt(symbol, now) != null -> broker.byContract[symbol].orEmpty()
+        localClosedAt(symbol, now) != null -> localSessions(symbol, now)
+        else -> emptyList()
+    }
+}
+
+internal data class MarketClosing(val closeMs: Long, val day: ReopeningDay?)
+
+internal fun marketClosing(instrument: Instrument, context: CalendarContext, snapshot: CmeSnapshot,
+    zone: TimeZone = newYork): MarketClosing? {
+    val symbol = instrument.priceSymbol ?: instrument.symbol
+    val now = context.timeMs
+    val sessions = calendarWindows(symbol, context, snapshot)
+    // Close the current interval, even when the trading date has a second window after a break.
+    val current = sessions.firstOrNull { it.contains(now) } ?: return null
+    val day = sessionTimeline(symbol, snapshot, sessions, now, now, zone)
+    return MarketClosing(current.closeMs, day)
+}
+
+internal fun marketReopening(instrument: Instrument, context: CalendarContext, snapshot: CmeSnapshot,
+    zone: TimeZone = chicago): MarketReopening? {
+    val symbol = instrument.priceSymbol ?: instrument.symbol
+    val now = context.timeMs
+    val sessions = calendarWindows(symbol, context, snapshot)
+    if (sessions.any { it.contains(now) }) return null
+    val next = sessions.firstOrNull { it.openMs > now }?.openMs ?: return null
+    return MarketReopening(next, sessionTimeline(symbol, snapshot, sessions, next, now, zone))
+}
+
+/** The time axis is a civil day in the selected zone, including 23- and 25-hour DST days. */
+private fun sessionTimeline(symbol: String, snapshot: CmeSnapshot, sessions: List<CmeElectronicSession>,
+    dayAt: Long, now: Long, zone: TimeZone): ReopeningDay? {
+    if (snapshot.schedule(symbol) == null && !usesCmeElectronicSession(symbol) && futuresProductCode(symbol) !in additionalGlobexRoots)
+        return null
+    val instant = Instant.fromEpochMilliseconds(dayAt)
+    val date = instant.toLocalDateTime(zone).date
+    val start = date.atStartOfDayIn(zone).toEpochMilliseconds()
+    val end = date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds()
+    fun position(ms: Long) = (ms.coerceIn(start, end) - start).toFloat() / (end - start)
+    val windows = sessions.filter { it.openMs < end && it.closeMs > start }
+    // After midnight show the next opening on this day when available. Clip an overnight bar at midnight.
+    val active = windows.firstOrNull { it.contains(dayAt) } ?: return null
+    val anchor = active.openMs.takeIf { it >= start } ?: windows.firstOrNull { it.openMs >= start }?.openMs ?: start
+    return ReopeningDay(Instant.fromEpochMilliseconds(anchor).toLocalDateTime(zone), zone.offsetAt(instant).totalSeconds / 3600,
+        position(anchor), now.takeIf { it in start until end }?.let(::position),
+        windows.map { position(it.openMs)..position(it.closeMs) })
+}
+
 internal fun calendarDetails(instrument: Instrument, context: CalendarContext, zoneId: String,
     snapshot: CmeSnapshot, health: CmeSyncStatus, english: Boolean): List<String> = buildList {
     fun label(zh: String, en: String) = if (english) en else zh
@@ -170,27 +267,53 @@ internal fun MarketSessionBadge(state: MarketSessionState, instrument: Instrumen
     val language = LocalLanguage.current
     val colors = TradingColors
     val ink = if (state == MarketSessionState.OPEN) colors.Profit else colors.Muted
-    var expanded by remember(instrument.symbol, context?.environment) { mutableStateOf(false) }
+    val english = language == UiLanguage.ENGLISH
+    val open = state == MarketSessionState.OPEN
+    val label = if (open) (if (english) "Open" else "开市") else language.render(state.label)
+    var eastern by remember { mutableStateOf(true) }
+    var expanded by remember(instrument.symbol, instrument.priceSymbol, context?.environment, state) { mutableStateOf(false) }
     Box {
         Row(Modifier.background(ink.copy(alpha = .12f), RoundedCornerShape(50))
-            .testTag("chart-market-session").semantics { contentDescription = language.render("市场状态：${state.label}") }
+            .testTag("chart-market-session").semantics { contentDescription = if (english) "Market status: $label" else "市场状态：$label" }
             .then(if (context != null) Modifier.clickable(onClickLabel = language.render("交易日历")) { expanded = true } else Modifier)
             .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Box(Modifier.size(if (state == MarketSessionState.OPEN) 6.dp else 10.dp, if (state == MarketSessionState.OPEN) 6.dp else 3.dp)
+            if (state == MarketSessionState.CLOSED) ClosedMarketIcon(14.dp)
+            else Box(Modifier.size(if (state == MarketSessionState.OPEN) 6.dp else 10.dp, if (state == MarketSessionState.OPEN) 6.dp else 3.dp)
                 .background(ink, RoundedCornerShape(50)))
-            Text(state.label, color = ink, style = MaterialTheme.typography.labelSmall)
+            Text(label, color = ink, style = MaterialTheme.typography.labelSmall)
         }
         if (expanded && context != null) {
             val snapshot by CmeTradingCalendars.snapshots.collectAsState()
-            val health by CmeTradingCalendars.syncStatus.collectAsState()
-            val lines = calendarDetails(instrument, context, zoneId, snapshot, health, language == UiLanguage.ENGLISH)
+            val zone = if (eastern) newYork else chicago
+            var details by remember(instrument.priceSymbol) { mutableStateOf(false) }
             DropdownMenu(expanded = true, onDismissRequest = { expanded = false },
-                modifier = Modifier.testTag("cme-calendar-info")) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    lines.forEachIndexed { index, line ->
-                        Text(line, color = if (index == 1) colors.Accent else if (index == 0) colors.Ink else colors.Muted,
-                            style = if (index < 2) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall)
+                modifier = Modifier.testTag("cme-calendar-info").width(356.dp),
+                offset = DpOffset(0.dp, 4.dp), shape = MaterialTheme.shapes.medium,
+                containerColor = colors.Surface, tonalElevation = 0.dp, shadowElevation = 8.dp,
+                border = BorderStroke(1.dp, colors.Border)) {
+                val reopening = remember(instrument, context, snapshot, zone) {
+                    if (state == MarketSessionState.CLOSED) marketReopening(instrument, context, snapshot, zone) else null
+                }
+                val closing = remember(instrument, context, snapshot, zone) {
+                    if (open) marketClosing(instrument, context, snapshot, zone) else null
+                }
+                MarketStatusCard(state, reopening, closing, context.timeMs, english, eastern, details) { details = !details }
+                if (details) {
+                    val health by CmeTradingCalendars.syncStatus.collectAsState()
+                    val lines = calendarDetails(instrument, context, zoneId, snapshot, health, english)
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.Border)
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (closing?.day != null || reopening?.day != null) {
+                            SegmentedChoice(listOf(true, false), eastern,
+                                { if (it) (if (english) "New York" else "纽约时间") else (if (english) "Chicago" else "芝加哥时间") },
+                                { if (it) "market-zone-ny" else "market-zone-chicago" }, { eastern = it },
+                                Modifier.fillMaxWidth(), height = 32.dp)
+                        }
+                        lines.forEachIndexed { index, line ->
+                            Text(line, color = if (index == 1) colors.Accent else if (index == 0) colors.Ink else colors.Muted,
+                                style = if (index < 2) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }

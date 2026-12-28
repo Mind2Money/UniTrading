@@ -7,6 +7,7 @@ import com.unitrading.chart.rithmicIntradayCountdown
 import com.unitrading.chart.tradingDayDividerSlots
 import com.unitrading.ui.MarketSessionState
 import com.unitrading.ui.marketSessionState
+import com.unitrading.ui.marketReopening
 import com.unitrading.ui.CalendarContext
 import com.unitrading.ui.calendarDetails
 import com.unitrading.ui.tradingSessionAtOrBefore
@@ -163,6 +164,13 @@ class CmeCalendarSyncTest {
             "MNQH7" to listOf(CmeElectronicSession(outside, outside + 30000))))))
         for (environment in listOf(BrokerEnvironment.LIVE, BrokerEnvironment.RITHMIC_PAPER)) {
             val context = CalendarContext(saturday, environment, if (environment == BrokerEnvironment.LIVE) broker else null)
+            assertEquals(reopen, marketReopening(instrument, context, current)?.openMs)
+            assertEquals(reopen, marketReopening(instrument, context.copy(timeMs = close), current)?.openMs)
+            assertNull(marketReopening(instrument, context.copy(timeMs = reopen), current))
+            val breakTime = context.copy(timeMs = at("2026-11-26T13:00:00-06:00"))
+            val split = assertNotNull(marketReopening(instrument, breakTime, current))
+            assertEquals(at("2026-11-26T17:00:00-06:00"), split.openMs)
+            assertEquals(2, assertNotNull(split.day).sessions.size)
             fun details(health: CmeSyncStatus) = calendarDetails(instrument, context, "Asia/Shanghai", current, health, false)
             val lines = details(CmeSyncStatus(confirmedRevision = current.revision, checkedAt = saturday))
             assertTrue(lines.first().startsWith(if (environment == BrokerEnvironment.LIVE) "TDV" else "Rithmic"))

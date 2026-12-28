@@ -361,8 +361,54 @@ internal class AccountRiskController(
     private val io: CoroutineContext = Dispatchers.Default,
 ) {
     private val storageMutex = Mutex()
-    /** Accounts a bulk flatten has reserved. Read and changed under [storageMutex]. */
-    private val bulkTargets = mutableSetOf<Pair<String, String>>()
+    val copyPolicy = MutableStateFlow<CopyRiskPolicy?>(null)
+    private val bindingChanges = MutableStateFlow(0L)
+    val copyBindingRevision = bindingChanges.asStateFlow()
+    fun copyBindingChanged() = bindingChanges.update { it + 1L }
+
+    /** Serialize membership publication with saving risk settings. No network waits while bound. */
+    suspend fun <T> withCopyBinding(block: () -> T): T = storageMutex.withLock {
+        block().also { copyBindingChanged() }
+    }
+
+    private val manualWrites = MutableStateFlow<Set<Pair<String, String>>>(emptySet())
+
+    /** Local admission check, repeated at save/start/resume, including for a former master. */
+    fun copyConflict(broker: BrokerPlugin, session: AccountSession, follower: Boolean): String? {
+        val id = session.account.id
+        val key = broker.descriptor.id to id
+        val rule = rule(broker, id)
+        return when {
+            session.account.readOnly -> "只读账户无法加入跟单"
+            session.state.value.accountId != id -> "账户已变化，请重新核对"
+            key in manualWrites.value || key in bulkTargets.value -> "账户指令尚未处理完毕"
+            frozen(broker, id) -> "风控冻结期间无法加入或恢复跟单"
+            else -> restriction(broker, session) ?: when {
+                follower && (rule.cooldown != null || rule.brackets.enabled || rule.orderLimits.maxLots != null ||
+                    rule.orderLimits.blockedSymbols.isNotEmpty() || pnlRule(broker, id)?.limits != null) ->
+                    "跟随账户已设置交易风控，请先在设置中关闭"
+                else -> null
+            }
+        }
+    }
+
+    private fun follows(broker: BrokerPlugin, id: String) = copyPolicy.value?.isFollower(broker, id) == true
+
+    /** Read-only ticket check. The final decision is always repeated under the account command lock. */
+    fun copyRefusal(broker: BrokerPlugin, session: AccountSession, check: RiskCheck): String? {
+        val policy = copyPolicy.value ?: return null
+        if (policy.isFollower(broker, session.account.id)) return followerOrderRefusal(broker, session, check)
+        policy.entryRefusal(broker, session, check)?.let { return it }
+        if (check is RiskCheck.Place) {
+            val room = policy.room(broker, session, check.request) ?: return null
+            if (check.request.lotsHundredths > room && !newOrderExposure(session.state.value, broker.capabilities.hedging, check.request).reduces)
+                return "超过跟单组剩余可开额度，请减少手数。"
+        }
+        return null
+    }
+
+    /** Writers serialize under [storageMutex]. Panels can inspect a consistent, read-only snapshot. */
+    private val bulkTargets = MutableStateFlow<Set<Pair<String, String>>>(emptySet())
     private val commandMutexes = mutableMapOf<Pair<String, String>, Mutex>()
     private val initial = runCatching {
         // Strip only the retired per-child ticket settings. Verify all remaining rules
@@ -428,6 +474,7 @@ internal class AccountRiskController(
         rule(broker, accountId).let { it.frozenUntil != null && it.frozen(freshDay(broker, accountId)) }
 
     suspend fun configure(broker: BrokerPlugin, id: String, limits: RiskLimits?, freeze: RiskFreeze? = null): String? {
+        if (follows(broker, id)) return COPY_RISK_LOCK
         if (!broker.capabilities.allowLocalPnlRules) return "该登录不支持本地日盈亏规则。"
         // A freeze needs the broker's trading day, and an account without a rule yet may have no fresh snapshot of it:
         // ask once, as the monitor does, before saying there is none. Not under the storage lock every command waits for.
@@ -441,6 +488,7 @@ internal class AccountRiskController(
                 else previous.copy(limits = null, frozenUntil = null, trigger = null)
             when {
                 unreadable.value -> "无法读取风控设置，请检查本机存储。"
+                follows(broker, id) -> COPY_RISK_LOCK
                 !supported && limits != null -> "$PNL_LOCK_UNSUPPORTED。"
                 supported && previous.frozen(day) -> "风控设置已冻结，暂不能修改。"
                 limits?.valid() == false -> "请至少输入一项有效的盈亏额度。"
@@ -511,6 +559,7 @@ internal class AccountRiskController(
         commands(broker, id).withLock {
             storageMutex.withLock save@{
                 if (unreadable.value) return@save "无法读取风控设置，请检查本机存储。"
+                if (follows(broker, id)) return@save COPY_RISK_LOCK
                 if (minutes != null && !validLossThreshold(minLossMicros)) return@save "请输入有效的余额降幅。"
                 if (minutes != null && minutes !in 1..10_080) return@save "请输入有效的冷静时长。"
                 val snapshot = runCatching { broker.openSession(id).state.value }.getOrNull()
@@ -542,6 +591,7 @@ internal class AccountRiskController(
             storageMutex.withLock {
                 when {
                     unreadable.value -> "无法读取风控设置，请检查本机存储。"
+                    follows(broker, id) -> COPY_RISK_LOCK
                     !limits.valid() -> "手数或品种代码不合法。"
                     !persist(broker, id, rule(broker, id).copy(orderLimits = limits)) -> "交易限制保存失败，请重试。"
                     else -> null
@@ -554,6 +604,7 @@ internal class AccountRiskController(
             storageMutex.withLock {
                 when {
                     unreadable.value -> "无法读取风控设置，请检查本机存储。"
+                    follows(broker, id) -> COPY_RISK_LOCK
                     !brackets.valid() -> "请输入有效的金额；按风险计算手数还需要单笔最大数量。"
                     !persist(broker, id, rule(broker, id).copy(brackets = brackets)) -> "金额止损止盈保存失败，请重试。"
                     else -> null
@@ -658,7 +709,7 @@ internal class AccountRiskController(
      * the command is sent, where it also prices or checks a new order against the brackets.
      */
     fun refusal(broker: BrokerPlugin, session: AccountSession, action: RiskCheck): String? =
-        refusal(broker, session, action, restriction(broker, session))
+        copyRefusal(broker, session, action) ?: refusal(broker, session, action, restriction(broker, session))
 
     /** [pause] is the reason exposure may not grow right now. It only stops what could add exposure or loosen a stop. */
     private fun refusal(broker: BrokerPlugin, session: AccountSession, action: RiskCheck, pause: String?): String? {
@@ -805,7 +856,67 @@ internal class AccountRiskController(
     private suspend fun commands(broker: BrokerPlugin, id: String): Mutex =
         storageMutex.withLock { commandMutexes.getOrPut(broker.descriptor.id to id) { Mutex() } }
 
-    private suspend fun reserved(key: Pair<String, String>) = storageMutex.withLock { key in bulkTargets }
+    private suspend fun reserved(key: Pair<String, String>) = storageMutex.withLock { key in bulkTargets.value }
+
+    private suspend fun applyCopyPolicy(
+        broker: BrokerPlugin, raw: AccountSession, check: RiskCheck?, key: Pair<String, String>,
+        ready: (() -> Boolean)?, dispatch: suspend () -> TradeResult,
+    ): TradeResult {
+        val context = currentCoroutineContext()
+        if (context[CopyOrderOrigin.Key] != null) {
+            if (context[CopyWriteFence]?.allowsSend() == false)
+                return TradeResult(false, "跟单已暂停或交易状态已变化", outcome = CommandOutcome.NOT_SENT)
+            return dispatch()
+        }
+        if (copyPolicy.value == null && ready == null) return dispatch()
+        var follower = false
+        var reservation: CopyRiskReservation? = null
+        // Keep the policy decision and the pending-write marker atomic with a new binding.
+        storageMutex.withLock {
+            if (ready?.invoke() == false)
+                return TradeResult(false, "跟单组或账户已变化，请重新核对", outcome = CommandOutcome.NOT_SENT)
+            val policy = copyPolicy.value
+            if (policy != null) {
+                follower = policy.isFollower(broker, raw.account.id)
+                if (follower) {
+                    followerOrderRefusal(broker, raw, check)?.let { return TradeResult(false, it) }
+                    policy.pauseFollower(broker, raw.account.id)
+                } else if (check is RiskCheck.Place || check is RiskCheck.Change) {
+                    try {
+                        reservation = policy.reserve(broker, raw, check)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return TradeResult(false, e.message ?: "无法核对跟单组额度，请稍后重试。")
+                    }
+                }
+            }
+            manualWrites.update { it + key }
+        }
+        var receipt: TradeResult? = null
+        return try {
+            // Even a valid reduction may be queued behind a broker write on the same login.
+            // Keep the manual origin and recheck the net position before the broker sends it.
+            val pending = reservation
+            val result = if (pending != null) {
+                withContext(CopyWriteFence { pending.validForSend() }) { dispatch() }
+            } else if (follower && check is RiskCheck.Place)
+                withContext(CopyWriteFence(
+                    valid = { followerOrderRefusal(broker, raw, check) == null },
+                    cleanup = {
+                        val current = raw.state.value
+                        current.accountId == raw.account.id && current.holdingsComplete &&
+                            current.positions.none { it.symbol == check.request.symbol }
+                    },
+                )) { dispatch() }
+            else dispatch()
+            receipt = result
+            result
+        } finally {
+            try { reservation?.finish(receipt) }
+            finally { manualWrites.update { it - key } }
+        }
+    }
 
     fun guard(broker: BrokerPlugin, raw: AccountSession): GuardedAccountSession = object : GuardedAccountSession, AccountSession by raw {
         /** [check] is null for a close or a cancel, which no rule stops. */
@@ -814,11 +925,36 @@ internal class AccountRiskController(
             val queued = (broker as? TradovateBroker)?.tradeQueueContext()
             val key = broker.descriptor.id to account.id
             val bulkRefusal = TradeResult(false, "该子账户正在批量撤单和平仓。")
+            // Stop new follower commands even if another request still owns the account lock.
+            // Recheck membership once the command reaches the front of the queue.
+            if (currentCoroutineContext()[CopyOrderOrigin.Key] == null) {
+                val policy = copyPolicy.value
+                if (policy != null && policy.isFollower(broker, account.id)) {
+                    followerOrderRefusal(broker, raw, check)?.let { return TradeResult(false, it) }
+                    policy.pauseFollower(broker, account.id)
+                }
+            }
             if (reserved(key)) return bulkRefusal
+            // A live balance change may need a capacity request. Never delay a
+            // cancellation or exit by making that request under the command lock.
+            val policy = copyPolicy.value
+            val ready = if (policy is CopyGrowthPreflight && currentCoroutineContext()[CopyOrderOrigin.Key] == null &&
+                (check is RiskCheck.Place || check is RiskCheck.Change)) {
+                try {
+                    policy.beforeGrowth(broker, raw, check)?.let { current ->
+                        { copyPolicy.value === policy && current() }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return TradeResult(false, e.message ?: "无法核对跟单额度", outcome = CommandOutcome.NOT_SENT)
+                }
+            } else null
             return commands(broker, account.id).withLock {
                 if (reserved(key)) return@withLock bulkRefusal
                 if (check != null) refusal(broker, raw, check, evaluate(broker, raw))?.let { return@withLock TradeResult(false, it) }
-                if (queued == null) action() else withContext(queued) { action() }
+                suspend fun dispatch() = if (queued == null) action() else withContext(queued) { action() }
+                applyCopyPolicy(broker, raw, check, key, ready, ::dispatch)
             }
         }
 
@@ -944,10 +1080,17 @@ internal class AccountRiskController(
         val queued = targets.mapNotNull { it.broker as? TradovateBroker }.distinct().associateWith { it.tradeQueueContext() }
         val reserved = targets.mapTo(mutableSetOf()) { it.key }
         storageMutex.withLock {
-            if (reserved.any { it in bulkTargets }) {
+            if (reserved.any { it in bulkTargets.value }) {
                 return targets.map { FlattenOutcome(it, false, "已有批量平仓正在处理，请核对账户。") }
             }
-            bulkTargets += reserved
+            bulkTargets.value += reserved
+            val policy = copyPolicy.value
+            if (policy != null) {
+                targets.forEach { target ->
+                    if (policy.isFollower(target.broker, target.account.id))
+                        policy.pauseFollower(target.broker, target.account.id)
+                }
+            }
         }
         // Stop this confirmed batch on the affected login only. Retain every reviewed row.
         val throttled = mutableSetOf<TradovateBroker>()
@@ -993,7 +1136,7 @@ internal class AccountRiskController(
             }
         } finally {
             withContext(NonCancellable) {
-                storageMutex.withLock { bulkTargets -= reserved }
+                storageMutex.withLock { bulkTargets.value -= reserved }
             }
         }
     }
@@ -1093,7 +1236,7 @@ internal class AccountRiskController(
     private suspend fun flattenIfPending(broker: BrokerPlugin, raw: AccountSession) {
         val id = raw.account.id
         val trigger = storageMutex.withLock {
-            if ((broker.descriptor.id to id) in bulkTargets) return
+            if ((broker.descriptor.id to id) in bulkTargets.value) return
             val current = pnlRule(broker, id) ?: return
             val trigger = current.trigger ?: return
             if (trigger.flattenStatus != FlattenStatus.WAITING || freshPnl(broker, raw)?.first != trigger.day) return

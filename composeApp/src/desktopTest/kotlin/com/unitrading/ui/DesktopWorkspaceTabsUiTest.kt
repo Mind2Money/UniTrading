@@ -170,7 +170,7 @@ class DesktopWorkspaceTabsUiTest {
         assertEquals(410f, runtime.desktopLayout.preferences.value.sidebarWidth)
         compose.onNodeWithTag("reset-desktop-layout").performClick()
         compose.onNodeWithTag("confirm-reset-desktop-layout").performClick()
-        assertEquals(320f, runtime.desktopLayout.preferences.value.sidebarWidth)
+        assertEquals(284f, runtime.desktopLayout.preferences.value.sidebarWidth)
         compose.onNodeWithTag("workspace-tab-c1").assertExists()
         val header = compose.onNodeWithTag("desktop-title-toolbar").fetchSemanticsNode().boundsInRoot
         val tabs = compose.onNodeWithTag("chart-workspace-tabs").fetchSemanticsNode().boundsInRoot

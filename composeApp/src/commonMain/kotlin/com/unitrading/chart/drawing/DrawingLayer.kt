@@ -172,14 +172,15 @@ internal fun zoomedViewport(from: Double, to: Double, total: Int): ChartViewport
  * reaches the chart's pan and tap detectors.
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-internal fun Modifier.drawingInput(layer: DrawingLayer): Modifier {
+internal fun Modifier.drawingInput(layer: DrawingLayer, tablet: Boolean = false): Modifier {
     val controller = layer.controller
     return focusRequester(layer.focus)
         .onPreviewKeyEvent { event -> handleKey(event, layer) }
-        .pointerInput(layer) {
+        .pointerInput(layer, tablet) {
             coroutineScope {
                 val scope = this
                 var hold: Job? = null
+                var down = Offset.Zero
                 var taken = false
                 awaitPointerEventScope {
                     while (true) {
@@ -206,6 +207,7 @@ internal fun Modifier.drawingInput(layer: DrawingLayer): Modifier {
                                 if (taken) event.changes.forEach { it.consume() }
                                 hold?.cancel()
                                 val at = change.position
+                                down = at
                                 // A finger held on a drawing the layer took opens its menu; a mouse held on the chart shows
                                 // the bar's values. A finger held anywhere else is the chart's long press, which opens the
                                 // same menus as a right click and shows the values only where none opens.
@@ -223,7 +225,15 @@ internal fun Modifier.drawingInput(layer: DrawingLayer): Modifier {
                                 taken = false
                             }
                             change.pressed -> {
-                                if (kotlin.math.abs(change.position.x - change.previousPosition.x) + kotlin.math.abs(change.position.y - change.previousPosition.y) > 1f) hold?.cancel()
+                                if (tablet && touch && taken && hold?.isActive == true) {
+                                    // Small finger movements while holding a drawing must not start a drag.
+                                    if (event.changes.size == 1 && (change.position - down).getDistance() <= viewConfiguration.touchSlop) {
+                                        change.consume()
+                                        continue
+                                    }
+                                    hold?.cancel()
+                                } else if (kotlin.math.abs(change.position.x - change.previousPosition.x) +
+                                    kotlin.math.abs(change.position.y - change.previousPosition.y) > 1f) hold?.cancel()
                                 if (controller.pointerMove(info(true), ctx, layer.indicatorValues(change.position.x)) || taken) event.changes.forEach { it.consume() }
                             }
                             else -> {

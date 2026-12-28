@@ -164,7 +164,7 @@ class ReplayFullscreenUiTest {
             }
         }
         onNodeWithTag("open-historical-replay").performScrollTo().performClick()
-        onNodeWithTag("replay-begin").performScrollTo().assertIsDisplayed().performClick()
+        onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("replay-order-ticket").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-fullscreen-workspace").assertExists()
@@ -174,7 +174,10 @@ class ReplayFullscreenUiTest {
         onNode(hasTestTag("legend-sell") and hasAnyAncestor(hasTestTag("historical-replay"))).performClick()
         onNodeWithTag("fullscreen-order-ticket").assertIsDisplayed()
         onNode(hasTestTag("order-side-SELL") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket"))).assertIsSelected()
-        onNodeWithTag("fullscreen-ticket-close").performClick()
+        // The inactive live tab keeps a mounted order ticket. Target only the replay overlay.
+        onNode(hasTestTag("fullscreen-ticket-close") and hasAnyAncestor(hasTestTag("fullscreen-order-ticket")))
+            .assertIsDisplayed().performClick()
+        onNodeWithTag("fullscreen-order-ticket").assertDoesNotExist()
         onNodeWithTag("replay-fullscreen").performScrollTo().performClick()
         onNodeWithTag("replay-fullscreen-workspace").assertDoesNotExist()
         onNodeWithTag("replay-side-panel").assertExists()

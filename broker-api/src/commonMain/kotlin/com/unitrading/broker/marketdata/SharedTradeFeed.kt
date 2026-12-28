@@ -42,6 +42,18 @@ class SharedTradeFeed(
     override fun replayFor(contract: TradeContract): TapeReplay? =
         current(contract.instrument.symbol)?.takeIf { it.contract == contract }
 
+    private var diskRoute: String? = null
+
+    /** Enabled by the order-flow view before its first subscription. */
+    fun persistTape(route: String): SharedTradeFeed = apply {
+        diskRoute = route
+        scope.launch(Dispatchers.Default) {
+            try { platformTapeArchive(route)?.purge(now()) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Best-effort local cache. */ }
+        }
+    }
+
     private val session = MutableStateFlow<MarketSession?>(null)
     private val registry = MutableStateFlow<Map<String, TradeStream>>(emptyMap())
     private val lock = Mutex()
@@ -124,6 +136,16 @@ class SharedTradeFeed(
 
     private fun observe(key: TradeContract, intervals: List<CmeElectronicSession>, preview: Boolean): Flow<TradeBatch> = flow {
         val name = key.instrument.symbol
+        val disk = try { diskRoute?.let { platformTapeArchive(it) } } catch (_: Exception) { null }
+        // Disk is a cold-start fallback. Re-check the registry after I/O in case another
+        // observer opened this contract or the session was replaced in the meantime.
+        val needsRead = disk != null && lock.withLock {
+            key.session === session.value && registry.value[name]?.contract != key && idle[name] == null
+        }
+        val restored = if (!needsRead) null else try {
+            disk.restore(key, intervals, now())
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
         val stream = lock.withLock {
             if (key.session !== session.value) return@flow
             val existing = registry.value[name]
@@ -134,7 +156,9 @@ class SharedTradeFeed(
                 val cached = idle.remove(name)?.takeIf {
                     it.contract.instrument == key.instrument && it.intervals == intervals && it.throughMs <= now()
                 }
-                val fresh = TradeStream(key, scope, intervals, cached)
+                val prior = cached ?: restored?.takeIf { it.throughMs <= now() && key.tradingDay.contains(now()) }
+                val fresh = TradeStream(key, scope, intervals, prior)
+                if (disk != null) fresh.recordTo(disk)
                 registry.value = registry.value + (name to fresh)
                 onDemandChanged()
                 fresh
@@ -203,6 +227,10 @@ class TradeStream internal constructor(
     private val revision = MutableStateFlow(0L)
     private var last = TradeBatch(contract, TapeStatus.SUBSCRIBING)
     private var staged = cache != null
+    private var recorder: TapeRecorder? = null
+    internal fun recordTo(store: TapeArchive) {
+        recorder = TapeRecorder(store, contract, historyIntervals, scope)
+    }
 
     private fun loading(): Boolean = when (replay.value) {
         TapeReplayStatus.LOADING -> true
@@ -252,6 +280,10 @@ class TradeStream internal constructor(
                 val end = offset + minOf(TAPE_CAPACITY, trades.size - offset)
                 lock.withLock {
                     window.accept(trades.subList(offset, end), state, incomplete)?.let {
+                        recorder?.let { sink ->
+                            if (it.gap || overflow.value) sink.close()
+                            else if (replay.value == TapeReplayStatus.FINISHED) sink.append(it.added)
+                        }
                         if (staged && !loading()) publishSnapshot()
                         else {
                             if (loading()) staged = true
@@ -315,6 +347,9 @@ class TradeStream internal constructor(
             historyGap = status.canRetry
             if (staged || changed) publishSnapshot()
             replay.value = status
+            if (status == TapeReplayStatus.FINISHED && !overflow.value && window.cacheable) {
+                recorder?.start(if (last.reset && last.added.isNotEmpty()) last.added else window.snapshot().added)
+            }
         }
     }
 
@@ -359,6 +394,7 @@ class TradeStream internal constructor(
         retry.close()
         input.cancel()
         worker.cancelAndJoin()
+        recorder?.close()
         // Never promote an incomplete replay, failed decoder or queue overflow to a cache hit.
         return window.takeIf { replay.value == TapeReplayStatus.FINISHED && !overflow.value && it.cacheable }
     }

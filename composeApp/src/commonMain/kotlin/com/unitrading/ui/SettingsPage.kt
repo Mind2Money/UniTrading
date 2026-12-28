@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -36,23 +37,21 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalViewConfiguration
-import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import com.unitrading.app.COPY_RISK_LOCK
 import com.unitrading.app.AccountBrackets
 import com.unitrading.app.AppUpdates
 import com.unitrading.app.InterfaceGuide
@@ -63,6 +62,7 @@ import com.unitrading.app.ChartSession
 import com.unitrading.app.OrderPanelLayout
 import com.unitrading.app.ReplayHistoryCache
 import com.unitrading.app.TradingPreferences
+import com.unitrading.app.DesktopDensity
 import com.unitrading.app.TradingRuntime
 import com.unitrading.app.candleCacheProviderForBroker
 import com.unitrading.app.chartFeed
@@ -70,38 +70,21 @@ import com.unitrading.broker.*
 import com.unitrading.chart.indicatorLineEffect
 import com.unitrading.chart.parseHexColor
 
-private const val TabletSettingsScale = .90f
 private val LocalOptionHeight = staticCompositionLocalOf { 34.dp }
 
 /** Only the available window height can resize this surface. Each page scrolls inside it. */
 @Composable
 internal fun SettingsDialogSurface(tablet: Boolean, windowHeight: Dp, content: @Composable () -> Unit) {
-    val scale = if (tablet) TabletSettingsScale else 1f
-    val width = if (tablet) 580.dp * scale else 836.dp
-    val availableHeight = windowHeight * .9f
-    val height = if (tablet) availableHeight * scale else minOf(780.dp, availableHeight)
-    Surface(Modifier.widthIn(max = width).fillMaxWidth().height(height).testTag("settings-window"),
-        shape = RoundedCornerShape(14.dp), color = TradingColors.Surface,
-        border = BorderStroke(1.dp, TradingColors.Border)) {
-        if (tablet) {
-            // Scale layout and text together, preserving the user's font scale and 48dp touch targets.
-            val host = LocalDensity.current
-            val compact = remember(host) { Density(host.density * scale, host.fontScale) }
-            val configuration = LocalViewConfiguration.current
-            val touch = 48.dp / scale
-            val gestures = remember(configuration) {
-                object : ViewConfiguration by configuration {
-                    override val minimumTouchTargetSize = DpSize(touch, touch)
-                }
-            }
-            CompositionLocalProvider(
-                LocalDensity provides compact,
-                LocalViewConfiguration provides gestures,
-                LocalMinimumInteractiveComponentSize provides touch,
-                LocalOptionHeight provides touch,
-                content = content,
-            )
-        } else content()
+    TabletLargeContent(tablet, width = 784.dp, height = 864.dp) {
+        val width = if (tablet) 760.dp else 836.dp
+        val height = minOf(if (tablet) 864.dp else 780.dp, windowHeight * .9f)
+        val safe = if (tablet) Modifier.padding(12.dp) else Modifier
+        Surface(safe.widthIn(max = width).fillMaxWidth().height(height).testTag("settings-window"),
+            shape = RoundedCornerShape(14.dp), color = TradingColors.Surface,
+            border = BorderStroke(1.dp, TradingColors.Border)) {
+            if (tablet) CompositionLocalProvider(LocalOptionHeight provides 54.dp, content = content)
+            else content()
+        }
     }
 }
 
@@ -175,6 +158,11 @@ internal fun SettingsPage(
     val notificationsAvailable by runtime.livePnl.available.collectAsState()
     val paused by runtime.paused.collectAsState()
     val riskUnreadable by runtime.accountRisk.storageUnreadable.collectAsState()
+    val copyPolicy by runtime.accountRisk.copyPolicy.collectAsState()
+    val copyRevision by runtime.accountRisk.copyBindingRevision.collectAsState()
+    val copyLocked = remember(plugin, accountId, copyPolicy, copyRevision) {
+        copyPolicy?.isFollower(plugin, accountId) == true
+    }
     val savedLogins by runtime.savedLogins.savedCount.collectAsState()
     // A login this device does not keep loses its cached trades when it disconnects; a saved one comes back with them.
     val loginSaved = remember(savedLogins, plugin) { runtime.savedLogins.saved(plugin.descriptor.id) }
@@ -223,6 +211,8 @@ internal fun SettingsPage(
     // callback, enablement, validation and save path as the row in its normal category.
     val communityAvailable = LocalCommunity.current != null
     val exportAvailable = LocalApiExportRow.current != null
+    val copyExport = if (desktopReview && !phone && !LocalTabletWorkspace.current) LocalCopyExportRow.current else null
+    val desktopAppearance = desktopReview && !phone && !LocalTabletWorkspace.current
     val samplingAvailable = com.unitrading.chart.desktopSampling != null
     val globalTitle = reviewText("全局设置", "Global settings")
     val layoutTitle = reviewText("按布局设置", "Layout settings")
@@ -255,7 +245,8 @@ internal fun SettingsPage(
                 feature("settings-spread", "点差 跳数 价格差 spread ticks")
                 feature("settings-floating", "盈亏显示 金额 跳数 ticks floating P&L")
             }
-            if (showRisk) group("子账户风控") {
+            if (showRisk) group("子账户风控", "交易与风控 trading risk") {
+                if (copyLocked) feature("copy-risk-locked", "跟单组 跟随账户 锁定 手数 倍数 跟随合约 copy group follower locked contracts")
                 if (riskUnreadable) feature("reset-account-risk", "重置风控设置 reset risk")
                 if (tradingChild != null) {
                     feature("edit-account-risk", "交易锁定 风控 亏损上限 盈利目标 冻结 自动平仓 risk lock daily loss profit")
@@ -267,6 +258,12 @@ internal fun SettingsPage(
                 feature("open-theme", "外观与主题 配色 深色 浅色 theme appearance")
                 feature("settings-language", "语言 Language 中文 英文 English")
                 if (!phone) feature("settings-font", "字体大小 缩放 font size")
+                if (desktopAppearance) {
+                    feature("settings-ui-density", "界面密度 紧凑 标准 舒适 UI density compact standard comfortable")
+                    feature("settings-rail-items", "右侧导航 排序 隐藏 自定义 侧栏 sidebar reorder navigation")
+                    feature("settings-icons-only", "右侧导航 仅图标 侧栏 icons only navigation")
+                    feature("settings-prefer-chart", "优先保证图表宽度 图表优先 面板 chart width panels")
+                }
                 if (samplingAvailable) feature("settings-chart-sampling", "图表超采样 画质 清晰度 DPI supersampling")
                 feature("settings-chart-history", "历史成交标记 买卖位置 连线 trade history fills")
                 if (showDesktopExitSetting) feature("settings-save-workspace-on-exit", "退出时保存布局 自动保存 save layout")
@@ -296,8 +293,13 @@ internal fun SettingsPage(
             }
             group("其他") {
                 if (onWorkspaceGuide != null) feature("settings-interface-guide", "新手引导 导览 教程 guide")
-                if (exportAvailable) feature("export-api", "导出脱敏 API 日志 export logs")
+                if (exportAvailable) feature(API_LOG_EXPORT_TAG, "导出 Tradovate API 日志 导出日志 导出API日志 脱敏 诊断日志 TDV export logs")
+                if (copyExport != null) feature(COPY_EXPORT_TAG, "导出跟单日志 本地跟单 跟随 复制交易 export copy trading logs csv")
                 feature("open-activity", "活动记录 交易记录 操作记录 activity logs")
+                if (!phone) {
+                    feature("settings-developers", "开发者 RedSTARCheng XAU真爱粉 developers")
+                    feature("settings-discord", "Discord 社区 邀请链接 community")
+                }
             }
         }
     }
@@ -391,12 +393,15 @@ internal fun SettingsPage(
     val home = rememberSaveableStateHolder()
     val categories: @Composable () -> Unit = {
         Column(Modifier.background(colors.Surface).testTag("settings-page")) {
-            if (!LocalPhoneWide.current) PageTopBar("设置", panel = desktopPanel, actions = {
+            if (!LocalPhoneWide.current) PageTopBar("设置", panel = desktopPanel || LocalTabletWorkspace.current, actions = {
                 barActions()
+                if (!phone && (desktopPanel || LocalTabletWorkspace.current)) ModalHelpButton("11-01", "help-settings", "设置与显示帮助")
                 if (onClose != null) ActionIcon(AppIcons.Close, "关闭设置", "close-settings", onClick = onClose)
             })
             if (!LocalPhoneWide.current) DividerLine()
-            if (onWorkspaceGuide != null && !showSettingsGuide && !settingsGuideDismissed && InterfaceGuide.SETTINGS !in tradingPreferences.viewedGuides) {
+            val hideIntroForKeyboard = LocalTabletWorkspace.current && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            if (!hideIntroForKeyboard && onWorkspaceGuide != null && !showSettingsGuide && !settingsGuideDismissed &&
+                InterfaceGuide.SETTINGS !in tradingPreferences.viewedGuides) {
                 Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("settings-guide-intro"),
                     color = scheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -576,12 +581,19 @@ internal fun SettingsPage(
                 }
 
                 // The rules of the selected trading child, kept apart from the preferences that apply to every account.
-                if (showRisk) SettingsSection("子账户风控", GuideTarget.SETTINGS_RISK) {
+                if (showRisk) SettingsSection("子账户风控", GuideTarget.SETTINGS_RISK,
+                    trailing = if (desktopAppearance && tradingChild != null) ({
+                        RiskAccountPicker(plugin, tradingChild, connectedPlugins, busy, onAccount)
+                    }) else null) {
                     // An unreadable rule file pauses every account of every login, so the way out shows whichever account is selected.
                     AccountRiskRecovery(runtime.accountRisk, busy)
                     if (tradingChild != null) {
-                        if (!phone) RiskAccountHeader(names.account(plugin.descriptor.id, tradingChild), tradingChild, loginName)
-                        CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
+                        if (!phone && !desktopAppearance) RiskAccountHeader(names.account(plugin.descriptor.id, tradingChild), tradingChild, loginName)
+                        if (copyLocked) {
+                            if (desktopAppearance) LocalRiskMembership.current?.invoke(plugin.descriptor.id, accountId)
+                            Text(reviewText(COPY_RISK_LOCK, "Remove this follower from its group before editing risk controls. Pausing keeps the lock."),
+                                Modifier.fillMaxWidth().testTag("copy-risk-locked").padding(12.dp), color = colors.Muted)
+                        } else CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
                             if (showFeature("edit-account-risk")) AccountRiskSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                             if (showFeature("edit-loss-cooldown")) LossCooldownSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
                             if (showFeature("edit-account-order-limits")) AccountOrderLimitSettings(runtime.accountRisk, plugin, tradingChild, busy, navigation)
@@ -600,7 +612,7 @@ internal fun SettingsPage(
                         SettingsRow("外观与主题", "${theme.preset.label} · ${if (theme.colors.isEmpty()) "默认配色" else "自定义配色"}",
                             SettingsGlyph.theme, "open-theme", { navigation.detail = SettingsDetail.THEME }, navigates = true) {
                             val dark = androidx.compose.foundation.isSystemInDarkTheme()
-                            val themePreview = remember(theme, dark) { themePalette(theme, dark) }
+                            val themePreview = remember(theme, dark, desktopAppearance) { themePalette(theme, dark, desktopAppearance) }
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 listOf(themePreview.Key, themePreview.UpBody, themePreview.DownBody).forEach { Box(Modifier.size(12.dp).background(it, CircleShape)) }
                             }
@@ -613,6 +625,44 @@ internal fun SettingsPage(
                             DisplaySetting("字体大小", SettingsGlyph.font, UiFontSize.entries, tradingPreferences.fontSize,
                                 "settings-font", !savingTradingPreferences, label = { "${it.percent}%" },
                                 onSelect = { size -> preferenceScope.launch { runtime.tradingPreferences.setFontSize(size) } })
+                        }
+                        if (desktopAppearance) {
+                            val prefs = runtime.tradingPreferences
+                            val ui by prefs.desktopAppearance.collectAsState()
+                            DisplaySetting(reviewText("界面密度", "Interface density"), AppIcons.Tune,
+                                DesktopDensity.entries, ui.density, "settings-ui-density", !savingTradingPreferences,
+                                hint = reviewText("调整桌面控件和间距，保留字体缩放。", "Adjust desktop controls and spacing independently of text zoom."),
+                                label = { when (it) {
+                                    DesktopDensity.COMPACT -> if (language == UiLanguage.ENGLISH) "Compact" else "紧凑"
+                                    DesktopDensity.STANDARD -> if (language == UiLanguage.ENGLISH) "Standard" else "标准"
+                                    DesktopDensity.COMFORTABLE -> if (language == UiLanguage.ENGLISH) "Roomy" else "舒适"
+                                } },
+                                onSelect = { mode -> preferenceScope.launch { prefs.changeAppearance { it.copy(density = mode) } } })
+                            @Composable fun option(tag: String, title: String, hint: String, icon: ImageVector,
+                                                   checked: Boolean, change: (Boolean) -> Unit) {
+                                if (showFeature(tag)) PreferenceRow(
+                                    headlineContent = { Text(title) },
+                                    supportingContent = { Text(hint) },
+                                    leadingContent = { Icon(icon, null) },
+                                    trailingContent = { CompactSwitch(checked, null, enabled = !savingTradingPreferences) },
+                                    modifier = Modifier.testTag(tag).toggleable(checked, enabled = !savingTradingPreferences,
+                                        role = Role.Switch, onValueChange = change))
+                            }
+                            option("settings-icons-only", reviewText("右侧导航仅显示图标", "Icons only in the sidebar"),
+                                reviewText("将鼠标悬停在图标上查看名称。", "Hover over an icon for its name."),
+                                AppIcons.ViewQuilt, ui.iconsOnly) { enabled ->
+                                preferenceScope.launch { prefs.changeAppearance { it.copy(iconsOnly = enabled) } }
+                            }
+                            RailPreferences(ui, !savingTradingPreferences) { order, hidden ->
+                                preferenceScope.launch {
+                                    prefs.changeAppearance { it.copy(railOrder = order, hiddenRail = hidden) }
+                                }
+                            }
+                            option("settings-prefer-chart", reviewText("优先保证图表宽度", "Prioritize chart width"),
+                                reviewText("窗口变窄时自动调整面板，保留已保存的宽度。", "Adapt the panels in narrow windows and keep saved widths."),
+                                AppIcons.Candlestick, ui.preferChart) { enabled ->
+                                preferenceScope.launch { prefs.changeAppearance { it.copy(preferChart = enabled) } }
+                            }
                         }
                         sharedChartOptions()
                         saveLayout()
@@ -676,8 +726,24 @@ internal fun SettingsPage(
                 SettingsSection("其他", GuideTarget.SETTINGS_OTHER, Modifier.testTag("settings-other-section")) {
                     if (onWorkspaceGuide != null) SettingsRow("新手引导", "重看主界面、设置和回放说明", AppIcons.Info,
                         "settings-interface-guide", { navigation.detail = SettingsDetail.GUIDES }, navigates = true)
-                    if (showFeature("export-api")) LocalApiExportRow.current?.invoke()
+                    if (showFeature(API_LOG_EXPORT_TAG)) LocalApiExportRow.current?.invoke()
+                    if (showFeature(COPY_EXPORT_TAG)) copyExport?.invoke()
                     SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
+                        if (!phone) {
+                            if (showFeature("settings-developers")) PreferenceRow(
+                                headlineContent = { Text(reviewText("开发者", "Developers")) },
+                                supportingContent = { Text("RedSTARCheng · XAU真爱粉") },
+                                leadingContent = { Icon(AppIcons.Info, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                modifier = Modifier.testTag("settings-developers"))
+                            val invite = "https://discord.gg/9su9qkRX5"
+                            val uri = androidx.compose.ui.platform.LocalUriHandler.current
+                            var linkUnavailable by remember { mutableStateOf(false) }
+                            SettingsRow(reviewText("Discord 社区", "Discord community"),
+                                if (linkUnavailable) reviewText("请在浏览器打开 $invite", "Open $invite in your browser") else invite,
+                                SettingsGlyph.group, "settings-discord", {
+                                    linkUnavailable = runCatching { uri.openUri(invite) }.isFailure
+                                }, navigates = true)
+                        }
                 }
             }
         }
@@ -705,7 +771,7 @@ internal fun SettingsPage(
                 }
                 SettingsDetail.RISK, SettingsDetail.LIMITS, SettingsDetail.COOLDOWN -> {
                     val original = remember { plugin to accountId }
-                    if (tradingChild == null || plugin !== original.first || accountId != original.second) {
+                    if (copyLocked || tradingChild == null || plugin !== original.first || accountId != original.second) {
                         LaunchedEffect(Unit) { navigation.finish() }
                     } else CompositionLocalProvider(LocalPhoneRiskForm provides phone) {
                         when (detail) {
@@ -1009,8 +1075,12 @@ internal fun PreferenceRow(
     val colors = TradingColors
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
-    Row(modifier.fillMaxWidth().heightIn(min = 58.dp).hoverable(hover)
-        .background(if (hovered) colors.Shell else Color.Transparent).padding(horizontal = 14.dp, vertical = 9.dp),
+    val compact = LocalSettingsPage.current == GuideTarget.SETTINGS_TRADING && desktopReview && !LocalTabletWorkspace.current
+    val divider = if (compact) Modifier.drawBehind {
+        drawLine(colors.Border.copy(alpha = .6f), Offset(14.dp.toPx(), size.height), Offset(size.width - 14.dp.toPx(), size.height))
+    } else Modifier
+    Row(modifier.fillMaxWidth().heightIn(min = if (compact) 50.dp else 58.dp).hoverable(hover).then(divider)
+        .background(if (hovered) colors.Shell else Color.Transparent).padding(horizontal = 14.dp, vertical = if (compact) 5.dp else 9.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(32.dp).background(colors.Shell, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
             Box(Modifier.size(20.dp)) { CompositionLocalProvider(LocalContentColor provides colors.Muted, content = leadingContent) }
@@ -1146,14 +1216,18 @@ private fun SettingsLayout(
     val guidePage = LocalGuideAnchors.current?.activeTarget?.settingsPage
     LaunchedEffect(guidePage) { if (guidePage != null) selected = guidePage }
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val wide = landscape || desktopPanel && maxWidth >= 660.dp
-        val paged = landscape || desktopPanel && (dialog || maxWidth >= 500.dp)
+        val tablet = dialog && LocalTabletWorkspace.current
+        val wide = landscape || desktopPanel && maxWidth >= 660.dp ||
+            tablet && maxWidth >= 660.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val paged = landscape || tablet || desktopPanel && (dialog || maxWidth >= 500.dp)
         val sidebarWidth = if (landscape) (maxWidth*.29f).coerceIn(149.dp,249.dp) else if (LocalLanguage.current == UiLanguage.ENGLISH && maxWidth >= 780.dp) 220.dp else 184.dp
         var query by rememberSaveable { mutableStateOf("") }
-        val search = (landscape || desktopReview) && guidePage == null
+        val search = (landscape || desktopReview || tablet) && guidePage == null
         val words = if (search) query.trim() else ""
         val matches = if (words.isEmpty()) null else findFeatures(words)
-        val choices = steps.filter { it.targets.first() == it.targets.first().settingsPage || landscape && it.targets.first() == GuideTarget.SETTINGS_RISK }
+        val desktopRisk = desktopReview && !tablet && !LocalTabletWorkspace.current && LocalRiskMembership.current != null
+        // The guide and search still target the risk section within Trading & risk.
+        val choices = steps.filter { it.targets.first() == it.targets.first().settingsPage }
         val active = if (!paged || matches != null) null else guidePage ?: selected.takeIf { target ->
             choices.any { it.targets.first() == target }
         } ?: GuideTarget.SETTINGS_ACCOUNT
@@ -1162,7 +1236,7 @@ private fun SettingsLayout(
                 val target = step.targets.first()
                 val chosen = target == active
                 val size = if (wide) Modifier.fillMaxWidth() else Modifier
-                Row(size.heightIn(min = if(landscape) 38.dp else 42.dp).clip(RoundedCornerShape(8.dp))
+                Row(size.heightIn(min = if(landscape) 38.dp else if (tablet) 48.dp else 42.dp).clip(RoundedCornerShape(8.dp))
                     .background(if (chosen) colors.Selection else Color.Transparent)
                     .testTag("settings-nav-${target.name}")
                     .selectable(chosen, role = Role.Tab) { selected = target; query = "" }
@@ -1180,7 +1254,11 @@ private fun SettingsLayout(
                         Icon(icon, null, Modifier.size(18.dp), tint = if (chosen) colors.Accent else colors.Muted)
                         Spacer(Modifier.width(10.dp))
                     }
-                    Text(if (target == GuideTarget.SETTINGS_OTHER) "更多" else step.title,
+                    Text(when {
+                        target == GuideTarget.SETTINGS_OTHER && desktopRisk -> reviewText("数据与导览", "Data & guides")
+                        target == GuideTarget.SETTINGS_OTHER -> "更多"
+                        else -> step.title
+                    },
                         color = if (chosen) colors.Accent else colors.Muted,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal))
                 }
@@ -1228,16 +1306,71 @@ private fun SettingsLayout(
 }
 
 @Composable
-private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, anchor: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+private fun RiskAccountPicker(plugin: BrokerPlugin, account: AccountInfo, plugins: List<BrokerPlugin>, busy: Boolean, onAccount: (String) -> Unit) {
+    val picker = LocalCopyAccountSelection.current
+    val names = LocalAccountAliases.current
+    val colors = TradingColors
+    val shape = RoundedCornerShape(7.dp)
+    var open by remember(plugin, account.id) { mutableStateOf(false) }
+    val enabled = !busy && picker?.enabled != false
+    Box {
+        Row(Modifier.heightIn(min = 34.dp).clip(shape).border(1.dp, colors.Border, shape).testTag("risk-account-context")
+            .clickable(enabled, role = Role.Button) { open = true }.padding(horizontal = 9.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (plugin.descriptor.environment.live) reviewText("实盘", "LIVE") else reviewText("模拟", "SIM"),
+                color = if (plugin.descriptor.environment.live) colors.Loss else colors.Accent, style = MaterialTheme.typography.labelMedium)
+            Text(listOf(names.account(plugin.descriptor.id, account), names.login(plugin.descriptor), account.id, account.currency)
+                .distinct().joinToString(" · "),
+                Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = colors.Ink,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), colors.Muted)
+        }
+        DropdownMenu(open && enabled, { open = false }, containerColor = colors.Surface) {
+            Text(reviewText("切换当前交易账户", "Switch trading account"), Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                style = MaterialTheme.typography.labelMedium, color = colors.Muted)
+            for (login in if (picker == null) listOf(plugin) else plugins) {
+                val catalog by login.catalog.collectAsState()
+                for (child in catalog.accounts.filterNot { it.readOnly }) {
+                    val id = login.descriptor.id
+                    val active = login === plugin && account.id == child.id
+                    DropdownMenuItem(text = {
+                        Column {
+                            Text(listOf(names.account(id, child), child.id).distinct().joinToString(" · "), style = MaterialTheme.typography.labelLarge)
+                            Text(names.login(login.descriptor) + " · " + login.descriptor.environment.badgeLabel(),
+                                color = if (login.descriptor.environment.live) colors.Loss else colors.Muted, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }, onClick = {
+                        open = false
+                        if (!active && enabled) {
+                            if (login === plugin) onAccount(child.id) else picker?.select?.invoke(id, child.id)
+                        }
+                    }, trailingIcon = { if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), colors.Accent) },
+                        modifier = Modifier.testTag("risk-account-$id-${child.id}"))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, anchor: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     if (LocalFeatureMatches.current?.groups?.contains(title) == false) return
     val page = LocalSettingsPage.current
     val landscape=LocalPhoneWide.current
-    if (page != null && page != (if (landscape && guideTarget==GuideTarget.SETTINGS_RISK) guideTarget else guideTarget.settingsPage)) return
+    if (page != null && page != guideTarget.settingsPage) return
     val colors = TradingColors
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.padding(start = 2.dp)
-            .then(if (anchor) Modifier.guideAnchor(guideTarget, revealInScroll = true) else Modifier).semantics { heading() },
-            color = colors.Ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (trailing != null) Icon(AppIcons.Rule, null, Modifier.padding(end = 6.dp).size(17.dp), colors.Accent)
+            Text(title, Modifier.padding(start = 2.dp)
+                .then(if (anchor) Modifier.guideAnchor(guideTarget, revealInScroll = true) else Modifier).semantics { heading() },
+                color = colors.Ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+            if (trailing != null) {
+                Spacer(Modifier.width(12.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { trailing() }
+            }
+        }
         if (landscape) {
             HorizontalDivider(color=colors.Border)
             Column(content=content)
@@ -1351,4 +1484,8 @@ private fun candleCacheSizeLabel(bytes: Long): String {
     return "${hundredths / 100}.${(hundredths % 100).toString().padStart(2, '0')} $unit"
 }
 
+internal const val API_LOG_EXPORT_TAG = "settings-export-api-log"
 internal val LocalApiExportRow = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
+internal const val COPY_EXPORT_TAG = "settings-export-copy-log"
+internal val LocalRiskMembership = staticCompositionLocalOf<(@Composable (String, String) -> Unit)?> { null }
+internal val LocalCopyExportRow = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }

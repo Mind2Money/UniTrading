@@ -18,6 +18,14 @@ internal enum class BubbleShape(val label: String) {
     CIRCLE("圆形"), UP("上三角"), DOWN("下三角"), DIAMOND("菱形"), SQUARE("方形"),
 }
 
+/** Use the exact same RISE / FALL swatches as the settings preview. Marker
+ * overrides apply to the shape only, never to these direction labels. */
+internal fun TradingPalette.bubbleText(side: Side?) = when (side) {
+    Side.BUY -> Up
+    Side.SELL -> Down
+    null -> Muted
+}
+
 internal data class ZoneRule(
     val shape: BubbleShape,
     val enabled: Boolean = true,
@@ -37,8 +45,8 @@ internal data class ZoneRule(
     fun showsSize(volume: Long) = labels && volume >= (labelMinimum ?: 5L)
 
     fun color(c: TradingPalette, side: Side?) = when (side) {
-        Side.BUY -> buy ?: c.UpText
-        Side.SELL -> sell ?: c.DownText
+        Side.BUY -> buy ?: c.Up
+        Side.SELL -> sell ?: c.Down
         null -> c.Muted
     }
 }

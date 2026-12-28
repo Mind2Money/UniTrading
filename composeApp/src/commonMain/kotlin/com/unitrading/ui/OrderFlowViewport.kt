@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unitrading.chart.PriceScale
+import com.unitrading.chart.ChartViewport
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log10
@@ -27,28 +28,104 @@ internal class BubbleColumns(private val widthDp: Float) {
     }
 }
 
+/** Compare opening times so gaps consume elapsed time without creating placeholder bars. */
+internal enum class FlowPreset(private val hours: Int) {
+    HOUR(1), FOUR_HOURS(4), SESSION(0);
+
+    fun count(times: List<Long>): Int {
+        if (this == SESSION) return times.size
+        val before = times.binarySearch(times.last() - hours * 3_600_000L)
+        return times.size - if (before < 0) before.inv() else before + 1
+    }
+}
+
 /** Use occupied time slots, just as the main chart does. Unloaded intervals are not bars.
  * A historical view is pinned to the opening time of its first bar, not its index in a batch. */
-internal class FlowTime {
+internal class FlowTime(private val continuous: Boolean = false) {
+    // Fractional position of a real bar, anchored to its timestamp across prepends and live appends.
+    private data class Anchor(val time: Long, val slot: Double)
+    private var anchor by mutableStateOf<Anchor?>(null)
     private var requested by mutableStateOf<Double?>(null)
     private var pinned by mutableStateOf<Long?>(null)
     private var remainder = 0.0
+    var preset by mutableStateOf<FlowPreset?>(null)
+        private set
+
+    fun show(value: FlowPreset) {
+        preset = value
+        latest()
+    }
 
     fun latest() {
+        anchor = null
         pinned = null
+        if (preset != null) requested = null
         remainder = 0.0
     }
 
     fun reset() {
+        preset = null
         requested = null
         latest()
     }
 
     fun window(times: List<Long>, initial: Int, minimum: Int = 3, maximum: Int = times.size): FlowWindow {
         require(times.isNotEmpty())
-        val limit = maximum.coerceIn(1, times.size)
-        val bounds = minimum.coerceIn(1, limit).toDouble()..limit.toDouble()
-        fun width() = (requested ?: initial.toDouble()).coerceIn(bounds)
+        // A continuous price chart may have unoccupied slots to the left of the session.
+        // The footprint table, by contrast, only scrolls through real rows and columns.
+        val limit = if (continuous && times.size > 1) maximum.coerceAtLeast(1) else maximum.coerceIn(1, times.size)
+        val tail = preset?.count(times)
+        // A coarse interval may have just one candle in an hour, even on a wide monitor.
+        val floor = if (tail == null) minimum else minOf(minimum, requested?.roundToInt() ?: tail)
+        val bounds = floor.coerceIn(1, minOf(limit, times.size)).toDouble()..limit.toDouble()
+        fun width() = (requested ?: minOf(times.size, tail ?: initial).toDouble()).coerceIn(bounds)
+        if (continuous) {
+            val total = times.size
+            fun camera(n: Int): ChartViewport {
+                val fixed = anchor ?: return ChartViewport(n.toDouble())
+                val found = times.binarySearch(fixed.time)
+                val i = if (found < 0) found.inv().coerceAtMost(total - 1) else found
+                return ChartViewport(n.toDouble(), total - n - i + fixed.slot).bounded(total)
+            }
+            fun place(view: ChartViewport) {
+                if (kotlin.math.abs(view.offset) < .00001) {
+                    latest()
+                    return
+                }
+                val first = view.start(total)
+                val i = kotlin.math.floor(first).toInt().coerceIn(0, total - 1)
+                anchor = Anchor(times[i], i - first)
+                if (preset != null) requested = view.count
+            }
+            val view = camera(width().roundToInt())
+            val range = view.range(total)
+            return FlowWindow(range.first, range.last - range.first + 1, anchor == null,
+                applyZoom = { factor, x ->
+                    if (factor.isFinite() && factor > 0f && factor != 1f) {
+                        val current = width()
+                        val next = (current / factor).coerceIn(bounds)
+                        if (next != current) {
+                            val old = camera(current.roundToInt())
+                            val nextSlots = next.roundToInt().toDouble()
+                            val offset = if (old.offset <= 0.0) old.offset else
+                                (old.offset + (1.0 - x.coerceIn(0f, 1f)) * (old.count - nextSlots)).coerceAtLeast(0.0)
+                            preset = null
+                            requested = next
+                            place(ChartViewport(nextSlots, offset).bounded(total))
+                        }
+                    }
+                },
+                applyPan = { dx ->
+                    // ChartViewport.pan accepts pixels and width. dx is already normalized by plot width.
+                    if (dx.isFinite() && dx != 0f) place(camera(width().roundToInt()).pan(dx, 1f, total))
+                },
+                applyMove = { i ->
+                    val n = width().roundToInt()
+                    val last = (total - n).coerceAtLeast(0)
+                    place(ChartViewport(n.toDouble(), (last - i.coerceIn(0, last)).toDouble()))
+                },
+                slots = view.count.toInt(), lead = (range.first - view.start(total)).toFloat())
+        }
         fun first(count: Int): Int {
             val latest = times.size - count
             val anchor = pinned ?: return latest
@@ -61,6 +138,9 @@ internal class FlowTime {
             val start = bounded.roundToInt()
             remainder = bounded - start
             pinned = if (start == latest) null else times[start]
+            // Freeze the number of occupied columns while browsing history. At the live edge
+            // derive it again from timestamps as backfill and new candles arrive.
+            if (preset != null) requested = if (pinned == null) null else count.toDouble()
         }
         val count = width().roundToInt()
         val start = first(count)
@@ -75,6 +155,7 @@ internal class FlowTime {
                     // A wheel event while only the live bar exists must not lock the
                     // viewport to its temporary width when historical pages arrive.
                     if (next != current) {
+                        preset = null
                         requested = next
                         if (left + old == times.size) latest()
                         else place(left + remainder + (old - next.roundToInt()) * x.coerceIn(0f, 1f), next.roundToInt())
@@ -95,26 +176,44 @@ internal class FlowTime {
 internal class FlowWindow(
     val start: Int, val count: Int, val following: Boolean,
     private val applyZoom: (Float, Float) -> Unit, private val applyPan: (Float) -> Unit, private val applyMove: (Int) -> Unit,
+    val slots: Int = count, private val lead: Float = 0f,
 ) {
     val end get() = start + count
+    fun axis(inset: Float = 0f) = FlowAxis(count, inset, slots, lead)
     fun zoom(factor: Float, x: Float) = applyZoom(factor, x)
     fun pan(dx: Float) = applyPan(dx)
     fun move(start: Int) = applyMove(start)
-    fun center(index: Int) = move(index - count / 2)
+    fun center(index: Int) = move(index - slots / 2)
+}
+
+/** Shared plot projection. Empty time slots are space, never synthetic quotes or trades. */
+internal data class FlowAxis(val count: Int, val inset: Float = 0f, val slots: Int = count, val lead: Float = 0f) {
+    val step = (1f - 2f * inset) / slots.coerceAtLeast(1)
+    val left = inset + lead * step
+    fun x(i: Int) = left + (i + .5f) * step
+    fun index(x: Float): Int? = floor((x - left) / step).toInt().takeIf { it in 0 until count }
 }
 
 /** Fit every new visible window until the user takes control of its value axis.
  * The main chart's PriceScale works in normalized coordinates here, including for signed Delta. */
 internal class FlowScale {
     private var manual by mutableStateOf<PriceScale?>(null)
-    val auto get() = manual == null
-    fun reset() { manual = null }
+    private var locked by mutableStateOf<PriceScale?>(null)
+    val auto get() = manual == null && locked == null
+    fun reset() {
+        manual = null
+        locked = null
+    }
+
+    fun toggleAuto(visible: FlowRange) {
+        if (auto) locked = PriceScale(visible.low, visible.high, 0f, 1f) else reset()
+    }
 
     fun range(low: Double, high: Double, minimum: Double = 1.0): FlowRange {
         require(high >= low && minimum > 0.0)
-        val span = maxOf(high - low, minimum)
+        val span = locked?.let { it.high - it.low } ?: maxOf(high - low, minimum)
         val middle = (low + high) / 2
-        val fit = PriceScale(middle - span / 2, middle + span / 2, 0f, 1f)
+        val fit = locked ?: PriceScale(middle - span / 2, middle + span / 2, 0f, 1f)
         fun bound(s: PriceScale): PriceScale {
             val half = (s.high - s.low).coerceIn(minimum, span * 8) / 2
             val center = ((s.high + s.low) / 2).coerceIn(fit.low, fit.high)

@@ -15,7 +15,6 @@ import com.unitrading.app.*
 import com.unitrading.broker.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
-import kotlinx.datetime.TimeZone
 import org.junit.Rule
 import org.junit.Test
 import java.nio.file.Files
@@ -136,14 +135,14 @@ class AnalyticsCacheUiTest {
         compose.onNodeWithText("查询合约").assertExists("the connection that was not a saved login stays")
     }
 
-    /** Trades past 30 days leave the file when the app starts, also when no login comes back to update the cache. */
-    @Test fun startingTheAppDropsCachedTradesOlderThanThirtyDaysWithoutALogin() {
+    /** Trades past six months leave the file when the app starts, also when no login comes back to update the cache. */
+    @Test fun startingTheAppDropsCachedTradesOlderThanSixMonthsWithoutALogin() {
         val recent = trade("recent", 3, 5_000_000)
-        // Written by a run ten days ago, when the older trade was 21 days old.
+        // Written by a run ten days ago, when the older trade was 176 days old.
         val tenDaysAgo = now - 10.days
         runBlocking {
             AnalyticsTradeCache(store, object : Clock { override fun now() = tenDaysAgo })
-                .update("tradovate-demo-42", "1001", listOf(trade("expired", 31, 1_000_000), recent))
+                .update("tradovate-demo-42", "1001", listOf(trade("expired", 186, 1_000_000), recent))
         }
         assertTrue("expired" in stored())
         val runtime = TradingRuntime(store, credentialStore = SavedLogins())
@@ -155,11 +154,11 @@ class AnalyticsCacheUiTest {
 
     /** The trim runs as the runtime is created, so a start that stays on the license screen, which composes no trading screen, trims too. */
     @Test fun aStartThatStaysOnTheLicenseScreenTrimsTheCache() {
-        // Written by a run ten days ago, when the older trade was 21 days old.
+        // Written by a run ten days ago, when the older trade was 176 days old.
         val tenDaysAgo = now - 10.days
         runBlocking {
             AnalyticsTradeCache(store, object : Clock { override fun now() = tenDaysAgo })
-                .update("tradovate-demo-42", "1001", listOf(trade("expired", 31, 1_000_000), trade("recent", 3, 5_000_000)))
+                .update("tradovate-demo-42", "1001", listOf(trade("expired", 186, 1_000_000), trade("recent", 3, 5_000_000)))
         }
         assertTrue("expired" in stored())
         val runtime = TradingRuntime(store, credentialStore = SavedLogins())
@@ -180,7 +179,7 @@ class AnalyticsCacheUiTest {
             val disk = DesktopSnapshotStore(folder)
             runBlocking {
                 AnalyticsTradeCache(disk, object : Clock { override fun now() = tenDaysAgo })
-                    .update("tradovate-demo-42", "1001", listOf(trade("expired", 31, 1_000_000), trade("recent", 3, 5_000_000)))
+                    .update("tradovate-demo-42", "1001", listOf(trade("expired", 186, 1_000_000), trade("recent", 3, 5_000_000)))
             }
             runBlocking { AnalyticsTradeCache(disk).pruneInBackground().join() }
             val file = Files.readString(folder.resolve("analytics-trades-v1.json"))
@@ -307,7 +306,7 @@ class AnalyticsCacheUiTest {
         compose.onNodeWithTag("nav-4").performClick()
         compose.onNodeWithTag("account-tab-2").performClick()
         compose.onNodeWithTag("analytics-range-all").performClick()
-        val day = cachedOnly.closeDate(TimeZone.of("America/Chicago"))
+        val day = AnalysisDates(true, chicagoZone, CmeTradingCalendars.snapshots.value).close(cachedOnly).date
         compose.onNodeWithTag("analytics-coverage").assertTextContains("券商已同步记录 + 本机缓存（自 $day 起，仅含本机运行并选中该子账户时同步到的记录）", substring = true)
         compose.onNodeWithTag("account-analytics").performScrollToNode(hasText("盈利 2 · 亏损 0 · 持平 0 · 待确认 0"))
         compose.onNodeWithText("盈利 2 · 亏损 0 · 持平 0 · 待确认 0").assertExists()

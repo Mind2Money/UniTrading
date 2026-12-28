@@ -48,6 +48,7 @@ internal data class FlowView(
     val feeds: Map<Timeframe, List<Candle>> = emptyMap(),
     val pineTape: OrderFlowSnapshot? = null,
     val gapMs: Long = query.adjacentMs ?: 5L,
+    val cvd: List<Candle> = emptyList(),
 ) {
     val analysis get() = frame.analysis
     val last get() = candles.lastOrNull()?.close
@@ -106,6 +107,7 @@ internal class FlowAccumulator {
     private var last = TradeBatch(null, TapeStatus.SUBSCRIBING)
     private var engine = OrderFlowEngine(OrderFlowSettings(bubbles = null))
     private val bubbles = LocatedBubbles()
+    private var cvd = FlowCvd(Timeframe.M1.millis)
     private var previous: FlowQuery? = null
     private var calibratedMs: Long? = null
     private var nextSample = 33
@@ -140,6 +142,8 @@ internal class FlowAccumulator {
             else existing.add(delta.added)
         }
         val chart = periods.getValue(query.period)
+        if (rebar) cvd = FlowCvd(query.period.millis)
+        val cvdBars = cvd.apply(if (rebar) prints else delta.added, frame.analysis.bars)
         // Freeze a successful estimate for the session. A fresh snapshot or contract
         // invalidates it. On a thin opening tape retry only after the sample doubles.
         if (rebuild) {
@@ -183,7 +187,7 @@ internal class FlowAccumulator {
         }
         previous = query
         return FlowView(query, frame.copy(bubbles = qualified), chart.candles,
-            prints.size, recent, ordered, buy, sell, unknown, chart.clock, feeds, pineTape, gapMs)
+            prints.size, recent, ordered, buy, sell, unknown, chart.clock, feeds, pineTape, gapMs, cvdBars)
     }
 }
 

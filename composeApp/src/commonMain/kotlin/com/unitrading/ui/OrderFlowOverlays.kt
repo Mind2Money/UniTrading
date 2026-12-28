@@ -32,7 +32,7 @@ internal fun FlowIndicators.candleTint(index: Int): Color? {
 /** Absolute bar indices on the shared order-flow time axis. The caller excludes axis gutters. */
 @Composable
 internal fun FlowOverlays(
-    indicators: FlowIndicators, range: IntRange, prices: FlowRange, modifier: Modifier, inset: Float = 0f,
+    indicators: FlowIndicators, range: IntRange, prices: FlowRange, modifier: Modifier, axis: FlowAxis = FlowAxis(range.last - range.first + 1),
 ) {
     if (indicators.items.isEmpty() || !indicators.containsBars(range)) return
     // A script with force_overlay can be present in both a separate pane and the price layer.
@@ -70,8 +70,8 @@ internal fun FlowOverlays(
         if (size.width <= 0f || size.height <= 0f) return@Canvas
         val bounds = Rect(0f, 0f, size.width, size.height)
         val scale = PriceScale(prices.low, prices.high, 0f, size.height)
-        val left = size.width * inset
-        val step = (size.width - 2f * left) / (range.last - range.first + 1)
+        val left = size.width * axis.left
+        val step = size.width * axis.step
         fun x(index: Double) = left + (index - range.first + .5).toFloat() * step
         val budget = PineTextBudget()
         for (item in layers) {

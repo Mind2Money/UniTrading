@@ -44,7 +44,7 @@ class TradovateBroker(
     private val verifiedFillFeeItemsHost: String? = null,
     private val budgets: TradovateRequestBudgets = TradovateRequestBudgets.shared,
     private val budgetStore: ApiBudgetStore? = null,
-) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ContinuousContractBinding {
+) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ContinuousContractBinding, AnalyticsHistoryProvider {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
         if (credentials.environment == TradovateEnvironment.DEMO) BrokerEnvironment.REMOTE_DEMO else BrokerEnvironment.LIVE)
@@ -2068,6 +2068,48 @@ class TradovateBroker(
                     if (cancellation !is TimeoutCancellationException) flight.task.join()
                 }
             }
+        }
+    }
+
+    // Optional analytics reads never call synchronizeAccount, publish to account flows, or
+    // write into the live entity book. Each queue hand-off rechecks this login's generation.
+    private val analyticsReadLock = Mutex()
+    private val analyticsFeePolicy = FeeReadPolicy()
+
+    override suspend fun analyticsHistory(accountId: String, symbol: String?, fromMs: Long, untilMs: Long): HistoryBatch {
+        fun empty(gap: HistoryGap) = HistoryBatch(fromMs, untilMs, gap = gap)
+        val owner = accountId.toLongOrNull()?.takeIf { it > 0 && it.toString() == accountId }
+            ?: return empty(HistoryGap.NO_PERMISSION)
+        if (untilMs <= fromMs || symbol?.isBlank() == true) return empty(HistoryGap.UNAVAILABLE)
+        if (!analyticsReadLock.tryLock()) return empty(HistoryGap.PARTIAL)
+        try {
+            // Prefer the existing hydration worker's result over duplicate items/fee requests.
+            lock.withLock {
+                if (!connected || stopped || synchronizing) return empty(HistoryGap.UNAVAILABLE)
+                if (!authorizedFeeOwner(owner)) return empty(HistoryGap.NO_PERMISSION)
+                historyDetailsJob
+            }?.join()
+            val source = lock.withLock {
+                if (!connected || stopped || synchronizing) return empty(HistoryGap.UNAVAILABLE)
+                if (!authorizedFeeOwner(owner)) return empty(HistoryGap.NO_PERMISSION)
+                if (apiBudget.paused() || !apiBudget.permits(BudgetWork.HISTORY_DETAILS)) return empty(HistoryGap.RATE_LIMIT)
+                TdvHistorySource(historyGeneration, historyDetailsRevision, credentials.hosts.api, feeEndpoint(),
+                    book, contractSpecs.toMap(), fillFees.toMap())
+            }
+            fun current() = connected && !stopped && !synchronizing && source.generation == historyGeneration &&
+                source.revision == historyDetailsRevision && source.host == credentials.hosts.api && authorizedFeeOwner(owner)
+            val batch = source.read(owner, symbol, fromMs, untilMs, analyticsFeePolicy, now) { path ->
+                if (apiBudget.pressure >= ApiPressure.YELLOW) delay(1_000)
+                val fee = path.startsWith("fillFee/")
+                rest("GET", path, source = ApiSource.TRADE_HISTORY, eligible = {
+                    current() && !apiBudget.paused() &&
+                        apiBudget.permits(if (fee) BudgetWork.FEE else BudgetWork.HISTORY_DETAILS) &&
+                        (!fee || (feeReads.allowed(source.endpoint, now()) && feeFlight == null))
+                })
+            }
+            return lock.withLock { if (current()) batch else empty(HistoryGap.PARTIAL) }
+        } finally {
+            analyticsReadLock.unlock()
         }
     }
 
@@ -4730,7 +4772,8 @@ class TradovateBroker(
                 val spec = contractSpecs[f.long("contractId")] ?: return@mapNotNull null
                 Execution(f.long("id")?.toString() ?: return@mapNotNull null, spec.symbol, if (f.str("action") == "Buy") Side.BUY else Side.SELL,
                     (f.long("qty") ?: return@mapNotNull null) * 100, f.priceValue("price") ?: return@mapNotNull null,
-                    f.str("timestamp")?.let(::timestamp) ?: return@mapNotNull null, f.long("orderId").toString())
+                    f.str("timestamp")?.let(::timestamp) ?: return@mapNotNull null, f.long("orderId").toString(),
+                    sideKnown = f.str("action") == "Buy" || f.str("action") == "Sell", tradingDay = f.fillTradeDate())
             }.sortedBy { it.timeMs }
             val finance = financials[aid]?.values
             val cash = latestUsdCashBalance(aid)
@@ -5426,6 +5469,46 @@ class TradovateBroker(
         }
     }
 
+    /** Local observation only. Does not create a second quote subscription. */
+    suspend fun copyQuoteReady(symbol: String): Boolean = lock.withLock {
+        symbol in subscribedQuotes && fresh(quotes[symbol])
+    }
+
+    /** Copy only. The caller has already matched this protective leg to the position.
+     * An absent row or a fill is never permission to remove another account's protection. */
+    suspend fun copyProtectionCancelled(accountId: String, symbol: String, orderId: String): Boolean = lock.withLock {
+        val id = orderId.toLongOrNull() ?: return@withLock false
+        val row = book.item("order", id) ?: return@withLock false
+        val contract = row.long("contractId") ?: return@withLock false
+        row.long("accountId")?.toString() == accountId && contractSpecs[contract]?.symbol == symbol &&
+            row.str("ordStatus") in setOf("Canceled", "Cancelled") && (row.long("cumQty") ?: 0L) == 0L &&
+            book.list("fill").none { it.long("orderId") == id && it.bool("active") != false }
+    }
+
+    /** A missing working row alone is not an acknowledgement of cancellation. */
+    suspend fun copyTerminalLots(accountId: String, symbol: String, orderId: String): Long? = lock.withLock {
+        val id = orderId.toLongOrNull() ?: return@withLock null
+        val row = book.item("order", id) ?: return@withLock null
+        val contract = row.long("contractId") ?: return@withLock null
+        if (row.long("accountId")?.toString() != accountId || contractSpecs[contract]?.symbol != symbol ||
+            row.str("ordStatus") !in setOf("Canceled", "Cancelled", "Rejected", "Expired", "Filled", "Completed"))
+            return@withLock null
+        val qty = book.orderVersion(id)?.long("orderQty")?.takeIf { it > 0L } ?: return@withLock null
+        var actual = 0L
+        for (fill in book.list("fill")) {
+            if (fill.long("orderId") != id || fill.bool("active") == false) continue
+            if (fill.long("contractId") != contract) return@withLock null
+            val lots = fill.long("qty") ?: return@withLock null
+            if (lots <= 0L || lots > qty - actual) return@withLock null
+            actual += lots
+        }
+        // A missing cumulative field on a cancellation can precede a late fill.
+        val reported = row.long("cumQty")
+        if ((reported ?: qty) != actual || actual > Long.MAX_VALUE / 100 ||
+            (actual < qty && row.str("ordStatus") in setOf("Completed", "Filled"))) return@withLock null
+        actual * 100L
+    }
+
     override fun openSession(accountId: String): AccountSession {
         val info = accounts.firstOrNull { it.id == accountId } ?: error("当前授权中没有该账户")
         val flow = accountFlows.getValue(accountId)
@@ -5913,7 +5996,7 @@ class TradovateBroker(
             // publish() marks the market busy for this very command. Require it
             // to be the only pending write and revalidate inside both REST gates.
             val review = currentCoroutineContext()[ReviewedCapacity]?.takeIf { kind == "place" }
-            val gate: (() -> Boolean)? = if (resize != null) ({
+            val brokerGate: (() -> Boolean)? = if (resize != null) ({
                 queuedWrite == key && canResize(account) && protectionResizer.valid(resize)
             }) else review?.let { checked ->
                 {
@@ -5924,7 +6007,15 @@ class TradovateBroker(
                         queuedWrite == key && currentCapacity(record.context, placing = true)
                 }
             }
-            val response = rest("POST", route, body, eligible = gate, onSend = ::registerWrite).jsonObject
+            val copyFence = currentCoroutineContext()[CopyWriteFence]
+            val gate = if (copyFence == null) brokerGate else ({
+                canResize(account) && marketReady && queuedWrite == key && brokerGate?.invoke() != false && copyFence.allowsSend(kind)
+            })
+            // Mark every follower write here, including the cancel and replacement of an OCO.
+            // Leave manual requests and native automatic resizing untouched.
+            val outgoing = if (currentCoroutineContext()[CopyOrderOrigin.Key] == null) body
+                else JsonObject(body + ("isAutomated" to JsonPrimitive(true)))
+            val response = rest("POST", route, outgoing, eligible = gate, onSend = ::registerWrite).jsonObject
             // dispatchRest has already rejected tickets on every write route.
             // Malformed or contradictory acknowledgements must keep the duplicate guard.
             val malformed = listOf("errorCode", "errorText", "failureReason", "failureText").any {

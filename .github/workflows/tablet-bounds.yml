@@ -1,0 +1,59 @@
+name: Tablet window bounds
+on:
+  push:
+    branches: ['test/tablet-compact-pr55-20261227']
+permissions:
+  contents: read
+jobs:
+  tablet:
+    if: github.repository == 'ltt202326/UniTrading'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Build offline UI tests in the isolated app
+        run: ./gradlew :androidApp:assembleStandardRelease :androidApp:assembleStandardReleaseAndroidTest -PcredentialStoreTest=true -PinstrumentationBuildType=release --no-daemon
+      - name: Prepare tablet checks
+        run: |
+          if [ ! -w /dev/kvm ]; then sudo setfacl -m "u:$(id -u):rw" /dev/kvm; fi
+          cat > "$RUNNER_TEMP/check-tablet.sh" <<'TEST'
+          set -euo pipefail
+          adb install -r -t androidApp/build/outputs/apk/standard/release/*.apk
+          adb install -r -t androidApp/build/outputs/apk/androidTest/standard/release/*.apk
+          package=com.unitrading.demo.credentialtest
+          adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
+          adb shell wm density 320
+          for size in 2560x1600 1600x2560; do
+            adb shell am force-stop "$package"
+            adb shell wm size "$size"
+            adb shell wm size
+            sleep 2
+            adb logcat -c
+            adb shell am instrument -w -e class com.unitrading.android.TabletWindowBoundsTest "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$RUNNER_TEMP/tablet-result.txt"
+            adb logcat -d -s TabletWindowTest:I | tee "$RUNNER_TEMP/tablet-sizes.txt"
+            grep -Fq 'OK (1 test)' "$RUNNER_TEMP/tablet-result.txt"
+            grep -Fq 'indicator-picker =' "$RUNNER_TEMP/tablet-sizes.txt"
+          done
+          TEST
+      - name: Check the actual dialog and popup sizes in both orientations
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          ram-size: 3072M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          script: bash "$RUNNER_TEMP/check-tablet.sh"

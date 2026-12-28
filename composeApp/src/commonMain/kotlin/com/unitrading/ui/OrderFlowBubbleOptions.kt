@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +74,7 @@ internal fun BubbleZoneOptions(zones: BubbleZones, globalMinimum: Long, onChange
             }
             if (zone != BubbleZone.BODY) DividerLine()
         }
-        Text("气泡门槛留空时跟随工具栏。显示张数只控制气泡内数字，留空时从 5 张起显示。", color = c.Muted, fontSize = 11.sp, lineHeight = 16.sp)
+        Text("气泡门槛留空时跟随聚合筛选。显示张数只控制气泡内数字，留空时从 5 张起显示。", color = c.Muted, fontSize = 11.sp, lineHeight = 16.sp)
     }
 }
 
@@ -86,18 +84,16 @@ private fun ZoneScale(tag: String, name: String, scale: Float, change: (Float) -
     val label = LocalLanguage.current.render("气泡大小")
     var open by remember { mutableStateOf(false) }
     Box {
-        Row(Modifier.size(77.dp, 36.dp).clip(zoneCorner).background(c.Raised).testTag(tag)
+        Row(Modifier.width(77.dp).flowField().testTag(tag)
             .semantics { contentDescription = "$name $label" }.clickable { open = true },
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             FlowText("${(scale * 100).toInt()}%", strong = true)
             Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), c.Muted)
         }
-        DropdownMenu(open, { open = false }, containerColor = c.Surface) {
+        FlowDropdown(open, { open = false }) {
             for (pct in listOf(50, 75, 100, 125, 150, 200)) {
                 val factor = pct / 100f
-                DropdownMenuItem(text = { FlowText("$pct%", color = if (factor == scale) c.Accent else c.Ink) },
-                    modifier = Modifier.testTag("$tag-$pct").semantics { selected = factor == scale },
-                    onClick = { open = false; change(factor) })
+                FlowMenuOption("$tag-$pct", "$pct%", factor == scale, { open = false; change(factor) })
             }
         }
     }
@@ -136,19 +132,19 @@ private fun ZoneShape(tag: String, name: String, shape: BubbleShape, change: (Bu
     var open by remember { mutableStateOf(false) }
     val current = LocalLanguage.current.render(shape.label)
     Box {
-        Row(Modifier.size(shapeWidth, 36.dp).clip(zoneCorner).background(c.Raised).testTag(tag)
+        Row(Modifier.width(shapeWidth).flowField().testTag(tag)
             .semantics { contentDescription = "$name $current" }.clickable { open = true },
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Canvas(Modifier.size(19.dp)) { drawFlowMarker(shape, center, 8.dp.toPx(), c.Ink) }
             Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), c.Muted)
         }
-        DropdownMenu(open, { open = false }, containerColor = c.Surface) {
+        FlowDropdown(open, { open = false }) {
             BubbleShape.entries.forEach { option ->
                 val tint = if (shape == option) c.Accent else c.Ink
-                DropdownMenuItem(text = { FlowText(option.label, color = tint) },
-                    leadingIcon = { Canvas(Modifier.size(20.dp)) { drawFlowMarker(option, center, 8.dp.toPx(), tint) } },
-                    modifier = Modifier.testTag("$tag-${option.name}").semantics { selected = option == shape },
-                    onClick = { open = false; change(option) })
+                FlowMenuOption("$tag-${option.name}", option.label, option == shape, {
+                    open = false
+                    change(option)
+                }) { Canvas(Modifier.size(20.dp)) { drawFlowMarker(option, center, 8.dp.toPx(), tint) } }
             }
         }
     }
@@ -158,15 +154,15 @@ private fun ZoneShape(tag: String, name: String, shape: BubbleShape, change: (Bu
 private fun ZoneColor(tag: String, name: String, side: Side, overrideColor: Color?, change: (Color?) -> Unit) {
     val c = TradingColors
     val title = "$name · ${LocalLanguage.current.render(sideName(side))}"
-    val color = overrideColor ?: c.sideColor(side)
+    val color = overrideColor ?: c.bubbleText(side)
     var open by remember { mutableStateOf(false) }
     Box {
-        Box(Modifier.size(swatchWidth, 36.dp).clip(zoneCorner).background(c.Raised)
+        Box(Modifier.width(swatchWidth).flowField()
             .testTag(tag).semantics { contentDescription = title }.clickable { open = true },
             contentAlignment = Alignment.Center) {
             Box(Modifier.size(21.dp).background(color, zoneCorner).border(1.dp, c.Border, zoneCorner))
         }
-        DropdownMenu(open, { open = false }, Modifier.width(288.dp), containerColor = c.Surface) {
+        FlowDropdown(open, { open = false }, Modifier.width(288.dp)) {
             // Keep picker drags local. Apply one finished color to the chart.
             var draft by remember(color) { mutableStateOf(color) }
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

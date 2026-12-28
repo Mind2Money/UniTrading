@@ -616,7 +616,7 @@ class HistoricalReplayUiTest {
         for ((tag, label) in mapOf("plot-reset" to "重置图表视图", "plot-menu-BUY-MARKET" to "买入市价",
             "plot-remove-indicators" to "个指标", "plot-remove-drawings" to "个绘图")) {
             val row = compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
-            row.assertMenuFontSize(16.sp)
+            row.assertMenuFontSize(14.sp)
             row.assertMenuSingleLine()
         }
         compose.onNodeWithTag("plot-stop-limit-unavailable").assertDoesNotExist()

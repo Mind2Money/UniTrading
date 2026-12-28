@@ -27,7 +27,8 @@ internal fun ChartPanelIcon(icon: ImageVector, tint: androidx.compose.ui.graphic
 internal fun ChartToolMenu(open: Boolean, dismiss: () -> Unit, title: String, icon: ImageVector?,
     modifier: Modifier, offset: DpOffset = DpOffset(0.dp, 0.dp), content: @Composable ColumnScope.() -> Unit) {
     if (!open) return
-    ChartOrderMenu(dismiss, modifier, false, offset = offset) {
+    val bounded = if (LocalTabletWorkspace.current) Modifier.heightIn(max = tabletMenuHeight()).then(modifier) else modifier
+    ChartOrderMenu(dismiss, bounded, false, offset = offset) {
         Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = if (icon == null) 16.dp else 12.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) ChartPanelIcon(icon)
@@ -46,7 +47,7 @@ internal fun ChartToolDivider() {
 @Composable
 internal fun ChartToolItem(text: @Composable () -> Unit, onClick: () -> Unit, modifier: Modifier,
     leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null, enabled: Boolean = true) {
-    OrderAction(false, text, onClick, modifier.heightIn(min = 38.dp, max = 48.dp), leadingIcon, trailingIcon, enabled = enabled)
+    OrderAction(false, text, onClick, modifier.heightIn(min = if (desktopReview) LocalDesktopUi.current.rowDp.dp else if (LocalTabletWorkspace.current) 48.dp else 38.dp, max = if (desktopReview) LocalDesktopUi.current.rowDp.dp else 48.dp), leadingIcon, trailingIcon, enabled = enabled)
 }
 
 @Composable

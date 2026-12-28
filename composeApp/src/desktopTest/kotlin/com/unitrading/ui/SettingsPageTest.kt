@@ -61,6 +61,26 @@ class SettingsPageTest {
         compose.onNodeWithTag("confirm-hard-cooldown").assertIsDisplayed()
     }
 
+    @Test fun desktopDensityAndSidebarAreSearchableAndIndependentOfTrading() {
+        val runtime = render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
+        val prefs = runtime.tradingPreferences
+        val trade = prefs.preferences.value
+        compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-search").performTextReplacement("界面密度")
+        compose.onNodeWithTag("settings-ui-density-COMPACT").assertIsDisplayed().performClick()
+        compose.waitUntil(5000) { prefs.desktopAppearance.value.density == DesktopDensity.COMPACT }
+        compose.onNodeWithTag("settings-search").performTextReplacement("右侧导航")
+        compose.onNodeWithTag("settings-icons-only").assertIsDisplayed().performClick()
+        compose.waitUntil(5000) { prefs.desktopAppearance.value.iconsOnly }
+        compose.onNodeWithTag("settings-rail-items").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("rail-visible-ANALYSIS").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("rail-visible-ORDER").assertDoesNotExist()
+        compose.onNodeWithTag("rail-apply").performClick()
+        compose.waitUntil(5000) { "ANALYSIS" in prefs.desktopAppearance.value.hiddenRail }
+        compose.onNodeWithTag("rail-analytics").assertDoesNotExist()
+        assertEquals(trade, prefs.preferences.value)
+    }
+
     @Test fun desktopSearchReturnsUsableRowsAcrossCategories() {
         render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
         compose.onNodeWithTag("open-settings").performClick()
@@ -258,6 +278,7 @@ class SettingsPageTest {
     @Test fun tabletCanSaveReplayRetentionSeparatelyFromChartRetention() {
         val runtime = render(width = 1100, height = 900, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").assertIsDisplayed().performClick()
         compose.onNodeWithTag("settings-replay-cache").performScrollTo().performClick()
         val input = compose.onNodeWithTag("replay-cache-count-input")
         input.performTextInput("1200")

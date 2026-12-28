@@ -1,0 +1,108 @@
+package com.unitrading.ui
+
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToLong
+
+// Normalized coordinates keep the panels aligned across different axes and DPI settings.
+internal data class FlowPointer(val origin: String, val x: Float, val y: Float)
+
+@Stable
+internal class FlowCursor {
+    var point by mutableStateOf<FlowPointer?>(null)
+    fun clear(origin: String) { if (point?.origin == origin) point = null }
+}
+
+internal fun FlowRange.valueAt(fraction: Float, step: Long = 1) =
+    ((high - fraction * span) / step).roundToLong() * step
+
+@Composable
+internal fun Modifier.flowCrosshair(
+    cursor: FlowCursor?, origin: String, axis: FlowAxis?,
+    left: Dp = 0.dp, right: Dp = 0.dp, top: Dp = 0.dp, bottom: Dp = 0.dp,
+    leftAxis: Boolean = false, timeOnTop: Boolean = false,
+    xLabel: ((Int, Float) -> String)? = null, yLabel: ((Float) -> String)? = null,
+): Modifier {
+    if (cursor == null) return this
+    val c = TradingColors
+    val meter = rememberTextMeasurer(cacheSize = 24)
+    val font = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+    val dash = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 4f)) }
+    DisposableEffect(cursor, origin) { onDispose { cursor.clear(origin) } }
+    return pointerInput(cursor, origin, left, right, top, bottom) {
+        val x0 = left.toPx()
+        val y0 = top.toPx()
+        val end = right.toPx()
+        val base = bottom.toPx()
+        awaitPointerEventScope {
+            var start = Offset.Zero
+            var panning = false
+            while (true) {
+                // Observe before child gestures. Never consume a click, pan, pinch, or wheel.
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val p = event.changes.firstOrNull() ?: continue
+                val w = size.width - x0 - end
+                val h = size.height - y0 - base
+                val pos = p.position
+                val touch = p.type == PointerType.Touch
+                if (p.changedToDownIgnoreConsumed()) {
+                    start = pos
+                    panning = false
+                }
+                if (touch && (event.changes.size > 1 || (pos - start).getDistance() > viewConfiguration.touchSlop)) {
+                    panning = true
+                }
+                if (event.type == PointerEventType.Exit || (touch && p.changedToUpIgnoreConsumed())) {
+                    cursor.clear(origin)
+                } else if (w <= 0f || h <= 0f || pos.x !in x0..(x0 + w) || pos.y !in y0..(y0 + h) ||
+                    (touch && panning)) {
+                    cursor.clear(origin)
+                } else {
+                    cursor.point = FlowPointer(origin, (pos.x - x0) / w, (pos.y - y0) / h)
+                }
+            }
+        }
+    }.drawWithContent {
+        drawContent()
+        val point = cursor.point ?: return@drawWithContent
+        val x0 = left.toPx()
+        val end = size.width - right.toPx()
+        val y0 = top.toPx()
+        val base = size.height - bottom.toPx()
+        if (end <= x0 || base <= y0) return@drawWithContent
+        val index = axis?.index(point.x)
+        val fx = if (axis != null && index != null) axis.x(index) else point.x
+        val x = x0 + fx * (end - x0)
+        val y = y0 + point.y * (base - y0)
+        val color = c.Ink.copy(alpha = .67f)
+        val stroke = 1.dp.toPx().coerceAtLeast(1f)
+        fun badge(label: String, cx: Float, cy: Float) {
+            val text = meter.measure(label, font)
+            val width = text.size.width + 8.dp.toPx()
+            val height = text.size.height + 4.dp.toPx()
+            val at = Offset((cx - width * .5f).coerceIn(0f, (size.width - width).coerceAtLeast(0f)),
+                (cy - height * .5f).coerceIn(0f, (size.height - height).coerceAtLeast(0f)))
+            drawRect(c.Ink, at, Size(width, height))
+            drawText(text, c.Chart, at + Offset(4.dp.toPx(), 2.dp.toPx()))
+        }
+        drawLine(color, Offset(x, y0), Offset(x, base), stroke, pathEffect = dash)
+        if (origin == point.origin) {
+            drawLine(color, Offset(x0, y), Offset(end, y), stroke, pathEffect = dash)
+            if (yLabel != null) badge(yLabel(point.y), if (leftAxis) x0 / 2 else (end + size.width) / 2, y)
+        }
+        if (xLabel != null && (axis == null || index != null)) badge(xLabel(index ?: 0, point.x), x, if (timeOnTop) y0 * .5f else (base + size.height) * .5f)
+    }.graphicsLayer() // Retain the underlying chart when the cursor alone moves.
+}

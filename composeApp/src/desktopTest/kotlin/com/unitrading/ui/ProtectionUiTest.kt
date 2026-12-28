@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unitrading.app.DesktopDensity
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
@@ -121,8 +122,9 @@ class ProtectionUiTest {
         if (finishGuide) runBlocking { runtime.tradingPreferences.finishGuide(com.unitrading.app.InterfaceGuide.WORKSPACE) }
         if (skipConfirmation) runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-100").performClick()
     }
     private fun chart() = compose.onNodeWithTag("trading-chart")
     private fun chartState() = chart().fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
@@ -240,6 +242,9 @@ class ProtectionUiTest {
         compose.onNodeWithTag("confirm-protection").performClick()
         compose.waitUntil(5000) { broker.protectionCalls == 1 }
         assertEquals(0, broker.entryCalls)
+        compose.waitForIdle()
+        assertEquals(bounds, chart.fetchSemanticsNode().size)
+        assertEquals(scale, chart.chartAxis(.6f))
     }
     @Test fun theDialogChecksTheMovedLineAgainstTheMarketAndNeverTheEntry() {
         val broker = OfflineProtectionBroker()
@@ -448,6 +453,9 @@ class ProtectionUiTest {
             publishStandaloneChanges = true)
         render(broker, skipConfirmation = true)
         selectLockedPosition(broker)
+        compose.onNodeWithTag("terminal-expand-${broker.position.id}").performClick()
+        compose.onNodeWithTag("trade-terminal").performScrollToNode(hasTestTag("terminal-details-${broker.position.id}"))
+        compose.onNodeWithTag("pending-order-701").assertExists()
         compose.onNodeWithTag("edit-order-702").assertIsEnabled()
         compose.onNodeWithTag("edit-order-701").assertDoesNotExist()
         startProtectionLineDrag(552000, -25f, broker.spec.tickSize, mouse = false)
@@ -528,7 +536,7 @@ class ProtectionUiTest {
             else chart.performTouchInput { longClick(at) }
             val menu = onNodeWithTag("move-stop-to-entry").assertIsDisplayed()
             val font = when {
-                platform == ChartPlatform.DESKTOP -> 16.sp
+                platform == ChartPlatform.DESKTOP -> (DesktopDensity.STANDARD.bodySp + 1).sp
                 width < 600 -> 12.sp
                 else -> 14.sp
             }

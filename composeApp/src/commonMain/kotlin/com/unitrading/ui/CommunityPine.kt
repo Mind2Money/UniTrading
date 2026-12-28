@@ -17,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,6 +151,8 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
     var deleting by remember(epoch) { mutableStateOf(false) }
     var expired by remember(epoch) { mutableStateOf(false) }
     val ready = enabled && !busy
+    val tablet = LocalTabletWorkspace.current
+    val detailedReview = desktopReview || tablet
     fun work(task: suspend (Long) -> Unit) {
         if (!ready || epoch == null) return
         busy = true
@@ -224,16 +227,18 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                         }
                     }
                 }
+                val short = tablet && WindowInsets.ime.getBottom(LocalDensity.current) > 0
                 if (publishing || item?.access == "open") OutlinedTextField(text,{ if (it.length <= MAX_PINE_SOURCE_LENGTH) { text=it.removePrefix("\uFEFF"); checked=""; mode=""; status="" }
                     else status=t("源码超过长度上限","Source too long") },
-                    Modifier.fillMaxWidth().heightIn(min=110.dp,max=256.dp).testTag("pine-source"),
-                    readOnly = !publishing || busy, textStyle=MaterialTheme.typography.bodySmall.copy(fontFamily=FontFamily.Monospace),
+                    Modifier.fillMaxWidth().heightIn(min = if (short) 88.dp else 110.dp, max = if (short) 140.dp else 256.dp).testTag("pine-source"),
+                    readOnly = !publishing || busy, textStyle = (if (tablet) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall)
+                        .copy(fontFamily = FontFamily.Monospace),
                     label={ Text(t("Pine 源码","Pine source")) })
                 if (publishing) {
                     if (checked.isNotEmpty()) {
                         Text(t("本地编译通过 · 发布方式","Compiled locally · Access"), style=MaterialTheme.typography.labelLarge,
                             modifier=Modifier.padding(top=10.dp))
-                        if (desktopReview) {
+                        if (detailedReview) {
                             val author = LocalCommunity.current?.authorName?.invoke().orEmpty()
                             if (author.isNotBlank()) Text(t("作者  ","Author  ") + author, color = TradingColors.Muted)
                             val modes = if (api.protection != null) listOf("open","protected","invite") else listOf("open")
@@ -273,7 +278,7 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                         "invite" -> t("仅授权用户可运行。发布后在指标详情管理名单。服务端加密编译结果。","Manage users after publishing. Only invited users can run this protected script.")
                         else -> t("仅发布有权分享的独立指标。编译通过后请选择发布方式。","Compile your standalone script, then choose who can use it.")
                     }
-                    if (desktopReview && checked.isNotEmpty()) ReviewNote(note, if (mode == "open") TradingColors.Caution else TradingColors.Accent)
+                    if (detailedReview && checked.isNotEmpty()) ReviewNote(note, if (mode == "open") TradingColors.Caution else TradingColors.Accent)
                     else Text(note,style=MaterialTheme.typography.bodySmall,color=TradingColors.Muted,
                         modifier=Modifier.padding(vertical=8.dp))
                     if (checked.isEmpty()) Button({ val candidate=text; work { checked=api.verify(candidate) } },
@@ -290,8 +295,8 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                     },Modifier.testTag("pine-publish"),shape = RoundedCornerShape(8.dp),enabled=ready && mode.isNotEmpty()) {
                         Text(when {
                             mode == "open" -> t("确认公开源码","Publish source")
-                            desktopReview && mode == "protected" -> t("确认加密发布","Publish protected")
-                            desktopReview && mode == "invite" -> t("确认邀请制发布","Publish invite-only")
+                            detailedReview && mode == "protected" -> t("确认加密发布","Publish protected")
+                            detailedReview && mode == "invite" -> t("确认邀请制发布","Publish invite-only")
                             else -> t("确认发布","Publish")
                         })
                     }

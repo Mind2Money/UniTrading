@@ -63,6 +63,8 @@ class TradovateLoginActivity : TradovateLoginWindow() {
         }
         WebViewCompat.addDocumentStartJavaScript(web, TradovateLoginScript.forEnvironment(environment), setOf(TRADOVATE_LOGIN_ORIGIN))
         addBrowser(web)
+        val hints = assets.open("tradovate-autofill.js").bufferedReader().use { it.readText() }
+        WebViewCompat.addDocumentStartJavaScript(web, hints, setOf(TRADOVATE_LOGIN_ORIGIN))
         web.loadUrl(TRADOVATE_LOGIN_PAGE)
     }
 

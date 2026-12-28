@@ -226,11 +226,12 @@ namespace UniTrading.NativeAuth
 
     internal sealed class LoginCompletion
     {
+        private const long PromptWindowMs = 5000L;
         private long? capturedAt;
         internal bool Captured { get { return capturedAt.HasValue; } }
 
-        // Return focus immediately on the first account session. Only the background
-        // handoff stays alive briefly for related messages, never for password prompts.
+        // Keep WebView2 visible for its own save/update prompt. Later messages
+        // may supply more session details but must not restart the countdown.
         internal bool Capture(long now)
         {
             if (Captured) return false;
@@ -238,9 +239,16 @@ namespace UniTrading.NativeAuth
             return true;
         }
 
+        internal int RemainingSeconds(long now)
+        {
+            if (!Captured) return 0;
+            var remaining = Math.Max(0L, PromptWindowMs - (now - capturedAt.Value));
+            return (int)((remaining + 999L) / 1000L);
+        }
+
         internal bool ShouldComplete(long now)
         {
-            return Captured && now - capturedAt.Value >= 1500L;
+            return Captured && RemainingSeconds(now) == 0;
         }
     }
 
@@ -258,6 +266,7 @@ namespace UniTrading.NativeAuth
         private readonly ToolStripLabel originLabel;
         private readonly ToolStripLabel statusLabel;
         private readonly ToolStripButton reloadButton;
+        private readonly ToolStripButton exitButton;
         private bool completed;
         private bool closing;
         private bool cancelled;
@@ -284,13 +293,13 @@ namespace UniTrading.NativeAuth
             toolbar.Items.Add(originLabel);
             toolbar.Items.Add(new ToolStripSeparator());
             toolbar.Items.Add(new ToolStripLabel(environment == "live" ? Caption("Live 实盘", "Live") : Caption("Demo 模拟", "Demo")));
-            var cancelButton = new ToolStripButton(Caption("取消登录", "Cancel sign-in"));
-            cancelButton.Click += delegate { cancelled = true; Close(); };
+            exitButton = new ToolStripButton(Caption("取消登录", "Cancel sign-in"));
+            exitButton.Click += delegate { cancelled = !completion.Captured; Close(); };
             completionTimer.Tick += delegate { AdvanceCompletion(); };
             reloadButton = new ToolStripButton(Caption("重新加载", "Reload")) { Enabled = false };
             reloadButton.Click += delegate { if (browser.CoreWebView2 != null) browser.CoreWebView2.Reload(); };
             toolbar.Items.Add(reloadButton);
-            toolbar.Items.Add(cancelButton);
+            toolbar.Items.Add(exitButton);
 
             var status = new StatusStrip { Dock = DockStyle.Bottom };
             statusLabel = new ToolStripStatusLabel(Caption("正在初始化浏览器。账号密码只在官方网页内输入。", "Starting browser. Enter your credentials only on the official website.")) { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -478,14 +487,25 @@ namespace UniTrading.NativeAuth
                 return;
             }
             if (!completion.Capture(clock.ElapsedMilliseconds)) return;
+            reloadButton.Enabled = false;
+            exitButton.Text = Caption("立即返回", "Return now");
+            AdvanceCompletion();
             completionTimer.Start();
-            Hide();
             PipeOutput.Write("STATUS SESSION_CAPTURED");
         }
 
         private void AdvanceCompletion()
         {
-            if (closing || cancelled || !completion.ShouldComplete(clock.ElapsedMilliseconds)) return;
+            if (closing || cancelled || !completion.Captured) return;
+            var now = clock.ElapsedMilliseconds;
+            if (!completion.ShouldComplete(now))
+            {
+                statusLabel.Text = String.Format(Caption(
+                    "登录成功。若浏览器提示保存或更新密码，请确认。{0} 秒后自动返回。",
+                    "Signed in. Confirm any browser prompt to save or update your password. Returning in {0}s."),
+                    completion.RemainingSeconds(now));
+                return;
+            }
             CompleteHandoff();
             Close();
         }
@@ -728,11 +748,13 @@ namespace UniTrading.NativeAuth
                 check(!first.Captured && !first.ShouldComplete(999999));
                 check(first.Capture(100) && first.Captured);
                 check(!first.Capture(900)); // Follow-up messages must not restart the handoff.
-                check(!first.ShouldComplete(1599));
-                check(first.ShouldComplete(1600));
-                check(!first.Capture(2000) && first.ShouldComplete(2000));
+                check(first.RemainingSeconds(100) == 5 && first.RemainingSeconds(1099) == 5);
+                check(first.RemainingSeconds(1100) == 4 && !first.ShouldComplete(1600));
+                check(first.RemainingSeconds(5099) == 1 && !first.ShouldComplete(5099));
+                check(first.ShouldComplete(5100) && first.RemainingSeconds(5100) == 0);
+                check(!first.Capture(6000) && first.ShouldComplete(6000));
                 var nextLogin = new LoginCompletion();
-                check(nextLogin.Capture(0) && nextLogin.ShouldComplete(1500));
+                check(nextLogin.Capture(0) && !nextLogin.ShouldComplete(4999) && nextLogin.ShouldComplete(5000));
                 PipeOutput.Write("SELF_TEST PASS " + tests.ToString(CultureInfo.InvariantCulture));
                 return 0;
             }

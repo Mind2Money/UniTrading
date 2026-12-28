@@ -8,6 +8,60 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class OrderFlowViewportTest {
+    @Test fun continuousSessionCanMoveBothWaysWithTheSameLimitsAsTheChart() {
+        val times = (1L..100L).toList()
+        val nav = FlowTime(continuous = true).apply { show(FlowPreset.SESSION) }
+        val view = nav.window(times, 30)
+        // Multiple events in one display frame must not drop fractional movement.
+        repeat(3) { view.pan(.001f) }
+        var shifted = nav.window(times, 30)
+        assertEquals(.008f, shifted.axis().x(0), .00001f)
+        assertEquals(100, shifted.slots)
+        assertFalse(shifted.following)
+        shifted.pan(.397f)
+        shifted = nav.window(times, 30)
+        assertEquals(0, shifted.start)
+        assertEquals(.405f, shifted.axis().x(0), .0001f)
+        assertEquals(null, shifted.axis().index(.1f))
+        val more = (0L..105L).toList()
+        val backfilled = nav.window(more, 30)
+        assertEquals(.405f, backfilled.axis().x(1), .0001f)
+        assertEquals(100, backfilled.slots)
+        nav.latest()
+        assertTrue(nav.window(more, 30).following)
+        assertEquals(106, nav.window(more, 30).count)
+        nav.window(times, 30).pan(-3f)
+        shifted = nav.window(times, 30)
+        assertEquals(80, shifted.start)
+        assertEquals(20, shifted.count)
+        assertEquals(null, shifted.axis().index(.6f))
+        assertEquals(.005f, shifted.axis().x(0), .00001f)
+        shifted.pan(3f)
+        shifted = nav.window(times, 30)
+        assertEquals(.805f, shifted.axis().x(0), .00001f)
+        assertEquals(20, shifted.count)
+        assertEquals(100, shifted.slots)
+    }
+
+    @Test fun panningInThePastReconcilesPrependAppendAndCursorX() {
+        val nav = FlowTime(continuous = true)
+        val times = (100L..299L).toList()
+        val view = nav.window(times, 40)
+        view.pan(.31f)
+        val historical = nav.window(times, 40)
+        val before = historical.axis(.03f)
+        val mid = checkNotNull(before.index(.5f))
+        val time = times[historical.start + mid]
+        val backfill = (1L..303L).toList()
+        val amended = nav.window(backfill, 40)
+        val after = amended.axis(.03f)
+        assertEquals(before.x(mid), after.x(mid), .00001f)
+        assertEquals(time, backfill[amended.start + checkNotNull(after.index(.5f))])
+        amended.zoom(1.5f, .5f)
+        val zoomed = nav.window(backfill, 40)
+        assertEquals(time, backfill[zoomed.start + checkNotNull(zoomed.axis(.03f).index(.5f))])
+    }
+
     @Test fun pineTapeSnapshotsKeepEqualTimeTradesAcrossChunksBackfillAndCorrections() {
         val first = List(2050) { MarketTrade(it.toLong(), 550000, 1) }
         val base = PineSessionPrints.from(first)
@@ -133,5 +187,52 @@ class OrderFlowViewportTest {
         assertTrue(current().zoomLevels(.6187834f, .25f))
         assertTrue(scale.auto)
         assertFalse(current().zoomLevels(.6187834f, .25f))
+    }
+
+    @Test fun sessionHistoryIsNotTheLimitForZoomOut() {
+        val times = (1L..985L).toList()
+        val nav = FlowTime(continuous = true).apply { show(FlowPreset.SESSION) }
+        val maximum = com.unitrading.chart.maxVisibleCandleCount(1300f).toInt()
+        fun window() = nav.window(times, 35, maximum = maximum)
+        assertEquals(times.size, window().slots)
+        window().zoom(.25f, .5f)
+        val full = window()
+        assertEquals(maximum, full.slots)
+        assertEquals(985, full.count)
+        assertEquals(0, full.start)
+        assertEquals(null, full.axis().index(.4f))
+        assertEquals(984, full.axis().index(.9999f))
+        full.center(200)
+        assertEquals(985, window().count)
+        window().pan(-.5f)
+        assertTrue(window().count in 1..985)
+        nav.show(FlowPreset.SESSION)
+        assertEquals(985, window().slots)
+        nav.reset()
+        nav.window(listOf(985L), 35, maximum = maximum).zoom(.5f, .3f)
+        assertEquals(35, window().slots)
+    }
+
+    @Test fun nativeDrawingCoordinatesMatchPaddedAndPannedFlowAxes() {
+        val times = (0L..984L).toList()
+        val nav = FlowTime(continuous = true).apply { show(FlowPreset.SESSION) }
+        fun check() {
+            val win = nav.window(times, 35, maximum = 2400)
+            val axis = win.axis(BubbleColumns(1060f).inset(win.slots))
+            val plot = axis.chartViewport(times.size, win.start)
+            for (i in 0 until win.count) {
+                val fraction = (win.start + i - plot.start(times.size) + .5) / plot.count
+                assertEquals(axis.x(i).toDouble(), fraction, .00001)
+            }
+        }
+        check()
+        nav.window(times, 35, maximum = 2400).zoom(.4f, .41f)
+        check()
+        nav.window(times, 35, maximum = 2400).pan(.368f)
+        check()
+        nav.window(times, 35, maximum = 2400).zoom(40f, .8f)
+        check()
+        nav.window(times, 35, maximum = 2400).pan(-.61f)
+        check()
     }
 }

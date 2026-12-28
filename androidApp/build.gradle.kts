@@ -15,8 +15,8 @@ android {
         applicationId = "com.unitrading.demo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 34
-        versionName = "2.0.0"
+        versionCode = 35
+        versionName = "2.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testProguardFiles("test-r8-rules.pro")
         // Separate application ID for credential tests; never replace the normal installation.
@@ -74,6 +74,7 @@ val tradovateDesktopRuntime = configurations.create("tradovateDesktopRuntime") {
 abstract class GeckoLoginExtensions : DefaultTask() {
     @get:Classpath abstract val scriptClasses: ConfigurableFileCollection
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val template: DirectoryProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val autofillHints: RegularFileProperty
     @get:Input abstract val appVersionCode: Property<Int>
     @get:OutputDirectory abstract val assets: DirectoryProperty
 
@@ -89,8 +90,10 @@ abstract class GeckoLoginExtensions : DefaultTask() {
                 val folder = root.resolve(environments.getMethod("getWire").invoke(environment) as String)
                 template.get().asFile.copyRecursively(folder)
                 folder.resolve("login.js").writeText(text)
+                val hints = autofillHints.get().asFile.readBytes()
+                folder.resolve("autofill.js").writeBytes(hints)
                 // Both folders share one extension ID. ensureBuiltIn replaces the installed copy only when this string differs.
-                val version = "${appVersionCode.get()}.$index.${CRC32().apply { update(text.toByteArray()) }.value % 1_000_000_000}"
+                val version = "${appVersionCode.get()}.$index.${CRC32().apply { update(text.toByteArray()); update(hints) }.value % 1_000_000_000}"
                 folder.resolve("manifest.json").apply { writeText(readText().replace("@VERSION@", version)) }
             }
         }
@@ -99,6 +102,7 @@ abstract class GeckoLoginExtensions : DefaultTask() {
 val geckoLoginExtensions = tasks.register<GeckoLoginExtensions>("geckoLoginExtensions") {
     scriptClasses.from(tradovateDesktopRuntime)
     template.set(layout.projectDirectory.dir("src/gecko/loginExtension"))
+    autofillHints.set(layout.projectDirectory.file("src/main/assets/tradovate-autofill.js"))
     appVersionCode.set(android.defaultConfig.versionCode)
     assets.set(layout.buildDirectory.dir("generated/geckoLoginExtensions"))
 }

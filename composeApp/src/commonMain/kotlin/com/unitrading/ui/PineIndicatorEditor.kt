@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -140,6 +141,7 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                 Text("Pine 源码")
             }
             if (sourceOpen) {
+                val short = LocalTabletWorkspace.current && WindowInsets.ime.getBottom(LocalDensity.current) > 0
                 val message = when {
                     overLimit -> "最多 $MAX_PINE_SOURCE_LENGTH 字符，超长输入未应用。"
                     source.isBlank() -> "请输入 Pine 源码。"
@@ -155,7 +157,8 @@ internal fun PineIndicatorEditor(index: Int, source: String, inputs: Map<String,
                     }
                 }, Modifier.fillMaxWidth().testTag("indicator-pine-source-$index"), enabled = !saving,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    label = { Text("Pine 源码") }, minLines = 4, maxLines = 10, isError = message != null || error != null,
+                    label = { Text("Pine 源码") }, minLines = if (short) 2 else 4, maxLines = if (short) 5 else 10,
+                    isError = message != null || error != null,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                     supportingText = if (message != null) null else {
                         { Text(if (checking) "正在校验源码" else "${source.length} / $MAX_PINE_SOURCE_LENGTH 字符",
@@ -202,7 +205,7 @@ internal fun PineInputConfirmationDialog(title: String, inputs: List<PineInputSp
 @Composable
 internal fun InputHelp(spec: PineInputSpec?, onClick: (PineInputSpec) -> Unit) {
     if (spec != null && spec.tooltip.isNotBlank()) ActionIcon(AppIcons.Info, "${spec.title} info", "pine-help-${spec.key}",
-        Modifier.size(30.dp), iconSize = 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) { onClick(spec) }
+        Modifier.size(if (LocalTabletWorkspace.current) 44.dp else 30.dp), iconSize = 16.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) { onClick(spec) }
 }
 
 @Composable
@@ -324,7 +327,8 @@ private fun PineSessionEditor(spec: PineInputSpec, value: String, tag: String, e
             Text("–", style = MaterialTheme.typography.bodySmall)
             IndicatorValueField(end, { changed(start, it.filter(Char::isDigit).take(4)) }, "${spec.title} end time",
                 Modifier.weight(1f).testTag("$rowTag-end"), enabled, !valid, KeyboardType.Number, "HH:mm", clockFormat)
-            if (index == 0) ActionIcon(AppIcons.History, "${spec.title} advanced session", "$tag-details", Modifier.size(28.dp),
+            if (index == 0) ActionIcon(AppIcons.History, "${spec.title} advanced session", "$tag-details",
+                Modifier.size(if (LocalTabletWorkspace.current) 40.dp else 28.dp),
                 iconSize = 16.dp, enabled = enabled) { advanced = true }
         }
     }

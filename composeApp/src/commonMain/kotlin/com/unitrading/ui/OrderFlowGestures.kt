@@ -27,8 +27,10 @@ internal fun Modifier.flowGestures(
     onZoom: (factor: Float, x: Float, y: Float) -> Unit,
     onValueZoom: (factor: Float, y: Float) -> Unit,
     onPan: (dx: Float, dy: Float, y: Float) -> Unit,
+    onPaneToggle: (() -> Unit)? = LocalFlowFocus.current,
     onReset: () -> Unit,
 ): Modifier {
+    val focus by rememberUpdatedState(onPaneToggle)
     val zoom by rememberUpdatedState(onZoom)
     val valueZoom by rememberUpdatedState(onValueZoom)
     val pan by rememberUpdatedState(onPan)
@@ -49,11 +51,20 @@ internal fun Modifier.flowGestures(
             var mode = FlowRegion.PLOT
             var dragging = false
             var pinching = false
+            var primary = false
             var lastTap: PointerInputChange? = null
             while (true) {
                 // Take transforms before clickable children, without consuming the initial press.
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 val first = event.changes.firstOrNull() ?: continue
+                // A drawing, menu or order control owns this pointer stream.
+                if (first.isConsumed) {
+                    primary = false
+                    dragging = false
+                    pinching = false
+                    lastTap = null
+                    continue
+                }
                 val width = (size.width - x0 - end).coerceAtLeast(1f)
                 val height = (size.height - y0 - base).coerceAtLeast(1f)
                 fun x(p: Offset) = ((p.x - x0) / width).coerceIn(0f, 1f)
@@ -75,11 +86,13 @@ internal fun Modifier.flowGestures(
                     continue
                 }
                 if (first.changedToDownIgnoreConsumed() && event.changes.none { it.previousPressed }) {
+                    primary = first.type != PointerType.Mouse || event.buttons.isPrimaryPressed
                     origin = first.position
                     mode = region(origin)
                     dragging = false
                     pinching = false
                 }
+                if (!primary) continue
                 if (event.changes.count { it.pressed } >= 2) {
                     pinching = true
                     lastTap = null
@@ -108,18 +121,19 @@ internal fun Modifier.flowGestures(
                         FlowRegion.TIME -> if (d.x != 0f) zoom(exp(3f * d.x / width), .5f, 1f)
                         FlowRegion.PLOT -> pan(d.x / width, d.y / height, y(origin))
                     }
-                } else if (first.changedToUpIgnoreConsumed() && !dragging && !pinching && mode != FlowRegion.PLOT) {
+                } else if (first.changedToUpIgnoreConsumed() && !dragging && !pinching && (mode != FlowRegion.PLOT || focus != null)) {
                     val previous = lastTap
                     if (previous != null && (mode != FlowRegion.TIME || first.position.x in x0..(size.width - end)) &&
                         first.uptimeMillis - previous.uptimeMillis <= viewConfiguration.doubleTapTimeoutMillis &&
                         (previous.position - first.position).getDistance() <= 16.dp.toPx() && region(previous.position) == mode) {
-                        reset()
+                        if (mode == FlowRegion.PLOT) focus?.invoke() else reset()
                         lastTap = null
                         first.consume()
                     } else lastTap = first
                 }
                 if (pinching || dragging) event.changes.forEach { it.consume() }
                 if (event.changes.none { it.pressed }) {
+                    primary = false
                     pinching = false
                     dragging = false
                 }

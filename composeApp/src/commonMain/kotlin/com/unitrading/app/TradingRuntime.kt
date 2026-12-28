@@ -126,6 +126,8 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
         return null
     }
 
+    internal fun orderFlowStore(): SnapshotStore = chartStore("order-flow-preferences")
+
     private fun chartStore(id: String): SnapshotStore {
         val files = workspace.files
         val safeId = id.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
@@ -177,6 +179,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     internal val analyticsCache by lazy { AnalyticsTradeCache(store) }
     internal var replayHistoryArchive: ReplayHistoryArchive? = null
     internal val replayHistory by lazy { ReplayHistoryCache(replayStore, replayHistoryArchive) }
+    internal val helpProgress by lazy { HelpProgress(store) }
     internal val replayRecords by lazy { ReplayRecords(store) }
     /** System notice (Android Live Update, iOS Live Activity) with the displayed account; the platform runs it with its presenter. */
     val livePnl: LivePnlController by lazy {
