@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unitrading.app.IndicatorController
 import com.unitrading.broker.*
 import com.unitrading.broker.marketdata.*
 import com.unitrading.broker.orderflow.*
@@ -56,7 +57,7 @@ internal data class FootprintStyle(
 }
 
 internal data class BubbleStyle(
-    val candle: Boolean = true, val trace: Boolean = true, val labels: Boolean = true, val scale: Float = 1f,
+    val candle: Boolean = true, val labels: Boolean = true, val scale: Float = 1f,
 )
 
 private class Controls {
@@ -148,11 +149,16 @@ internal fun OrderFlowPanel(
     instrument: Instrument,
     timeframe: Timeframe,
     modifier: Modifier = Modifier,
+    indicators: IndicatorController? = null,
     onClose: () -> Unit,
 ) {
     val source = plugin.marketData ?: return
     val controls = remember(source) { Controls() }
-    val query = controls.query(timeframe)
+    val menu = remember(indicators) { indicators?.let(::FlowIndicatorMenu) }
+    val timed = controls.tab != Tool.PROFILE && controls.tab != Tool.TAPE
+    val configs = indicators?.settings?.collectAsState()?.value?.indicators.orEmpty()
+    val query = controls.query(timeframe).copy(pine = if (timed && configs.isNotEmpty() && menu != null)
+        menu.request else FlowPineRequest())
     val current by rememberUpdatedState(query)
     key(source, instrument.symbol, instrument.executionSymbol) {
         val views = remember { source.flowViews(instrument.symbol, query, snapshotFlow { current }) }
@@ -168,9 +174,12 @@ internal fun OrderFlowPanel(
             val tight = maxWidth < 670.dp
             val tiny = maxWidth < 355.dp
             val spec = contract?.instrument ?: instrument
-            CompositionLocalProvider(LocalContentColor provides c.Ink) {
+            CompositionLocalProvider(LocalContentColor provides c.Ink, com.unitrading.chart.LocalChartPineState provides null) {
+                if (menu != null) key(menu) { FlowIndicatorDialogs(menu) }
+                val plotted = if (menu != null && timed && configs.isNotEmpty() && data.candles.isNotEmpty())
+                    key(menu, contract, data.query.period) { rememberFlowIndicators(menu, configs, data, spec) } else null
                 Column(Modifier.fillMaxSize()) {
-                    FlowHeader(controls, data, narrow, veryShort, onClose)
+                    FlowHeader(controls, data, narrow, veryShort, onClose, menu.takeIf { timed })
                     DividerLine()
                     if (!veryShort) {
                         FlowSummary(data, spec, compact, tight, tiny)
@@ -178,18 +187,21 @@ internal fun OrderFlowPanel(
                     }
                     FlowTools(controls, query, data, tight)
                     DividerLine()
+                    if (menu != null && timed && configs.isNotEmpty()) {
+                        FlowIndicatorStrip(menu, configs, plotted, controls.tab == Tool.DELTA)
+                    }
                     Box(Modifier.weight(1f).fillMaxWidth().background(c.Chart)) {
                         key(contract, query.period, query.ticks) {
                             when {
                                 data.analysis.bars.isEmpty() -> Waiting(data.frame.status)
-                                data.query.copy(bySize = query.bySize) != query -> FlowText("正在更新…", Modifier.align(Alignment.Center), c.Muted)
+                                data.query.copy(bySize = query.bySize, pine = query.pine) != query -> FlowText("正在更新…", Modifier.align(Alignment.Center), c.Muted)
                                 controls.tab == Tool.TAPE -> TapeTable(data, spec, controls.frozen)
                                 controls.tab == Tool.PROFILE -> VolumeProfile(data, spec, controls.net)
-                                controls.tab == Tool.DELTA -> DeltaChart(data)
+                                controls.tab == Tool.DELTA -> DeltaChart(data, plotted)
                                 controls.tab == Tool.BUBBLES && !controls.grid ->
                                     BubbleChart(data, spec, controls.bubble, controls.details, data.query.bySize,
-                                        { controls.bySize = it }, { controls.details = false })
-                                else -> Footprint(data, spec, controls.metric, controls.footprint, controls.tab == Tool.BUBBLES)
+                                        { controls.bySize = it }, { controls.details = false }, plotted)
+                                else -> Footprint(data, spec, controls.metric, controls.footprint, controls.tab == Tool.BUBBLES, plotted)
                             }
                         }
                     }
@@ -223,7 +235,7 @@ private fun Waiting(status: TapeStatus) {
 }
 
 @Composable
-private fun FlowHeader(s: Controls, data: FlowView, narrow: Boolean, short: Boolean, close: () -> Unit) {
+private fun FlowHeader(s: Controls, data: FlowView, narrow: Boolean, short: Boolean, close: () -> Unit, menu: FlowIndicatorMenu?) {
     val c = TradingColors
     val split = LocalFlowSplit.current
     val status = when (data.frame.status) {
@@ -255,6 +267,9 @@ private fun FlowHeader(s: Controls, data: FlowView, narrow: Boolean, short: Bool
             } else {
                 IconButton(it.toggle, Modifier.testTag("flow-expand")) { Icon(icon, label, Modifier.size(20.dp)) }
             }
+        }
+        if (menu != null) ActionIcon(WorkspaceIcons.indicators, "指标", "flow-indicators", iconSize = 20.dp) {
+            menu.picker = true
         }
         if (settings) Box {
             var show by remember { mutableStateOf(false) }
@@ -327,7 +342,6 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
         DividerLine()
         if (bubble) {
             option("显示 K 线", b.candle) { s.bubble = b.copy(candle = it) }
-            option("逐笔价格轨迹", b.trace) { s.bubble = b.copy(trace = it) }
             option("气泡内显示张数", b.labels) { s.bubble = b.copy(labels = it) }
         } else {
             field("价档着色") { ComparisonPicker(s, "flow-settings-comparison") }

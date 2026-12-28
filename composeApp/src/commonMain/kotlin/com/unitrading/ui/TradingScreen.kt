@@ -1980,7 +1980,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 @Composable fun workspaceOrderFlow(modifier: Modifier) {
                     val candles = chartPreferences.displayFor(workspaceOf(workingChart)).candleColors
                     CompositionLocalProvider(LocalTradingPalette provides rememberChartPalette(candles)) {
-                        OrderFlowPanel(chartFeed, instrument, timeframe, modifier) { showOrderFlow = false }
+                        OrderFlowPanel(chartFeed, instrument, timeframe, modifier,
+                            indicators = runtime.indicatorsForChart("orderflow-$workingChart")) { showOrderFlow = false }
                     }
                 }
                 @Composable fun chartToolbarEnd(rangeChart: String?, narrowCloud: Boolean) {

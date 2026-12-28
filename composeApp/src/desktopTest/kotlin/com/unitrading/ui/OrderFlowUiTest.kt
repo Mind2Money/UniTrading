@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -558,6 +559,142 @@ class OrderFlowUiTest {
         onNodeWithTag("order-flow-panel").assertDoesNotExist()
         waitUntil(timeoutMillis = 15_000L) { watched.last() == null }
     }
+
+    @Test fun wheelAxesPanAndPinchStayOnOneSubscription() = runDesktopComposeUiTest(width = 1000, height = 800) {
+        val watched = CopyOnWriteArrayList<String?>()
+        val broker = plugin(MutableStateFlow(snapshot()), watched::add)
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                TradingTheme { OrderFlowPanel(broker, mes, Timeframe.M1, onClose = {}) }
+            }
+        }
+        fun wheel(tag: String, x: Float = .5f) {
+            onNodeWithTag(tag).performMouseInput {
+                moveTo(Offset(width * x, center.y))
+                scroll(-4f)
+                exit()
+            }
+        }
+        fun tab(name: String, plot: String) {
+            onNodeWithTag("flow-tab-$name").performScrollTo().performClick()
+            loaded(plot)
+        }
+        loaded("orderflow-footprint-prices")
+        fun columns() = onAllNodes(SemanticsMatcher("footprint times") {
+            it.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.TestTag)?.startsWith("flow-footprint-time-") == true
+        }, useUnmergedTree = true).fetchSemanticsNodes().size
+        val old = columns()
+        wheel("orderflow-footprint-prices")
+        assertTrue(columns() in 1 until old)
+        wheel("orderflow-footprint-prices", .04f)
+        onNodeWithTag("flow-footprint-auto").assertIsNotSelected().performClick().assertIsSelected()
+        onNodeWithTag("orderflow-footprint-prices").performTouchInput { swipeRight(width * .25f, width * .7f) }
+        onNodeWithTag("flow-footprint-latest").assertIsDisplayed().performClick()
+
+        tab("PROFILE", "flow-profile-rows")
+        wheel("flow-profile-rows")
+        onNodeWithTag("flow-profile-auto").assertIsNotSelected().performClick().assertIsSelected()
+        wheel("flow-profile-volume-axis")
+        onNodeWithTag("flow-profile-auto").assertIsNotSelected().performClick().assertIsSelected()
+
+        tab("DELTA", "flow-delta-plot")
+        for (axis in listOf("flow-cvd-axis", "flow-delta-axis")) {
+            wheel(axis)
+            onNodeWithTag("flow-delta-auto").assertIsNotSelected()
+            onNodeWithTag(axis).performTouchInput { doubleClick() }
+            onNodeWithTag("flow-delta-auto").assertIsSelected()
+        }
+        wheel("flow-delta-plot")
+        onNodeWithTag("flow-delta-plot").performTouchInput { swipeRight() }
+        onNodeWithTag("flow-delta-latest").assertIsDisplayed().performClick()
+        tab("BUBBLES", "flow-bubble-plot")
+        wheel("flow-bubble-plot", .97f)
+        onNodeWithTag("flow-bubble-auto").assertIsNotSelected()
+        onNodeWithTag("flow-bubble-plot").performTouchInput { doubleClick(Offset(width - 18f, center.y)) }
+        onNodeWithTag("flow-bubble-auto").assertIsSelected()
+        onNodeWithTag("flow-bubble-plot").performTouchInput {
+            down(0, centerLeft + Offset(width * .4f, 0f))
+            down(1, centerLeft + Offset(width * .6f, 0f))
+            updatePointerTo(0, centerLeft + Offset(width * .2f, 0f))
+            updatePointerTo(1, centerLeft + Offset(width * .8f, 0f))
+            move()
+            up(1)
+            up(0)
+        }
+        onNodeWithTag("flow-bubble-plot").performTouchInput { swipeRight() }
+        onNodeWithTag("flow-bubble-latest").assertIsDisplayed().performClick()
+        onNodeWithTag("flow-bubble-latest").assertDoesNotExist()
+        assertEquals(listOf(mes.symbol), watched.toList())
+    }
+
+    @Test fun orderFlowPineUsesAnIndependentStackAndTheSameTape() = runDesktopComposeUiTest(width = 1060, height = 830) {
+        val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
+        val stack = runtime.indicatorsForChart("orderflow-main")
+        val main = runtime.indicatorsForChart("main").settings.value
+        val watched = CopyOnWriteArrayList<String?>()
+        val broker = plugin(MutableStateFlow(snapshot()), watched::add)
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                TradingTheme { OrderFlowPanel(broker, mes, Timeframe.M1, indicators = stack, onClose = {}) }
+            }
+        }
+        loaded("orderflow-footprint-bars")
+        onNodeWithTag("flow-indicators").performClick()
+        loaded("indicator-picker")
+        onNodeWithTag("indicator-section-pine").performClick()
+        fun add(script: String, count: Int) {
+            onNodeWithTag("indicator-pine-add-source").performTextReplacement("//@version=6\n$script")
+            onNodeWithTag("indicator-pine-add").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 15_000L) { stack.settings.value.indicators.size == count }
+            waitForIdle()
+        }
+        add("indicator(\"Flow EMA\", overlay=true)\nplot(ta.ema(close, 3))", 1)
+        add("indicator(\"Flow volume\", overlay=false)\nplot(volume)", 2)
+        onNodeWithTag("close-indicator-picker").performClick()
+        loaded("flow-overlays")
+        loaded("flow-pane-0")
+        capture("desktop-footprint-pine")
+        onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
+        loaded("flow-bubble-plot")
+        loaded("flow-overlays")
+        onNodeWithTag("flow-pane-0").assertIsDisplayed()
+        capture("desktop-bubbles-pine")
+        val id = stack.settings.value.indicators.first().id
+        onNodeWithTag("flow-visibility-$id").performClick()
+        waitUntil(timeoutMillis = 15_000L) { onAllNodesWithTag("flow-overlays").fetchSemanticsNodes().isEmpty() }
+        onNodeWithTag("flow-visibility-$id").performClick()
+        loaded("flow-overlays")
+        onNodeWithTag("flow-remove-$id").performClick()
+        waitUntil(timeoutMillis = 15_000L) { stack.settings.value.indicators.size == 1 }
+        onNodeWithTag("flow-tab-DELTA").performScrollTo().performClick()
+        loaded("flow-delta-plot")
+        loaded("flow-pane-0")
+        capture("desktop-delta-pine")
+        assertEquals(main, runtime.indicatorsForChart("main").settings.value)
+        assertEquals(listOf(mes.symbol), watched.toList())
+    }
+
+    @Test fun pineVolumeAndOtherPeriodsIncludeBackfillWithoutFiltering() {
+        val model = FlowAccumulator()
+        val start = at.floorDiv(300_000L) * 300_000L
+        val contract = TradeContract(MarketSession(MarketProvider.TRADOVATE), mes, CmeElectronicSession(start, start + 600_000))
+        val query = FlowQuery(Timeframe.M1, minPrint = 100, side = FlowSide.SELL)
+        val latest = TapePrint(1, MarketTrade(start + 60_000, 550_025, 2, null))
+        val early = TapePrint(2, MarketTrade(start, 550_000, 5, Side.BUY))
+        model.update(query, TradeBatch(contract, TapeStatus.LIVE, added = listOf(latest)))
+        val pine = query.copy(pine = FlowPineRequest(setOf(Timeframe.M5), footprint = true))
+        val data = model.update(pine, TradeBatch(contract, TapeStatus.LIVE, reset = false, added = listOf(early)))
+        assertEquals(listOf(5L, 2L), data.candles.map { it.volume })
+        assertEquals(start + 60_000L, data.clock)
+        assertTrue(data.tape.isEmpty())
+        assertEquals(2, data.pineTape?.trades?.size)
+        assertEquals(Candle(start, 550_000, 550_025, 550_000, 550_025, 7), data.feeds.getValue(Timeframe.M5).single())
+        val corrected = model.update(pine, TradeBatch(contract, TapeStatus.LIVE, reset = false, removed = listOf(early)))
+        assertEquals(2L, corrected.feeds.getValue(Timeframe.M5).single().volume)
+        val off = model.update(query)
+        assertTrue(off.feeds.isEmpty() && off.pineTape == null)
+    }
+
 
     @Test fun backfillFiltersAndSessionResetUseOneConsistentTape() {
         val model = FlowAccumulator()

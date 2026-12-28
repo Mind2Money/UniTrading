@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 桌面和平板订单流支持滚轮、双指缩放、拖动和坐标轴自动适配。气泡图移除逐笔价格折线，CVD 在缺失周期处断开。足迹、分布和 Delta 可分别调整坐标轴。
+- 在订单流的「ƒx」中可添加 Pine 和内置指标。足迹与气泡图支持价格叠加和独立副图，Delta 支持独立副图。指标设置与主图分开保存，使用当前合约本交易日的成交计算。
 - 桌面和平板订单流新增对角和同档失衡、连续失衡标记、单柱分价量条与 Delta %。按 1 tick 分档时可查看吸收、衰竭候选及未完成拍卖。大单气泡聚合支持滑动与固定窗口，默认仍显示单笔。
 - 订单流沿用当前工作区的主题和图表配色。主动买卖和 Delta 跟随涨跌色，足迹和气泡图的 K 线跟随当前图表。
 - 桌面和平板的「订单流」支持足迹、成交量分布、Delta / CVD、逐笔和大单气泡。气泡可按单笔或同价同向聚合，点击可查看明细。Tradovate 和 Rithmic 按需分批加载本交易日开盘以来的成交，跨交易日自动重置。手机端不显示此入口。
@@ -57,6 +59,8 @@
 
 ## English
 
+- On desktop and tablets, zoom order flow with the wheel or a pinch, drag to pan, and fit the axes to the visible data. The bubble chart no longer draws a trade-price trace. CVD breaks at missing intervals. Footprint, profile and Delta have adjustable axes.
+- Use ƒx in order flow to add Pine or built-in indicators. Footprint and bubbles support overlays and separate panes. Delta supports separate panes. Settings are saved independently of the main chart. Calculations use the current contract’s trades from this trading day.
 - Desktop and tablet order flow now supports diagonal and same-price imbalances, stacked levels, per-bar volume profiles and Delta %. At one tick per row, inspect possible absorption, exhaustion and unfinished auctions. Trade bubbles offer sliding or fixed windows alongside the default single-trade mode.
 - Order flow inherits the workspace theme. Buy and sell volume and delta use market direction colors. Footprints and bubble charts follow the active chart’s candle colors.
 - Order flow on desktop and tablets now includes footprints, volume profiles, Delta / CVD, time and sales, and interactive trade bubbles. Inspect individual trades or group trades at the same price and side within a time window. Tradovate and Rithmic load prints in batches from the current session open and reset at rollover. The panel stays hidden on phones.

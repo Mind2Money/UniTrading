@@ -3,6 +3,7 @@ package com.unitrading.ui
 import com.unitrading.broker.*
 import com.unitrading.broker.marketdata.*
 import com.unitrading.broker.orderflow.*
+import com.unitrading.chart.pine.PineSessionPrints
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 
@@ -24,23 +25,24 @@ internal data class FlowQuery(
     val side: FlowSide = FlowSide.ALL,
     val minPrint: Long = 1,
     val bySize: Boolean = false,
+    val pine: FlowPineRequest = FlowPineRequest(),
 )
 
-internal data class FlowCandle(
-    val time: Long, val open: Long, val high: Long, val low: Long, val close: Long,
-    val trace: List<MarketTrade>,
-)
+internal data class FlowPineRequest(val frames: Set<Timeframe> = emptySet(), val footprint: Boolean = false)
 
 internal data class FlowView(
     val query: FlowQuery,
     val frame: OrderFlowFrame = OrderFlowFrame(null, TapeStatus.SUBSCRIBING, OrderFlowAnalysis(), emptyList(), false, false),
-    val candles: List<FlowCandle> = emptyList(),
+    val candles: List<Candle> = emptyList(),
     val prints: Int = 0,
     val tape: List<TapePrint> = emptyList(),
     val large: List<TradeBubble> = emptyList(),
     val buy: Long = 0,
     val sell: Long = 0,
     val unknown: Long = 0,
+    val clock: Long? = null,
+    val feeds: Map<Timeframe, List<Candle>> = emptyMap(),
+    val pineTape: OrderFlowSnapshot? = null,
 ) {
     val analysis get() = frame.analysis
     val last get() = candles.lastOrNull()?.close
@@ -49,35 +51,53 @@ internal data class FlowView(
 // History can arrive after the live tail. Resolve ties by the feed's sequence, even at equal prices.
 private val printOrder = compareBy<TapePrint>({ it.trade.timeMs }, { it.trade.tradeId }, { it.sequence })
 
-private class CandleBuilder(private val start: Long, private val width: Long) {
+private class CandleBuilder(private val start: Long) {
     private var opening: TapePrint? = null
     private var closing: TapePrint? = null
     private var high = Long.MIN_VALUE
     private var low = Long.MAX_VALUE
-    private val samples = arrayOfNulls<TapePrint>(16)
-    private var cached: FlowCandle? = null
+    private var volume = 0L
+    val lastTime get() = closing?.trade?.timeMs
+    private var cached: Candle? = null
 
     fun add(print: TapePrint) {
         val trade = print.trade
         if (opening == null || printOrder.compare(print, opening!!) < 0) opening = print
         if (closing == null || printOrder.compare(print, closing!!) > 0) closing = print
+        volume += trade.size
         high = maxOf(high, trade.price)
         low = minOf(low, trade.price)
-        val i = ((trade.timeMs - start) * samples.size / width).toInt()
-        val previous = samples[i]
-        if (previous == null || printOrder.compare(previous, print) < 0) samples[i] = print
         cached = null
     }
 
-    fun read(): FlowCandle = cached ?: FlowCandle(start, opening!!.trade.price, high, low, closing!!.trade.price,
-        samples.mapNotNull { it?.trade }).also { cached = it }
+    fun read(): Candle = cached ?: Candle(start, opening!!.trade.price, high, low, closing!!.trade.price, volume)
+        .also { cached = it }
+}
+
+/** All chart periods use the same unfiltered trades, even when the bubble threshold changes. */
+private class FlowBars(private val width: Long) {
+    private val bars = mutableMapOf<Long, CandleBuilder>()
+    private var ordered = emptyList<CandleBuilder>()
+    val clock get() = ordered.lastOrNull()?.lastTime
+    var candles = emptyList<Candle>()
+        private set
+
+    fun add(prints: List<TapePrint>) {
+        if (prints.isEmpty()) return
+        for (print in prints) {
+            val start = print.trade.timeMs.floorDiv(width) * width
+            bars.getOrPut(start) { CandleBuilder(start) }.add(print)
+        }
+        if (ordered.size != bars.size) ordered = bars.keys.sorted().map { bars.getValue(it) }
+        candles = ordered.map { it.read() }
+    }
 }
 
 /** Owned by a single background collector. Only immutable snapshots cross into Compose. */
 internal class FlowAccumulator {
     private val prints = ArrayList<TapePrint>()
-    private val bars = mutableMapOf<Long, CandleBuilder>()
-    private var orderedBars = emptyList<CandleBuilder>()
+    private val periods = mutableMapOf<Timeframe, FlowBars>()
+    private var sortedPrints: PineSessionPrints? = null
     private var last = TradeBatch(null, TapeStatus.SUBSCRIBING)
     private var engine = OrderFlowEngine(OrderFlowSettings(bubbles = null))
     private var bubbles: BubbleEngine? = null
@@ -111,16 +131,27 @@ internal class FlowAccumulator {
             .filter { query.side.matches(it.side) }
         val ordered = if (query.bySize) qualified.sortedByDescending { it.size } else qualified.asReversed()
 
-        val width = query.period.millis
-        if (rebar) {
-            bars.clear()
-            orderedBars = emptyList()
+        // A Pine request can only read this contract's current session. No external history or quotes.
+        val needed = query.pine.frames + query.period
+        if (rebuild) periods.clear() else periods.keys.retainAll(needed)
+        for (period in needed) {
+            val existing = periods[period]
+            if (existing == null) periods[period] = FlowBars(period.millis).also { it.add(prints) }
+            else existing.add(delta.added)
         }
-        for (print in if (rebar) prints else delta.added) {
-            val start = print.trade.timeMs.floorDiv(width) * width
-            bars.getOrPut(start) { CandleBuilder(start, width) }.add(print)
+        val chart = periods.getValue(query.period)
+        val feeds = query.pine.frames.associateWith { periods.getValue(it).candles }
+        val previousPrints = sortedPrints
+        sortedPrints = when {
+            !query.pine.footprint || last.contract == null -> null
+            rebuild || previousPrints == null -> PineSessionPrints.from(prints.map { it.trade })
+            else -> previousPrints.append(delta.added.map { it.trade })
         }
-        if (orderedBars.size != bars.size) orderedBars = bars.keys.sorted().map { bars.getValue(it) }
+        val pineTape = if (query.pine.footprint) last.contract?.let { contract ->
+            OrderFlowSnapshot(contract.instrument.executionSymbol, trades = sortedPrints.orEmpty(),
+                connected = last.status == TapeStatus.LIVE, startedAtMs = contract.tradingDay.openMs,
+                truncated = frame.gap || frame.truncated)
+        } else null
         val refill = rebuild || before?.side != query.side || before.minPrint != query.minPrint
         if (refill || delta.added.isNotEmpty()) {
             val input = if (refill) prints else delta.added
@@ -137,8 +168,8 @@ internal class FlowAccumulator {
             null -> unknown += b.size
         }
         previous = query
-        return FlowView(query, frame.copy(bubbles = qualified), orderedBars.map { it.read() },
-            prints.size, recent, ordered, buy, sell, unknown)
+        return FlowView(query, frame.copy(bubbles = qualified), chart.candles,
+            prints.size, recent, ordered, buy, sell, unknown, chart.clock, feeds, pineTape)
     }
 }
 

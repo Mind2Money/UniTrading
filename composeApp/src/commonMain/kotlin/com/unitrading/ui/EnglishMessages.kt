@@ -4,6 +4,9 @@ package com.unitrading.ui
 internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     addLabels("""
 对角失衡|Diagonal
+最新|Latest
+仅价格图|Price chart only
+订单流仅提供当前合约的本交易日数据|Order flow only has the current contract and trading day
 同档失衡|Same price
 Delta 热力|Delta heat
 价档着色|Cell color
@@ -24,7 +27,6 @@ A 吸收候选 · E 衰竭候选 · U 未完成拍卖。仅在 1 tick 且数据�
 热力强度|Heat level
 气泡大小|Bubble size
 气泡内显示张数|Volume inside bubbles
-逐笔价格轨迹|Trade price trace
 右侧成交量分布|Right volume profile
 底部 CVD 曲线|CVD below footprint
 K 线轮廓|Candle outline
