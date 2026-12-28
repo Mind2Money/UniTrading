@@ -138,6 +138,9 @@ internal data class CopyExposureRow(
 )
 internal data class CopyBook(val rows: List<CopyExposureRow> = emptyList(), val complete: Boolean = false)
 
+/** Display values from the same snapshot as the book, excluded from the order review identity. */
+internal data class CopyPositionPrices(val entry: String, val stop: String?, val target: String?)
+
 internal data class CopyView(
     val groups: List<CopyGroup> = emptyList(),
     val accounts: List<CopyChoice> = emptyList(),
@@ -155,5 +158,6 @@ internal data class CopyView(
     val books: Map<CopyAccount, CopyBook> = emptyMap(),
     val routes: Map<CopyRouteKey, CopyRouteState> = emptyMap(),
     val preparing: Set<String> = emptySet(),
+    val positionPrices: Map<CopyRouteKey, CopyPositionPrices> = emptyMap(),
     val startedGroups: Set<String> = emptySet(), // session only, never auto-resume
 )

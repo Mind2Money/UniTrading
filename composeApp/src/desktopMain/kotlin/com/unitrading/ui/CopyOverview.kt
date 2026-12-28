@@ -22,16 +22,19 @@ internal fun CopyView.needsAttention(key: CopyAccount, faults: Set<CopyAccount>)
     return key in faults || status[key]?.startsWith("未确认") == true || choice?.ready != true || choice.blocked ||
         (choice.conflict && groups.any { it.followers.any { leg -> leg.account == key } }) ||
         capacities[key]?.valid == false || book?.complete == false ||
-        book?.rows?.any { it.unresolved || !it.covered || !it.inScope } == true
+        book?.rows?.any { row ->
+            row.unresolved || !row.inScope || !row.covered &&
+                (!row.noStop || groups.none { key in it.members() && !it.requireStop && !it.needsReview })
+        } == true
 }
 
-private fun CopyFollower.multiple(t: CopyWords) = when {
+internal fun CopyFollower.multiple(t: CopyWords) = when {
     size == CopySize.SAME -> "1×"
     size == CopySize.RATIO && value.isFinite() -> value.toBigDecimal().stripTrailingZeros().toPlainString() + "×"
     else -> t("请核对", "Review")
 }
 
-private fun CopyView.followerStatus(t: CopyWords, g: CopyGroup, f: CopyFollower, issue: Boolean): String {
+internal fun CopyView.followerStatus(t: CopyWords, g: CopyGroup, f: CopyFollower, issue: Boolean): String {
     val modes = routes.filterKeys { it.account == f.account }.values.map { it.mode }
     return when {
         f.paused -> t("已暂停", "Paused")
@@ -45,51 +48,19 @@ private fun CopyView.followerStatus(t: CopyWords, g: CopyGroup, f: CopyFollower,
 }
 
 @Composable
-internal fun CopyFollowerSummary(
-    g: CopyGroup, view: CopyView, f: CopyFollower, index: Int, problem: Boolean, expanded: Boolean,
-    expand: () -> Unit, toggle: () -> Unit,
-) {
+internal fun CopyFollowerControl(g: CopyGroup, view: CopyView, f: CopyFollower, index: Int, problem: Boolean,
+                                 toggle: () -> Unit) {
     val t = copyWords()
     val c = TradingColors
-    val a = view.accounts.firstOrNull { it.account == f.account }
-    val title = a?.alias?.takeIf { it.isNotBlank() } ?: f.account.account
-    val login = a?.login?.takeIf { it.isNotBlank() } ?: f.account.broker
-    val label = view.followerStatus(t, g, f, problem)
-    val tint = when {
-        problem -> c.Caution
-        f.paused || g.id !in view.active -> c.Muted
-        else -> c.Profit
-    }
-    Column(Modifier.fillMaxWidth().then(if (problem) Modifier.background(c.Caution.copy(alpha = .06f)) else Modifier)
-        .padding(horizontal = 12.dp, vertical = 5.dp)) {
-        Row(Modifier.fillMaxWidth().testTag("copy-expand-${g.id}-$index")
-            .clickable(role = Role.Button, onClickLabel = if (expanded) t("收起", "Collapse") else t("展开", "Expand"),
-                onClick = expand).heightIn(min = 32.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(t("余额", "Balance"), style = MaterialTheme.typography.labelSmall, color = c.Muted)
-            Text(copyBalance(a?.balanceMicros), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Icon(if (expanded) AppIcons.ExpandLess else AppIcons.ChevronRight, null, Modifier.size(16.dp), c.Muted)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(when {
-                a?.ready != true -> t("离线", "Offline")
-                a.live -> t("实盘", "LIVE")
-                else -> t("模拟", "SIM")
-            }, color = if (a?.ready != true || a.live) c.Loss else c.Accent, style = MaterialTheme.typography.labelSmall)
-            Text(if (title == f.account.account) login else "$login · ${f.account.account}",
-                Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, color = c.Muted, style = MaterialTheme.typography.bodySmall)
-            Text(f.multiple(t), style = MaterialTheme.typography.labelMedium)
-            if (problem) Icon(AppIcons.ErrorOutline, t("待核对", "Review"), Modifier.size(14.dp), tint)
-            Text(label, color = tint, style = MaterialTheme.typography.labelMedium)
-            if (!g.needsReview) OutlinedButton(toggle,
-                Modifier.testTag("copy-follower-toggle-${g.id}-$index").height(31.dp),
-                shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                Text(if (f.paused) t("恢复", "Resume") else t("暂停", "Pause"),
-                    color = if (f.paused) c.Accent else c.Ink, style = MaterialTheme.typography.labelMedium)
-            }
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(t.detail(f), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = c.Muted)
+        Text(view.followerStatus(t, g, f, problem), style = MaterialTheme.typography.labelMedium,
+            color = if (problem) c.Caution else if (f.paused || g.id !in view.active) c.Muted else c.Profit)
+        OutlinedButton(toggle, Modifier.testTag("copy-follower-toggle-${g.id}-$index").height(31.dp),
+            shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 6.dp)) {
+            Text(if (f.paused) t("恢复", "Resume") else t("暂停", "Pause"),
+                color = if (f.paused) c.Accent else c.Ink, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

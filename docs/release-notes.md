@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 桌面跟单面板把主账户和跟随账户的持仓、均价与切换按钮放在一起。已有组运行时可从运行组选择主账户，当前已是主账户则直接显示对应组。没有组在运行时保留风险提示。
+- 跟单面板、组设置和日志页新增「交易指南」，说明连续合约多选、止损开关、共享额度、保护同步和异常恢复。帮助中心可直接搜索相关操作。
+- TDV 和 Rithmic 共用新版交易预览。入场价和止盈价分列显示，拖动止损时可查看价格和跳数。
 - TDV 的交易结果未知警告改为悬浮显示。警告出现和消失时，图表和工具栏保持原位，交易核对及防重复下单规则保持不变。
 - 市价单按盈亏比止盈时，拖动止损以开始拖动时的报价为参考。实时行情继续更新，松手后按最新报价重算止盈和手数。
 - TDV 和 Rithmic 桌面端跟单开平仓、更新保护单或拖动止损止盈时，交易线不再自动改变当前价格轴范围。需要查看范围外的交易线时，可重置图表重新适配。
@@ -104,6 +107,9 @@
 
 ## English
 
+- Desktop Copy now shows leaders and followers together with their positions, average prices and account switches. With active groups, opening Copy offers a choice of leaders or shows the current leader’s group directly. The risk notice remains when no groups are running.
+- Open the Copy guide from the panel, group settings or activity log. Search Help for continuous contract selection, stop requirements, shared limits, protection changes and recovery.
+- TDV and Rithmic order previews show entry and target prices side by side, with the stop price and tick distance in the drag area.
 - The TDV warning for an unknown trade outcome now floats over the workspace. The toolbar and chart stay in place. Reconciliation and duplicate order safeguards are unchanged.
 - For a market ticket with an R-multiple target, dragging the stop uses the quote at the start of the gesture. Quotes keep updating. The target and quantity are recalculated with the latest quote on release.
 - On desktop, TDV and Rithmic copy fills, exits and edits to stops or targets no longer rescale the chart. Reset the chart to fit trade lines outside the current range.

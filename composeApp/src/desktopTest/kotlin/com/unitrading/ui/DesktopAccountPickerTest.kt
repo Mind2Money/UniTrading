@@ -163,7 +163,18 @@ class DesktopAccountPickerTest {
         })
         setContent { CompositionLocalProvider(LocalCopyDock provides dock) { TradingScreen(runtime) } }
         onNodeWithTag("rail-copy").performScrollTo().performClick()
-        onNodeWithTag("copy-warning-continue").performClick()
+        onNodeWithTag("copy-warning-continue").assertDoesNotExist()
+        onNodeWithTag("copy-pick-g0").assertDoesNotExist()
+        onNodeWithTag("copy-pick-g1").assertIsDisplayed().performClick()
+        onNodeWithTag("copy-current-g1").assertIsDisplayed()
+        onNodeWithTag("quick-account-picker").assertTextContains(firms[1]).assertTextContains("50K 考试")
+        onNodeWithTag("copy-close").performClick()
+        onNodeWithTag("rail-copy").performScrollTo().performClick()
+        onNodeWithTag("copy-leader-chooser").assertDoesNotExist()
+        onNodeWithTag("copy-current-g1").assertIsDisplayed()
+        onNodeWithTag("copy-switch-g1-0").performClick()
+        onNodeWithTag("copy-current-g1-0").assertIsDisplayed()
+        waitUntil(timeoutMillis = 5000) { runtime.savedLogins.selectedAccount(all[1].descriptor.id) == "100" }
         for (index in listOf(0, 1, 0)) {
             onNodeWithTag("copy-select-g$index").performScrollTo().performClick()
             onNodeWithTag("copy-switch-g$index").performScrollTo().performClick()

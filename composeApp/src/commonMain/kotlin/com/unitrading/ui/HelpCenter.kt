@@ -244,6 +244,8 @@ private fun ColumnScope.HelpDirectory(book: HelpManual, last: HelpTopic?, scroll
                 "00", "01", "02" -> 0
                 "13", "14" -> 1
                 "11", "12", "15" -> 2
+                "07", "08", "09", "16" -> 4
+                "10" -> 5
                 else -> 3
             }
         }.forEach { chapter ->
@@ -266,7 +268,7 @@ private fun ColumnScope.HelpDirectory(book: HelpManual, last: HelpTopic?, scroll
         }
         item(key = "faq") { GroupHeading("常见问题", "") }
         listOf("01-05", "13-01", "13-07", "14-03", "14-06", "15-04",
-            "11-03", "11-04", "07-14", "12-07", "03-08", "06-05", "09-13", "09-14").forEach { id ->
+            "11-03", "11-04", "07-14", "12-07", "03-08", "06-05", "09-13", "09-14", "16-06", "16-13").forEach { id ->
             book.find(id)?.let { t -> item(key = "faq-$id") {
                 HelpRow(id, t.step.title, null, "help-faq-$id") { read(id) }
             } }

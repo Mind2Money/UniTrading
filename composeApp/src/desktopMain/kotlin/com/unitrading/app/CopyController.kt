@@ -94,7 +94,7 @@ internal class CopyController(
                 val cached = capacities()
                 val refreshed = summaries(cached)
                 val before = state.value.limits
-                mutable.update { it.copy(accounts = choices, capacities = cached, limits = refreshed, trialContracts = contracts(), books = books()) }
+                mutable.update { it.copy(accounts = choices, capacities = cached, limits = refreshed, trialContracts = contracts()).withDisplayBooks() }
                 if (before != refreshed) runtime.accountRisk.copyBindingChanged()
                 delay(1200)
             }
@@ -142,16 +142,34 @@ internal class CopyController(
         catch (_: Exception) { /* Keep uncertain writes reserved until the next verified snapshot. */ }
     }
 
-    private fun book(key: CopyAccount, setup: CopyTrialSetup?): CopyBook {
+    private fun book(key: CopyAccount, setup: CopyTrialSetup?,
+                     prices: MutableMap<CopyRouteKey, CopyPositionPrices>? = null): CopyBook {
         val broker = plugin(key) ?: return CopyBook()
         if (!broker.market.value.connected) return CopyBook()
-        return runCatching { broker.openSession(key.account).state.value.takeIf { it.accountId == key.account }
-            ?.copyBook(setup) }.getOrNull() ?: CopyBook()
+        val snapshot = runCatching { broker.openSession(key.account).state.value }
+            .getOrNull()?.takeIf { it.accountId == key.account } ?: return CopyBook()
+        val result = runCatching { snapshot.copyBook(setup) }.getOrNull() ?: return CopyBook()
+        // Resolve decimals locally on the owning login. An incomplete or ambiguous
+        // position has no display price. The execution and review paths skip this work.
+        if (prices != null && result.complete) for (row in result.rows) {
+            if (row.positionId == null || row.unresolved) continue
+            val position = snapshot.positions.singleOrNull { it.id == row.positionId && it.symbol == row.symbol } ?: continue
+            val spec = broker.instruments.singleOrNull { it.symbol == row.symbol && it.copyEligible() } ?: continue
+            prices[CopyRouteKey(key, row.symbol)] = CopyPositionPrices(spec.formatPrice(position.entryPrice),
+                position.stopLoss?.let(spec::formatPrice), position.takeProfit?.let(spec::formatPrice))
+        }
+        return result
     }
 
-    private fun books() = disk.groups.flatMap { group ->
+    private fun CopyView.withDisplayBooks(): CopyView {
+        val prices = mutableMapOf<CopyRouteKey, CopyPositionPrices>()
+        val snapshots = books(prices)
+        return copy(books = snapshots, positionPrices = prices)
+    }
+
+    private fun books(prices: MutableMap<CopyRouteKey, CopyPositionPrices>? = null) = disk.groups.flatMap { group ->
         val setup = setup(group)
-        group.members().map { key -> key to book(key, setup) }
+        group.members().map { key -> key to book(key, setup, prices) }
     }.toMap()
 
     private fun contracts() = disk.groups.map { it.master.broker }.distinct().associateWith { id ->
@@ -188,10 +206,10 @@ internal class CopyController(
         mutable.update {
             it.copy(groups = disk.groups, logs = disk.logs, message = message, active = jobs.keys.toSet(),
                 capacities = cached, limits = refreshed, runningFollowers = jobs.mapValues { (_, running) -> running.keys.toSet() },
-                books = books(), preparing = warming.toSet(),
+                preparing = warming.toSet(),
                 routes = it.routes.filterKeys { key -> jobs.values.any { running -> key.account in running } },
                 trialContracts = contracts(), trialSetups = disk.groups.mapNotNull { g -> setup(g)?.let { g.id to it } }.toMap(),
-                startedGroups = it.startedGroups + jobs.keys)
+                startedGroups = it.startedGroups + jobs.keys).withDisplayBooks()
         }
         if (before.limits != refreshed || before.active != state.value.active) runtime.accountRisk.copyBindingChanged()
     }

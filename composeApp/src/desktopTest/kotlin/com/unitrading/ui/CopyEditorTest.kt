@@ -328,8 +328,9 @@ class CopyEditorUiTest {
         }
         compose.onNodeWithText("Alpha").assertIsDisplayed()
         compose.onNodeWithText("Rithmic · 202").assertIsDisplayed()
-        compose.onNodeWithText("$5,212.00").assertIsDisplayed()
+        compose.onNodeWithText("$5,212.00", substring = true).assertDoesNotExist()
         compose.onNodeWithTag("copy-expand-${group.id}-0").performClick()
+        compose.onNodeWithText("$5,212.00", substring = true).assertIsDisplayed()
         compose.onNodeWithText("NQH27", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("copy-log-toggle").performClick()
         compose.onNodeWithText("example").assertIsDisplayed()
@@ -433,7 +434,7 @@ class CopyEditorUiTest {
         compose.runOnIdle { assertEquals(listOf(leader), switches) }
     }
 
-    @Test fun selectedGroupSuppliesTheLeaderAndOtherRowsCannotSwitchTheWindow() {
+    @Test fun groupTabAloneDoesNotSwitchTheWindow() {
         val first = draft.group(demo, CopyWords(false))
         val next = CopyGroup(name = "Second", master = CopyAccount("rithmic", "303"),
             followers = listOf(CopyFollower(CopyAccount("tdv", "404"))))
@@ -662,6 +663,8 @@ class CopyEditorUiTest {
                 if (it.account == key) it.copy(paused = pause) else it
             })))
         }
+        compose.onNodeWithTag("copy-expand-${group.id}-0").performScrollTo().performClick()
+        compose.onNodeWithTag("copy-expand-${group.id}-1").performScrollTo().performClick()
         val first = "copy-follower-toggle-${group.id}-0"
         val second = "copy-follower-toggle-${group.id}-1"
         compose.onNodeWithTag(first).performScrollTo().performClick()
@@ -687,6 +690,7 @@ class CopyEditorUiTest {
             runningFollowers = mapOf(group.id to setOf(child)),
             accounts = demo.accounts + CopyChoice(other, "Gamma", false, false)))
         renderPauseControls({ view })
+        compose.onNodeWithTag("copy-expand-${group.id}-0").performScrollTo().performClick()
         compose.onNodeWithTag("copy-follower-toggle-${group.id}-0").performScrollTo().performClick()
         compose.onNodeWithTag("copy-confirm-pause").assertIsDisplayed()
         compose.runOnIdle { view = view.copy(message = "tick") }
@@ -704,6 +708,7 @@ class CopyEditorUiTest {
         val calls = mutableListOf<Triple<String, CopyAccount, Boolean>>()
         renderPauseControls({ view }) { id, key, pause -> calls += Triple(id, key, pause) }
 
+        compose.onNodeWithTag("copy-expand-${group.id}-1").performScrollTo().performClick()
         val last = compose.onNodeWithTag("copy-follower-toggle-${group.id}-1")
         val confirm = compose.onNodeWithTag("copy-confirm-pause")
         last.performScrollTo().performClick()
@@ -736,6 +741,8 @@ class CopyEditorUiTest {
                 }
             }
         }
+        compose.onNodeWithTag("copy-limit-max-mini").assertDoesNotExist()
+        compose.onNodeWithTag("copy-quota-${g.id}").performScrollTo().performClick()
         compose.onNodeWithTag("copy-limit-max-mini").assertTextEquals("10 Mini")
         compose.onNodeWithTag("copy-limit-max-micro").assertTextEquals("100 Micro")
         compose.onNodeWithTag("copy-limit-remaining-mini").assertTextEquals("4 Mini")

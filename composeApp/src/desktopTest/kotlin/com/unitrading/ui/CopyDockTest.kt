@@ -112,9 +112,9 @@ class CopyDockTest {
             onNodeWithTag("desktop-copy").assertIsDisplayed()
         }
 
-    @Test fun riskNoticeTracksRunningGroupsWithoutOpeningTheDockOnRefresh() =
+    @Test fun onlyInactiveEntryNeedsTheRiskNoticeAndRefreshNeverOpensTheDock() =
         runDesktopComposeUiTest(width = 800, height = 520) {
-            val count = mutableStateOf(1)
+            val count = mutableStateOf(0)
             var toggles = 0
             setContent {
                 CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.DESKTOP) {
@@ -122,13 +122,15 @@ class CopyDockTest {
                 }
             }
             onNodeWithTag("rail-copy").performClick()
-            onNodeWithText("当前有 1 组跟单正在运行", substring = true).assertIsDisplayed()
+            onNodeWithTag("copy-warning-message").assertIsDisplayed()
             runOnIdle { count.value = 2 }
-            onNodeWithText("当前有 2 组跟单正在运行", substring = true).assertIsDisplayed()
-            onNodeWithTag("copy-warning-cancel").performClick()
+            onNodeWithTag("copy-warning-message").assertDoesNotExist()
             runOnIdle { assertEquals(0, toggles) }
             onNodeWithTag("rail-copy").performClick()
-            onNodeWithTag("copy-warning-continue").performClick()
+            onNodeWithTag("copy-warning-message").assertDoesNotExist()
+            runOnIdle { assertEquals(1, toggles); count.value = 0 }
+            onNodeWithTag("rail-copy").performClick()
+            onNodeWithTag("copy-warning-cancel").performClick()
             runOnIdle { assertEquals(1, toggles) }
         }
 

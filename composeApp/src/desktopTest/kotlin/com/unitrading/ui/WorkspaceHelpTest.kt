@@ -23,8 +23,8 @@ import kotlin.test.*
 class WorkspaceHelpTest {
     @Test fun allChaptersAndSearchDestinations() = runBlocking {
         val guide = readHelpManual()
-        assertEquals((0..15).map { it.toString().padStart(2, '0') }, guide.chapters.map { it.id })
-        assertEquals(153, guide.topics.size)
+        assertEquals((0..16).map { it.toString().padStart(2, '0') }, guide.chapters.map { it.id })
+        assertEquals(169, guide.topics.size)
         assertTrue(guide.search("  ").isEmpty())
         val destinations = mapOf(
             "工作区导览" to "00-01",
@@ -40,6 +40,12 @@ class WorkspaceHelpTest {
             "警报" to "12-01", "通知渠道" to "12-05", "警报没响" to "12-07",
             "平仓记录" to "10-08", "止损单位" to "11-06",
             "09-13" to "09-13", "自动手数" to "10-03",
+            "Copy" to "16-01", "跟单" to "16-01", "跟单指南" to "16-01", "跟单组设置" to "16-02",
+            "倍数跟单" to "16-03", "跟单组手数限制" to "16-06", "整组平仓" to "16-09",
+            "交易风控与跟单互斥" to "16-11", "额度不足" to "16-12", "漏跟" to "16-13", "跟单日志" to "16-14",
+            "必须设置止损才跟单" to "16-03", "跟单合约多选" to "16-04", "跟单连续合约" to "16-04",
+            "跟随账户先平仓" to "16-10", "委托不明" to "16-13", "切换主账户" to "16-15",
+            "切换到跟随账户" to "16-15", "持仓对照" to "16-15", "交易预览" to "16-16", "拖动止损" to "16-16",
         )
         destinations.forEach { (query, id) -> assertEquals(id, guide.search(query).first().id, query) }
         assertTrue(guide.search("自动手数").any { it.id == "07-09" })
@@ -52,9 +58,9 @@ class WorkspaceHelpTest {
 
     @Test fun everyScreenshotIsReadable() = runBlocking {
         val images = readHelpManual().topics.flatMap { it.step.blocks }.filter { it.image != null }
-        assertEquals(511, images.size)
-        assertEquals(276, images.count { it.extra })
-        assertEquals(482, images.distinctBy { it.image }.size)
+        assertEquals(551, images.size)
+        assertEquals(283, images.count { it.extra })
+        assertEquals(522, images.distinctBy { it.image }.size)
         for (b in images.distinctBy { it.image }) {
             val img = Res.readBytes("$HELP_ROOT/${b.image}.png").decodeToImageBitmap()
             assertEquals(b.width, img.width)

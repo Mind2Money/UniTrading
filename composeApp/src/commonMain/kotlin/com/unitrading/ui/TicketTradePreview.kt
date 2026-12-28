@@ -17,6 +17,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,49 +106,73 @@ internal fun TicketTradePreview(control: TicketChartControl, editor: TicketEdito
     val shown = moving ?: start
     val hint = if (buy) t("向下拖动设置止损", "Drag down to set stop") else t("向上拖动设置止损", "Drag up to set stop")
     val shape = RoundedCornerShape(10.dp)
+    val cell = RoundedCornerShape(7.dp)
+    val sideColor = if (buy) c.Profit else c.Loss
+    val stopColor = if (!ready || shown == null) c.Muted else c.Loss
+    val target = priced?.takeProfit?.takeIf { moving == null && dragEntry == null }?.let(spec::formatPrice)
+        ?: if (terms.tp == TicketUnit.R && terms.target.isNotBlank()) "${terms.target}R" else "—"
+    val description = when {
+        !ready -> if (busy) t("处理中", "Busy") else t("等待有效入场价", "Waiting for entry")
+        shown == null -> hint
+        shownEntry == null -> "—"
+        else -> (abs(shownEntry - shown) / spec.tickSize).toString() + t(" 跳 · 上下拖动", " ticks · Drag")
+    }
     Column(Modifier.fillMaxWidth().padding(vertical = 7.dp).testTag("ticket-trade-preview")
-        .border(1.dp, c.Border.copy(alpha = .65f), shape).padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        .border(1.dp, c.Border, shape).padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(t("交易预览", "Trade preview"), Modifier.weight(1f), color = c.Ink,
-                fontWeight = FontWeight.SemiBold, fontSize = ui.numberSp.sp)
-            val tone = if (control.visible) c.Accent else c.Muted
-            Row(Modifier.clip(shape).testTag("ticket-preview-visibility")
+                fontWeight = FontWeight.SemiBold, fontSize = (ui.bodySp + 1).sp)
+            val tone = if (control.visible && control.available) c.Accent else c.Muted
+            Row(Modifier.clip(cell).background(if (control.visible && control.available) c.Selection else c.Raised)
+                .testTag("ticket-preview-visibility")
                 .clickable(enabled = control.available && !busy, role = Role.Button) { control.display(!control.visible) }
-                .padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(if (control.visible) AppIcons.Visibility else AppIcons.VisibilityOff, null, Modifier.size(18.dp), tint = tone)
-                Text(if (control.visible) t("图表已显示", "On chart") else t("图表预览", "Show on chart"),
-                    color = tone, fontSize = ui.bodySp.sp)
+                .padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Icon(if (control.visible) AppIcons.Visibility else AppIcons.VisibilityOff, null, Modifier.size(16.dp), tint = tone)
+                Text(when {
+                    !control.available -> t("图表不可用", "Chart unavailable")
+                    control.visible -> t("图表已显示", "On chart")
+                    else -> t("显示到图表", "Show on chart")
+                }, color = tone, fontSize = (ui.bodySp - 1).sp)
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Keep both prices aligned and the drag surface stationary as quotes change.
+        Row(Modifier.fillMaxWidth().heightIn(min = 26.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             val label = if (buy) t("买入", "Buy") else t("卖出", "Sell")
-            Text("$label  " + (shownEntry?.let(spec::formatPrice) ?: "—"), color = c.Ink, fontSize = (ui.bodySp + 1).sp,
-                fontWeight = FontWeight.Medium, modifier = Modifier.testTag("ticket-preview-entry"))
-            Spacer(Modifier.weight(1f).height(1.dp).background(c.Border.copy(alpha = .55f)))
-            val target = priced?.takeProfit?.takeIf { moving == null && dragEntry == null }?.let(spec::formatPrice)
-                ?: if (terms.tp == TicketUnit.R && terms.target.isNotBlank()) "${terms.target}R" else "—"
-            Text("TP  $target", Modifier.testTag("ticket-preview-tp"), color = if (target == "—") c.Muted else c.Profit,
-                fontSize = (ui.bodySp + 1).sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(buildAnnotatedString {
+                withStyle(SpanStyle(color = sideColor, fontSize = ui.bodySp.sp)) { append("$label  ") }
+                append(shownEntry?.let(spec::formatPrice) ?: "—")
+            }, Modifier.weight(1f).testTag("ticket-preview-entry"), color = c.Ink, fontSize = ui.numberSp.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.padding(horizontal = 6.dp).width(1.dp).height(17.dp).background(c.Border))
+            Text(buildAnnotatedString {
+                withStyle(SpanStyle(color = c.Muted, fontSize = ui.bodySp.sp)) { append("TP  ") }
+                append(target)
+            }, Modifier.weight(1f).testTag("ticket-preview-tp"), color = if (target == "—") c.Muted else c.Profit,
+                fontSize = ui.numberSp.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        val stopColor = if (ready) c.Loss else c.Muted
-        Row(Modifier.fillMaxWidth().heightIn(min = ui.fieldDp.dp).clip(shape).background(stopColor.copy(alpha = if (moving == null) .065f else .14f))
-            .testTag("ticket-preview-sl").semantics { contentDescription = hint }.then(gesture).padding(horizontal = 10.dp),
+        val dragging = moving != null
+        val fill = if (ready && shown != null) c.Loss.copy(alpha = if (dragging) .11f else .055f) else c.Raised
+        val edge = when {
+            dragging -> c.Loss
+            ready && shown != null -> c.Loss.copy(alpha = .22f)
+            else -> c.Border
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min = (ui.fieldDp + 4).dp).clip(cell).background(fill)
+            .border(1.dp, edge, cell).testTag("ticket-preview-sl").semantics { contentDescription = description }
+            .then(gesture).padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(AppIcons.DragIndicator, null, Modifier.size(19.dp), tint = stopColor)
-            Text("SL", color = stopColor, fontSize = (ui.bodySp + 1).sp, fontWeight = FontWeight.Bold)
+            Icon(AppIcons.DragIndicator, null, Modifier.size(18.dp), tint = if (ready) c.Accent else c.Muted)
+            Text("SL", color = if (ready) c.Loss else c.Muted, fontSize = ui.bodySp.sp, fontWeight = FontWeight.SemiBold)
             Text(shown?.let(spec::formatPrice) ?: "—", Modifier.testTag("ticket-preview-sl-price"),
                 color = stopColor, fontSize = ui.numberSp.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            val description = when {
-                !ready -> if (busy) t("处理中", "Busy") else t("等待有效入场价", "Waiting for entry")
-                shown == null -> hint
-                shownEntry == null -> "—"
-                else -> (abs(shownEntry - shown) / spec.tickSize).toString() + t(" 跳 · 上下拖动", " ticks · Drag")
-            }
-            Text(description, Modifier.weight(1f), color = stopColor, fontSize = ui.bodySp.sp,
-                maxLines = 1, textAlign = TextAlign.End, overflow = TextOverflow.Ellipsis)
+            Text(description, Modifier.weight(1f), color = if (dragging) c.Loss else c.Muted,
+                fontSize = (ui.bodySp - 1).sp, maxLines = 2, textAlign = TextAlign.End, overflow = TextOverflow.Ellipsis)
+            if (ready && shown == null) Icon(if (buy) AppIcons.ExpandMore else AppIcons.ExpandLess, null,
+                Modifier.size(16.dp), tint = c.Accent)
         }
     }
 }
