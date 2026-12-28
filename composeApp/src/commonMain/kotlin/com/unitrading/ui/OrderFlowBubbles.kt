@@ -15,7 +15,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
@@ -28,7 +27,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.broker.*
 import com.unitrading.broker.orderflow.*
+import com.unitrading.app.ChartStyle
+import com.unitrading.chart.PriceScale
 import com.unitrading.chart.candleWidths
+import com.unitrading.chart.paintBars
 import com.unitrading.chart.priceAxisIntervals
 import com.unitrading.ui.LocalizedIcon as Icon
 import kotlin.math.abs
@@ -71,7 +73,11 @@ internal fun BubbleChart(
         val plotWidth = (maxWidth - (if (inline) 248.dp else 0.dp) - priceAxisWidth).coerceAtLeast(1.dp)
         val history = data.candles
         val times = remember(history) { history.map { it.timeMs } }
-        val win = nav.window(times, (plotWidth / 16.dp).toInt().coerceIn(8, 70))
+        val layout = BubbleColumns(plotWidth.value)
+        val win = nav.window(times, (plotWidth / 16.dp).toInt().coerceIn(8, 70), minimum = layout.minimum)
+        val padX = layout.inset(win.count)
+        val expanded = style.candle && layout.expanded(win.count)
+        val step = spec.tickSize * data.query.ticks
         val showReset = maxWidth >= 320.dp
         val arrows = win.count < history.size && maxWidth >= 420.dp
         val shown = history.subList(win.start, win.end)
@@ -99,6 +105,7 @@ internal fun BubbleChart(
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     FlowText("  达标 ${rows.size} " + if (data.query.bubble?.window == BubbleWindow.SINGLE) "笔" else "组", color = c.Ink, strong = true)
+                    if (expanded) FlowText("逐价", Modifier.testTag("flow-bubble-ladder"), c.Accent, 11, true)
                     if (overlaps > 0 && (!sheet || inline)) {
                         Row(Modifier.testTag("flow-bubble-overlap"), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             FlowText("重叠", color = c.Muted, size = 11)
@@ -129,23 +136,26 @@ internal fun BubbleChart(
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 if (!sheet || !narrow) BoxWithConstraints(Modifier.fillMaxHeight().weight(1f)) {
                     val indices = win.start until win.end
-                    val padX = (29.dp / plotWidth).coerceAtMost(.12f)
                     val paneHeight = minOf(maxHeight * .36f, 126.dp * (indicators?.panes?.size ?: 0))
                     BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = paneHeight)) {
                         val height = (maxHeight - timeAxisHeight).coerceAtLeast(1.dp)
                         val padY = (36.dp / height).coerceAtMost(.18f)
                         val values = remember(indicators, indices) { indicators?.scaleValues(indices).orEmpty() }
-                        val low = minOf(shown.minOf { it.low }, values.minOrNull() ?: Long.MAX_VALUE).toDouble()
+                        val low = minOf(shown.minOf { if (expanded) it.low.floorDiv(step) * step else it.low },
+                            values.minOrNull() ?: Long.MAX_VALUE).toDouble()
                         val high = maxOf(shown.maxOf { it.high }, values.maxOrNull() ?: Long.MIN_VALUE).toDouble()
-                        val pad = (high - low) * padY / (1 - 2 * padY)
+                        val pad = maxOf((high - low) * padY / (1 - 2 * padY), if (expanded) step * .55 else 0.0)
                         val range = scale.range(low - pad, high + pad, spec.tickSize * 4.0)
                         // Leave room for the outer bubbles, and invert that same inset for gesture anchors.
                         val inner = 1f - 2 * padX
                         val gestures = Modifier.fillMaxSize().clipToBounds().testTag("flow-bubble-plot").flowGestures(
                             right = priceAxisWidth, bottom = timeAxisHeight,
-                            onZoom = { factor, x, _ ->
+                            onZoom = { factor, x, y ->
                                 selection = null
-                                win.zoom(factor, (x - padX) / inner)
+                                // Once horizontal spacing is full, wheel/pinch into individual prices.
+                                // The time gutter remains an exclusively horizontal transform.
+                                val atLimit = expanded && win.count <= layout.minimum && y < 1f
+                                if (!atLimit || !range.zoomLevels(factor, y)) win.zoom(factor, (x - padX) / inner)
                             },
                             onValueZoom = range::zoom,
                             onPan = { dx, dy, _ ->
@@ -157,8 +167,14 @@ internal fun BubbleChart(
                         )
                         if (indicators != null) FlowOverlays(indicators, indices, range,
                             Modifier.fillMaxSize().padding(end = priceAxisWidth, bottom = timeAxisHeight), inset = padX)
-                        BubblePlot(shown, period, visible, spec, style, data.query.zones, active, history.last().close,
+                        val levels = if (expanded) data.analysis.bars else emptyList()
+                        BubblePlot(shown, period, levels, step, visible, spec, style, data.query.zones, active, history.last().close,
                             padX, range, gestures, indicators, win.start, ::select) { overlaps = it }
+                        if (expanded && height.value * step / range.span < LADDER_ROW_DP && active == null) {
+                            FlowText("缩放价格轴查看每档",
+                                Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = timeAxisHeight + 4.dp)
+                                    .background(c.Surface.copy(.9f), RoundedCornerShape(4.dp)).padding(4.dp), c.Muted, 11)
+                        }
                         if (active != null) {
                             key(active.id) {
                                 // Keep the selected trade visible when it is near a corner.
@@ -293,7 +309,8 @@ private class Dot(
 
 @Composable
 private fun BubblePlot(
-    bars: List<Candle>, period: Long, points: List<TradeBubble>, spec: Instrument,
+    bars: List<Candle>, period: Long, levels: List<FootprintBar>, step: Long,
+    points: List<TradeBubble>, spec: Instrument,
     style: BubbleStyle, zones: BubbleZones, active: TradeBubble?, last: Long, padX: Float, range: FlowRange,
     modifier: Modifier, indicators: FlowIndicators?, firstBar: Int, select: (TradeBubble?) -> Unit,
     onOverlap: (Int) -> Unit,
@@ -368,22 +385,29 @@ private fun BubblePlot(
 
         // The manually scaled view can exclude candles and bubbles. Keep all ink off both axes.
         clipRect(right = right, bottom = bottom) {
-            val widths = candleWidths(slot, density)
-            val bodyWidth = widths.body.coerceAtMost(23.dp.toPx())
-            if (style.candle) bars.forEachIndexed { index, bar ->
-                val px = x(index)
-                val up = bar.close >= bar.open
-                val tint = indicators?.candleTint(firstBar + index)
-                val wick = tint ?: if (up) c.UpWick else c.DownWick
-                val body = tint ?: if (up) c.UpBody else c.DownBody
-                val border = tint ?: if (up) c.UpBorder else c.DownBorder
-                drawLine(wick.copy(alpha = wick.alpha * .6f), Offset(px, y(bar.high)), Offset(px, y(bar.low)), widths.wick)
-                val corner = Offset(px - bodyWidth / 2, minOf(y(bar.open), y(bar.close)))
-                val box = Size(bodyWidth, abs(y(bar.open) - y(bar.close)).coerceAtLeast(1.dp.toPx()))
-                drawRect(body.copy(alpha = body.alpha * .22f), corner, box)
-                drawRect(border.copy(alpha = border.alpha * .64f), corner, box, style = Stroke(1.dp.toPx()))
+            fun DrawScope.drawCandles() {
+                if (!style.candle) return
+                val prices = PriceScale(range.low, range.high, 0f, bottom)
+                if (levels.isEmpty()) {
+                    // Share pixel alignment, body geometry, wicks and theme colours with TradingChart.
+                    paintBars(bars, bars, firstBar, ChartStyle.CANDLES, c, prices, bottom, slot,
+                        candleWidths(slot, density), { x(it.toInt() - firstBar) }) { indicators?.candleTint(it) }
+                } else {
+                    drawBubbleLadders(bars, levels, step, slot, prices, c, measure, ::x,
+                        tint = { indicators?.candleTint(firstBar + it) },
+                        markerRadius = { px, py, halfHeight ->
+                            var radius = 0f
+                            for (dot in hits) {
+                                if (dot.center.x == px && abs(dot.center.y - py) <= dot.radius + halfHeight) {
+                                    radius = maxOf(radius, dot.radius)
+                                }
+                            }
+                            radius
+                        })
+                }
             }
             if (points.isEmpty()) {
+                drawCandles()
                 onOverlap(0)
                 return@clipRect
             }
@@ -407,20 +431,22 @@ private fun BubblePlot(
                 val cell = (py / pitch).toInt() * columns + (px / pitch).toInt()
                 val previous = clusters[cell]
                 if (previous == null) {
-                    val dot = Dot(b, Offset(px, py), bar.bubbleZone(b.price))
+                    val dot = Dot(b, Offset(px, py), bar.bubbleZone(b.zonePrice))
                     clusters[cell] = dot
                     candidates.add(dot)
                 } else if (active?.id == b.id || (previous.bubble.id != active?.id && previous.bubble.size < b.size)) {
                     previous.bubble = b
                     previous.center = Offset(px, py)
-                    previous.zone = bar.bubbleZone(b.price)
+                    previous.zone = bar.bubbleZone(b.zonePrice)
                 }
             }
             // The selection always owns the first slot, then larger trades take priority. The
             // overlap count only covers hidden markers in the viewport, never filtered trades.
             candidates.sortWith(compareByDescending<Dot> { it.bubble.id == active?.id }.thenByDescending { it.bubble.size })
             val slots = FlowMarkerSlots(right, bottom, density)
-            val maxRadius = minOf(34.dp.toPx(), minOf(right, bottom) * .49f)
+            // At ladder zoom the right part of the row must still fit its Bid × Ask figures.
+            val maxRadius = minOf(34.dp.toPx(), minOf(right, bottom) * .49f,
+                if (levels.isEmpty()) Float.MAX_VALUE else slot * .18f)
             for (dot in candidates) {
                 val volume = dot.bubble.size
                 val shape = zones[dot.zone].shape
@@ -433,6 +459,7 @@ private fun BubblePlot(
                 dot.radius = minOf(maxRadius, maxOf(natural, minimum))
                 if (slots.claim(dot.center, dot.radius)) hits.add(dot)
             }
+            drawCandles()
             onOverlap(inView - hits.size)
             val chosen = hits.firstOrNull()?.takeIf { it.bubble.id == active?.id }
             if (chosen != null) {

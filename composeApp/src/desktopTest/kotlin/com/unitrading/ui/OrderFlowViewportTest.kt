@@ -100,4 +100,38 @@ class OrderFlowViewportTest {
         assertEquals(4.0, scale.range(580.0, 580.0, 4.0).span)
         assertEquals(listOf(-100L, -50L, 0L, 50L, 100L), scale.range(-104.0, 124.0).ticks(5, 25L))
     }
+
+    @Test fun bubbleSpacingCapsSparseAndZoomedChartsAndKeepsOverlayInsets() {
+        val times = (0L..984L).toList()
+        for (plot in listOf(160f, 220f, 383f, 684f, 1044f, 1920f, 3820f)) {
+            val layout = BubbleColumns(plot)
+            val nav = FlowTime()
+            val start = nav.window(times, (plot / 16f).toInt().coerceIn(8, 70), minimum = layout.minimum)
+            assertFalse(layout.expanded(start.count))
+            start.zoom(128f, .25f)
+            val enlarged = nav.window(times, start.count, minimum = layout.minimum)
+            assertTrue(layout.expanded(enlarged.count))
+            assertEquals(times.size, enlarged.end)
+            for (n in listOf(1, 2, 3, enlarged.count)) {
+                val slot = plot * (1f - 2f * layout.inset(n)) / n
+                assertTrue(slot <= 104.001f, "slot=$slot plot=$plot n=$n")
+            }
+        }
+        val layout = BubbleColumns(684f)
+        assertEquals(29f / 684f, layout.inset(40))
+        assertEquals((684f - 3 * 104f) / 2f / 684f, layout.inset(3))
+    }
+
+    @Test fun wheelAtSpacingLimitZoomsPricesThenGivesTheTimeAxisBack() {
+        val scale = FlowScale()
+        fun current() = scale.range(1000.0, 9000.0, 100.0)
+        assertFalse(current().zoomLevels(.8f, .25f))
+        assertTrue(scale.auto)
+        assertTrue(current().zoomLevels(1.6160744f, .25f))
+        assertFalse(scale.auto)
+        assertEquals(.25f, current().fraction(7000), .0001f)
+        assertTrue(current().zoomLevels(.6187834f, .25f))
+        assertTrue(scale.auto)
+        assertFalse(current().zoomLevels(.6187834f, .25f))
+    }
 }

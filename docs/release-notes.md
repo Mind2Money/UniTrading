@@ -3,7 +3,8 @@
 ## 简体中文
 
 - 修复 Rithmic 订单流首次历史请求返回空页后只显示实时柱的问题。历史回补支持有限重试和手动续接。修复高负载下遗漏整页成交、回补前缩放把视图锁在少数几根柱上的问题。气泡中心与所属 K 线及成交价格对齐。
-- 桌面和平板的订单流气泡新增跨价扫单，可按末笔价、首笔价或加权均价定位。默认按 100 毫秒滑动聚合，5 张起显示数字。上针尖、下针尖和实体可分别设置门槛、形状和买卖颜色。扫单按成交序列推断，可在明细中核对逐笔成交。
+- 桌面和平板的气泡图沿用主图 K 线。放大可看逐价成交量和主动卖 × 主动买，继续放大会拉开价档并限制柱间距。跨价扫单默认最低 30 张，按相邻成交小于 5 毫秒、单次最多顺向跨 8 跳聚合，按末笔定位所属 K 线。上针尖、下针尖和实体可分别设置门槛、形状及买卖色。
+- 订单流按交易日历缓存当日逐笔。Rithmic 从当前向开盘回补并保留微秒时间。回补结束后计算整日足迹和气泡，重开同一行情与合约只补缺少的尾段，跨日清空。
 - 桌面和平板订单流支持滚轮、双指缩放、拖动和坐标轴自动适配。气泡图移除逐笔价格折线，CVD 在缺失周期处断开。足迹、分布和 Delta 可分别调整坐标轴。
 - 在订单流的「ƒx」中可添加 Pine 和内置指标。足迹与气泡图支持价格叠加和独立副图，Delta 支持独立副图。指标设置与主图分开保存，使用当前合约本交易日的成交计算。
 - 桌面和平板订单流新增对角和同档失衡、连续失衡标记、单柱分价量条与 Delta %。按 1 tick 分档时可查看吸收、衰竭候选及未完成拍卖。大单气泡聚合支持滑动与固定窗口。
@@ -62,7 +63,8 @@
 ## English
 
 - Rithmic order flow retries an empty history response and lets you resume a failed request without closing the live feed. Fixed a dropped page under load and a zoom gesture that could keep the chart on a single bar as history arrived. Bubbles stay centered on their candle at the selected trade price.
-- On desktops and tablets, trade bubbles can group consecutive fills across price levels and mark the first, last or volume-weighted price. The default sliding window is 100 ms and labels start at five contracts. Set separate thresholds, shapes and buy/sell colors for the upper wick, lower wick and body. Sweeps are inferred from prints. Open a group to inspect its fills.
+- On desktop and tablet, zoom in on the bubble chart to see volume and sell × buy figures at each price. Candle spacing is capped. Sweeps default to 30 contracts, with consecutive fills less than 5 ms apart and no more than eight ticks forward per step. The last fill determines the candle. Each wick and the body have separate thresholds, shapes and colors.
+- Order flow caches the current trading day in memory. Rithmic loads from the latest prints back to the open and retains microsecond timestamps. The full session is calculated after backfill. Reopening the same contract on the same feed resumes from the cache. It clears at rollover.
 - On desktop and tablets, zoom order flow with the wheel or a pinch, drag to pan, and fit the axes to the visible data. The bubble chart no longer draws a trade-price trace. CVD breaks at missing intervals. Footprint, profile and Delta have adjustable axes.
 - Use ƒx in order flow to add Pine or built-in indicators. Footprint and bubbles support overlays and separate panes. Delta supports separate panes. Settings are saved independently of the main chart. Calculations use the current contract’s trades from this trading day.
 - Desktop and tablet order flow now supports diagonal and same-price imbalances, stacked levels, per-bar volume profiles and Delta %. At one tick per row, inspect possible absorption, exhaustion and unfinished auctions. Trade bubbles offer sliding or fixed windows alongside single-trade mode.

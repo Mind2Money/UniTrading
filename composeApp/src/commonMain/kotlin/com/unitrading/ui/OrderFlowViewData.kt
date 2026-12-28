@@ -52,7 +52,7 @@ internal data class FlowView(
 }
 
 // History can arrive after the live tail. Resolve ties by the feed's sequence, even at equal prices.
-private val printOrder = compareBy<TapePrint>({ it.trade.timeMs }, { it.trade.tradeId }, { it.sequence })
+private val printOrder = sweepOrder
 
 private class CandleBuilder(private val start: Long) {
     private var opening: TapePrint? = null

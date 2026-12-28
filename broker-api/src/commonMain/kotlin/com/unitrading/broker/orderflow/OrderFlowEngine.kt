@@ -40,7 +40,7 @@ class OrderFlowEngine(private val settings: OrderFlowSettings = OrderFlowSetting
             batch.removed.forEach { current.change(it.trade, remove = true) }
             batch.added.forEach { current.change(it.trade) }
         }
-        return OrderFlowFrame(contract, batch.status, current?.snapshot() ?: OrderFlowAnalysis(),
+        return OrderFlowFrame(contract, batch.status, current?.snapshot(barLimit = Int.MAX_VALUE) ?: OrderFlowAnalysis(),
             bubbles?.apply(batch).orEmpty(), batch.truncated, batch.gap)
     }
 }

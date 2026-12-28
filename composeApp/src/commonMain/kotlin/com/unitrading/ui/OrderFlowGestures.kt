@@ -87,7 +87,11 @@ internal fun Modifier.flowGestures(
                     if (at != Offset.Unspecified) {
                         val factor = event.calculateZoom()
                         if (factor.isFinite() && factor > 0f && factor != 1f) {
-                            if (valueAxis(mode)) valueZoom(factor, y(at)) else zoom(factor, x(at), y(at))
+                            when {
+                                valueAxis(mode) -> valueZoom(factor, y(at))
+                                mode == FlowRegion.TIME -> zoom(factor, x(at), 1f)
+                                else -> zoom(factor, x(at), y(at))
+                            }
                         }
                         val delta = event.calculatePan()
                         if (mode == FlowRegion.PLOT && delta != Offset.Zero) pan(delta.x / width, delta.y / height, y(at))
@@ -101,7 +105,7 @@ internal fun Modifier.flowGestures(
                     lastTap = null
                     when (mode) {
                         FlowRegion.VALUE -> if (d.y != 0f) valueZoom(exp(-3f * d.y / height), .5f)
-                        FlowRegion.TIME -> if (d.x != 0f) zoom(exp(3f * d.x / width), .5f, .5f)
+                        FlowRegion.TIME -> if (d.x != 0f) zoom(exp(3f * d.x / width), .5f, 1f)
                         FlowRegion.PLOT -> pan(d.x / width, d.y / height, y(origin))
                     }
                 } else if (first.changedToUpIgnoreConsumed() && !dragging && !pinching && mode != FlowRegion.PLOT) {

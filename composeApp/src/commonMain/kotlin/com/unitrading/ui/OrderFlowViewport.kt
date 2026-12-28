@@ -10,6 +10,23 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+/** Same plot inset for transforms, candles, bubble hits and Pine. On a very short session
+ * keep the occupied columns together rather than stretching three candles across a monitor. */
+internal class BubbleColumns(private val widthDp: Float) {
+    private val edge = minOf(29f, widthDp * .12f)
+    private val available = widthDp - 2f * edge
+    // On narrow tablet panes two columns can be too narrow for text. A single centered
+    // column at the same spacing cap still lets the user zoom in to read prices.
+    val minimum = minOf(ceil(available / MAX_SLOT), floor(available / LADDER_SLOT)).toInt().coerceAtLeast(1)
+    fun inset(count: Int) = maxOf(edge, (widthDp - count * MAX_SLOT) * .5f) / widthDp
+    fun expanded(count: Int) = available / count >= LADDER_SLOT
+
+    private companion object {
+        const val MAX_SLOT = 104f
+        const val LADDER_SLOT = 64f
+    }
+}
+
 /** Use occupied time slots, just as the main chart does. Unloaded intervals are not bars.
  * A historical view is pinned to the opening time of its first bar, not its index in a batch. */
 internal class FlowTime {
@@ -104,7 +121,7 @@ internal class FlowScale {
             return PriceScale(center - half, center + half, 0f, 1f)
         }
         fun current() = manual?.let(::bound) ?: fit
-        return FlowRange(current(),
+        return FlowRange(current(), fit.high - fit.low, ::reset,
             applyZoom = { factor, y ->
                 if (factor.isFinite() && factor > 0f && factor != 1f && y.isFinite()) {
                     manual = bound(current().pinch(factor.toDouble(), y, y, minimum))
@@ -117,6 +134,7 @@ internal class FlowScale {
 
 internal class FlowRange(
     private val scale: PriceScale,
+    private val fitSpan: Double, private val reset: () -> Unit,
     private val applyZoom: (Float, Float) -> Unit, private val applyPan: (Float) -> Unit,
 ) {
     val low get() = scale.low
@@ -125,6 +143,13 @@ internal class FlowRange(
     fun zoom(factor: Float, y: Float) = applyZoom(factor, y)
     fun pan(dy: Float) = applyPan(dy)
     fun fraction(value: Long) = scale.y(value)
+
+    /** Unwind vertical magnification before widening the visible time window again. */
+    fun zoomLevels(factor: Float, y: Float): Boolean {
+        if (factor < 1f && span >= fitSpan) return false
+        if (factor < 1f && span / factor >= fitSpan * .99999) reset() else zoom(factor, y)
+        return true
+    }
 
     /** Label only valid ticks, with a 1/2/5 interval and a bounded number of labels. */
     fun ticks(target: Int, step: Long = 1L): List<Long> {

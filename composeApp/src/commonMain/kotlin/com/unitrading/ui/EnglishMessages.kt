@@ -55,6 +55,11 @@ K 线轮廓|Candle outline
 跨价扫单|Sweep
 同价聚合|Same price
 首笔价|First price
+逐价|By price
+缩放价格轴查看每档|Zoom price axis for individual levels
+首末中价|Midpoint
+相邻间隔|Trade gap
+同向扫单按相邻成交间隔小于 5 毫秒、单次最多跨 8 跳聚合。按末笔确定 K 线及分区，放大可看逐价成交。|Same-side sweeps allow gaps under 5 ms and moves up to 8 ticks per print. The last print sets the candle and zone. Zoom in for volume at each price.
 末笔价|Last price
 加权均价|VWAP
 跟随主题|Use theme

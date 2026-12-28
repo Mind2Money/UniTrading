@@ -135,7 +135,6 @@ internal fun Footprint(
             points.subList(points.lowerBound(displayed.first().timeMs), points.lowerBound(displayed.last().timeMs + period))
                 .groupBy { Cell(it.markerMs.floorDiv(period) * period, it.price.floorDiv(step) * step) }
         }
-        // Indicators run on the full session; the footprint retains only its newest 120 bars.
         // Never shift a stale calculation over newer bars while a backfill is arriving.
         val indices = indicators?.indicesFor(displayed, period) ?: IntRange.EMPTY
         val active = indicators?.takeUnless { indices.isEmpty() }
@@ -145,9 +144,8 @@ internal fun Footprint(
         val short = plotHeight < 220.dp
         val cvd = style.cvd && plotHeight > 285.dp
         val footer = if (short) 0.dp else 47.dp + (if (style.deltaPercent) 22.dp else 0.dp) + (if (cvd) 48.dp else 0.dp)
-        val candles = data.candles.takeLast(120).associateBy { it.timeMs }
         val cols = displayed.mapIndexed { index, bar ->
-            val candle = candles[bar.timeMs]
+            val candle = data.candles.getOrNull(data.candles.binarySearchBy(bar.timeMs) { it.timeMs })
             val tint = active?.candleTint(indices.first + index)
             remember(bar, candle, step, style.imbalance, auctions, tint) {
                 FootColumn(bar, candle, step, style.imbalance, auctions, tint)

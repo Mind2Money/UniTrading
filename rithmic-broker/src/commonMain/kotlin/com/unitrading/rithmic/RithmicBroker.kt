@@ -1094,10 +1094,12 @@ class RithmicBroker(
                     val spec = specs[symbol]
                     if (history == null || spec == null) {
                         stream.offer { TradePacket(incomplete = true) }
+                        stream.finishHistory(TapeReplayStatus.FAILED)
                         continue
                     }
                     val cut = now()
                     join.started = true
+                    stream.expectHistory()
                     stream.offer { TradePacket() }
                     scope.launch {
                         replayTapeDay(history, stream, join, spec, cut) {

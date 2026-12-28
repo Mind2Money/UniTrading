@@ -7,11 +7,14 @@ import com.unitrading.broker.marketdata.TradeContract
 import com.unitrading.broker.orderflow.BubbleSettings
 import com.unitrading.broker.orderflow.BubbleWindow
 import com.unitrading.broker.orderflow.TradeBubble
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
-internal enum class SweepPrice { LAST, FIRST, VWAP }
+internal enum class SweepPrice { LAST, FIRST, VWAP, MID }
 
-internal val sweepOrder = compareBy<TapePrint>({ it.trade.timeMs }, { it.trade.tradeId }, { it.sequence })
+internal val sweepOrder = compareBy<TapePrint>(
+    { it.trade.timeMs }, { it.trade.timeUs ?: 0L }, { it.trade.tradeId }, { it.sequence },
+)
 
 /**
  * A chronological, non-overlapping estimate of sweeps from prints. A trade ID identifies an
@@ -22,6 +25,9 @@ internal class SweepBubbles(private val settings: BubbleSettings, private val pl
     init { require(settings.window != BubbleWindow.SINGLE) }
 
     private val width = settings.window.millis
+    // The fitted five-millisecond sweep limits the gap between consecutive prints,
+    // not the lifetime of the whole run. Other windows retain their existing rules.
+    private val adjacent = settings.window == BubbleWindow.MS_5
     private var contract: TradeContract? = null
     private val rows = ArrayDeque<TapePrint>()
     private var visible = emptyList<TradeBubble>()
@@ -31,27 +37,57 @@ internal class SweepBubbles(private val settings: BubbleSettings, private val pl
         val a = left.trade
         val b = right.trade
         val side = a.aggressor ?: return false
-        if (side != b.aggressor || b.timeMs - a.timeMs >= width) return false
-        if (!settings.sliding && a.timeMs.floorDiv(width) != b.timeMs.floorDiv(width)) return false
+        if (side != b.aggressor) return false
+        if (adjacent) {
+            val leftUs = a.timeUs ?: a.timeMs * 1_000
+            val rightUs = b.timeUs ?: b.timeMs * 1_000
+            if (rightUs - leftUs >= width * 1_000) return false
+        } else {
+            if (b.timeMs - a.timeMs >= width) return false
+            if (!settings.sliding && a.timeMs.floorDiv(width) != b.timeMs.floorDiv(width)) return false
+        }
         if (a.price == b.price) return true
-        return if (side == Side.BUY) b.price > a.price && b.price - a.price == tick
-        else b.price < a.price && a.price - b.price == tick
+        val move = if (side == Side.BUY) b.price - a.price else a.price - b.price
+        // TradeWindow has already checked the tick alignment of both positive prices.
+        return if (adjacent) move > 0 && move / tick <= 8 else move == tick
     }
 
     private fun makeBubble(source: TradeContract, start: Int, end: Int, volume: Long): TradeBubble {
         val parts = rows.subList(start, end).toList()
         val first = parts.first().trade
+        val tick = source.instrument.tickSize
         val price = when (placement) {
             SweepPrice.LAST -> parts.last().trade.price
             SweepPrice.FIRST -> first.price
+            SweepPrice.MID -> {
+                // Work in ticks, avoid adding the two prices, and round a half tick up
+                // irrespective of the direction of the sweep.
+                val last = parts.last().trade.price
+                val distance = abs(last - first.price) / tick
+                minOf(first.price, last) + (distance / 2 + distance % 2) * tick
+            }
             SweepPrice.VWAP -> {
                 // Weight offsets in ticks, avoiding the much larger price * quantity product.
-                val tick = source.instrument.tickSize
                 val weighted = parts.sumOf { ((it.trade.price - first.price) / tick).toDouble() * it.trade.size }
-                first.price + (weighted / volume).roundToLong() * tick
+                if (!adjacent) first.price + (weighted / volume).roundToLong() * tick
+                else {
+                    // A skipped price level is not an execution. Choose the nearest actual
+                    // VWAP level in this mode, using the higher level to break a tie.
+                    var best = first.price
+                    var distance = Double.POSITIVE_INFINITY
+                    for (part in parts) {
+                        val level = part.trade.price
+                        val diff = abs(((level - first.price) / tick).toDouble() * volume - weighted)
+                        if (diff < distance || diff == distance && level > best) {
+                            best = level
+                            distance = diff
+                        }
+                    }
+                    best
+                }
             }
         }
-        val windowStart = if (settings.sliding) first.timeMs else first.timeMs.floorDiv(width) * width
+        val windowStart = if (adjacent || settings.sliding) first.timeMs else first.timeMs.floorDiv(width) * width
         return TradeBubble(source, settings.window, windowStart, price, first.aggressor, volume,
             parts.maxOf { it.trade.size }, parts)
     }
@@ -63,7 +99,7 @@ internal class SweepBubbles(private val settings: BubbleSettings, private val pl
             val trade = rows[i].trade
             if (i > first) {
                 val continues = contiguous(rows[i - 1], rows[i], source.instrument.tickSize)
-                if (!continues || trade.timeMs - rows[first].trade.timeMs >= width) {
+                if (!continues || !adjacent && trade.timeMs - rows[first].trade.timeMs >= width) {
                     // Below threshold, slide past only the expired prints. A qualifying group
                     // has already claimed its executions and cannot feed another window.
                     if (continues && volume < settings.minimumSize) {

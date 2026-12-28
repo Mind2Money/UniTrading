@@ -85,7 +85,9 @@ class OrderFlowEngineTest {
             while (reference.size > 180) reference.removeAt(0)
             val actual = engine.apply(window.accept(trades, TapeStatus.LIVE)!!).analysis
             assertEquals(reference, window.snapshot().added.map { it.trade })
-            assertEquals(analyzeOrderFlow(reference, Timeframe.M1, 2, 25), actual)
+            // The legacy snapshot helper limits its display to the latest 120 bars.
+            val legacy = analyzeOrderFlow(reference, Timeframe.M1, 2, 25)
+            assertEquals(legacy, actual.copy(bars = actual.bars.takeLast(120)))
             assertEquals(reference.sumOf { it.size }, actual.totalVolume)
             assertEquals(reference.groupBy { it.price / 50 * 50 }.mapValues { it.value.sumOf { row -> row.size } },
                 actual.levels.associate { it.price to it.totalVolume })
@@ -94,8 +96,19 @@ class OrderFlowEngineTest {
                 cvd += entries.sumOf { when (it.aggressor) { Side.BUY -> it.size; Side.SELL -> -it.size; null -> 0L } }
                 time to cvd
             }
-            assertEquals(expected.takeLast(120), actual.bars.map { it.timeMs to it.cumulativeDelta })
+            assertEquals(expected, actual.bars.map { it.timeMs to it.cumulativeDelta })
         }
+    }
+
+    @Test fun fullDayRetainsOpeningPriceLevelsPastTheLegacyBarLimit() {
+        val window = TradeWindow(contract, capacity = null)
+        val engine = OrderFlowEngine()
+        val rows = (0 until 985).map { trade(1 + 60_000L * it, 2) }
+        val result = engine.apply(window.accept(rows.asReversed(), TapeStatus.LIVE)!!).analysis
+        assertEquals(985, result.bars.size)
+        assertEquals(0L, result.bars.first().timeMs)
+        assertEquals(2L, result.bars.first().levels.single().buyVolume)
+        assertEquals(1970L, result.bars.last().cumulativeDelta)
     }
 
     @Test fun invalidDataSignalsAGapWithoutPoisoningTheLastTwentyThousandPrints() {

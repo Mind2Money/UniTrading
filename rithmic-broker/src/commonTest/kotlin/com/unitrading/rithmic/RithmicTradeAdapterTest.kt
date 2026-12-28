@@ -27,17 +27,17 @@ class RithmicTradeAdapterTest {
         }
     }
 
-    private fun tick(second: Int, size: Int = 12, sell: Boolean = false): ProtoWriter.() -> Unit = {
+    private fun tick(second: Int, size: Int = 12, sell: Boolean = false, micros: Int = 0): ProtoWriter.() -> Unit = {
         string(Rf.SYMBOL, "MESZ6")
         string(Rf.EXCHANGE, "CME")
         int32(Rf.BAR_TYPE, 1)
         string(RangeBarFields.SPECIFIER, "1")
         int32(RangeBarFields.BAR_SECONDS, second)
-        int32(RangeBarFields.BAR_USECS, 0)
+        int32(RangeBarFields.BAR_USECS, micros)
         double(Rf.CLOSE_PRICE, 5500.25)
         int32(RangeBarFields.VOLUME, size)
         int32(119204, 1)
-        int32(if (sell) 119213 else 119214, size)
+        int32(if (sell) 119214 else 119213, size)
     }
 
     @Test fun readsOnlyTheCurrentSessionOnceAndJoinsTheTickerAtAnExclusiveCut() = runTest {
@@ -64,11 +64,26 @@ class RithmicTradeAdapterTest {
         broker.watchQuotes(setOf("MESZ6"))
         runCurrent()
         val request = server.requests(Rt.REQUEST_TICK_BAR_REPLAY).single()
+        assertEquals(RangeBarFields.DIRECTION_LAST, request.int(Rf.DIRECTION))
+        assertEquals(RithmicEnums.TIME_ORDER_FORWARDS, request.int(Rf.TIME_ORDER))
         assertEquals(1, request.int(Rf.BAR_TYPE))
         assertEquals("1", request.str(RangeBarFields.SPECIFIER))
         assertEquals(open, request.int(Rf.START_INDEX))
         assertEquals(now, request.int(Rf.FINISH_INDEX))
         assertEquals(99L, another.last().analysis.totalVolume)
+    }
+
+    @Test fun fittedHistoryKeepsSubMillisecondOrderAndDoesNotGuessMixedDirection() {
+        val spec = RithmicSpec(Instrument("MESZ6", "MES", "CME", 2, 25, 1_250_000), "CME", PriceScale(2), "MES", null)
+        fun row(micros: Int, sell: Boolean, mixed: Boolean = false) =
+            decodeProto(ProtoWriter().int32(Rf.TEMPLATE_ID, Rt.RESPONSE_TICK_BAR_REPLAY)
+                .apply(tick(10, 40, sell, micros)).apply { if (mixed) int32(119214, 1) }.toByteArray())
+        val end = decodeProto(ProtoWriter().int32(Rf.TEMPLATE_ID, Rt.RESPONSE_TICK_BAR_REPLAY)
+            .string(Rf.RP_CODE, "0").toByteArray())
+        val page = tapePage(listOf(row(241, false), row(292, true), row(301, false, true), end),
+            spec, 10_000, 11_000)
+        assertEquals(listOf(10_000_241L, 10_000_292L, 10_000_301L), page.trades.map { it.timeUs })
+        assertEquals(listOf(Side.BUY, Side.SELL, null), page.trades.map { it.aggressor })
     }
 
     @Test fun splitSecondIsRereadInFullAndASaturatedSecondStopsWithAGap() {
@@ -79,11 +94,11 @@ class RithmicTradeAdapterTest {
             .string(Rf.RP_CODE, "0").toByteArray())
         val a = tapePage(listOf(row(10), row(11), row(11), end), spec, 10_000, 20_000, limit = 3)
         assertEquals(11_000L, a.next)
-        assertEquals(1, a.trades.size)
-        val b = tapePage(listOf(row(11), row(11), end), spec, 11_000, 20_000, limit = 3)
-        assertEquals(2, b.trades.size)
+        assertEquals(listOf(11_000L, 11_000L), a.trades.map { it.timeMs })
+        val b = tapePage(listOf(row(10), end), spec, 10_000, 11_000, limit = 3)
+        assertEquals(listOf(10_000L), b.trades.map { it.timeMs })
         assertNull(b.next)
-        val c = tapePage(listOf(row(11), row(11), row(11), end), spec, 11_000, 20_000, limit = 3)
+        val c = tapePage(listOf(row(11), row(11), row(11), end), spec, 11_000, 12_000, limit = 3)
         assertTrue(c.incomplete)
         assertNull(c.next)
     }
@@ -270,7 +285,8 @@ class RithmicTradeAdapterTest {
         backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(frames) }
         advanceTimeBy(200)
         val requests = server.requests(Rt.REQUEST_TICK_BAR_REPLAY)
-        assertEquals(listOf(1_762_297_200, second), requests.map { it.int(Rf.START_INDEX) })
+        assertEquals(listOf(1_762_297_200, 1_762_297_200), requests.map { it.int(Rf.START_INDEX) })
+        assertEquals(listOf((FAKE_TIME / 1000).toInt(), second + 1), requests.map { it.int(Rf.FINISH_INDEX) })
         assertEquals(6L, frames.last().analysis.totalVolume)
         assertFalse(frames.last().gap)
     }

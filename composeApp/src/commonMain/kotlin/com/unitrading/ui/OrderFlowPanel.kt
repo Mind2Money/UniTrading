@@ -60,6 +60,14 @@ internal data class BubbleStyle(
     val candle: Boolean = true, val labels: Boolean = true, val scale: Float = 1f,
 )
 
+// The fitted preset uses the final print to classify the wick independently
+// of the midpoint used to draw a cross-price sweep.
+private fun fittedZones() = BubbleZones(
+    upper = ZoneRule(BubbleShape.CIRCLE),
+    lower = ZoneRule(BubbleShape.CIRCLE),
+    body = ZoneRule(BubbleShape.UP),
+)
+
 private class Controls {
     var tab by mutableStateOf(Tool.FOOTPRINT)
     var period by mutableStateOf<Timeframe?>(null)
@@ -72,11 +80,11 @@ private class Controls {
     var grid by mutableStateOf(false)
     var merge by mutableStateOf(true)
     var sweep by mutableStateOf(true)
-    var placement by mutableStateOf(SweepPrice.LAST)
-    var zones by mutableStateOf(BubbleZones())
-    var window by mutableStateOf(BubbleWindow.MS_100)
+    var placement by mutableStateOf(SweepPrice.MID)
+    var zones by mutableStateOf(fittedZones())
+    var window by mutableStateOf(BubbleWindow.MS_5)
     var sliding by mutableStateOf(true)
-    var minimum by mutableLongStateOf(5L)
+    var minimum by mutableLongStateOf(30L)
     var bubbleSide by mutableStateOf(FlowSide.ALL)
     var details by mutableStateOf(true)
     var bySize by mutableStateOf(false)
@@ -257,7 +265,7 @@ private fun FlowHeader(
 ) {
     val c = TradingColors
     val split = LocalFlowSplit.current
-    val recovering = progress?.canRetry == true
+    val recovering = progress?.canRetry == true && data.frame.contract?.session?.provider == MarketProvider.RITHMIC
     val history = when (progress) {
         TapeReplayStatus.LOADING -> "历史回补中"
         TapeReplayStatus.RETRYING -> "历史重试中"
@@ -428,13 +436,21 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
                 }
             }
         }
-        Text(if (bubble) "跨价扫单按时间、方向和相邻价位推断。位置按所选价格及该价最后成交的 K 线判断，收盘前可能变化。"
+        Text(if (bubble && s.sweep && s.merge && s.window == BubbleWindow.MS_5)
+            "同向扫单按相邻成交间隔小于 5 毫秒、单次最多跨 8 跳聚合。按末笔确定 K 线及分区，放大可看逐价成交。"
+            else if (bubble) "跨价扫单按时间、方向和相邻价位推断。位置按所选价格及该价最后成交的 K 线判断，收盘前可能变化。"
             else "窄面板自动收起右侧分布，完整数据可在分布页查看。", color = TradingColors.Muted,
             fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(vertical = 8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton({
                 if (s.tab == Tool.BUBBLES) {
-                    s.zones = BubbleZones()
+                    s.zones = fittedZones()
+                    s.window = BubbleWindow.MS_5
+                    s.minimum = 30L
+                    s.merge = true
+                    s.sweep = true
+                    s.sliding = true
+                    s.placement = SweepPrice.MID
                     s.bubble = BubbleStyle()
                 }
                 if (!bubble) s.footprint = FootprintStyle()
@@ -600,8 +616,13 @@ private fun FlowTools(s: Controls, query: FlowQuery, data: FlowView, tight: Bool
                     FlowChip("聚合", s.merge, "flow-merge") { s.merge = true }
                     if (s.merge) {
                         Pick("flow-sweep", s.sweep, listOf(true, false), { if (it) "跨价扫单" else "同价聚合" }) { s.sweep = it }
-                        Pick("flow-alignment", s.sliding, listOf(true, false), { if (it) "滑动窗口" else "固定窗口" }) { s.sliding = it }
-                        Pick("flow-window", s.window, BubbleWindow.entries.drop(1),
+                        if (s.sweep && s.window == BubbleWindow.MS_5) {
+                            FlowText("相邻间隔", Modifier.testTag("flow-adjacent"), TradingColors.Muted)
+                        } else {
+                            Pick("flow-alignment", s.sliding, listOf(true, false),
+                                { if (it) "滑动窗口" else "固定窗口" }) { s.sliding = it }
+                        }
+                        Pick("flow-window", s.window, BubbleWindow.entries.drop(1).sortedBy { it.millis },
                             { if (it == BubbleWindow.SECOND) "1 秒" else "${it.millis} ms" }) { s.window = it }
                     }
                     Pick("flow-bubble-min", s.minimum, listOf(1L, 5L, 6L, 10L, 20L, 30L, 40L, 50L, 60L, 80L, 100L),

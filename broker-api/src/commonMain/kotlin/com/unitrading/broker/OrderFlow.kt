@@ -10,7 +10,15 @@ data class MarketTrade(
     val bid: Long? = null,
     val ask: Long? = null,
     val directionSource: DirectionSource = if (aggressor == null) DirectionSource.UNKNOWN else DirectionSource.NATIVE,
+    /** Exchange timestamp in microseconds when supplied. Null keeps millisecond providers unchanged. */
+    val timeUs: Long?,
 ) {
+    constructor(
+        timeMs: Long, price: Long, size: Long, aggressor: Side? = null, tradeId: Long? = null,
+        bid: Long? = null, ask: Long? = null,
+        directionSource: DirectionSource = if (aggressor == null) DirectionSource.UNKNOWN else DirectionSource.NATIVE,
+    ) : this(timeMs, price, size, aggressor, tradeId, bid, ask, directionSource, null)
+
     // Keep the original JVM constructor and its default-argument bridge for existing tape readers.
     constructor(timeMs: Long, price: Long, size: Long, aggressor: Side? = null) :
         this(timeMs, price, size, aggressor, tradeId = null)

@@ -103,7 +103,7 @@ internal class RollingProfile(timeframe: Timeframe, ticksPerLevel: Long, tickSiz
         }
     }
 
-    fun snapshot(): OrderFlowAnalysis {
+    fun snapshot(barLimit: Int = 120): OrderFlowAnalysis {
         if (times.isEmpty()) return OrderFlowAnalysis()
         val totals = profile.totals
         val levels = profile.levels()
@@ -112,7 +112,7 @@ internal class RollingProfile(timeframe: Timeframe, ticksPerLevel: Long, tickSiz
         val area = valueArea(levels, poc, totalVolume)
         // Walk backwards from the full window delta. Never materialize older bars just to seed CVD.
         var cvd = totals.buy - totals.sell
-        val bars = times.takeLast(120).asReversed().map { time ->
+        val bars = times.takeLast(barLimit).asReversed().map { time ->
             val bar = footprints.getValue(time)
             val v = bar.totals
             FootprintBar(time, bar.levels(), v.buy, v.sell, v.unknown, cvd).also { cvd -= it.delta }

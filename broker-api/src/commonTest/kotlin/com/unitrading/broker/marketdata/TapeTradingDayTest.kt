@@ -3,8 +3,10 @@ package com.unitrading.broker.marketdata
 import com.unitrading.broker.*
 import com.unitrading.broker.orderflow.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import kotlin.test.*
@@ -95,5 +97,150 @@ class TapeTradingDayTest {
         second.offer { TradePacket(listOf(print(open, 3, 60), print(open + 86_400_000, 3, 10))) }
         advanceTimeBy(100)
         assertEquals(10L, frames.last().analysis.delta)
+    }
+
+    @Test fun collectsNewestFirstPagesAndLiveThenPublishesOneOrderedResetToAllReaders() = runTest {
+        val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
+        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, catalog, now = { open + 45_000 }) {}
+        feed.connected()
+        val a = mutableListOf<TradeBatch>()
+        val b = mutableListOf<TradeBatch>()
+        backgroundScope.launch { feed.trades(mes.symbol).toList(a) }
+        runCurrent()
+        val source = feed.current(mes.symbol)!!
+        source.expectHistory()
+        source.offer { TradePacket(listOf(print(open + 43_000, 43_000))) }
+        source.sendHistory { TradePacket(List(20_001) { print(open + 20_000 + it, 20_000L + it) }) }
+        advanceTimeBy(200)
+        backgroundScope.launch { feed.trades(mes.symbol).toList(b) }
+        runCurrent()
+        assertTrue((a + b).all { it.added.isEmpty() })
+        source.sendHistory { TradePacket(listOf(print(open, 1), print(open + 20_000, 20_000))) }
+        source.historyState(TapeReplayStatus.FINISHED)
+        advanceTimeBy(100)
+        assertEquals(TapeReplayStatus.FINISHED, source.replayStatus.value)
+        for (frames in listOf(a, b)) {
+            val reset = frames.single { it.added.isNotEmpty() }
+            assertTrue(reset.reset)
+            assertEquals(20_003, reset.added.size)
+            assertEquals(open, reset.added.first().trade.timeMs)
+            assertEquals(open + 43_000, reset.added.last().trade.timeMs)
+        }
+        source.offer { TradePacket(listOf(print(open + 44_000, 44_000))) }
+        advanceTimeBy(100)
+        assertFalse(a.last().reset)
+        assertEquals(44_000, a.last().added.single().trade.tradeId)
+    }
+
+    @Test fun resumeUsesOnlyCompleteSameDayWindowAndPreservesRealIdenticalTrades() = runTest {
+        var at = open + 50_000
+        val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
+        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, catalog, now = { at }) {}
+        feed.connected()
+        val first = backgroundScope.launch { feed.trades(mes.symbol).collect {} }
+        runCurrent()
+        val source = feed.current(mes.symbol)!!
+        assertEquals(open, source.historyFromMs)
+        val identical = MarketTrade(open + 30_000, 100, 4, Side.SELL)
+        source.expectHistory()
+        source.sendHistory { TradePacket(listOf(identical, identical)) }
+        source.finishHistory()
+        advanceTimeBy(100)
+        first.cancelAndJoin()
+        assertTrue(feed.requested().isEmpty())
+        feed.disconnected()
+        feed.connected()
+        val frames = mutableListOf<TradeBatch>()
+        val second = backgroundScope.launch { feed.trades(mes.symbol).toList(frames) }
+        runCurrent()
+        val resumed = feed.current(mes.symbol)!!
+        assertNotSame(source.contract.session, resumed.contract.session)
+        assertEquals(open + 30_001, resumed.historyFromMs)
+        resumed.expectHistory()
+        resumed.sendHistory { TradePacket(listOf(identical, print(open + 40_000, 30))) }
+        advanceTimeBy(100)
+        assertTrue(frames.last().added.isEmpty())
+        resumed.finishHistory()
+        runCurrent()
+        val snapshot = frames.last()
+        assertSame(resumed.contract.session, snapshot.contract!!.session)
+        assertEquals(listOf(4L, 4L, 1L), snapshot.added.map { it.trade.size })
+        second.cancelAndJoin()
+        at += 86_400_000
+        advanceTimeBy(1_010)
+        backgroundScope.launch { feed.trades(mes.symbol).toList(frames) }
+        runCurrent()
+        assertEquals(open + 86_400_000, feed.current(mes.symbol)!!.historyFromMs)
+        assertTrue(frames.last().added.isEmpty())
+    }
+
+    @Test fun delayedAndFailedReplaysNeverCacheAnIncompletePrefix() = runTest {
+        val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
+        val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { open + 20_000 }) {}
+        feed.connected()
+        for (status in listOf(null, TapeReplayStatus.TIMEOUT, TapeReplayStatus.FINISHED)) {
+            val reader = backgroundScope.launch { feed.trades(mes.symbol).collect {} }
+            runCurrent()
+            val stream = feed.current(mes.symbol)!!
+            assertEquals(open, stream.historyFromMs)
+            stream.expectHistory()
+            stream.offerHistory { TradePacket(listOf(print(open + 10_000, 1)), incomplete = status == TapeReplayStatus.FINISHED) }
+            if (status != null) stream.finishHistory(status)
+            advanceTimeBy(100)
+            reader.cancelAndJoin()
+        }
+        backgroundScope.launch { feed.trades(mes.symbol).collect {} }
+        runCurrent()
+        assertEquals(open, feed.current(mes.symbol)!!.historyFromMs)
+    }
+
+    @Test fun asynchronousEndOfHistoryCannotOvertakeAFullSocketQueue() = runTest {
+        val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
+        val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { open + 50_000 }) {}
+        feed.connected()
+        val updates = mutableListOf<TradeBatch>()
+        backgroundScope.launch { feed.trades(mes.symbol).toList(updates) }
+        runCurrent()
+        val stream = feed.current(mes.symbol)!!
+        stream.expectHistory()
+        repeat(4_110) { i -> stream.offerHistory { TradePacket(listOf(print(open + 4_110 - i, i.toLong()))) } }
+        stream.finishHistory()
+        advanceTimeBy(250)
+        val day = updates.single { it.added.isNotEmpty() }
+        assertEquals(4_110, day.added.size)
+        assertTrue(day.reset)
+        assertFalse(day.gap)
+        assertEquals(open + 1, day.added.first().trade.timeMs)
+    }
+
+    @Test fun calendarBreakRetainsTheWholeTradeDateAndSkipsNonTradingPrints() = runTest {
+        val before = CmeTradingCalendars.snapshots.value
+        val early = CmeElectronicSession(open, open + 60_000)
+        val late = CmeElectronicSession(open + 120_000, open + 180_000)
+        val next = CmeElectronicSession(open + 172_800_000, close + 172_800_000)
+        val schedule = CmeSchedule(listOf(
+            CmeTradeDate(kotlinx.datetime.LocalDate(2026, 12, 28), listOf(early, late)),
+            CmeTradeDate(kotlinx.datetime.LocalDate(2026, 12, 30), listOf(next)),
+        ))
+        try {
+            CmeTradingCalendars.install(CmeSnapshot("tape", mapOf("MES" to schedule)))
+            assertEquals(CmeElectronicSession(early.openMs, late.closeMs), tapeTradingDay(mes, open + 90_000))
+            assertNull(tapeTradingDay(mes, open + 86_400_000))
+            val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
+            val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { late.openMs + 1_000 }) {}
+            feed.connected()
+            val frames = mutableListOf<TradeBatch>()
+            backgroundScope.launch { feed.trades(mes.symbol).toList(frames) }
+            runCurrent()
+            val stream = feed.current(mes.symbol)!!
+            assertEquals(listOf(early, late), stream.historyIntervals)
+            stream.expectHistory()
+            stream.offerHistory { TradePacket(listOf(print(late.openMs, 3), print(early.closeMs, 2), print(open, 1))) }
+            stream.finishHistory()
+            advanceTimeBy(100)
+            assertEquals(listOf(1L, 3L), frames.last().added.map { it.trade.tradeId })
+        } finally {
+            CmeTradingCalendars.install(before)
+        }
     }
 }

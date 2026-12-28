@@ -22,6 +22,69 @@ class OrderFlowSweepsTest {
     private fun engine(min: Long = 5, price: SweepPrice = SweepPrice.LAST, sliding: Boolean = true) =
         SweepBubbles(BubbleSettings(min, BubbleWindow.MS_100, sliding), price)
 
+    private fun precise(seq: Long, us: Long, ticks: Int, qty: Long, side: Side = Side.BUY) =
+        TapePrint(seq, MarketTrade(at + us / 1_000, 550_000L + 25L * ticks, qty, side, timeUs = at * 1_000 + us))
+
+    private fun adjacent(min: Long = 30, price: SweepPrice = SweepPrice.MID) =
+        SweepBubbles(BubbleSettings(min, BubbleWindow.MS_5, sliding = true), price)
+
+    @Test fun adjacentGapsUseMicrosecondsAndOnlyApplyThresholdAfterTheSweep() {
+        // Both gaps are under 5 ms even though the truncated millisecond values differ by 5.
+        val prints = listOf(precise(1, 600, 0, 30), precise(2, 5_520, 8, 5), precise(3, 10_430, 15, 5),
+            precise(4, 15_430, 16, 9), precise(5, 15_431, 25, 21))
+        val feed = batch(prints)
+        val group = adjacent().apply(feed).single()
+        assertEquals(prints.take(3), group.parts)
+        assertEquals(40L, group.size)
+        assertEquals(550_200L, group.price)
+        assertEquals(group, adjacent(40).apply(feed).single())
+        assertTrue(adjacent(41).apply(feed).isEmpty())
+        // Millisecond-only sources still honour the exclusive upper bound.
+        assertTrue(adjacent().apply(batch(listOf(trade(1, 0, 0, 20), trade(2, 5, 1, 10)))).isEmpty())
+        assertEquals(30L, adjacent().apply(batch(listOf(trade(1, 0, 0, 20), trade(2, 4, 1, 10)))).single().size)
+    }
+
+    @Test fun lateMicrosecondsRestoreTheExchangeOrderWithinOneMillisecond() {
+        val later = precise(1, 970, 3, 15)
+        val earlier = precise(2, 310, 0, 15)
+        val engine = adjacent()
+        assertTrue(engine.apply(batch(listOf(later))).isEmpty())
+        val item = engine.apply(batch(listOf(earlier))).single()
+        assertEquals(listOf(earlier, later), item.parts)
+        assertEquals(30L, item.size)
+    }
+
+    @Test fun adjacentMidpointCanSkipUntradedTicksAndUsesTheCompletionCandle() {
+        val boundary = ((at.floorDiv(60_000) + 1) * 60_000 - at) * 1_000
+        val prints = listOf(precise(1, boundary - 1_200, 7, 15, Side.SELL),
+            precise(2, boundary + 500, 0, 15, Side.SELL))
+        val group = adjacent().apply(batch(prints)).single()
+        assertEquals(550_100L, group.price) // 3.5 ticks rounds up, even on a sell.
+        assertEquals(550_000L, group.zonePrice)
+        assertEquals(prints.last().trade.timeMs, group.markerMs)
+        assertEquals(550_175L, adjacent(price = SweepPrice.VWAP).apply(batch(prints)).single().price)
+    }
+
+    @Test fun adjacentZoneThresholdUsesLastPriceAndLateCorrectionsSplitTheGroup() {
+        val first = precise(1, 0, 0, 17)
+        val last = precise(3, 4_100, 7, 13)
+        val close = precise(4, 12_000, 4, 1)
+        val zone = ZoneRule(BubbleShape.CIRCLE, minimum = 31)
+        val query = FlowQuery(Timeframe.M1, bubble = BubbleSettings(30, BubbleWindow.MS_5, true),
+            sweep = true, placement = SweepPrice.MID, zones = BubbleZones(upper = zone))
+        val model = FlowAccumulator()
+        assertTrue(model.update(query, batch(listOf(last, close))).large.isEmpty())
+        assertTrue(model.update(query, batch(listOf(first))).large.isEmpty())
+        val visible = query.copy(zones = BubbleZones())
+        val view = model.update(visible)
+        val group = view.large.single()
+        assertEquals(BubbleZone.BODY, view.candles.single().bubbleZone(group.price))
+        assertEquals(BubbleZone.UPPER, view.zoneOf(group))
+        val barrier = listOf(precise(2, 1_100, 1, 1, Side.SELL))
+        assertTrue(model.update(visible, batch(barrier)).large.isEmpty())
+        assertEquals(group, model.update(visible, batch(emptyList(), barrier)).large.single())
+    }
+
     @Test fun threeAdjacentLevelsMeetOneThresholdAndKeepTheirExecutions() {
         val fills = listOf(trade(1, 10, 0, 12), trade(2, 20, 1, 15), trade(3, 35, 2, 18))
         val feed = batch(fills)

@@ -72,6 +72,7 @@ class TradovateBroker(
     override val marketData: MarketDataSource get() = tape
     private val tapeSyncLock = Mutex()
     private val tapeChannels = mutableMapOf<String, TradeStream>()
+    private val tapeHistoryIds = mutableSetOf<String>()
     private val tapeCharts = mutableMapOf<TradeStream, List<JsonPrimitive>>()
     private val domSyncLock = Mutex()
     private var requestedDom: String? = null
@@ -694,6 +695,7 @@ class TradovateBroker(
             displaySessions = emptyMap()
             tape.disconnected()
             tapeChannels.clear()
+            tapeHistoryIds.clear()
             tapeCharts.clear()
             activeDom = null; subscribedDom = null; domTimeMs = null
             mutableOrderFlow.value = OrderFlowSnapshot(statusMessage = "行情重连，等待深度订阅")
@@ -784,6 +786,7 @@ class TradovateBroker(
         scope.launch {
             lock.withLock {
                 tapeChannels.clear()
+                tapeHistoryIds.clear()
                 tapeCharts.clear()
                 riskReader.beginSync(true)
                 capacityFlights.values.forEach { it.task.cancel() }
@@ -4183,6 +4186,7 @@ class TradovateBroker(
             val ids = retired.flatMap { tapeCharts.remove(it).orEmpty() }
             for (key in ids.mapNotNull(::chartSubscriptionKey)) {
                 tapeChannels.remove(key)
+                tapeHistoryIds.remove(key)
                 cancelledChartIds.add(key)
             }
             ids
@@ -4198,7 +4202,7 @@ class TradovateBroker(
                 }
             } ?: continue
             val response = try {
-                requestMarketChart(socket, tradeChartRequest(symbol, stream.contract.tradingDay.openMs), origin = ApiSource.MARKET,
+                requestMarketChart(socket, tradeChartRequest(symbol, stream.historyFromMs), origin = ApiSource.MARKET,
                     purpose = ChartPurpose.LIVE_HISTORY, optionalTape = stream)
             } catch (_: TimeoutCancellationException) {
                 stream.unavailable()
@@ -4231,7 +4235,13 @@ class TradovateBroker(
                         cancelledChartIds.remove(key)
                         tapeChannels[key] = stream
                     }
-                    if (history == null) retireHistoryLease(live)
+                    if (history == null) {
+                        retireHistoryLease(live)
+                        stream.finishHistory(TapeReplayStatus.FAILED)
+                    } else {
+                        tapeHistoryIds.add(history)
+                        stream.expectHistory()
+                    }
                     val lost = earlyChartOverflow != overflow
                     stream.offer { TradePacket(incomplete = lost) }
                     drainEarlyCharts()
@@ -4241,7 +4251,8 @@ class TradovateBroker(
                         lock.withLock {
                             if (marketSocket === socket && tapeChannels[history] === stream && history in historyLeases) {
                                 retireHistoryLease(history)
-                                stream.offer { TradePacket(incomplete = true) }
+                                tapeHistoryIds.remove(history)
+                                stream.finishHistory(TapeReplayStatus.TIMEOUT)
                             }
                         }
                     }
@@ -4374,7 +4385,14 @@ class TradovateBroker(
         if (chart.bool("eoh") == true) retireHistoryLease(subscription)
         if (subscription in cancelledChartIds) return
         tapeChannels[subscription]?.let { stream ->
-            stream.offer { parseTradePacket(chart, stream.contract.instrument) }
+            val decode = { parseTradePacket(chart, stream.contract.instrument) }
+            if (subscription != null && subscription in tapeHistoryIds) {
+                stream.offerHistory(decode)
+                if (chart.bool("eoh") == true) {
+                    tapeHistoryIds.remove(subscription)
+                    stream.finishHistory()
+                }
+            } else stream.offer(decode)
             return
         }
         val rangePage = subscription?.let(rangePageChannels::get)

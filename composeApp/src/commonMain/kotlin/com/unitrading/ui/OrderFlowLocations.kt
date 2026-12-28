@@ -56,6 +56,7 @@ internal fun SweepPrice.label() = when (this) {
     SweepPrice.LAST -> "末笔价"
     SweepPrice.FIRST -> "首笔价"
     SweepPrice.VWAP -> "加权均价"
+    SweepPrice.MID -> "首末中价"
 }
 
 // The open and close belong to the body, including a doji's single body price.
@@ -70,13 +71,18 @@ internal fun FlowView.zoneOf(item: TradeBubble): BubbleZone {
     val width = query.period.millis
     val time = item.markerMs.floorDiv(width) * width
     val i = candles.binarySearchBy(time) { it.timeMs }
-    return candles.getOrNull(i)?.bubbleZone(item.price) ?: BubbleZone.BODY
+    return candles.getOrNull(i)?.bubbleZone(item.zonePrice) ?: BubbleZone.BODY
 }
 
-// Select the last real fill at the chosen price. A sweep crossing a minute boundary must
-// never place its first price in a candle which never traded there. Sweeps are contiguous
-// in ticks, so the rounded VWAP is also a traded price. Same-price groups use their last fill.
-internal val TradeBubble.markerMs: Long get() = parts.last { it.trade.price == price }.trade.timeMs
+// Adjacent sweeps can skip the midpoint entirely. Anchor to the final execution's
+// candle and classify its wick/body separately from the displayed price. Same-price
+// groups at 5 ms also terminate at their displayed price. Legacy sweeps use the last
+// execution at the selected price, including across a candle boundary.
+internal val TradeBubble.markerMs: Long
+    get() = if (window == BubbleWindow.MS_5) lastMs else parts.last { it.trade.price == price }.trade.timeMs
+
+internal val TradeBubble.zonePrice: Long
+    get() = if (window == BubbleWindow.MS_5) parts.last().trade.price else price
 
 private data class StreamKey(val settings: BubbleSettings, val price: SweepPrice?)
 
@@ -93,7 +99,7 @@ private class BubbleStream(key: StreamKey) {
 
 /** One stream per distinct sliding threshold, at most three. The threshold affects when
  * a window closes, so filtering just the smallest threshold's groups would lose events
- * in zones with a larger threshold. Fixed windows and single prints can share one index.
+ * in zones with a larger threshold. Fixed windows, adjacent sweeps and single prints can share one index.
  */
 internal class LocatedBubbles {
     private val streams = mutableMapOf<StreamKey, BubbleStream>()
@@ -106,8 +112,9 @@ internal class LocatedBubbles {
             streams.clear()
             return emptyList()
         }
-        val sliding = settings.sliding && settings.window != BubbleWindow.SINGLE
         val price = query.placement.takeIf { query.sweep && settings.window != BubbleWindow.SINGLE }
+        val sliding = settings.sliding && settings.window != BubbleWindow.SINGLE &&
+            !(price != null && settings.window == BubbleWindow.MS_5)
         val keys = (if (sliding) minima else setOf(minima.min())).map { StreamKey(settings.copy(minimumSize = it), price) }
         streams.keys.retainAll(keys)
         val result = ArrayList<TradeBubble>()
@@ -127,7 +134,7 @@ internal class LocatedBubbles {
                 while (i < candles.lastIndex && candles[i].timeMs < time) i++
                 val candle = candles[i]
                 if (candle.timeMs != time) continue
-                val rule = query.zones[candle.bubbleZone(item.price)]
+                val rule = query.zones[candle.bubbleZone(item.zonePrice)]
                 val minimum = rule.minimum ?: settings.minimumSize
                 if (rule.enabled && item.size >= minimum && (!sliding || key.settings.minimumSize == minimum)) result.add(item)
             }

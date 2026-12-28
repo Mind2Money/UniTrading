@@ -245,6 +245,12 @@ class OrderFlowUiTest {
         onNodeWithTag("flow-comparison-HORIZONTAL").performClick()
         onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
         onNodeWithTag("flow-merge").performScrollTo().performClick()
+        onNodeWithTag("flow-adjacent").performScrollTo().assertIsDisplayed()
+        onNodeWithTag("flow-bubble-min").performScrollTo().assertTextContains("≥ 30 张")
+        onNodeWithTag("flow-sweep-price").performScrollTo().assertTextContains("首末中价")
+        onNodeWithTag("flow-window").performScrollTo().performClick()
+        loaded("flow-window-MS_100")
+        onNodeWithTag("flow-window-MS_100").performClick()
         onNodeWithTag("flow-alignment").performScrollTo().performClick()
         loaded("flow-alignment-false")
         onNodeWithTag("flow-alignment-false").performClick()
@@ -257,7 +263,7 @@ class OrderFlowUiTest {
             val minute = (at.floorDiv(60_000) + 1) * 60_000
             val prints = listOf(
                 MarketTrade(minute + 100, 550_000, 40, Side.BUY),
-                MarketTrade(minute + 59_900, 550_000, 5, Side.SELL),
+                MarketTrade(minute + 59_900, 550_000, 30, Side.SELL),
                 MarketTrade(minute + 60_000, 550_050, 1, Side.BUY),
                 MarketTrade(minute + 61_000, 549_950, 1, Side.SELL),
                 MarketTrade(minute + 120_000, 550_000, 1, Side.BUY),
@@ -271,7 +277,7 @@ class OrderFlowUiTest {
             loaded("flow-bubble-plot")
             loaded("flow-bubble-overlap")
             val plot = onNodeWithTag("flow-bubble-plot")
-            val center = Offset(29f + (bounds("flow-bubble-plot").width - 68f - 58f) / 6f,
+            val center = Offset((bounds("flow-bubble-plot").width - 68f) / 2f - 104f,
                 (bounds("flow-bubble-plot").height - 24f) / 2f)
             // Neither the start nor the end of this minute is a separate trade target.
             plot.performTouchInput { click(Offset(30f, center.y)) }
@@ -281,7 +287,7 @@ class OrderFlowUiTest {
             detail.assertIsDisplayed().assertTextContains("40 张").performClick()
             // The smaller sell is hidden by default but can own the identical hit target.
             onNodeWithTag("flow-large-0").performClick()
-            detail.assertIsDisplayed().assertTextContains("5 张")
+            detail.assertIsDisplayed().assertTextContains("30 张")
             plot.performTouchInput { click(center) }
             detail.assertDoesNotExist()
         }

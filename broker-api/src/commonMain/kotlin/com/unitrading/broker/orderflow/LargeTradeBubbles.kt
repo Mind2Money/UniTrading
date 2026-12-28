@@ -5,7 +5,7 @@ import com.unitrading.broker.checkedAdd
 import com.unitrading.broker.marketdata.*
 
 enum class BubbleWindow(val millis: Long) {
-    SINGLE(0), MS_100(100), MS_250(250), MS_500(500), SECOND(1_000)
+    SINGLE(0), MS_100(100), MS_250(250), MS_500(500), SECOND(1_000), MS_5(5)
 }
 
 data class BubbleSettings(

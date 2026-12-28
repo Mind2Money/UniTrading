@@ -1,11 +1,31 @@
 package com.unitrading.broker.marketdata
 
+import com.unitrading.broker.CmeElectronicSession
 import com.unitrading.broker.MarketTrade
 
-internal val printOrder = compareBy<TapePrint>({ it.trade.timeMs }, { it.trade.tradeId }, { it.sequence })
+internal val printOrder = compareBy<TapePrint>(
+    { it.trade.timeMs }, { it.trade.timeUs ?: 0L }, { it.trade.tradeId }, { it.sequence },
+)
 
 /** Single writer. Append in O(1) for live prints, merge a late historical page in one pass. */
-internal class TradeWindow(private val contract: TradeContract, private val capacity: Int? = TAPE_CAPACITY) {
+internal class TradeWindow(
+    contract: TradeContract,
+    private val capacity: Int? = TAPE_CAPACITY,
+    val intervals: List<CmeElectronicSession> = listOf(contract.tradingDay),
+) {
+    var contract = contract
+        private set
+    var throughMs = contract.tradingDay.openMs - 1
+        private set
+    val cacheable get() = !gap && rows.isNotEmpty()
+    /** Ownership transfers only after the previous stream has stopped writing. */
+    fun resume(key: TradeContract) {
+        require(key.tradingDay == contract.tradingDay && key.instrument == contract.instrument &&
+            key.session.provider == contract.session.provider)
+        contract = key
+        status = TapeStatus.SUBSCRIBING
+    }
+
     private var rows = ArrayDeque<TapePrint>()
     private val ids = mutableSetOf<Long>()
     private var sequence = 0L
@@ -34,7 +54,8 @@ internal class TradeWindow(private val contract: TradeContract, private val capa
         gap = gap || incomplete
         for (trade in trades) {
             // Before ID tracking: an old delayed packet may reuse a new day's trade ID.
-            if (!contract.tradingDay.contains(trade.timeMs)) continue
+            if (!contract.tradingDay.contains(trade.timeMs) ||
+                intervals.size > 1 && intervals.none { it.contains(trade.timeMs) }) continue
             if (trade.size <= 0 || trade.size > Long.MAX_VALUE / TAPE_CAPACITY ||
                 trade.size > Long.MAX_VALUE - dayVolume ||
                 trade.timeMs <= 0 || trade.price <= 0 || trade.price % contract.instrument.tickSize != 0L) {
@@ -45,6 +66,7 @@ internal class TradeWindow(private val contract: TradeContract, private val capa
             val id = trade.tradeId
             if (id != null && !ids.add(id)) continue
             if (capacity == null) dayVolume += trade.size
+            throughMs = maxOf(throughMs, trade.timeMs)
             incoming.add(TapePrint(++sequence, trade))
         }
         if (incoming.isEmpty() && !changed) return null
