@@ -3536,7 +3536,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             ) {
                                 val chartControl = if (nativeDesktop && !tablet && !savedBrackets.enabled &&
                                     chartDraft?.let { newOrderExposure(account, hedging, it).reduces } != true) {
-                                    LaunchedEffect(ticket) { if (readyForWorkspace(target)) showDraft = true }
+                                    // A docked ticket also mounts on login. Wait for an explicit order edit or
+                                    // preview request so a passive panel never intercepts chart interactions.
                                     TicketChartControl(showDraft && chartDraft != null, chartDraft != null) {
                                         if (readyForWorkspace(target)) showDraft = it
                                     }

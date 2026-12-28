@@ -52,8 +52,14 @@ class CopyLimitsTest {
     }
 
     private suspend fun CopyController.stopTeam() {
+        val before = state.value.logs
         pause("team")
-        state.first { it.active.isEmpty() }
+        // pause publishes the stopped state before writing the log. A new test controller
+        // using the same store must wait for that write to finish before it reads the snapshot.
+        state.first {
+            it.active.isEmpty() && it.logs != before && it.message.isNotEmpty() &&
+                it.logs.firstOrNull()?.endsWith(it.message) == true
+        }
     }
 
     @Test fun onlyCacheMissesEvenAcrossSwapsRecreationAndRestart() = runBlocking {
