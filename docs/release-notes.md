@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 加快多周期 Pine 指标的实时更新和收线计算，复用已确认的数据、周月线和部分函数计算结果。性能面板显示重算原因、请求耗时与缓存占用估算。
 - 优化 Pine 低周期请求和自绘 K 线的实时更新，减少重复计算和内存分配。多图表可共享只读行情和预热历史。
 - 优化密集标记和表格绘制。Pine 性能面板新增计算 P95、调度与准备时间、执行根数、缓存统计和受支持桌面环境下的内存分配量。
 - 补充数组、填充、表格和周期函数的可选参数，修复跨周期收线及等待行情时盘中状态重复更新的问题。可按指标开启严格动态请求检查。
@@ -11,6 +12,7 @@
 
 ## English
 
+- Improved live updates and bar closes for multi-timeframe Pine indicators by reusing confirmed data, calendar bars and eligible function results. The performance panel now shows update reasons, request timing and estimated cache usage.
 - Reduced repeated calculations and allocations for Pine lower-timeframe requests and custom candles. Charts on the same feed can share read-only market snapshots and warm-up history.
 - Improved rendering of dense markers and tables. The Pine performance panel now shows P95 calculation time, scheduling and preparation time, bars evaluated, cache statistics and memory allocated in KiB on supported desktop runtimes.
 - Added optional arguments for arrays, fills, tables and timeframes. Fixed cross-timeframe closes and duplicate intrabar state updates while waiting for data. Strict checks for dynamic requests are available per indicator.

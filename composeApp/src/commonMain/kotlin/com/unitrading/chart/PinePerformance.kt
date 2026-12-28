@@ -157,6 +157,16 @@ internal fun PinePerformanceDialog(configs: List<IndicatorConfig>, active: Set<S
                                     Metric("累计淘汰", stats.evictions.toString())
                                     Metric("本次分配", stats.allocatedBytes?.let { "${(it + 512) / 1024} KiB" } ?: "—")
                                 }
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                                    Metric("本次执行", stats.reason)
+                                    Metric("请求计算", durationText(stats.targetNanos))
+                                    Metric("条目 / 估算占用", "${stats.cacheSize} / ${stats.estimatedBytes / 1024} KiB")
+                                }
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                                    Metric("累计延迟命中 / 续算", "${stats.delayedHits} / ${stats.resumed}")
+                                    Metric("本次共享命中", stats.sharedHits.toString())
+                                    Metric("最近未命中", stats.cacheMiss.ifEmpty { "—" })
+                                }
                             }
                             val labels = remember(run?.requests, run?.crossRequests, language) { run?.feedLabels(language).orEmpty() }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

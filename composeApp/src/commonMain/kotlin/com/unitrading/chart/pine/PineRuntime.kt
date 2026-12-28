@@ -171,8 +171,12 @@ internal class PineRuntime(
         private val slots = arrayOfNulls<Series>(if (parent == null) 256 else 16)
 
         private fun local(name: String, hash: Int): Series? {
-            val slot = slots[hash and slots.lastIndex] ?: return null
-            return if (slot.name == name) slot else locals[name]
+            val index = hash and slots.lastIndex
+            val slot = slots[index] ?: return null
+            if (slot.name == name) return slot
+            // Keep a hot colliding local in the direct slot while retaining the
+            // lexical map as the authoritative binding for all other names.
+            return locals[name]?.also { slots[index] = it }
         }
 
         fun install(name: String, series: Series) {
@@ -233,6 +237,11 @@ internal class PineRuntime(
         val randomSite: String?,
         val literalInput: Boolean,
     ) {
+        // Resolve named, positional and omitted parameters once per lexical call.
+        val parameterSlots = function?.let { fn ->
+            IntArray(fn.parameters.size) { index -> arguments.indexOf(fn.parameters[index].name) }
+        }
+
         // These hot paths never need the date, logging, formatting or symbol handlers.
         val special = when (builtin) {
             Builtin.INPUT, Builtin.ARRAY, Builtin.NEW_ARRAY -> false
@@ -242,7 +251,11 @@ internal class PineRuntime(
         }
     }
 
-    private data class CallBinding(val plan: CallPlan, var runtimeSite: Int = -1, var input: Any? = NoBranch)
+    private data class CallBinding(val plan: CallPlan, var runtimeSite: Int = -1, var input: Any? = NoBranch) {
+        // A copied binding must resolve its own child in the fork, never the parent's mutable scope.
+        var functionScope: Scope? = null
+        var parameters: Array<Series?>? = null
+    }
 
     private class Series(size: Int, val carry: Boolean, val intrabar: Boolean = false, var isBoolean: Boolean = false,
         private val localOnly: Boolean = false, val numeric: Boolean = false, private val reservePage: () -> Unit) {
@@ -794,7 +807,6 @@ internal class PineRuntime(
         nextSecurity?.executionMetrics?.let {
             it.checkpoints++
             it.copiedArrays += arrays.count
-            it.copiedArrayElements += arrays.elementCount
         }
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
             lastBarConfirmed, inputOverrides, nextCheckCancelled, nextSecurity, frameResolution, nextFrameWindows,
@@ -805,7 +817,7 @@ internal class PineRuntime(
         copy.logs = logs
         copy.regex = regex
         copy.objects = objects.checkpoint()
-        val (newArrays, references) = arrays.checkpoint(copy.objects)
+        val (newArrays, references) = arrays.checkpoint(copy.objects, nextSecurity?.executionMetrics)
         copy.arrays = newArrays
         copy.currentRequests.putAll(currentRequests)
         copy.retainedHandles = retainedHandles
@@ -1407,15 +1419,22 @@ internal class PineRuntime(
         else -> NoBranch
     }
 
-    private fun eval(expr: PineExpr, scope: Scope, temporaryArray: Boolean = false): Any? {
-        activeLine = expr.line
+    // Obtain the source line after dispatch. A polymorphic line getter in the
+    // innermost evaluator otherwise runs for every node in every bar.
+    private inline fun charged(line: Int, evaluate: () -> Any?): Any? {
+        activeLine = line
         chargeWork(1)
+        return evaluate()
+    }
+
+    private fun eval(expr: PineExpr, scope: Scope, temporaryArray: Boolean = false): Any? {
         return when (expr) {
-            is PineExpr.Literal -> expr.value
-            is PineExpr.ColorLiteral -> expr.color
-            is PineExpr.Name -> name(expr, scope, bar)
-            is PineExpr.Field -> records.get(eval(expr.receiver, scope), expr.name, expr.line)
-            is PineExpr.Unary -> {
+            is PineExpr.Name -> charged(expr.line) { name(expr, scope, bar) }
+            is PineExpr.Call -> charged(expr.line) { call(expr, scope, temporaryArray) }
+            is PineExpr.Literal -> charged(expr.line) { expr.value }
+            is PineExpr.ColorLiteral -> charged(expr.line) { expr.color }
+            is PineExpr.Field -> charged(expr.line) { records.get(eval(expr.receiver, scope), expr.name, expr.line) }
+            is PineExpr.Unary -> charged(expr.line) {
                 val value = eval(expr.value, scope)
                 when (expr.operator) {
                     "not" -> !condition(value, expr.line)
@@ -1424,39 +1443,40 @@ internal class PineRuntime(
                     else -> throw PineException("不支持的运算符 ${expr.operator}", expr.line)
                 }
             }
-            is PineExpr.Binary -> {
-                if (expr.numericOperands == true) {
-                    val left = evalNumber(expr.left, scope)
-                    val right = evalNumber(expr.right, scope)
-                    if (expr.arithmetic) return expr.arithmeticResult(left, right)
-                    if (script.program.version == 5 && (left.isNaN() || right.isNaN())) return null
-                    return numericComparison(left, expr.operator, right, expr.line)
-                }
-                val left = eval(expr.left, scope)
-                when (expr.operator) {
-                    "and", "or" -> {
-                        val first = condition(left, expr.line)
-                        // v5 evaluates both operands; v6 only evaluates the right when needed.
-                        val evaluateRight = script.program.version < 6 || if (expr.operator == "and") first else !first
-                        val second = if (evaluateRight) condition(eval(expr.right, scope), expr.line) else false
-                        if (expr.operator == "and") first && second else first || second
-                    }
-                    else -> pineBinary(left, expr.operator, eval(expr.right, scope), expr.line, charge)
-                }
-            }
-            is PineExpr.Choose -> if (condition(eval(expr.condition, scope), expr.line)) eval(expr.yes, scope) else eval(expr.no, scope)
-            is PineExpr.Tuple -> PineTuple(expr.values.map { eval(it, scope) })
-            is PineExpr.LoopValue -> evaluateLoop(expr.loop, scope).let { if (it === NoBranch) null else it }
-            is PineExpr.IfValue -> {
+            is PineExpr.Binary -> charged(expr.line) { binary(expr, scope) }
+            is PineExpr.Choose -> charged(expr.line) { if (condition(eval(expr.condition, scope), expr.line)) eval(expr.yes, scope) else eval(expr.no, scope) }
+            is PineExpr.Tuple -> charged(expr.line) { PineTuple(expr.values.map { eval(it, scope) }) }
+            is PineExpr.LoopValue -> charged(expr.line) { evaluateLoop(expr.loop, scope).let { if (it === NoBranch) null else it } }
+            is PineExpr.IfValue -> charged(expr.line) {
                 val result = conditional(expr.conditional, scope)
                 if (result !== NoBranch) result else if (script.program.version >= 6 && "${scope.key}:${expr.line}" in script.booleanConditionalSites) false else null
             }
-            is PineExpr.SwitchValue -> {
+            is PineExpr.SwitchValue -> charged(expr.line) {
                 val result = conditional(expr.conditional, scope)
                 if (result !== NoBranch) result else if (script.program.version >= 6 && "${scope.key}:${expr.line}" in script.booleanConditionalSites) false else null
             }
-            is PineExpr.History -> history(expr, scope)
-            is PineExpr.Call -> call(expr, scope, temporaryArray)
+            is PineExpr.History -> charged(expr.line) { history(expr, scope) }
+        }
+    }
+
+    private fun binary(expr: PineExpr.Binary, scope: Scope): Any? {
+        if (expr.numericOperands == true) {
+            val left = evalNumber(expr.left, scope)
+            val right = evalNumber(expr.right, scope)
+            if (expr.arithmetic) return expr.arithmeticResult(left, right)
+            if (script.program.version == 5 && (left.isNaN() || right.isNaN())) return null
+            return numericComparison(left, expr.operator, right, expr.line)
+        }
+        val left = eval(expr.left, scope)
+        return when (expr.operator) {
+            "and", "or" -> {
+                val first = condition(left, expr.line)
+                // v5 evaluates both operands; v6 only evaluates the right when needed.
+                val evaluateRight = script.program.version < 6 || if (expr.operator == "and") first else !first
+                val second = if (evaluateRight) condition(eval(expr.right, scope), expr.line) else false
+                if (expr.operator == "and") first && second else first || second
+            }
+            else -> pineBinary(left, expr.operator, eval(expr.right, scope), expr.line, charge)
         }
     }
 
@@ -1465,6 +1485,11 @@ internal class PineRuntime(
             activeLine = expr.line
             chargeWork(1)
             numberName(expr, scope, bar)
+        }
+        expr is PineExpr.Literal && expr.value is Double -> {
+            activeLine = expr.line
+            chargeWork(1)
+            expr.value
         }
         expr is PineExpr.History && expr.value is PineExpr.Name -> {
             activeLine = expr.line
@@ -1942,6 +1967,13 @@ internal class PineRuntime(
             chargeWork(call.arguments.size)
             return binding.input
         }
+        // A bound scalar na() site has no frame or state. The first call still
+        // registers the site through the normal path and enforces its limit.
+        if (plan.name == "na" && binding.runtimeSite >= 0 && call.arguments.size == 1) {
+            val value = eval(call.arguments[0].value, scope)
+            activeLine = call.line
+            return pineNa(value)
+        }
         val args = if (argumentDepth < argumentFrames.size) argumentFrames[argumentDepth]
             else PineArgs().also { argumentFrames.add(it) }
         args.reset(call.line, plan.arguments)
@@ -1956,7 +1988,7 @@ internal class PineRuntime(
             }
             activeLine = call.line
             val function = plan.function
-            return if (function != null) userFunction(function, call.line, args, scope, plan)
+            return if (function != null) userFunction(function, call.line, args, scope, binding)
                 else if (call.financial) {
                     val data = security ?: localSecurity
                     val key = pineFinancialKey(plan.name, args)
@@ -2115,18 +2147,24 @@ internal class PineRuntime(
 
     private fun formatting(): PineTextFormats = textFormats ?: PineTextFormats().also { textFormats = it }
 
-    private fun userFunction(fn: PineStmt.Function, line: Int, args: PineArgs, scope: Scope, plan: CallPlan): Any? {
-        val local = childScope(scope, plan.functionScopeKey, this.scope)
+    private fun userFunction(fn: PineStmt.Function, line: Int, args: PineArgs, scope: Scope, binding: CallBinding): Any? {
+        val plan = binding.plan
+        val local = binding.functionScope ?: childScope(scope, plan.functionScopeKey, this.scope).also { binding.functionScope = it }
+        val slots = requireNotNull(plan.parameterSlots)
+        val variables = binding.parameters ?: arrayOfNulls<Series>(slots.size).also { binding.parameters = it }
         local.enter()
-        for (parameter in fn.parameters) {
-            val raw = if (args.has(parameter.name)) args[parameter.name]
+        for (index in slots.indices) {
+            val parameter = fn.parameters[index]
+            val raw = if (slots[index] >= 0) args.valueAt(slots[index])
                 else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", line), this.scope)
             val value = legacyBoolean(parameter.type == "bool", raw)
             validateParameter(parameter.name, parameter.type, value, line)
-            val variable = local.declare(parameter.name) {
-                newSeries(carry = parameter.name in local.historyVariables, isBoolean = parameter.type == "bool",
-                    localOnly = local.currentNumberOnly(parameter.name), numeric = parameter.name in local.numbers)
-            }
+            val variable = variables[index] ?: local.declare(parameter.name) {
+                val history = parameter.name in local.historyVariables
+                val scalar = parameter.type == "bool" || parameter.type == "string" || parameter.type == "color"
+                newSeries(carry = history, isBoolean = parameter.type == "bool",
+                    localOnly = !history && (scalar || local.currentNumberOnly(parameter.name)), numeric = parameter.name in local.numbers)
+            }.also { variables[index] = it }
             variable.set(bar, value, charge)
             local.define(variable)
         }

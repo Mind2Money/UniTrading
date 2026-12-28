@@ -60,7 +60,32 @@ internal val pineArrayReaders = setOf(
 
 internal data class PineArraySlice(val parent: PineArray, val start: Int, val length: Int, val line: Int)
 
-internal class PineArray(val type: String, internal val values: MutableList<Any?>, val readOnly: Boolean = false,
+/** The view held by each fork is stable, including when accessed through a slice. */
+private class PineArrayStorage(private var data: MutableList<Any?>) : AbstractMutableList<Any?>(), RandomAccess {
+    private var shared = false
+    fun fork(): PineArrayStorage {
+        shared = true
+        return PineArrayStorage(data).also { it.shared = true }
+    }
+    private fun writable(): MutableList<Any?> {
+        if (shared) {
+            data = ArrayDeque(data)
+            shared = false
+        }
+        return data
+    }
+    override val size get() = data.size
+    override fun get(index: Int) = data[index]
+    override fun set(index: Int, element: Any?) = writable().set(index, element)
+    override fun add(index: Int, element: Any?) = writable().add(index, element)
+    override fun removeAt(index: Int) = writable().removeAt(index)
+    override fun clear() {
+        if (shared) data = ArrayDeque() else data.clear()
+        shared = false
+    }
+}
+
+internal class PineArray(val type: String, values: MutableList<Any?>, val readOnly: Boolean = false,
     val identity: Any = Any(), val requested: Boolean = false) {
     private class Window(val parent: PineArray, val start: Int, var length: Int, val line: Int) : AbstractMutableList<Any?>() {
         override val size: Int get() = (parent.values.size - start).coerceIn(0, length)
@@ -83,6 +108,10 @@ internal class PineArray(val type: String, internal val values: MutableList<Any?
         }
     }
 
+    // Copy very small buffers eagerly. Growing arrays switch to shared storage
+    // on their first large checkpoint. Slices always resolve their current parent.
+    internal var values: MutableList<Any?> = values
+        private set
     private val window get() = values as? Window
     private val depth: Int = (window?.parent?.depth ?: -1) + 1
     val sourceSize: Int get() = window?.parent?.sourceSize ?: values.size
@@ -97,7 +126,14 @@ internal class PineArray(val type: String, internal val values: MutableList<Any?
     fun restoreSliceLength(length: Int) { window?.length = length }
 
     fun checkpoint(references: Map<PineArray, PineArray>): PineArray {
-        val slice = window ?: return PineArray(type, ArrayDeque(values), readOnly, identity, requested)
+        val slice = window
+        if (slice == null) {
+            val storage = if (values.size < 32) ArrayDeque(values) else {
+                val current = values as? PineArrayStorage ?: PineArrayStorage(values).also { values = it }
+                current.fork()
+            }
+            return PineArray(type, storage, readOnly, identity, requested)
+        }
         val parent = references[slice.parent] ?: slice.parent
         return PineArray(type, Window(parent, slice.start, slice.length, slice.line), readOnly, identity)
     }
@@ -130,7 +166,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     }
 
     /** Preserve aliases while separating mutable array contents across realtime forks. */
-    fun checkpoint(newObjects: PineObjects): Pair<PineArrays, Map<PineArray, PineArray>> {
+    fun checkpoint(newObjects: PineObjects, metrics: PineExecutionMetrics? = null): Pair<PineArrays, Map<PineArray, PineArray>> {
         val copy = PineArrays(newObjects, version, types)
         copy.allocations = allocations
         copy.elements = elements
@@ -139,6 +175,10 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         val references = mutableMapOf<PineArray, PineArray>()
         allocated.forEach { original ->
             val cloned = original.checkpoint(references)
+            if (metrics != null && original.sliceState == null) {
+                if (cloned.values is PineArrayStorage) metrics.sharedArrayElements += original.values.size
+                else metrics.copiedArrayElements += original.values.size
+            }
             copy.allocated.add(cloned)
             references[original] = cloned
         }

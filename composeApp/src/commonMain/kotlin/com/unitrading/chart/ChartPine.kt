@@ -30,7 +30,6 @@ import com.unitrading.chart.pine.withPineRgb
 import com.unitrading.chart.pine.PineRealtimeSession
 import com.unitrading.chart.pine.PineSecurityContext
 import com.unitrading.chart.pine.PineSecurityPending
-import com.unitrading.chart.pine.PineTargetCache
 import com.unitrading.chart.pine.pineCompileCache
 import com.unitrading.chart.pine.pinePriceFactor
 import com.unitrading.chart.pine.PineBarSnapshot
@@ -240,7 +239,7 @@ internal class ChartPineState(private val scope: CoroutineScope,
             return
         }
         val limit = session.historyLimit
-        val targetCache = PineTargetCache.forChart(context.phone)
+        val targetCache = pineWorkers.chartCache(context.phone, session.usesTargets, job)
         val worker = Worker(limit, session.usesFootprint)
         var firstNanos: Long? = null
         var latestNanos: Long? = null
@@ -254,7 +253,8 @@ internal class ChartPineState(private val scope: CoroutineScope,
             val next = pineWorkers.execute {
                 if (input.bars.isEmpty()) targetCache.clear()
                 val history = if (limit <= MAX_PINE_BARS) input.bars else market.history(input, limit)
-                pineWorkers.withHistoryBudget(maxOf(minOf(history.size, limit), session.evaluatedBars.size), session.hasManyDeclarations) {
+                pineWorkers.schedule(maxOf(minOf(history.size, limit), session.evaluatedBars.size),
+                    session.hasManyDeclarations, input.live && session.sameLiveWindow(history)) {
                     val security = PineSecurityContext(input.feeds, context.regular, context.electronic, context.replay != null, input.clock,
                         input.replayPartialFrames, input.unavailable, instruments = input.crossInstruments,
                         crossFeeds = input.crossFeeds, crossUnavailable = input.crossUnavailable, footprintTape = input.tape,
@@ -276,6 +276,11 @@ internal class ChartPineState(private val scope: CoroutineScope,
                             if (firstNanos == null) firstNanos = nanos
                             latestNanos = nanos
                             val bytes = before?.let { initial -> pineAllocatedBytes()?.minus(initial)?.takeIf { it >= 0 } }
+                            metrics.estimatedBytes = targetCache.estimatedBytes
+                            metrics.cacheSize = targetCache.size
+                            metrics.delayedHits = targetCache.delayedHits
+                            metrics.resumed = targetCache.resumed
+                            metrics.cacheMiss = targetCache.lastMiss
                             statistics = timings.record(nanos, waitNanos, bytes, metrics,
                                 targetCache.hits, targetCache.misses, targetCache.evictions)
                         }

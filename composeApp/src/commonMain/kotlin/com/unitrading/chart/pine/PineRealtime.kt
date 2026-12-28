@@ -43,6 +43,22 @@ internal class PineRealtimeSession(
     private var open = false
     private var committed: PineRuntime? = null
     private var replayPrefix: PineRuntime? = null
+    // One local checkpoint, never a tree of rolling runtimes. No requests,
+    // external data, logs, chart edges or intrabar side effects may span a repair.
+    private class Repair(val runtime: PineRuntime, val next: Int, val capacity: Int, val source: List<Candle>,
+        val chart: PineChartContext, val regular: Boolean, val electronic: Boolean, val replay: Boolean, val alert: Boolean)
+    private var repair: Repair? = null
+    private val canRepair by lazy(LazyThreadSafetyMode.NONE) {
+        executionFrame == null && !usesFootprint && !script.usesWallClock && !script.program.usesRightEdge &&
+            !script.usesChartViewport && script.securityTypes.isEmpty() && !script.hasManyDeclarations &&
+            script.callBindings.values.none { it.name.startsWith("log.") || it.name.startsWith("request.") ||
+                it.name == "math.random" || it.name == "alert" }
+    }
+
+    val usesTargets get() = script.securityTypes.isNotEmpty()
+    fun sameLiveWindow(candles: List<Candle>): Boolean =
+        live && open && bars.isNotEmpty() && candles.size == bars.size &&
+            candles.last().timeMs == bars.last().timeMs && pineSamePrefix(bars, candles, bars.lastIndex)
     private var seeds = PineIntrabarState.Empty
     private var lastResult: PineResult? = null
     private var lastChart = PineChartContext()
@@ -87,6 +103,7 @@ internal class PineRealtimeSession(
         if (sample.isEmpty()) {
             bars = emptyList(); committed = null; seeds = PineIntrabarState.Empty; lastResult = null
             replayPrefix = null
+            repair = null
             priorWindows = null
             recordRequests(null, rebuilt = true)
             return null
@@ -119,8 +136,10 @@ internal class PineRealtimeSession(
             return rebuild(sample, realtime, lastConfirmed, security, windows, context)
         val requestUpdate = if (script.securityTypes.isEmpty()) SecurityUpdate.UNCHANGED
             else securityUpdate(security, sample, realtime, lastConfirmed)
-        if (changedFootprintHistory || requestUpdate == SecurityUpdate.HISTORY)
+        if (changedFootprintHistory || requestUpdate == SecurityUpdate.HISTORY) {
+            security?.executionMetrics?.reason = if (changedFootprintHistory) "足迹历史变化" else "跨周期历史变化"
             return rebuild(sample, realtime, lastConfirmed, security, windows)
+        }
         val previous = bars
         val windowChanges = windows != null && (priorWindows == null ||
             (0 until minOf(previous.lastIndex, sample.size)).any { priorWindows?.get(it) != windows[it] })
@@ -156,6 +175,7 @@ internal class PineRealtimeSession(
                 }
                 return lastResult
             }
+            security?.executionMetrics?.reason = if (lastConfirmed) "收线" else "更新当前柱"
             val runtime = requireNotNull(committed).checkpoint(sample, security, windows)
             runtime.step(sample.lastIndex, PineBarState(realtime = true, new = false, confirmed = lastConfirmed, last = true), seeds)
             val nextSeeds = runtime.intrabarValues(seeds)
@@ -175,6 +195,7 @@ internal class PineRealtimeSession(
         if (replayPrefix != null && lastConfirmed && reusableReplay(security))
             return advanceReplay(sample, lastConfirmed, security, windows)
         if (!realtime || replayPrefix != null) return rebuild(sample, realtime, lastConfirmed, security, windows)
+        security?.executionMetrics?.reason = "追加新柱"
         historicalPrefix = false
         // A new candle is evidence the previous one closed, even if no separate closing update arrived.
         var base = requireNotNull(committed)
@@ -368,7 +389,7 @@ internal class PineRealtimeSession(
             }
             if (!live || !open || !realtime || next.replay || usesFootprint || script.usesWallClock ||
                 executionFrame != null || sample.size != bars.size || sample.last().timeMs != bars.last().timeMs ||
-                frame.seconds <= timeframe.seconds || previous.previousBarsCanSeeDeveloping(frame) ||
+                frame.seconds <= timeframe.seconds || previous.previousBarsCanSeeDeveloping(frame, sameGrid = true) ||
                 before.isNullOrEmpty() || after.isNullOrEmpty() || before.size != after.size ||
                 before.last().timeMs != after.last().timeMs || !pineSamePrefix(before, after, before.lastIndex)) {
                 return SecurityUpdate.HISTORY
@@ -394,6 +415,7 @@ internal class PineRealtimeSession(
 
     private fun advanceReplay(sample: List<Candle>, lastConfirmed: Boolean, security: PineSecurityContext?,
         windows: List<PineSecurityWindow>?): PineResult {
+        security?.executionMetrics?.reason = "回放续算"
         val prefix = requireNotNull(replayPrefix)
         val start = bars.lastIndex
         // The old right edge becomes an interior historical bar during forward replay.
@@ -433,8 +455,24 @@ internal class PineRealtimeSession(
     private fun rebuild(sample: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?,
         windows: List<PineSecurityWindow>?, chart: PineChartContext = lastChart): PineResult {
         if (strictRequests) security?.beginRequestHistory(null)
-        val runtime = PineRuntime(script, sample, instrument, timeframe, foreground, background, lastConfirmed, inputs, checkCancelled,
-            security, frameResolution = executionFrame, frameWindows = windows, chartContext = chart, budget = budget)
+        val eligible = sample.size in 512..MAX_PINE_BARS && windows == null && canRepair &&
+            (security?.externalData ?: PineExternalData.Empty) === PineExternalData.Empty
+        val prior = repair?.takeIf {
+            eligible && it.capacity <= sample.size && sample.size - it.next <= 256 &&
+                it.chart == chart && it.regular == (security?.regular == true) &&
+                it.electronic == (security?.electronic == true) && it.replay == (security?.replay == true) &&
+                it.alert == (security?.alertCalculation == true) && pineSamePrefix(it.source, sample, it.next)
+        }
+        val start = prior?.next ?: 0
+        var saved = prior
+        var runtime = prior?.runtime?.checkpoint(sample, security, windows) ?:
+            PineRuntime(script, sample, instrument, timeframe, foreground, background, lastConfirmed, inputs, checkCancelled,
+                security, frameResolution = executionFrame, frameWindows = windows, chartContext = chart, budget = budget)
+        security?.executionMetrics?.let {
+            if (prior != null) it.reason = "局部历史修正"
+            else if (bars.isEmpty()) it.reason = "首次加载"
+            else if (it.reason == "更新当前柱") it.reason = "历史或环境变化"
+        }
         val isOpen = realtime && !lastConfirmed
         val continuing = chart == lastChart && realtime && live && open && bars.lastOrNull()?.timeMs == sample.lastOrNull()?.timeMs
         val realtimeStep = isOpen || continuing
@@ -445,8 +483,13 @@ internal class PineRealtimeSession(
             executionFrame != null && !lastConfirmed -> minOf(historicalEnd, sample.lastIndex - 1)
             else -> historicalEnd
         }
-        for (index in 0..historicalEnd) {
+        for (index in start..historicalEnd) {
             checkCancelled()
+            if (eligible && saved == null && index == sample.size - 128) {
+                saved = Repair(runtime, index, sample.size, sample.take(index), chart, security?.regular == true,
+                    security?.electronic == true, security?.replay == true, security?.alertCalculation == true)
+                runtime = runtime.checkpoint(sample, security, windows)
+            }
             val last = index == sample.lastIndex
             val lastHistory = index == lastConfirmedHistory
             runtime.step(index, if (!last && !lastHistory) historicalPineBar else PineBarState(
@@ -470,6 +513,7 @@ internal class PineRealtimeSession(
         seeds = nextSeeds
         lastResult = result
         lastChart = chart
+        repair = saved
         recordRequests(security, rebuilt = true)
         return result
     }
