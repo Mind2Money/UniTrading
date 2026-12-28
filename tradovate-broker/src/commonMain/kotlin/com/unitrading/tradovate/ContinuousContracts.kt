@@ -1,5 +1,6 @@
 package com.unitrading.tradovate
 
+import com.unitrading.broker.CmeTradingCalendars
 import com.unitrading.broker.checkedAdd
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -84,6 +85,23 @@ internal class ContinuousEvidence(private val store: CandleCacheStore?, private 
     }
 }
 
+/**
+ * Null means no coverage, so the broker's own calendar is needed. An empty result
+ * means the publication begins inside the first, unfinished trading date.
+ * Use the CME label, never the UTC or computer date of an open or close.
+ */
+internal fun publishedCompletedSessions(symbol: String, now: Long): List<CompletedSession>? {
+    val schedule = CmeTradingCalendars.schedule(symbol)?.takeIf { it.covers(now) } ?: return null
+    val last = schedule.lastCompletedIndex(now)
+    if (last < 0) return emptyList()
+    val deadline = schedule.days[last + 1].end
+    return (last downTo maxOf(0, last - 1)).map { i ->
+        val day = schedule.days[i]
+        val label = day.date.toString().replace("-", "").toLong()
+        CompletedSession(label, day.start, day.end, deadline)
+    }
+}
+
 /** Exchange calendar, including overnight/holiday sessions; device calendar and isFront are irrelevant. */
 internal fun completedSessions(rows: List<JsonObject>, maturity: Long, now: Long, count: Int = 2): List<CompletedSession> {
     require(count > 0) { "交易日数量无效" }
@@ -140,8 +158,14 @@ internal suspend fun selectVolumeLeader(productId: Long, root: String, now: Long
         contracts.map { it.long("contractMaturityId") }.distinct().size == contracts.size) { "候选合约不唯一" }
     val ids = contracts.map { it.long("contractMaturityId")!! }
     require(ids.toSet() == byId.keys) { "部分候选月份缺少合约，无法完整比较成交量" }
-    val rows = ids.chunked(50).flatMap { chunk -> read("tradingSession/ldeps?masterids=${chunk.joinToString(",")}").map { it.jsonObject } }
-    val sessions = ids.associateWith { completedSession(rows, it, now) }
+    val published = publishedCompletedSessions(root, now)
+    val sessions = if (published != null) {
+        val date = requireNotNull(published.firstOrNull()) { "CME 日历尚无完整交易日" }
+        ids.associateWith { date }
+    } else {
+        val rows = ids.chunked(50).flatMap { chunk -> read("tradingSession/ldeps?masterids=${chunk.joinToString(",")}").map { it.jsonObject } }
+        ids.associateWith { completedSession(rows, it, now) }
+    }
     require(sessions.values.map { it.day }.distinct().size == 1) { "候选合约的完整交易日不一致" }
     val refreshCompleted = sessions.values.any { it.refreshCompletedVolume }
     val slots = Semaphore(3)

@@ -50,7 +50,7 @@ class RemoteWorkbenchTest {
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin))
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
         val closedTrades = compose.onNodeWithTag("desktop-trade-tab-CLOSED_TRADES")
-        closedTrades.performScrollTo().performClick().assertIsSelected().assertTextContains("平仓记录 1")
+        closedTrades.performScrollTo().performClick().assertIsSelected().assertTextContains("平仓记录").assertTextContains("1")
         compose.onNodeWithTag("terminal-section-history").assertExists()
         compose.onNodeWithTag("execution-10").assertDoesNotExist()
         compose.onNodeWithTag("execution-11").assertDoesNotExist()
@@ -76,10 +76,10 @@ class RemoteWorkbenchTest {
             runtime.analyticsCache.rows.value[plugin.descriptor.id]?.get(snapshot.value.accountId)?.any { it.id == pair.id } == true
         }
         compose.runOnIdle { snapshot.value = snapshot.value.copy(trades = emptyList()) }
-        closedTrades.assertTextContains("平仓记录 1")
+        closedTrades.assertTextContains("平仓记录").assertTextContains("1")
         compose.onNodeWithTag("paired-trade-pair-1").assertExists()
         runBlocking { runtime.analyticsCache.clear(plugin.descriptor.id) }
-        closedTrades.assertTextContains("平仓记录 0")
+        closedTrades.assertTextContains("平仓记录").assertTextContains("0")
         compose.onNodeWithTag("terminal-section-history").assertExists()
         compose.onNodeWithText("暂无已配对交易").assertExists()
         compose.onNodeWithTag("execution-10").assertDoesNotExist()

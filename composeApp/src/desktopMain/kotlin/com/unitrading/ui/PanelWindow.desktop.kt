@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.window.WindowDraggableArea
 import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Alignment
@@ -102,14 +101,14 @@ private object DesktopPanelWindows : PanelWindowHost {
                 Row(Modifier.fillMaxWidth().height(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .testTag("detached-title-toolbar-$id"), verticalAlignment = Alignment.CenterVertically) {
                     if (customTitle) {
-                        WindowDraggableArea {
+                        TitleDragArea(state) {
                             Row(Modifier.fillMaxHeight().padding(start = 7.dp, end = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                                 AppLogo(20.dp); Spacer(Modifier.width(6.dp))
                                 Text("UniTrading · 交易终端", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
                         }
                         header(Modifier.widthIn(max = 340.dp).fillMaxHeight())
-                        WindowDraggableArea(Modifier.weight(1f).fillMaxHeight().testTag("detached-title-drag-area-$id")) { }
+                        TitleDragArea(state, Modifier.weight(1f).fillMaxHeight().testTag("detached-title-drag-area-$id")) { }
                         WindowButton("最小化", "detached-window-minimize-$id", "−") { state.isMinimized = true }
                         WindowMaximizeButton(state, "detached-window-maximize-$id")
                         WindowButton("收回标签", "detached-window-close-$id", "×", onClose)

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
@@ -20,6 +21,7 @@ import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import com.unitrading.chart.ChartOrderActions
 import com.unitrading.chart.PriceScale
+import com.unitrading.chart.PriceAxisSettings
 import com.unitrading.chart.TradingChart
 import com.unitrading.chart.ChartChrome
 import com.unitrading.chart.ChartViewMemory
@@ -65,6 +67,44 @@ class CandleZoomUiTest {
         while (right + 1 < image.width && image.getRGB(right + 1, y) == up) right++
         return right - left + 1
     }
+
+    private fun checkWheelBurst(left: Boolean, replay: Boolean) {
+        val chrome = ChartChrome(priceAxis = PriceAxisSettings(left = left),
+            replayAxisSession = if (replay) "test" else null)
+        compose.setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+            Box(Modifier.requiredSize(1000.dp, 600.dp)) {
+                TradingChart("account", instrument, null, candles, Timeframe.H1, {}, emptyList(), emptyList(), null, null,
+                    null, null, emptyList(), actions, Modifier.fillMaxSize(), chrome = chrome)
+            }
+        } }
+        compose.waitForIdle()
+        val chart = compose.onNodeWithTag("trading-chart")
+        val x = if (left) 6f else chart.fetchSemanticsNode().size.width - 6f
+        fun scale(s: Map<String, String>) = PriceScale(s.getValue("low").toDouble(), s.getValue("high").toDouble(),
+            s.getValue("plotTop").toFloat(), s.getValue("plotBottom").toFloat())
+        val initial = state()
+        val before = scale(initial)
+        val y = before.top + (before.bottom - before.top) * .25f
+        chart.performMouseInput {
+            moveTo(Offset(x, y))
+            scroll(1f)
+            scroll(1f)
+            scroll(1f)
+        }
+        compose.waitForIdle()
+        val after = scale(state())
+        assertEquals((before.high - before.low) * 1.2 * 1.2 * 1.2, after.high - after.low, .01)
+        assertEquals(before.valueAt(y), after.valueAt(y), .01)
+        assertEquals(initial.getValue("bars"), state().getValue("bars"))
+        chart.performMouseInput { moveTo(Offset(x, y)); scroll(-3f) }
+        compose.waitForIdle()
+        val restored = scale(state())
+        assertEquals(before.low, restored.low, .01)
+        assertEquals(before.high, restored.high, .01)
+    }
+
+    @Test fun priceWheelBurstOnTheRightKeepsTheCursorPrice() = checkWheelBurst(left = false, replay = false)
+    @Test fun priceWheelBurstOnTheLeftWorksInReplay() = checkWheelBurst(left = true, replay = true)
 
     @Test fun zoomInActuallyDrawsWiderSeparatedBodies() {
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {

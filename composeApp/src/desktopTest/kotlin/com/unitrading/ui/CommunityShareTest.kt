@@ -15,7 +15,7 @@ import kotlin.time.Clock
 @OptIn(ExperimentalTestApi::class)
 class CommunityShareTest {
     @Test fun existingPostsAndNewUsersHaveSeparateDefaults() {
-        assertEquals(CommunityShareOptions(true, true), initialShareOptions(null, null))
+        assertEquals(CommunityShareOptions(false, false), initialShareOptions(null, null))
         val old = SocialPost("d1", "first", origin = "Tradovate", board = "eval", amount = 50_000_000, rank = false)
         assertEquals(CommunityShareOptions(true, false), initialShareOptions(null, old))
         assertFalse(initialShareOptions(null, old.copy(public = false)).public)
@@ -99,6 +99,11 @@ class CommunityShareTest {
             val visible = onNodeWithTag("social-public")
             val rank = onNodeWithTag("social-rank")
             open()
+            visible.assertIsOff()
+            rank.assertIsOff().assertIsNotEnabled()
+            toggle("social-public")
+            rank.assertIsOff().assertIsEnabled()
+            toggle("social-rank")
             visible.assertIsOn()
             rank.assertIsOn()
             onNodeWithTag("social-account").performClick()

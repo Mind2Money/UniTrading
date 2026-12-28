@@ -109,7 +109,7 @@ class ReplayMultiProductUiTest {
         openReplay()
         tap("chart-layout-menu")
         compose.onNodeWithTag("chart-sync-crosshair").performScrollTo().assertIsOn()
-        compose.onNodeWithTag("chart-sync-time").performScrollTo().assertIsOn()
+        compose.onNodeWithTag("chart-sync-time").performScrollTo().assertIsOff().performClick().assertIsOn()
         compose.onNodeWithTag("chart-sync-date-range").performScrollTo().assertIsOff()
         compose.onNodeWithTag("chart-layout-TWO_ROWS").performScrollTo().performClick()
         changePeriod(Timeframe.M1)

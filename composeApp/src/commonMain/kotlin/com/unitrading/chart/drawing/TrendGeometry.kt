@@ -62,7 +62,7 @@ internal fun SceneBuilder.horizontalLine() {
     handle(0, Offset(pts.getOrNull(0)?.x ?: return, pts[0].y))
     val y = pts[0].y
     line(Offset(view.left, y), Offset(view.right, y))
-    if (d.text.isNotBlank()) label(d.text, Offset(plot.center.x, y - 2f * px), h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
+    label(d.text, at = Offset(plot.center.x, y - 2f * px), editable = true, h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
     if (s.showPrices) markPrice(d.points[0].price, always = true)
 }
 
@@ -71,7 +71,7 @@ internal fun SceneBuilder.horizontalRay() {
     handle(0, pts[0])
     val a = pts[0]
     line(a, Offset(view.right, a.y))
-    if (d.text.isNotBlank()) label(d.text, Offset(a.x + 8f * px, a.y - 2f * px), h = HAlign.LEFT, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
+    label(d.text, at = Offset(a.x + 8f * px, a.y - 2f * px), editable = true, h = HAlign.LEFT, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
     if (s.showPrices) markPrice(d.points[0].price, always = true)
     markTime(d.points[0])
 }
@@ -80,7 +80,7 @@ internal fun SceneBuilder.verticalLine() {
     if (pts.isEmpty()) return
     handle(0, Offset(pts[0].x, plot.center.y))
     fullHeightLine(pts[0].x)
-    if (d.text.isNotBlank()) label(d.text, Offset(pts[0].x, plot.center.y), h = HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = -90f)
+    label(d.text, at = Offset(pts[0].x, plot.center.y), editable = true, h = HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = -90f)
     markTime(d.points[0], always = true)
 }
 

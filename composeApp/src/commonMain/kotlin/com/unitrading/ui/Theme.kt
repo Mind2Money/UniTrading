@@ -63,19 +63,15 @@ private val TradingVBase = BasePalette(0xFF222222, 0xFF444444, accentTone = 72f,
     LOSS to 0xFFF7525F, PROFIT to 0xFF22AB94, STOP to 0xFFF23645, TARGET to 0xFF089981,
 ))
 
-// Only Settings and the desktop order ticket opt in. Global themes, charts and the watchlist keep their defaults.
-private val DesktopNight = BasePalette(0xFF1A212E, 0xFF293343, 76f, 19f, true, mapOf(
-    PAGE to 0xFF0E131C, SURFACE to 0xFF121721, CHART to 0xFF0C1017, GRID to 0xFF1B2431,
-    TEXT to 0xFFE2E9F4, MUTED to 0xFFA1B0C7, ACCENT to 0xFF447EF3, UP to 0xFF5599FC, DOWN to 0xFFED8151,
-    LOSS to 0xFFFF8084, PROFIT to 0xFF3BD6AC, STOP to 0xFFFF989C, TARGET to 0xFF66D5B7,
+// Only desktop surfaces and text are restyled. Candle, direction, P&L, grid and custom roles
+// keep the same values in every panel, including floating forms and detached windows.
+private val DesktopNight = BasePalette(0xFF202329, 0xFF30333A, 80f, 18f, true, NightBase.roles + mapOf(
+    TEXT to 0xFFE5E7EB, MUTED to 0xFF9CA3AF, ACCENT to 0xFF4285EB,
 ))
-private val DesktopDay = BasePalette(0xFFE9EFF8, 0xFFD1DBE9, 40f, 93f, true, mapOf(
-    PAGE to 0xFFF0F4FA, SURFACE to 0xFFF8FAFE, CHART to 0xFFFFFFFF, GRID to 0xFFEBEFF5,
-    TEXT to 0xFF162338, MUTED to 0xFF526784, ACCENT to 0xFF286CE1, UP to 0xFF317FDE, DOWN to 0xFFDE652C,
-    LOSS to 0xFFB72E45, PROFIT to 0xFF007051, STOP to 0xFFBA354A, TARGET to 0xFF127961,
+private val DesktopDay = BasePalette(0xFFF3F5F8, 0xFFE5E7EB, 40f, 95f, true, DayBase.roles + mapOf(
+    TEXT to 0xFF1E293B, MUTED to 0xFF64748B, ACCENT to 0xFF1764D1,
 ))
 
-private val LocalThemeSettings = androidx.compose.runtime.staticCompositionLocalOf { com.unitrading.app.ThemeSettings() }
 private val LocalPanelStyle = androidx.compose.runtime.staticCompositionLocalOf { false }
 internal val desktopPanel: Boolean
     @Composable get() = LocalPanelStyle.current
@@ -86,13 +82,7 @@ internal fun DesktopPanelTheme(content: @Composable () -> Unit) {
         content()
         return
     }
-    val settings = LocalThemeSettings.current
-    val dark = androidx.compose.foundation.isSystemInDarkTheme()
-    val palette = remember(settings, dark) { themePalette(settings, dark, desktop = true) }
-    val scheme = remember(palette, settings.preset, dark) { tradingColorScheme(palette, settings.preset.isDark(dark)) }
-    androidx.compose.runtime.CompositionLocalProvider(LocalPanelStyle provides true, LocalTradingPalette provides palette) {
-        MaterialTheme(colorScheme = scheme, content = content)
-    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalPanelStyle provides true, content = content)
 }
 
 private const val SelectionChroma = .055f
@@ -114,7 +104,12 @@ fun themePalette(settings: com.unitrading.app.ThemeSettings, systemDark: Boolean
     val key = color(ACCENT)
     val accent = key.atTone(base.accentTone).readableOn(color(SURFACE))
     val brand = if (base.brandIsKey) actionFill(key) else accent
-    val selection = key.atTone(base.selectionTone, SelectionChroma)
+    val selection = when {
+        !desktop || settings.colors.isNotEmpty() -> key.atTone(base.selectionTone, SelectionChroma)
+        base === DesktopDay -> Color(0xFFE8F0FE)
+        base === DesktopNight -> Color(0xFF1E3655)
+        else -> key.atTone(base.selectionTone, SelectionChroma)
+    }
     return TradingPalette(
         color(PAGE), color(SURFACE), Color(base.raised), Color(base.border), color(CHART), color(GRID), color(TEXT), color(MUTED),
         accent, color(RISE), color(FALL), color(LOSS), color(PROFIT), color(UP), color(DOWN), color(UP_BORDER), color(DOWN_BORDER), color(UP_WICK), color(DOWN_WICK), color(STOP), color(TARGET),
@@ -191,13 +186,27 @@ private val TradingShapes = Shapes(
     large = RoundedCornerShape(16.dp), extraLarge = RoundedCornerShape(28.dp),
 )
 
+private val DesktopShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(6.dp), medium = RoundedCornerShape(8.dp),
+    large = RoundedCornerShape(12.dp), extraLarge = RoundedCornerShape(12.dp),
+)
+
 @Composable
 fun TradingTheme(settings: com.unitrading.app.ThemeSettings = com.unitrading.app.ThemeSettings(), content: @Composable () -> Unit) {
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
-    val palette = remember(settings, systemDark) { themePalette(settings, systemDark) }
+    val desktop = desktopReview
+    val palette = remember(settings, systemDark, desktop) { themePalette(settings, systemDark, desktop) }
     val scheme = remember(palette) { tradingColorScheme(palette, settings.preset.isDark(systemDark)) }
-    androidx.compose.runtime.CompositionLocalProvider(LocalTradingPalette provides palette, LocalThemeSettings provides settings) {
-        MaterialTheme(scheme, shapes = TradingShapes, typography = TradingTypography, content = content)
+    val body = LocalDesktopUi.current.bodySp
+    val typography = remember(body, desktop) {
+        if (!desktop) TradingTypography else TradingTypography.copy(
+            bodyLarge = type(body + 1, body + 7), bodyMedium = type(body, body + 6),
+            bodySmall = type(body - 1, body + 5), labelLarge = type(body, body + 6, FontWeight.Medium),
+            labelMedium = type(body - 1, body + 5, FontWeight.Medium),
+            labelSmall = type((body - 2).coerceAtLeast(11), body + 4, FontWeight.Medium))
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalTradingPalette provides palette) {
+        MaterialTheme(scheme, shapes = if (desktop) DesktopShapes else TradingShapes, typography = typography, content = content)
     }
 }
 

@@ -119,6 +119,13 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     private val layoutDrawingLibraries = mutableMapOf<String, com.unitrading.chart.drawing.DrawingLibrary>()
     private val chartObjectLayers = mutableMapOf<String, com.unitrading.chart.ChartObjectLayers>()
     private val chartUndoControllers = mutableMapOf<String, ChartUndoCoordinator>()
+    internal fun communityDraft(owner:String,value:String?=null):String? {
+        val key="social-draft-"+(communityShareKey(owner) ?: return null)
+        if(value==null)return store.read(key)
+        if(value.isEmpty())store.delete(key) else store.write(key,value)
+        return null
+    }
+
     private fun chartStore(id: String): SnapshotStore {
         val files = workspace.files
         val safeId = id.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
@@ -170,6 +177,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     internal val analyticsCache by lazy { AnalyticsTradeCache(store) }
     internal var replayHistoryArchive: ReplayHistoryArchive? = null
     internal val replayHistory by lazy { ReplayHistoryCache(replayStore, replayHistoryArchive) }
+    internal val helpProgress by lazy { HelpProgress(store) }
     internal val replayRecords by lazy { ReplayRecords(store) }
     /** System notice (Android Live Update, iOS Live Activity) with the displayed account; the platform runs it with its presenter. */
     val livePnl: LivePnlController by lazy {

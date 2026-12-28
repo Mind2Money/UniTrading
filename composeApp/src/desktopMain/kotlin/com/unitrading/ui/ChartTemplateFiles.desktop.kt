@@ -22,9 +22,10 @@ internal actual fun rememberTemplateFiles(onRead: (Result<ByteArray>) -> Unit, o
     val write by rememberUpdatedState(onWrite)
     val scope = rememberCoroutineScope()
     val language = LocalLanguage.current
+    val statement = LocalStatementPicker.current
     fun choose(mode: Int): File? {
         val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
-        val title = language.render(if (mode == FileDialog.SAVE) "导出当前图表" else "导入模板")
+        val title = language.render(if (mode == FileDialog.SAVE) "导出当前图表" else if (statement) "导入对账单 CSV" else "导入模板")
         val dialog = if (owner is Dialog) FileDialog(owner, title, mode) else FileDialog(owner as? Frame, title, mode)
         return try {
             if (mode == FileDialog.SAVE) dialog.file = "UniTrading-chart.json"

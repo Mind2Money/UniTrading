@@ -38,7 +38,7 @@ public final class LayoutTabs {
         PineError(int status){this.status=status;}
     }
     public static byte[] pine(long expected,String op,byte[] body)throws Exception{
-        if(!Set.of("pine-social","pine-index","pine-get","pine-publish","pine-delete","pine-seal","pine-trust",
+        if(!Set.of("pine-social","pine-media","pine-index","pine-get","pine-publish","pine-delete","pine-seal","pine-trust",
             "pine-license","pine-members","pine-grant","pine-revoke").contains(op))throw new PineError(400);
         String key=Community.token;
         if(key==null||expected!=generation)throw new PineError(401);

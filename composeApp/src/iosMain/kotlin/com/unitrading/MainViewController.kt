@@ -19,6 +19,7 @@ import com.unitrading.app.ReplayCacheFiles
 import com.unitrading.app.SnapshotStore
 import com.unitrading.app.NativePlatformBridge
 import com.unitrading.app.TradingRuntime
+import com.unitrading.ui.AppleCommunityHost
 import com.unitrading.ui.LicenseGate
 import com.unitrading.ui.TradingScreen
 import kotlinx.cinterop.BetaInteropApi
@@ -70,7 +71,9 @@ fun MainViewController(platform: NativePlatformBridge) = ComposeUIViewController
     val language = runtime.tradingPreferences.preferences.collectAsState().value.language
     SideEffect { platform.englishInterface = language == UiLanguage.ENGLISH }
     CompositionLocalProvider(LocalLanguage provides language) {
-        LicenseGate(license, runtime.theme, runtime.tradingPreferences) { TradingScreen(runtime, platform.login) }
+        LicenseGate(license, runtime.theme, runtime.tradingPreferences) {
+            AppleCommunityHost(runtime) { TradingScreen(runtime, platform.login) }
+        }
     }
 }
 

@@ -9,6 +9,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -19,6 +24,7 @@ import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.WindowState
 import java.awt.Frame
 import java.awt.Insets
+import java.awt.event.MouseEvent
 import java.awt.Rectangle
 
 /** Windows' own frame is replaced so chart tabs can occupy the same title row. */
@@ -27,7 +33,7 @@ internal fun WindowScope.WindowsTitleBar(slot: DesktopTitleBarSlot, state: Windo
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().height(40.dp).background(colors.surfaceContainerHigh).testTag("desktop-title-toolbar"),
         verticalAlignment = Alignment.CenterVertically) {
-        WindowDraggableArea {
+        TitleDragArea(state) {
             Row(Modifier.height(40.dp).padding(start = 7.dp, end = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                 AppLogo(20.dp)
                 Spacer(Modifier.width(6.dp))
@@ -35,18 +41,62 @@ internal fun WindowScope.WindowsTitleBar(slot: DesktopTitleBarSlot, state: Windo
             }
         }
         val tabs = slot.tabs
-        if (tabs == null) WindowDraggableArea(Modifier.weight(1f).fillMaxHeight()) { }
+        if (tabs == null) TitleDragArea(state, Modifier.weight(1f).fillMaxHeight().testTag("window-title-drag-area")) { }
         else Box(Modifier.weight(1f).fillMaxHeight()) {
             // The scrolling tab strip wraps its content, leaving the empty title row to the native window drag handler.
-            WindowDraggableArea(Modifier.fillMaxSize().testTag("window-title-drag-area")) { }
+            TitleDragArea(state, Modifier.fillMaxSize().testTag("window-title-drag-area")) { }
             WorkspaceTabStrip(tabs.tabs, tabs.selected, slot::select, slot::detach, slot::close, slot::reorder,
                 Modifier.align(Alignment.CenterStart), canDetach = tabs.canDetach, touchSized = tabs.touchSized,
-                onAdd = slot::add, canAdd = tabs.canAdd, titleBarStyle = true, guideAnchors = tabs.guideAnchors, replaySymbol = tabs.replaySymbol, launcher = tabs.launcher)
+                onAdd = slot::add, canAdd = tabs.canAdd, titleBarStyle = true, guideAnchors = tabs.guideAnchors, replaySymbol = tabs.replaySymbol, launcher = tabs.launcher, communityOpen = tabs.communityOpen)
         }
-        WindowDraggableArea(Modifier.width(55.dp).fillMaxHeight().testTag("window-title-drag-spacer")) { }
+        TitleDragArea(state, Modifier.width(55.dp).fillMaxHeight().testTag("window-title-drag-spacer")) { }
         WindowButton("最小化", "window-minimize", "−") { state.isMinimized = true }
         WindowMaximizeButton(state, "window-maximize")
         WindowButton("关闭", "window-close", "×", onClose)
+    }
+}
+
+@Composable
+internal fun WindowScope.TitleDragArea(state: WindowState, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    WindowDraggableArea(modifier.titleDoubleClick {
+        setWorkAreaMaximized(window as? Frame, state, state.placement != WindowPlacement.Maximized)
+    }) { content() }
+}
+
+// Observe just the draggable siblings. Leave the original press available to the window move handler.
+internal fun Modifier.titleDoubleClick(toggle: () -> Unit) = pointerInput(Unit) {
+    awaitPointerEventScope {
+        var down: Offset? = null
+        var lastRelease: Long? = null
+        var lastPoint = Offset.Zero
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull() ?: continue
+            when (event.type) {
+                PointerEventType.Press -> {
+                    val previous = lastRelease
+                    lastRelease = null
+                    down = change.position.takeIf { event.buttons.isPrimaryPressed }
+                    if (down == null || previous == null) continue
+                    val mouse = event.nativeEvent as? MouseEvent
+                    val twice = if (mouse != null && mouse.clickCount > 0) mouse.clickCount >= 2
+                        else change.uptimeMillis - previous in 0..viewConfiguration.doubleTapTimeoutMillis &&
+                            (change.position - lastPoint).getDistance() <= viewConfiguration.touchSlop
+                    if (twice) {
+                        down = null
+                        toggle()
+                    }
+                }
+                PointerEventType.Move -> down?.let {
+                    if ((change.position - it).getDistance() > viewConfiguration.touchSlop) down = null
+                }
+                PointerEventType.Release -> if (down != null) {
+                    lastRelease = change.uptimeMillis
+                    lastPoint = change.position
+                    down = null
+                }
+            }
+        }
     }
 }
 

@@ -19,6 +19,13 @@ private val continuousContract = Regex("[1-9][0-9]*!$")
 
 data class CmeFuturesProduct(val code: String, val exchange: String, val feedPrefix: String)
 
+private val calendarProducts = buildMap {
+    for (code in listOf("6A", "6B", "6C", "6E", "6J", "6N", "6S", "ZN", "ZC", "SI", "SIL")) {
+        val venue = when (code) { "ZN", "ZC" -> "CBOT"; "SI", "SIL" -> "COMEX"; else -> "CME" }
+        put(code, CmeFuturesProduct(code, venue, venue))
+    }
+}
+
 private val sessionProducts = buildMap {
     fun add(exchange: String, feedPrefix: String, vararg codes: String) {
         for (code in codes) put(code, CmeFuturesProduct(code, exchange, feedPrefix))
@@ -38,7 +45,8 @@ fun futuresProductCode(symbol: String): String {
 private fun exchangeCode(prefix: String): String = prefix.trim().uppercase().removeSuffix("_DL").removeSuffix("_MINI")
 
 fun cmeFuturesProduct(symbol: String): CmeFuturesProduct? {
-    val product = sessionProducts[futuresProductCode(symbol)] ?: return null
+    val code = futuresProductCode(symbol)
+    val product = sessionProducts[code] ?: calendarProducts[code]?.takeIf { CmeTradingCalendars.schedule(symbol) != null } ?: return null
     val prefix = symbol.substringBefore(':', "")
     return product.takeIf { prefix.isEmpty() || exchangeCode(prefix) == product.exchange }
 }
@@ -51,7 +59,7 @@ fun cmeFuturesProduct(instrument: Instrument): CmeFuturesProduct? {
     return product.takeIf { spec.exchange == null || exchangeCode(spec.exchange) == product.exchange }
 }
 
-/** Products with a common 17:00–16:00 Chicago electronic session. */
+/** Products with a built-in template or a published schedule. */
 fun usesCmeElectronicSession(symbol: String): Boolean = cmeFuturesProduct(symbol) != null
 
 fun usesCmeElectronicSession(instrument: Instrument): Boolean = cmeFuturesProduct(instrument) != null
@@ -75,7 +83,9 @@ fun cmeElectronicSessionAt(timeMs: Long): CmeElectronicSession? {
 
 /** Rebuild selected buckets from ordered, unique broker candles. The rebuild starts at a bucket boundary. */
 fun aggregateCmeElectronicBars(source: List<Candle>, frame: Timeframe, coveredFrom: Long,
-    previous: List<Candle> = emptyList(), rebuildFrom: Long? = null): List<Candle> {
+    previous: List<Candle> = emptyList(), rebuildFrom: Long? = null, symbol: String = "",
+    snapshot: CmeSnapshot = CmeTradingCalendars.snapshots.value): List<Candle> {
+    val schedule = snapshot.schedule(symbol)
     if (source.isEmpty()) return emptyList()
     val first = if (rebuildFrom != null) maxOf(coveredFrom, rebuildFrom) else coveredFrom
     val startIndex = source.firstAtOrAfter(first)
@@ -83,10 +93,10 @@ fun aggregateCmeElectronicBars(source: List<Candle>, frame: Timeframe, coveredFr
         if (rebuildFrom != null && coveredFrom < rebuildFrom) {
             addAll(previous.subList(previous.firstAtOrAfter(coveredFrom), previous.firstAtOrAfter(rebuildFrom)))
         }
-        var session = cmeElectronicSessionAt(first)
+        var session = cmeSessionOrTemplate(schedule, first)
         for (i in startIndex until source.size) {
             val bar = source[i]
-            if (session?.contains(bar.timeMs) != true) session = cmeElectronicSessionAt(bar.timeMs)
+            if (session?.contains(bar.timeMs) != true) session = cmeSessionOrTemplate(schedule, bar.timeMs)
             val bucket = session?.bucketStart(bar.timeMs, frame) ?: continue
             if (bucket < first) continue
             val last = lastOrNull()

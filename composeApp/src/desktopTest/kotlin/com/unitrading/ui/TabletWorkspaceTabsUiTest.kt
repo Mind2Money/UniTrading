@@ -58,7 +58,8 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("chart-style-menu").performScrollTo().performClick()
         onNodeWithTag("chart-style-LINE").performClick()
         waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.styleForChart("main") == ChartStyle.LINE }
-        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("chart-style-menu").performScrollTo().performClick()
         onNodeWithTag("chart-style-HOLLOW").performClick()
@@ -66,7 +67,8 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-OTHRZ6").performClick()
         onNodeWithTag("interval-inline-1").performScrollTo().performClick()
-        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-THRDZ6").performClick()
@@ -146,7 +148,8 @@ class TabletWorkspaceTabsUiTest {
             val start = firstVisible()
             assertTrue(start > 0)
 
-            onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+            onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+            onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
             waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
             onNodeWithTag("chart-symbol").performClick()
             onNodeWithTag("symbol-option-${base.other.symbol}").performClick()
@@ -199,7 +202,8 @@ class TabletWorkspaceTabsUiTest {
         }
         repeat(3) { zoomIn() }
         val firstView = viewport()
-        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-copy").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("chart-view-c1").fetchSemanticsNodes().isNotEmpty() }
         assertTrue(runtime.indicatorsForChart("c1").apply(secondSettings))
         repeat(2) { zoomIn() }
@@ -247,15 +251,15 @@ class TabletWorkspaceTabsUiTest {
             val tradeBar = onNodeWithTag("desktop-terminal-bar").fetchSemanticsNode().boundsInRoot
             val figures = onNodeWithTag("tablet-account-bar").fetchSemanticsNode().boundsInRoot
             assertTrue(rail.width <= 64f && header.height <= 44f, "Tablet controls must leave more chart space")
-            assertTrue(figures.top >= tradeBar.top && figures.bottom <= tradeBar.bottom, "Account figures must share the trade bar")
-            onNodeWithTag("tablet-trade-divider").assertExists()
+            assertTrue(figures.top >= tradeBar.bottom && figures.bottom <= height, "Funds must stay below the terminal")
+            onNodeWithTag("desktop-funds-fold").assertIsDisplayed()
             onNodeWithTag("daily-pnl-value").assertExists()
             onNodeWithTag("drawdown-room-value", useUnmergedTree = true).assertExists()
-            listOf("浮动盈亏", "已用保证金", "可用保证金", "保证金比例").forEach { onNodeWithText(it).assertDoesNotExist() }
+            listOf("已用保证金", "可用保证金", "保证金比例").forEach { onNodeWithText(it).assertDoesNotExist() }
             assertTrue(accountToggle.top >= header.top && accountToggle.bottom <= header.bottom && accountToggle.right <= width)
             assertTrue(header.bottom <= chart.top && order.right >= width - 12f && market.bottom <= order.top && order.bottom <= terminal.top)
             onNodeWithTag("open-order").assertDoesNotExist()
-            onNodeWithTag("flatten-selected-account").assertDoesNotExist()
+            onNodeWithTag("flatten-selected-account").assertIsDisplayed()
             onNodeWithTag("tablet-account-toggle").performClick()
             onNodeWithTag("quick-login-picker").assertIsDisplayed()
             onNodeWithTag("quick-account-picker").assertIsDisplayed()
@@ -286,9 +290,20 @@ class TabletWorkspaceTabsUiTest {
                 .also { it.parentFile.mkdirs() }
             ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", screenshot)
 
-            onNodeWithTag("rail-order").performClick()
+            if (width < 950) {
+                onNodeWithTag("desktop-order").assertDoesNotExist()
+                onNodeWithTag("rail-order").performClick()
+                onNodeWithTag("tablet-drawer-scrim").assertIsDisplayed()
+            } else {
+                onNodeWithTag("tablet-drawer").assertDoesNotExist()
+                onNodeWithTag("desktop-market").assertDoesNotExist()
+            }
             onNodeWithTag("desktop-order").assertIsDisplayed()
-            assertTrue(onNodeWithTag("desktop-order").fetchSemanticsNode().boundsInRoot.width <= 272f)
+            val orderBounds = onNodeWithTag("desktop-order").fetchSemanticsNode().boundsInRoot
+            if (height > width) {
+                onNodeWithTag("tablet-bottom-order").assertIsDisplayed()
+                assertTrue(orderBounds.width <= 431f && orderBounds.top > height * .25f && orderBounds.bottom <= height)
+            } else assertTrue(orderBounds.width <= if (width < 950) 328f else 272f)
             onNodeWithTag("order-estimates-toggle").assertIsDisplayed()
             onNodeWithTag("order-quantity").assertExists()
             onNodeWithTag("review-order").assertIsDisplayed()
@@ -298,7 +313,7 @@ class TabletWorkspaceTabsUiTest {
             onNodeWithTag("fullscreen-ticket-close").performClick()
             onNodeWithTag("desktop-order").assertDoesNotExist()
             onNodeWithTag("rail-market").performClick()
-            assertTrue(onNodeWithTag("desktop-sidebar").fetchSemanticsNode().boundsInRoot.width <= 280f)
+            assertTrue(onNodeWithTag("desktop-sidebar").fetchSemanticsNode().boundsInRoot.width <= if (width < 950) 328f else 280f)
             val marketShot = File("../artifacts/desktop-tabs/tablet-${platform.name.lowercase()}-${width}x${height}-market.png")
                 .also { it.parentFile.mkdirs() }
             ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", marketShot)
@@ -308,17 +323,18 @@ class TabletWorkspaceTabsUiTest {
                 .also { it.parentFile.mkdirs() }
             ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", analyticsShot)
             onNodeWithTag("rail-analytics").performClick()
-            onNodeWithTag("rail-market").performClick()
+            onNodeWithTag("desktop-analytics").assertDoesNotExist()
+            onNodeWithTag("desktop-market").assertDoesNotExist()
             onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
             onNodeWithTag("chart-layout-TWO_COLUMNS").assertExists()
             onNodeWithText("平仓全部子账户？").assertDoesNotExist()
             onNodeWithTag("chart-layout-SINGLE").performClick()
             onNodeWithTag("rail-terminal").performClick()
             val openTradeBar = onNodeWithTag("desktop-terminal-bar").fetchSemanticsNode().boundsInRoot
-            val actions = onNodeWithTag("tablet-terminal-flatten-actions").fetchSemanticsNode().boundsInRoot
+            val actions = onNodeWithTag("tablet-flatten-actions").fetchSemanticsNode().boundsInRoot
             val selected = onNodeWithTag("flatten-selected-account").fetchSemanticsNode().boundsInRoot
             val all = onNodeWithTag("flatten-all-accounts").fetchSemanticsNode().boundsInRoot
-            assertTrue(actions.top >= openTradeBar.bottom && selected.right + 7f <= all.left && selected.height >= 40f && all.height >= 40f)
+            assertTrue(actions.bottom <= openTradeBar.top && actions.left >= chart.right - 1f && selected.right + 7f <= all.left && selected.height >= 40f && all.height >= 40f)
             val trading = File("../artifacts/desktop-tabs/tablet-${platform.name.lowercase()}-${width}x${height}-trading.png")
                 .also { it.parentFile.mkdirs() }
             ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", trading)
@@ -328,7 +344,9 @@ class TabletWorkspaceTabsUiTest {
             onNodeWithTag("cancel-bulk-flatten").performClick()
             onNodeWithTag("flatten-all-accounts").performClick()
             onNodeWithText("平仓全部子账户？").assertExists()
-            onNodeWithTag("confirm-bulk-flatten").assertTextEquals("确认平仓全部子账户")
+            onNodeWithTag("tablet-flatten-scope").assertIsDisplayed()
+            onNodeWithTag("confirm-bulk-flatten").assertIsDisplayed().assertTextContains("确认平仓全部", substring = true)
+                .assertTextContains("个子账户", substring = true)
             onNodeWithTag("cancel-bulk-flatten").performClick()
             assertEquals(initialPositions, broker.openSession(account.id).state.value.positions.size, "Cancellation must not close positions")
         }
@@ -400,7 +418,7 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("desktop-workspace").assertIsDisplayed()
         onNodeWithTag("desktop-panel-rail").assertIsDisplayed()
         onNodeWithTag("tablet-account-toggle").assertIsDisplayed()
-        onNodeWithTag("tablet-terminal-flatten-actions").assertIsDisplayed()
+        onNodeWithTag("tablet-flatten-actions").assertIsDisplayed()
         val chartToolbar = onNodeWithTag("chart-toolbar").fetchSemanticsNode().boundsInRoot
         val header = onNodeWithTag("tablet-workspace-header").fetchSemanticsNode().boundsInRoot
         val order = onNodeWithTag("rail-order").fetchSemanticsNode().boundsInRoot
@@ -424,7 +442,11 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("nav-4").assertDoesNotExist()
         onNodeWithTag("workspace-price-main", useUnmergedTree = true).assertTextEquals("5,500.00")
         onNodeWithTag("workspace-change-main", useUnmergedTree = true).assertTextContains("−0.90%", substring = true)
-        clickAndSettle(onNodeWithTag("chart-new-workspace").performScrollTo())
+        clickAndSettle(onNodeWithTag("chart-new-workspace").assertIsDisplayed())
+        onNodeWithTag("workspace-tab-c1").assertDoesNotExist()
+        onNodeWithTag("workspace-copy").assertIsDisplayed()
+        assertTrue(onNodeWithTag("workspace-new-menu").fetchSemanticsNode().boundsInRoot.width in 241f..245f)
+        clickAndSettle(onNodeWithTag("workspace-blank").assertIsDisplayed())
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("detach-workspace-main").assertDoesNotExist()
         onNodeWithTag("detach-workspace-c1").assertDoesNotExist()
@@ -479,12 +501,26 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("tablet-workspace-header").assertIsDisplayed()
         onNodeWithTag("desktop-workspace").assertIsDisplayed()
         onNodeWithTag("rail-order").assertIsDisplayed()
+        onNodeWithTag("rail-order").performClick()
+        mainClock.advanceTimeBy(500)
+        onNodeWithTag("tablet-bottom-order").assertIsDisplayed()
+        onNodeWithTag("tablet-drawer").assertDoesNotExist()
+        onNodeWithTag("desktop-order").assertIsDisplayed()
+        onNodeWithTag("rail-market").performClick()
+        onNodeWithTag("desktop-order").assertDoesNotExist()
+        onNodeWithTag("desktop-market").assertIsDisplayed()
+        onNodeWithTag("tablet-drawer-scrim").performClick()
+        onNodeWithTag("tablet-drawer").assertDoesNotExist()
         onNodeWithTag("open-order").assertDoesNotExist()
         onNodeWithTag("tablet-account-toggle").performClick()
         onNodeWithTag("quick-account-picker").assertIsDisplayed()
         onNodeWithTag("tablet-account-toggle").performClick()
         onNodeWithTag("rail-analytics").assertExists()
-        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-tab-c1").assertDoesNotExist()
+        onNodeWithTag("workspace-copy").assertIsDisplayed()
+        assertTrue(onNodeWithTag("workspace-new-menu").fetchSemanticsNode().boundsInRoot.width in 241f..245f)
+        onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("detach-workspace-c1").assertDoesNotExist()
         onNodeWithTag("workspace-tab-main").performClick()
@@ -502,7 +538,8 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("desktop-workspace").assertIsDisplayed()
         onNodeWithTag("rail-analytics").assertExists()
         onNodeWithTag("tablet-account-toggle").assertIsDisplayed()
-        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
+        onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("detach-workspace-c1").assertDoesNotExist()
         onNodeWithTag("workspace-tab-main").performClick()

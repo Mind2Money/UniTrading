@@ -22,7 +22,7 @@ internal fun ChartSessionControls(
     onSession: (ChartSession) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val chipColors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
+    val chipColors = AssistChipDefaults.assistChipColors(containerColor = toolbarSurface(colors.surfaceContainerHigh.copy(alpha = .94f)),
         labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant)
     val customHours = custom?.let { "${replayCutoffText(it.start)}–${replayCutoffText(it.end)}" }
     val regularLabel = if (customHours == null) "RTH" else "RTH · $customHours"
@@ -30,9 +30,9 @@ internal fun ChartSessionControls(
     Box {
         AssistChip(onClick = { sessionOpen = true }, modifier = Modifier.testTag("chart-session-menu"),
             label = { Text(if (session == ChartSession.REGULAR) regularLabel else "ETH") },
-            leadingIcon = { Icon(AppIcons.History, "图表交易时段", Modifier.size(18.dp)) },
+            leadingIcon = { Icon(SettingsGlyph.session, "图表交易时段", Modifier.size(18.dp)) },
             colors = chipColors, border = BorderStroke(1.dp, colors.outlineVariant))
-        ChartToolMenu(sessionOpen, { sessionOpen = false }, "图表交易时段", AppIcons.History, Modifier) {
+        ChartToolMenu(sessionOpen, { sessionOpen = false }, "图表交易时段", SettingsGlyph.session, Modifier) {
             ChartSession.entries.forEach { option ->
                 val label = when {
                     option == ChartSession.ELECTRONIC -> "ETH · ${option.label}"

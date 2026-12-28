@@ -202,6 +202,11 @@ class DemoBroker(
         }
     }
 
+    /** Only for local demo accounts. Never convert a reduction into a new opposite-side order. */
+    suspend fun reducePosition(accountId: String, requestId: String, reviewed: Position, lots: Long): TradeResult =
+        submit(accountId, requestId, Command(CommandKind.CLOSE, entityId = reviewed.id,
+            expectedVersion = reviewed.version, closeLots = lots))
+
     private suspend fun submit(accountId: String, requestId: String, command: Command): TradeResult = mutex.withLock {
         val result = execute(accountId, requestId, command)
         publish()
@@ -227,8 +232,15 @@ class DemoBroker(
                     val position = working.positions.firstOrNull { it.id == command.entityId }
                         ?: throw IllegalArgumentException("仓位已关闭或不属于当前账户")
                     val quote = freshQuote(position.symbol, currentMarket())
-                    val trade = close(working, position, closePrice(position.side, quote), "手动平仓")
-                    TradeResult(true, "已平仓", trade.id)
+                    val exit = closePrice(position.side, quote)
+                    if (command.closeLots == null) {
+                        val trade = close(working, position, exit, "手动平仓")
+                        TradeResult(true, "已平仓", trade.id)
+                    } else {
+                        require(command.expectedVersion == position.version) { "仓位已更新，请重新选择" }
+                        val trade = reduce(working, position, command.closeLots, exit)
+                        TradeResult(true, "已部分平仓", trade.id)
+                    }
                 }
                 CommandKind.CANCEL -> {
                     val order = working.orders.firstOrNull { it.id == command.entityId }
@@ -391,6 +403,26 @@ class DemoBroker(
         pendingTradeFills.add(TradeFill(ledger.accountId, "entry:$soundEpoch:${position.id}", position.id, OrderRole.ENTRY,
             request.symbol, request.side, request.kind, opensPosition = true, partial = false))
         return position
+    }
+
+    // The snapshot format assigns a position id to exactly one open or closed lot.
+    // Archive the reviewed id and allocate a fresh id for the protected remainder.
+    private fun reduce(ledger: Ledger, position: Position, lots: Long, exit: Long): ClosedTrade {
+        val spec = bySymbol.getValue(position.symbol)
+        require(lots > 0L && lots < position.lotsHundredths) { "请输入小于持仓量的正数" }
+        val left = position.lotsHundredths - lots
+        validateVolume(spec, lots)
+        validateVolume(spec, left)
+        val partFee = commission(spec, lots)
+        val remainingFee = commission(spec, left)
+        require(checkedAdd(partFee, remainingFee) == position.entryFeeMicros) { "无法按该数量精确分摊开仓费用" }
+        val index = ledger.positions.indexOf(position)
+        val remainder = position.copy(id = id("position"), version = 1, lotsHundredths = left,
+            marginMicros = requiredMargin(spec, left, position.entryPrice), entryFeeMicros = remainingFee)
+        val trade = close(ledger, position.copy(lotsHundredths = lots, entryFeeMicros = partFee), exit, "部分平仓")
+        ledger.positions.add(index, remainder)
+        event(ledger, "剩余仓位 ${remainder.id} ${position.symbol} ${spec.formatQuantity(left)} ${spec.quantityUnit}")
+        return trade
     }
 
     private fun close(ledger: Ledger, position: Position, exit: Long, reason: String): ClosedTrade {
@@ -766,9 +798,12 @@ class DemoBroker(
                 require(record.timeMs in settings.startTimeMs..time)
                 val command = record.command
                 if (command.kind != CommandKind.MODIFY_ORDER) require(command.entryPrice == null)
+                if (command.kind != CommandKind.CLOSE) require(command.closeLots == null)
                 when (command.kind) {
                     CommandKind.PLACE -> require(command.order != null && command.entityId == null && command.expectedVersion == null && command.stopLoss == null && command.takeProfit == null)
-                    CommandKind.CLOSE, CommandKind.CANCEL -> require(command.order == null && command.entityId != null && command.expectedVersion == null && command.stopLoss == null && command.takeProfit == null)
+                    CommandKind.CLOSE -> require(command.order == null && command.entityId != null &&
+                        (command.expectedVersion == null) == (command.closeLots == null) && command.stopLoss == null && command.takeProfit == null)
+                    CommandKind.CANCEL -> require(command.order == null && command.entityId != null && command.expectedVersion == null && command.stopLoss == null && command.takeProfit == null)
                     CommandKind.PROTECT, CommandKind.PROTECT_ORDER -> require(command.order == null && command.entityId != null && command.expectedVersion != null)
                     CommandKind.MODIFY_ORDER -> require(command.order == null && command.entityId != null && command.expectedVersion != null && command.entryPrice != null && command.stopLoss == null && command.takeProfit == null)
                 }
@@ -784,8 +819,10 @@ class DemoBroker(
                     when (command.kind) {
                         CommandKind.CLOSE -> {
                             checkId(requireNotNull(command.entityId), "position", unique = false)
+                            if (command.closeLots != null) require(command.closeLots > 0 && requireNotNull(command.expectedVersion) > 0)
                             state.trades.firstOrNull { it.id == record.result.entityId }?.let {
                                 require(it.positionId == command.entityId)
+                                if (command.closeLots != null) require(it.lotsHundredths == command.closeLots && it.reason == "部分平仓")
                             }
                         }
                         CommandKind.CANCEL, CommandKind.PROTECT, CommandKind.MODIFY_ORDER, CommandKind.PROTECT_ORDER -> require(record.result.entityId == command.entityId)
@@ -819,9 +856,11 @@ private data class SubmissionTerms(val quoted: Terms, val fill: Terms?, val quot
 
 @Serializable
 private enum class CommandKind { PLACE, CLOSE, CANCEL, PROTECT, MODIFY_ORDER, PROTECT_ORDER }
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 private data class Command(val kind: CommandKind, val order: OrderRequest? = null, val entityId: String? = null,
-    val expectedVersion: Long? = null, val stopLoss: Long? = null, val takeProfit: Long? = null, val entryPrice: Long? = null)
+    val expectedVersion: Long? = null, val stopLoss: Long? = null, val takeProfit: Long? = null, val entryPrice: Long? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val closeLots: Long? = null)
 @Serializable
 private data class CommandRecord(val command: Command, val result: TradeResult, val timeMs: Long)
 @Serializable

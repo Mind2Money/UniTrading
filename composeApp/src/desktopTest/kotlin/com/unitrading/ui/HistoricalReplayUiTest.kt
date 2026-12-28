@@ -439,6 +439,15 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("replay-realized").assertTextContains("-2.50", substring = true)
         compose.onNodeWithTag("replay-daily-pnl").assertTextContains("-2.50", substring = true)
         assertTrue(chartHistory() == "1")
+        fun toggleTradeMarks() {
+            compose.onNodeWithTag("drawing-hide-menu").performScrollTo().performClick()
+            compose.onNodeWithTag("drawing-hide-history").performClick()
+        }
+        toggleTradeMarks()
+        assertTrue(chartHistory() == "0")
+        compose.onNodeWithTag("replay-trade-count").assertTextContains("成交 1 笔", substring = true)
+        toggleTradeMarks()
+        assertTrue(chartHistory() == "1")
         compose.onNodeWithTag("replay-history-toggle").performClick()
         assertTrue(chartHistory() == "0")
         compose.onNodeWithTag("replay-history-toggle").performClick()
@@ -607,7 +616,7 @@ class HistoricalReplayUiTest {
         for ((tag, label) in mapOf("plot-reset" to "重置图表视图", "plot-menu-BUY-MARKET" to "买入市价",
             "plot-remove-indicators" to "个指标", "plot-remove-drawings" to "个绘图")) {
             val row = compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
-            row.assertMenuFontSize(16.sp)
+            row.assertMenuFontSize(14.sp)
             row.assertMenuSingleLine()
         }
         compose.onNodeWithTag("plot-stop-limit-unavailable").assertDoesNotExist()

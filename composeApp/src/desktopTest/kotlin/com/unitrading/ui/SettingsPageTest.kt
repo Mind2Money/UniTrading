@@ -39,6 +39,48 @@ class SettingsPageTest {
         return runtime
     }
 
+    @Test fun cooldownIsSearchableAndHardModeRequiresConfirmation() {
+        render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
+        compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-search").performTextReplacement("冷静期")
+        compose.onNodeWithTag("edit-loss-cooldown").assertIsDisplayed().performClick()
+        val threshold = compose.onNodeWithTag("cooldown-loss")
+        threshold.assertTextContains("100").performTextReplacement("-10")
+        compose.onNodeWithTag("save-cooldown-settings").assertIsNotEnabled()
+        threshold.performTextReplacement("1.125")
+        compose.onNodeWithTag("save-cooldown-settings").assertIsNotEnabled()
+        threshold.performTextReplacement("0")
+        compose.onNodeWithTag("save-cooldown-settings").assertIsEnabled()
+        threshold.performTextReplacement("100.25")
+        compose.onNodeWithTag("cooldown-minutes").performTextReplacement("0")
+        compose.onNodeWithTag("save-cooldown-settings").assertIsNotEnabled()
+        compose.onNodeWithTag("cooldown-minutes").performTextReplacement("10")
+        compose.onNodeWithTag("cooldown-hard").performScrollTo().performClick()
+        compose.onNodeWithTag("save-cooldown-settings").assertIsEnabled().performClick()
+        compose.onNodeWithText("≥ 100.25", substring = true, useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("confirm-hard-cooldown").assertIsDisplayed()
+    }
+
+    @Test fun desktopDensityAndSidebarAreSearchableAndIndependentOfTrading() {
+        val runtime = render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
+        val prefs = runtime.tradingPreferences
+        val trade = prefs.preferences.value
+        compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-search").performTextReplacement("界面密度")
+        compose.onNodeWithTag("settings-ui-density-COMPACT").assertIsDisplayed().performClick()
+        compose.waitUntil(5000) { prefs.desktopAppearance.value.density == DesktopDensity.COMPACT }
+        compose.onNodeWithTag("settings-search").performTextReplacement("右侧导航")
+        compose.onNodeWithTag("settings-icons-only").assertIsDisplayed().performClick()
+        compose.waitUntil(5000) { prefs.desktopAppearance.value.iconsOnly }
+        compose.onNodeWithTag("settings-rail-items").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("rail-visible-ANALYSIS").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("rail-visible-ORDER").assertDoesNotExist()
+        compose.onNodeWithTag("rail-apply").performClick()
+        compose.waitUntil(5000) { "ANALYSIS" in prefs.desktopAppearance.value.hiddenRail }
+        compose.onNodeWithTag("rail-analytics").assertDoesNotExist()
+        assertEquals(trade, prefs.preferences.value)
+    }
+
     @Test fun desktopSearchReturnsUsableRowsAcrossCategories() {
         render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
         compose.onNodeWithTag("open-settings").performClick()
@@ -165,6 +207,10 @@ class SettingsPageTest {
             compose.onNodeWithTag("nav-3").performClick()
             compose.onNodeWithTag("settings-font-STANDARD").assertDoesNotExist()
             compose.onNodeWithTag("settings-nav-SETTINGS_RISK").assertDoesNotExist()
+            compose.onNodeWithTag("edit-loss-cooldown").performScrollTo().performClick()
+            compose.onNodeWithTag("cooldown-loss").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("cooldown-minutes").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("cancel-cooldown-settings").performClick()
             compose.onNodeWithTag("edit-account-order-limits").performScrollTo().performClick()
             compose.onNodeWithText("最大持仓（张，留空不限）", useUnmergedTree = true).assertExists()
             compose.onNodeWithTag("cancel-account-order-limits").performClick()
@@ -232,6 +278,7 @@ class SettingsPageTest {
     @Test fun tabletCanSaveReplayRetentionSeparatelyFromChartRetention() {
         val runtime = render(width = 1100, height = 900, platform = ChartPlatform.ANDROID)
         compose.onNodeWithTag("open-settings").performClick()
+        compose.onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").assertIsDisplayed().performClick()
         compose.onNodeWithTag("settings-replay-cache").performScrollTo().performClick()
         val input = compose.onNodeWithTag("replay-cache-count-input")
         input.performTextInput("1200")

@@ -78,11 +78,11 @@ class ChartContextMenuUiTest {
             "plot-remove-drawings" to "个绘图", "plot-settings" to "设置")
         for ((tag, label) in rows) {
             val row = compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
-            row.assertMenuFontSize(16.sp)
+            row.assertMenuFontSize(14.sp)
             row.assertMenuSingleLine()
         }
-        compose.onNodeWithText("Alt + R", useUnmergedTree = true).assertMenuFontSize(16.sp)
-        compose.onNodeWithText("Shift + T", useUnmergedTree = true).assertMenuFontSize(16.sp)
+        compose.onNodeWithText("Alt + R", useUnmergedTree = true).assertMenuFontSize(14.sp)
+        compose.onNodeWithText("Shift + T", useUnmergedTree = true).assertMenuFontSize(14.sp)
         val label = compose.onNode(hasText("打开下单面板", substring = true), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val shortcut = compose.onNodeWithText("Shift + T", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue(label.right < shortcut.left, "The shortcut and label must not overlap")
@@ -277,6 +277,12 @@ class ChartContextMenuUiTest {
         chart().performMouseInput { click(Offset(size.width * .7f, size.height * .7f)) }
         chart().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.V) } }
         compose.waitForIdle()
+        // Ctrl+V previews a copy. The next click on the plot commits its location.
+        assertEquals(1, runtime.drawings.drawings.size)
+        assertEquals(1, runtime.drawings.pasting.size)
+        chart().performMouseInput { click(Offset(size.width * .6f, size.height * .35f)) }
+        compose.waitForIdle()
+        assertTrue(runtime.drawings.pasting.isEmpty())
         assertEquals(2, runtime.drawings.drawings.size)
         assertNotEquals(runtime.drawings.drawings[0].id, runtime.drawings.drawings[1].id)
         assertTrue(broker.placed.isEmpty())
@@ -595,6 +601,7 @@ class ChartContextMenuUiTest {
 
     @Test fun atTheLastPriceOnlyMarketsRemainWithinTheSpread() {
         render()
+        assertFalse("拖动设置止损" in chart().fetchSemanticsNode().config[OrderTagButtons])
         val quote = Quote(549_975, 550_025, broker.time, lastTrade = 550_000)
         compose.runOnIdle { broker.market.value = broker.market.value.copy(quotes = mapOf(broker.spec.symbol to quote)) }
         compose.waitForIdle()

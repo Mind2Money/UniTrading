@@ -18,8 +18,8 @@ class AnalyticsTradeCacheTest {
     @Test fun restoresRecentTradesWithoutCrossingAccountsOrDoubleCounting() = runTest {
         val store = MemorySnapshotStore()
         val initial = AnalyticsTradeCache(store, clock)
-        val known = trade("1", 4, 5_000_000)
-        val expired = trade("2", 31, 9_000_000)
+        val known = trade("1", 90, 5_000_000)
+        val expired = trade("2", 200, 9_000_000)
         initial.update("broker", "child-a", listOf(known, expired))
         initial.update("broker", "child-b", listOf(trade("1", 2, -3_000_000)))
         val reopened = AnalyticsTradeCache(store, clock)
@@ -32,9 +32,48 @@ class AnalyticsTradeCacheTest {
         val amended = known.copy(netPnlMicros = 4_000_000)
         reopened.update("broker", "child-a", listOf(amended))
         assertEquals(amended, reopened.rows.value["broker"]?.get("child-a")?.first())
-        now += 31.days
+        now = Instant.parse("2027-05-11T12:00:00Z")
         reopened.update("broker", "child-a", emptyList())
         assertTrue(reopened.rows.value.isEmpty())
+    }
+
+    @Test fun retainsTheExactSixCalendarMonthBoundaryInUtcIncludingShortMonths() = runTest {
+        for ((today, cutoff) in listOf(
+            "2026-11-11" to "2026-05-11", // 184 days
+            "2027-04-01" to "2026-10-01",
+            "2025-08-31" to "2025-02-28",
+            "2024-08-31" to "2024-02-29",
+        )) {
+            now = Instant.parse("${today}T00:15:30.123Z")
+            val limit = Instant.parse("${cutoff}T00:15:30.123Z").toEpochMilliseconds()
+            val boundary = trade("boundary", 0, 1_000_000).copy(closedAtMs = limit)
+            val expired = boundary.copy(id = "expired", closedAtMs = limit - 1)
+            val newer = boundary.copy(id = "newer", closedAtMs = limit + 1)
+            val store = MemorySnapshotStore()
+            val cache = AnalyticsTradeCache(store, clock)
+            cache.update("broker", "a", listOf(expired, boundary, newer))
+            assertEquals(listOf(boundary, newer), cache.rows.value["broker"]?.get("a"), today)
+            assertFalse("expired" in store.read("analytics-trades-v1")!!, today)
+        }
+    }
+
+    @Test fun pruningALongRunningCacheRechecksTimeAndPersistsExpiryWithoutNewSnapshots() = runTest {
+        val store = MemorySnapshotStore()
+        val cache = AnalyticsTradeCache(store, clock)
+        val boundary = trade("boundary", 0, 1_000_000)
+        val later = boundary.copy(id = "later", closedAtMs = boundary.closedAtMs + 1)
+        now += 1.days
+        cache.update("broker", "a", listOf(boundary, later))
+        now = Instant.parse("2027-05-11T12:00:00Z")
+        cache.prune()
+        assertEquals(listOf(boundary, later), cache.rows.value["broker"]?.get("a"))
+        now = Instant.parse("2027-05-11T12:00:00.001Z")
+        cache.prune()
+        assertEquals(listOf(later), cache.rows.value["broker"]?.get("a"))
+        assertFalse("boundary" in store.read("analytics-trades-v1")!!)
+        val reopened = AnalyticsTradeCache(store, clock)
+        reopened.prune()
+        assertEquals(cache.rows.value, reopened.rows.value)
     }
 
     @Test fun aSnapshotDropsTheCachedTradesItNoLongerHasInItsRangeAndKeepsOlderOnes() = runTest {
@@ -121,22 +160,22 @@ class AnalyticsTradeCacheTest {
 
     /**
      * The documented limit of the rule: a trade the broker withdrew that was the earliest of its contract cannot be told
-     * from one that left the broker's window, so it stays until the 30-day trim.
+     * from one that left the broker's window, so it stays until the six-month trim.
      */
-    @Test fun aWithdrawnTradeThatWasItsContractsEarliestStaysUntilTheThirtyDayTrim() = runTest {
+    @Test fun aWithdrawnTradeThatWasItsContractsEarliestStaysUntilTheSixMonthTrim() = runTest {
         val cache = AnalyticsTradeCache(MemorySnapshotStore(), clock)
         val withdrawn = trade("pair-101", 4, 50_000_000)
         val kept = trade("pair-102", 2, -20_000_000)
         cache.update("tradovate", "a", listOf(withdrawn, kept))
         cache.update("tradovate", "a", listOf(kept))
         assertEquals(listOf(withdrawn, kept), cache.rows.value["tradovate"]?.get("a"))
-        now += 27.days
+        now = Instant.parse("2027-05-08T12:00:00Z") // Cutoff falls between Nov 7 and Nov 9.
         cache.update("tradovate", "a", listOf(kept))
         assertEquals(listOf(kept), cache.rows.value["tradovate"]?.get("a"))
     }
 
-    /** The trim runs when the file is read too, so trades past 30 days leave it in a run where no login updates the cache. */
-    @Test fun loadingDropsTradesOlderThanThirtyDaysAndRewritesTheFileOnlyWhenThatRemovedAny() = runTest {
+    /** Loading trims the file even in a run where no login updates the cache. */
+    @Test fun loadingDropsTradesOlderThanSixMonthsAndRewritesTheFileOnlyWhenThatRemovedAny() = runTest {
         val memory = MemorySnapshotStore()
         var writes = 0
         val store = object : SnapshotStore {
@@ -149,10 +188,10 @@ class AnalyticsTradeCacheTest {
             update("login-b", "y", listOf(trade("other", 25, 3_000_000)))
         }
         writes = 0
-        // Nothing is past 30 days yet: reading the file leaves it as it is.
+        // Nothing has expired yet: reading the file leaves it as it is.
         AnalyticsTradeCache(store, clock).prune()
         assertEquals(0, writes)
-        now += 11.days
+        now = Instant.parse("2027-05-01T12:00:00Z")
         val reopened = AnalyticsTradeCache(store, clock)
         reopened.prune()
         assertEquals(mapOf("login-a" to mapOf("x" to listOf(recent))), reopened.rows.value)
@@ -164,12 +203,12 @@ class AnalyticsTradeCacheTest {
         assertEquals(1, writes)
     }
 
-    @Test fun trimsToThirtyDaysAfterReconcilingWithTheWholeSnapshot() = runTest {
+    @Test fun trimsToSixMonthsAfterReconcilingWithTheWholeSnapshot() = runTest {
         val cache = AnalyticsTradeCache(MemorySnapshotStore(), clock)
         val recent = trade("recent", 3, 1_000_000)
         cache.update("broker", "a", listOf(trade("replaced", 20, 2_000_000), recent))
-        // The snapshot reaches back past the 30 days kept, so it covers everything cached; only its own trades remain.
-        cache.update("broker", "a", listOf(trade("ancient", 45, 6_000_000), recent))
+        // The snapshot reaches beyond six months, so it covers everything cached; only its own recent trades remain.
+        cache.update("broker", "a", listOf(trade("ancient", 200, 6_000_000), recent))
         assertEquals(listOf(recent), cache.rows.value["broker"]?.get("a"))
     }
 

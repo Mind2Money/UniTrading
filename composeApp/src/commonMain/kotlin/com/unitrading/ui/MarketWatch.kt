@@ -41,6 +41,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.time.Clock
+import kotlin.time.Instant
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.datetime.LocalDate
+import androidx.compose.runtime.saveable.rememberSaveable
 
 @Composable
 internal fun MarketWatch(
@@ -82,6 +87,19 @@ internal fun MarketWatch(
     val symbols = lists[broker].orEmpty()
     val activity = remember(account) { marketActivities(account) }
     val quotes = rememberLazyListState()
+    val desktopWatch = desktopReview && panel
+    var dense by rememberSaveable(broker) { mutableStateOf(false) }
+    var grouped by rememberSaveable(broker) { mutableStateOf(false) }
+    val index = remember(catalog.instruments) { catalog.instruments.associateBy { it.symbol } }
+    val sections = remember(symbols, grouped, desktopWatch, index) {
+        if (desktopWatch && grouped) symbols.groupBy { key ->
+            val row = index[key]
+            if (row?.isContinuous == true) "连续合约" else row?.category?.ifBlank { "其他" } ?: "其他"
+        } else mapOf("" to symbols)
+    }
+    val today = remember(statusNow / 86_400_000L) {
+        Instant.fromEpochMilliseconds(statusNow).toLocalDateTime(TimeZone.UTC).date
+    }
     LaunchedEffect(preferences, broker, catalog.instruments.isEmpty()) {
         preferences.initialize(broker, catalog.instruments, selected)
     }
@@ -121,6 +139,7 @@ internal fun MarketWatch(
                 Icon(AppIcons.Check, "完成编辑")
             }
             else {
+                if (panel) HelpShortcut("03-06", "help-watchlist", 34.dp, "查看合约换月帮助")
                 ActionIcon(AppIcons.Sync, "更新连续合约", "market-refresh", enabled = market.connected && !refreshing) {
                     refreshScope.launch {
                         refreshing = true; refreshError = null
@@ -195,7 +214,30 @@ internal fun MarketWatch(
         } else if (editing && symbols.isNotEmpty()) {
             WatchListEditor(symbols, { update(it) }, Modifier.weight(1f).fillMaxWidth().testTag("market-quotes"), quotes.firstVisibleItemIndex)
         } else {
-            if (!editing && symbols.isNotEmpty()) QuoteListHeader()
+            if (!editing && symbols.isNotEmpty()) {
+                if (desktopWatch) Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val labels = listOf(reviewText("详细", "Detail"), reviewText("紧凑", "Compact"))
+                    Row(Modifier.weight(1f).background(colors.Raised, MaterialTheme.shapes.small).padding(2.dp)) {
+                        labels.forEachIndexed { i, label ->
+                            val active = dense == (i == 1)
+                            TextButton({ dense = i == 1 }, Modifier.weight(1f).height(30.dp)
+                                .testTag("watch-mode-$i").semantics { this.selected = active },
+                                shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(0.dp),
+                                colors = ButtonDefaults.textButtonColors(containerColor = if (active) colors.Surface else Color.Transparent)) {
+                                Text(label, color = if (active) colors.Accent else colors.Muted, style = type.labelMedium, maxLines = 1)
+                            }
+                        }
+                    }
+                    TextButton({ grouped = !grouped }, Modifier.height(34.dp).testTag("watch-group")
+                        .semantics { this.selected = grouped }, contentPadding = PaddingValues(horizontal = 5.dp)) {
+                        if (grouped) Icon(AppIcons.Check, null, Modifier.size(15.dp))
+                        Text(reviewText("按类别", "Group"), color = if (grouped) colors.Accent else colors.Muted,
+                            style = type.labelMedium)
+                    }
+                }
+                QuoteListHeader()
+            }
             LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("market-quotes"), quotes) {
                 if (symbols.isEmpty()) item {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -203,20 +245,28 @@ internal fun MarketWatch(
                         TextButton({ adding = true }) { Text("添加交易品种") }
                     }
                 }
-                items(symbols, key = { it }) { symbol ->
-                    val instrument = catalog.instruments.firstOrNull { it.symbol == symbol }
-                    if (instrument != null) {
-                        // An unconfirmed continuous row keeps its last confirmed contract's prices; orders still wait.
-                        key(plugin, instrument.priceSymbol, account.accountId) {
-                            val quote = market.quotes[instrument.priceSymbol]
-                            val status = marketSessionState(instrument, quote, market.connected, statusNow, if (remote) connectedAt else statusNow, market.sessionCalendar)
-                            MarketQuoteRow(instrument, quote,
-                                activity[instrument.priceSymbol] ?: MarketActivity(), symbol == selected,
-                                connected = market.connected, sessionState = status, onClick = { onSymbol(symbol) },
-                                showMonthDetails = plugin is com.unitrading.tradovate.TradovateBroker,
-                                onBind = if (instrument.isContinuous && binding != null) ({ bindingSymbol = symbol }) else null)
-                        }
-                    } else Text("$symbol · 等待合约加载", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.Muted, style = type.bodySmall)
+                sections.forEach { (section, rows) ->
+                    if (section.isNotEmpty()) item {
+                        Text("$section · ${rows.size}", Modifier.fillMaxWidth().background(colors.Raised)
+                            .padding(horizontal = 14.dp, vertical = 5.dp), color = colors.Muted, style = type.labelMedium)
+                    }
+                    items(rows, key = { it }) { symbol ->
+                        val instrument = index[symbol]
+                        if (instrument != null) {
+                            // An unconfirmed continuous row keeps its last confirmed contract's prices; orders still wait.
+                            key(plugin, instrument.priceSymbol, account.accountId) {
+                                val quote = market.quotes[instrument.priceSymbol]
+                                val status = marketSessionState(instrument, quote, market.connected, statusNow, if (remote) connectedAt else statusNow, market.sessionCalendar)
+                                MarketQuoteRow(instrument, quote,
+                                    activity[instrument.priceSymbol] ?: MarketActivity(), symbol == selected,
+                                    connected = market.connected, sessionState = status, onClick = { onSymbol(symbol) },
+                                    compact = desktopWatch && dense,
+                                    expiry = if (desktopWatch) watchExpiry(instrument, index, today) else null,
+                                    showMonthDetails = plugin is com.unitrading.tradovate.TradovateBroker,
+                                    onBind = if (instrument.isContinuous && binding != null) ({ bindingSymbol = symbol }) else null)
+                            }
+                        } else Text("$symbol · 等待合约加载", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.Muted, style = type.bodySmall)
+                    }
                 }
             }
         }
@@ -229,6 +279,12 @@ internal fun MarketWatch(
             onDismiss = { bindingSymbol = null },
         )
     }
+}
+
+/** Only a broker-supplied expiry for the actual contract can trigger a reminder. No month inference. */
+internal fun watchExpiry(instrument: Instrument, catalog: Map<String, Instrument>, today: LocalDate): LocalDate? {
+    val dated = if (instrument.isContinuous) instrument.executionSymbol?.let(catalog::get) else instrument
+    return dated?.futures?.expirationDate?.takeIf { it.toEpochDays() - today.toEpochDays() <= 7 }
 }
 
 /** Column captions, once for the whole list. */
@@ -279,7 +335,7 @@ internal fun MarketQuoteRow(
     instrument: Instrument, quote: Quote?, activity: MarketActivity, selected: Boolean,
     connected: Boolean = true, sessionState: MarketSessionState = if (!connected) MarketSessionState.DISCONNECTED else if (quote != null) MarketSessionState.OPEN else MarketSessionState.WAITING,
     onClick: () -> Unit, onBind: (() -> Unit)? = null,
-    showMonthDetails: Boolean = false,
+    showMonthDetails: Boolean = false, compact: Boolean = false, expiry: LocalDate? = null,
 ) {
     val colors = TradingColors
     val markers = listOf(
@@ -327,14 +383,15 @@ internal fun MarketQuoteRow(
             onLongClickLabel = if (onBind != null) language.render("手动绑定到期合约") else null, onLongClick = onBind)
         .semantics { stateDescription = language.render(activity.description); this.selected = selected }) {
         val stacked = maxWidth < 280.dp || LocalDensity.current.fontScale > 1.15f
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val symbol: @Composable (Modifier) -> Unit = { m -> Column(m) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     androidx.compose.material3.Text(instrument.symbol, color = colors.Ink, style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     StatusDot(if (sessionState == MarketSessionState.OPEN) colors.Profit else colors.Muted,
                         Modifier.testTag("market-session-${instrument.symbol}").semantics { contentDescription = language.render("市场状态：${sessionState.label}") }, size = 6.dp)
                 }
-                Text(watchSubtitle(instrument), color = colors.Muted, style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!compact || instrument.isContinuous) Text(watchSubtitle(instrument), color = colors.Muted, style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("涨跌 $dailyChange", Modifier.testTag("market-change-${instrument.symbol}").semantics {
                     contentDescription = language.render("当日涨跌幅 $dailyChange，按最新成交与券商结算价计算")
                 }, color = when { dailyDirection > 0 -> colors.UpText; dailyDirection < 0 -> colors.DownText; else -> colors.Muted },
@@ -359,6 +416,8 @@ internal fun MarketQuoteRow(
                 QuotePrice("Bid 卖出", quote?.let { instrument.formatPrice(it.bid) }, quoteColor(bidDirection), time, Modifier.weight(QuotePriceWeight), stacked = false)
                 QuotePrice("Ask 买入", quote?.let { instrument.formatPrice(it.ask) }, quoteColor(askDirection), spread, Modifier.weight(QuotePriceWeight), stacked = false)
             }
+            if (expiry != null) Text(reviewText("${instrument.executionLabel} 到期 $expiry · 请核对换月", "${instrument.executionLabel} expiry $expiry · Check rollover"),
+                Modifier.testTag("watch-expiry-${instrument.symbol}"), color = colors.Loss, style = type.labelSmall)
             if (showMonthDetails && instrument.isContinuous) {
                 val status = instrument.tradeSymbolStatus.orEmpty()
                 // Keep the routing status intact. Only the watch row omits this informational prefix.

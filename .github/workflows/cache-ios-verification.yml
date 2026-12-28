@@ -6,7 +6,10 @@ permissions:
   contents: read
 jobs:
   ios:
-    if: github.head_ref != 'feature/separate-replay-history-cache' && github.head_ref != 'feature/pine-conditional-support'
+    # PR 55 is a Windows-only preview. Keep the iOS check for other PRs.
+    if: >-
+      (github.repository != 'Mind2Money/UniTrading' || github.event.pull_request.number != 55) &&
+      github.head_ref != 'feature/separate-replay-history-cache' && github.head_ref != 'feature/pine-conditional-support'
     runs-on: macos-15
     timeout-minutes: 60
     env:

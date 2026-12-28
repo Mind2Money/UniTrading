@@ -66,6 +66,21 @@ data class SavedChartView(
 /** The key a series' view is kept under: the same symbol and interval share one view in every chart and at every broker. */
 fun chartViewKey(symbol: String, timeframe: Timeframe) = "$symbol|${timeframe.id}"
 
+/** A live chart's price axis. The manual scale belongs to the series, the maximized layout to the tab. */
+class ChartTabAxis {
+    private var key: String? = null
+    private var manual: PriceScale? = null
+    // Null means split. As with a series view key, the main chart has an empty prefix.
+    internal var priceOnlyChartId: String? = null
+
+    internal fun restore(viewKey: String): PriceScale? = manual.takeIf { key == viewKey }
+
+    internal fun keep(viewKey: String, scale: PriceScale?) {
+        key = viewKey
+        manual = scale
+    }
+}
+
 @Serializable
 private data class SavedChartViews(val views: List<Entry> = emptyList(), val count: Double? = null) {
     @Serializable data class Entry(val key: String, val view: SavedChartView)

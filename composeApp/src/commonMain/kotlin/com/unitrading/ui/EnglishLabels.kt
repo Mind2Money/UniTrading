@@ -83,6 +83,13 @@ private val english by lazy {
 private fun populate(addLabels: (String) -> Unit) {
     addLabels("""
 单笔风险|Risk per trade
+亏损后冷静期|Post-loss cooldown
+剩余|Remaining
+冷静期未能保存|Could not save the cooldown
+已暂停开仓和加仓|New entries and additions paused
+请输入有效的余额降幅|Enter a valid balance drop amount
+请输入有效的冷静时长|Enter a valid cooldown duration
+硬冻结期间无法修改或停用冷静期|You cannot edit or disable an active hard freeze
 预估盈亏|Est. P&L
 添加止损|Add stop
 添加止盈|Add target
@@ -150,6 +157,9 @@ private fun populate(addLabels: (String) -> Unit) {
 请手动确认月份|Confirm the month manually
 收盘价和成交量无法唯一匹配|Close and volume do not identify a unique month
 缺少完整交易日历或日线数据|Incomplete trading calendar or daily bars
+已使用 CME 日历|CME calendar applied
+TDV 日线核对未完成|TDV daily bar verification incomplete
+CME 交易日收盘价与成交量匹配（非券商确认）|CME trading date close and volume match (unconfirmed by broker)
 请手动更新|Refresh manually
 行情权限不足|Market data permission required
 实时行情权限不足|Real-time quotes not authorized
@@ -1598,6 +1608,7 @@ SL 盈亏|SL P/L
 拖动回放控制栏|Drag replay controls
 拖动图表平移|Drag to pan
 拖动工具条|Drag toolbar
+取消选择|Deselect
 拖动指标窗口上沿调整高度|Drag the top of an indicator pane to resize
 拖动排序|Drag to reorder
 拖动收藏栏|Drag favorites
@@ -2484,6 +2495,12 @@ SL 盈亏|SL P/L
 等待中|Waiting
 等待主力合约确认|Awaiting contract confirmation
 等待交易商提供历史 K 线|Waiting for broker history
+交易商未返回历史 K 线|The broker returned no historical bars
+历史行情请求超时|The history request timed out
+历史行情服务暂不可用，请稍后重试|Historical data is temporarily unavailable. Please try again later.
+交易商拒绝了历史行情请求，请检查行情权限|The broker rejected the history request. Check your market data permissions.
+历史行情加载失败，请检查连接|Could not load history. Check your connection.
+实时 K 线订阅失败，图表仅显示历史数据|Live bar subscription failed. Showing history only.
 等待券商交易日数据|Waiting for broker trade date
 等待券商当日盈亏数据|Waiting for broker daily P&L
 等待券商数据|Awaiting broker data
@@ -3055,10 +3072,13 @@ SL 盈亏|SL P/L
 随附 Pine 指标源码校验失败|Bundled indicator validation failed
 随附指标|Bundled indicators
 隐藏|Hide
-隐藏仓位和订单|Hide positions and orders
+隐藏持仓|Hide positions
+隐藏交易记录|Hide trade history
+隐藏警报|Hide alerts
+部分隐藏|Partially hidden
 隐藏密码|Hide password
 隐藏所有|Hide all
-隐藏所有图形|Hide all shapes
+图表可见性|Chart visibility
 隐藏指标|Hide indicators
 隐藏授权码|Hide code
 隐藏绘图|Hide drawings

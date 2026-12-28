@@ -2,6 +2,7 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -150,6 +151,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
     var tab by remember(id) { mutableStateOf(IndicatorSettingsTab.INPUTS) }
     var editingColor by remember(id) { mutableStateOf<String?>(null) }
     var editingReferenceColor by remember(id) { mutableStateOf<Int?>(null) }
+    val tablet = LocalTabletWorkspace.current
     val isPine = config.kind == IndicatorKind.PINE
     val source = draft.pineSource ?: DEFAULT_PINE_SOURCE
     val licensed = source.startsWith(LICENSED_PINE)
@@ -243,7 +245,7 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
         val displayTitle = if (config.kind == IndicatorKind.PINE && LocalLanguage.current == UiLanguage.CHINESE)
             pineChineseSetting(title) else title
         val tabs = IndicatorSettingsTab.entries
-        ChartSettingsPanel("$displayTitle 设置", AppIcons.Tune, "indicator-settings", 680.dp, "indicator-settings-close", dismiss,
+        ChartSettingsPanel("$displayTitle 设置", AppIcons.Tune, "indicator-settings", if (tablet) 760.dp else 680.dp, "indicator-settings-close", dismiss,
             tabs.map { it.label }, tab.ordinal, { "indicator-settings-tab-" + tabs[it].name.lowercase() },
             { tab = tabs[it] }, enabled = !saving, footer = {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -266,18 +268,21 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
             val issue = pineFailure ?: error ?: previewError?.takeIf { source.isNotBlank() }
             issue?.let {
                 val text = if (!isPine) it else "${candidate?.indicatorTitle() ?: displayTitle} · $it"
-                Text(text, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.error.copy(.07f))
+                val errorArea = if (tablet) Modifier.heightIn(max = 56.dp).verticalScroll(rememberScrollState()) else Modifier
+                Text(text, errorArea.fillMaxWidth().background(MaterialTheme.colorScheme.error.copy(.07f))
                     .padding(horizontal = side, vertical = 6.dp)
                     .testTag("indicator-pine-error").semantics { liveRegion = LiveRegionMode.Polite },
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             val scroll = remember(tab) { ScrollState(0) }
             if (isPine) {
-                Box(Modifier.padding(horizontal = side)) { PineFilterBar(filter, !saving) { filter = it } }
+                if (!tablet) Box(Modifier.padding(horizontal = side)) { PineFilterBar(filter, !saving) { filter = it } }
                 LaunchedEffect(filter) { scroll.scrollTo(0) }
             }
             Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll)
                 .padding(horizontal = side, vertical = 6.dp)) {
+                // Let the filter scroll out of the way of tablet input fields when the IME is open.
+                if (tablet && isPine) PineFilterBar(filter, !saving) { filter = it }
                 if (tab == IndicatorSettingsTab.VISIBILITY) {
                     SettingsBlock { IndicatorVisibilityEditor(draft.visibility, !saving, filter) { update(draft.copy(visibility = it)) } }
                 } else if (draft.kind == IndicatorKind.PINE) {

@@ -30,6 +30,10 @@ class ProtectionResizer(
         val increasing: Boolean,
         // Only quantities handed to the wire may arrive late after a newer net position.
         val dispatched: MutableMap<String, Long>,
+        val fence: CopyWriteFence?,
+        // A previous partial fill of the very same confirmed copy basket can
+        // already have resized one or both legs when the next fill arrives.
+        val priorCoverage: Long?,
     )
     private val PendingOrder.remaining get() = request.lotsHundredths - filledLotsHundredths
     private fun Plan.needsEdit(order: PendingOrder) = order.remaining > position.lotsHundredths ||
@@ -63,7 +67,12 @@ class ProtectionResizer(
         changed(before, after, positionId, followGrowth = false)
 
     /** Opt in per adapter. An intentionally partial bracket must never be scaled up. */
-    fun changed(before: AccountSnapshot, after: AccountSnapshot, positionId: String, followGrowth: Boolean) {
+    fun changed(before: AccountSnapshot, after: AccountSnapshot, positionId: String, followGrowth: Boolean) =
+        changed(before, after, positionId, followGrowth, null)
+
+    /** A paused Copy worker withdraws permission for unsent follower-only growth adjustments. */
+    fun changed(before: AccountSnapshot, after: AccountSnapshot, positionId: String,
+                followGrowth: Boolean, fence: CopyWriteFence?, priorCoverage: Long? = null) {
         if (before.accountId != after.accountId) return
         val account = before.accountId
         val key = account to positionId
@@ -97,7 +106,7 @@ class ProtectionResizer(
             return
         }
         if (!full && prior.none { it.remaining > p.lotsHundredths }) return
-        val plan = Plan(account, p, prior.associateBy { it.id }, full, increasing, pending)
+        val plan = Plan(account, p, prior.associateBy { it.id }, full, increasing, pending, fence, priorCoverage)
         plans[key] = plan
         scope.launch { run(key, plan) }
     }
@@ -115,7 +124,7 @@ class ProtectionResizer(
                 (if (plan.trackCoverage) {
                     leg.filledLotsHundredths != 0L || leg.remaining <= 0 ||
                         (leg.remaining != baseline.remaining && leg.remaining != p.lotsHundredths &&
-                            leg.remaining != plan.dispatched[leg.id])
+                            leg.remaining != plan.priorCoverage && leg.remaining != plan.dispatched[leg.id])
                 } else leg.request.lotsHundredths > baseline.request.lotsHundredths) ||
                 leg.filledLotsHundredths < baseline.filledLotsHundredths ||
                 leg.filledLotsHundredths !in 0..leg.request.lotsHundredths ||
@@ -132,7 +141,7 @@ class ProtectionResizer(
     /** Also used inside the transport's final write gate. Never overwrite a newer price or an unrelated quantity. */
     fun valid(write: ProtectionShrink): Boolean {
         val plan = plans[write.account to write.position.id] ?: return false
-        return plan.position === write.position && current(plan)?.any { it == write.order } == true &&
+        return plan.fence?.allowsSend() != false && plan.position === write.position && current(plan)?.any { it == write.order } == true &&
             write.total * 100 == write.position.lotsHundredths + write.order.filledLotsHundredths &&
             plan.needsEdit(write.order)
     }
@@ -148,7 +157,7 @@ class ProtectionResizer(
             repeat(if (plan.trackCoverage) 200 else 100) {
                 dispatch.withLock {
                     val edit = mutex.withLock select@{
-                        if (plans[key] !== plan) return
+                        if (plans[key] !== plan || plan.fence?.allowsSend() == false) return
                         if (!ready(plan.account)) return@select null
                         val active = current(plan) ?: return@select null
                         val order = active.filter { plan.needsEdit(it) }

@@ -95,7 +95,7 @@ internal sealed interface Confirmation {
     data class Place(val request: OrderRequest, val fromChart: Boolean = false, val fromKeys: Boolean = false,
         val reversing: Position? = null, val closing: Position? = null,
         val ticket: com.unitrading.app.TicketReview? = null) : Confirmation
-    data class Close(val position: Position) : Confirmation
+    data class Close(val position: Position, val chooseDemoSize: Boolean = false) : Confirmation
     data class Cancel(val order: PendingOrder) : Confirmation
     data object Reset : Confirmation
 }

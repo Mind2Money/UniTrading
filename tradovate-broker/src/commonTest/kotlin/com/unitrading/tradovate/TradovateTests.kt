@@ -129,6 +129,138 @@ class MockTradovateWire : TradovateWire {
 }
 
 class TradovateTests {
+    @Test fun optionalCopyEntryUsesPlainMarketOrOnlyTheRequestedTarget() = runTest {
+        for (tp in listOf(null, 5_510_000_000L)) {
+            val (broker, wire) = ready()
+            val account = broker.openSession("100")
+            val result = withContext(CopyOrderOrigin + CopyWriteFence { true }) {
+                account.placeOrder("optional", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100, takeProfit = tp))
+            }
+            assertTrue(result.accepted, result.message)
+            val sent = wire.requests.single { it.path.startsWith("order/") }
+            assertEquals(if (tp == null) "order/placeorder" else "order/placeoso", sent.path)
+            val body = assertNotNull(sent.body)
+            assertEquals(true, body.bool("isAutomated"))
+            assertEquals("Market", body.str("orderType"))
+            assertNull(body["bracket2"])
+            if (tp == null) assertNull(body["bracket1"])
+            else assertEquals("Limit", body.getValue("bracket1").jsonObject.str("orderType"))
+        }
+    }
+
+    @Test fun copyRemovalRequiresTheExactCancelledOrderAndNoFill() = runTest {
+        val (broker, wire) = ready()
+        suspend fun update(status: String, qty: Int) {
+            wire.account.entity("order", obj("""{"id":711,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"$status","cumQty":$qty}"""))
+            runCurrent()
+        }
+        suspend fun cancelled() = broker.copyProtectionCancelled("100", "MESZ6", "711")
+        assertFalse(cancelled())
+        update("Working", 0)
+        assertFalse(cancelled())
+        update("Canceled", 0)
+        assertTrue(cancelled())
+        assertFalse(broker.copyProtectionCancelled("101", "MESZ6", "711"))
+        assertFalse(broker.copyProtectionCancelled("100", "MESH7", "711"))
+        update("Canceled", 1)
+        assertFalse(cancelled())
+        update("Filled", 1)
+        assertFalse(cancelled())
+    }
+
+    @Test fun copyFenceIsRecheckedAtRestAdmissionAndRefusalLeavesNoPendingWrite() = runTest {
+        val (broker, wire) = ready()
+        val account = broker.openSession("100")
+        val order = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
+        var checks = 0
+        val result = withContext(CopyOrderOrigin + CopyWriteFence { ++checks == 1 }) {
+            account.placeOrder("copy-stale", order)
+        }
+        assertEquals(CommandOutcome.NOT_SENT, result.outcome)
+        assertEquals(2, checks)
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+        assertTrue(broker.market.value.tradingReady)
+        assertTrue(account.placeOrder("manual-next", order).accepted)
+        assertEquals(false, wire.requests.single { it.path == "order/placeorder" }.body!!.bool("isAutomated"))
+    }
+
+    @Test fun copyMarksTheOsoAndPreservesTheEntryId() = runTest {
+        val (broker, wire) = ready()
+        val account = broker.openSession("100")
+        val order = OrderRequest("MESZ6", Side.BUY, OrderKind.LIMIT, 100, 5_499_000_000, 5_490_000_000, 5_510_000_000)
+        val result = withContext(CopyOrderOrigin + CopyWriteFence { true }) { account.placeOrder("copy-entry", order) }
+        assertTrue(result.accepted, result.message)
+        assertEquals("700", result.entityId)
+        assertEquals(true, wire.requests.single { it.path == "order/placeoso" }.body!!.bool("isAutomated"))
+        assertEquals(result, withContext(CopyOrderOrigin + CopyWriteFence { true }) { account.placeOrder("copy-entry", order) })
+        assertEquals(1, wire.requests.count { it.path.startsWith("order/") })
+    }
+
+    @Test fun copyRepriceDoesNotChangeTheNextManualCancelOnTheSameAccount() = runTest {
+        val (broker, wire) = ready()
+        val account = broker.openSession("100")
+        wire.account.entity("order", obj("""{"id":710,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working","timestamp":"$TEST_INSTANT"}"""))
+        wire.account.entity("orderVersion", obj("""{"id":1110,"orderId":710,"orderQty":1,"orderType":"Stop","stopPrice":5510}"""))
+        runCurrent()
+        val changed = withContext(CopyOrderOrigin) { account.modifyOrder("copy-edit", "710", 1110, 5_511_000_000) }
+        assertTrue(changed.accepted, changed.message)
+        assertEquals(true, wire.requests.single { it.path == "order/modifyorder" }.body!!.bool("isAutomated"))
+        wire.account.entity("orderVersion", obj("""{"id":1111,"orderId":710,"orderQty":1,"orderType":"Stop","stopPrice":5511}"""))
+        runCurrent()
+        assertTrue(account.cancelOrder("manual-cancel", "710").accepted)
+        assertEquals(false, wire.requests.single { it.path == "order/cancelorder" }.body!!.bool("isAutomated"))
+    }
+
+    @Test fun withdrawnCopyCloseNeverReachesRest() = runTest {
+        val (broker, wire) = ready()
+        wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        val account = broker.openSession("100")
+        val result = withContext(CopyOrderOrigin + CopyWriteFence { false }) {
+            account.closePosition("paused-copy", account.state.value.positions.single().id)
+        }
+        assertEquals(CommandOutcome.NOT_SENT, result.outcome)
+        assertTrue(wire.requests.none { it.path.startsWith("order/") })
+        assertTrue(broker.market.value.tradingReady)
+    }
+
+    @Test fun unknownCopyLiquidationRecoversFromAccountEventsWithoutASecondWrite() = runTest {
+        val (broker, wire) = ready()
+        val account = broker.openSession("100")
+        suspend fun push(type: String, row: String) = wire.account.entity(type, obj(row))
+        suspend fun position(qty: Int) = push("position", """{"id":900,"accountId":100,"contractId":200,"netPos":$qty,"netPrice":5500,"timestamp":"$TEST_INSTANT"}""")
+        position(1)
+        runCurrent()
+        wire.failWrite = true
+        val receipt = withContext(CopyOrderOrigin + CopyWriteFence { true }) {
+            account.closePosition("copy-close", account.state.value.positions.single().id)
+        }
+        assertEquals(CommandOutcome.UNKNOWN, receipt.outcome)
+        assertFalse(broker.market.value.tradingReady)
+        wire.failWrite = false
+        advanceTimeBy(539)
+        push("order", """{"id":710,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Filled"}""")
+        push("fill", """{"id":510,"orderId":710,"contractId":200,"action":"Sell","qty":1,"price":5500,"active":true,"timestamp":"$TEST_INSTANT"}""")
+        position(0)
+        runCurrent()
+        assertTrue(broker.market.value.tradingReady)
+        assertTrue(account.state.value.holdingsComplete)
+        assertTrue(account.state.value.positions.isEmpty() && account.state.value.orders.isEmpty())
+        assertEquals(Side.SELL, account.state.value.executions.single().side)
+        assertEquals(100L, account.state.value.executions.single().lotsHundredths)
+        assertEquals(1, wire.requests.count { it.path == "order/liquidateposition" })
+    }
+
+    @Test fun copyLiquidationIsAutomated() = runTest {
+        val (broker, wire) = ready()
+        wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        val account = broker.openSession("100")
+        val result = withContext(CopyOrderOrigin) { account.closePosition("copy-close", account.state.value.positions.single().id) }
+        assertTrue(result.accepted, result.message)
+        assertEquals(true, wire.requests.single { it.path == "order/liquidateposition" }.body!!.bool("isAutomated"))
+    }
+
     @Test fun marketAddWithOco() = marketSync(long = true, oco = true)
     @Test fun marketAddWithOsoReceipt() = marketSync(long = true, oco = false)
     @Test fun shortAddAndReduce() = marketSync(long = false, oco = true)

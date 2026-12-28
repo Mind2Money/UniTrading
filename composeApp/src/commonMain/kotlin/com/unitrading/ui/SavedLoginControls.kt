@@ -78,8 +78,8 @@ internal fun SavedLoginControls(runtime: TradingRuntime, grouped: Boolean = fals
         }, danger = true, enabled = !restoring && !busy, width = 480.dp) {
         ReviewSummary(reviewText("将断开本机保存的 $count 个登录", "Disconnect $count saved logins on this device"),
             "Tradovate  ·  Rithmic  ·  Hyperprop")
-        Text(reviewText("将删除登录状态、API 密钥和本机缓存的平仓记录。",
-            "Saved sign-ins, API keys and cached closed trades will be removed."))
+        Text(reviewText("将删除登录状态、API 密钥和本机缓存的交易分析平仓记录，包括历史补查和对账单导入数据。",
+            "Saved sign-ins, API keys and locally cached trade analytics will be removed, including history checks and imported trades."))
         if (browser) Text(reviewText("同时清除 Tradovate Demo 和 Live 登录窗口内的账号、密码和网站数据。",
             "This also clears usernames, passwords and site data in both Tradovate sign-in windows (Demo and Live)."))
         Text(reviewText("外部浏览器不受影响。不会平仓或撤单。",
