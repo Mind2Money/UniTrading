@@ -105,6 +105,27 @@ plot(ranges.width(high, low))
 - `request.security()` 可返回由基本值、坐标、自定义数据对象及其数组组成的结果。`request.security_lower_tf()` 可逐根返回自定义对象，包括含数组字段的对象。跨周期对象按请求的数据快照复制，绘图对象、映射和矩阵暂不可传输。
 - `time_tradingday` 返回交易日期当天 UTC 零点的 Unix 毫秒值。`time("D")` 与 `time_close("D")` 返回交易时段的日线开盘和收盘时间。CME 电子盘中，晚间开盘归入下一交易日。回放中的 `timenow` 使用当前回放时钟。
 
+## 公司资料与外部数据
+
+脚本可读取 UniTrading 提供给本次计算的只读数据快照。当前 TDV 和 Rithmic 连接没有接入下面列出的外部数据集。Pine 代码不会发起新的外部网络连接、下载仓库或额外订阅券商行情。测试用的模拟数据只存在于测试程序中。
+
+- `request.earnings`、`request.dividends` 和 `request.splits` 对已识别的期货合约返回 `na`，并在日志提示没有公司事件。VWAP 以财报、分红或拆股为锚点时，在首个有效事件之前保持缺值。
+- `request.financial` 按品种、字段和报告周期取值。`request.economic` 按国家或地区代码和字段取值。`request.quandl` 按数据集和列序号取值。`barmerge.gaps_on` 只在收到新值的柱上给出数据，休市时发布的值在下一根可用柱出现。回放时只使用回放时钟之前或当时已发布的记录。
+- `request.currency_rate` 读取开盘时已经发布的日汇率。支持同币种和反向换算。无有效汇率时，默认报错，设置 `ignore_invalid_currency=true` 可返回 `na`。普通 `request.security` 的跨币种换算仍受原有数据源限制。
+- `request.seed` 在指定数据集自己的日线历史上计算表达式或元组，按已收线时间对齐，没有新数据时保持缺值。仅在该数据集内应用 `calc_bars_count`。
+- 对无效品种或缺失的数据集，支持 `ignore_invalid_symbol` 的上述函数默认报错，设为 `true` 后返回缺值并记录提示。错误的参数类型、字段类别和序号仍会报错。
+- `syminfo` 新增公司行业、股本、评级、目标价等字段，并可读取 `earnings.future_*` 和 `dividends.future_*`。这些字段使用当前可见的品种资料快照。回放时，未知发布时间和尚未发布的快照均不可见。资料缺失时数值、行业和板块为 `na`，ISIN 为空字符串。时间 K 线上 `aggressor_side` 为 `na`。
+
+示例脚本保留收盘价曲线，并只在分红数据可用时显示税后每股分红。
+
+```pine
+//@version=6
+indicator("分红事件", overlay=true)
+amount = request.dividends(syminfo.tickerid, dividends.net, gaps=barmerge.gaps_on, ignore_invalid_symbol=true)
+plot(close)
+plot(amount, "税后分红", display=display.data_window)
+```
+
 ## 会话基线与成交足迹
 
 - 使用 `matrix.row()` 的脚本可以用更长的历史预热，例如 Session Pulse v2 的 20 个会话基线。计算上限为 1 分钟 60,000 根、5 分钟 12,000 根，实际样本量取决于已加载的历史和券商可补齐的数据。
@@ -174,6 +195,8 @@ plot(rawClose, "Close", color.orange)
 ```
 
 按目标周期和交易时段取得原始行情，按回放时钟截断后，才计算平均 K 线。首根开盘价取可用历史首根原始开收均值，其后取上一根合成开收均值。递推时保留小数，成交量沿用原始值。若平台历史起点或会话不同，初始值可能不同。只有明确请求的价格序列使用合成值，委托、报价与警报触发价仍使用实际行情。
+
+`ticker.renko`、`ticker.kagi`、`ticker.linebreak` 和 `ticker.pointfigure` 可构造独立的图表代码，并与 `ticker.standard`、`ticker.modify` 和 `ticker.inherit` 配合使用。Renko 的 `source` 传入字符串 `"Close"` 或 `"OHLC"`，点数图使用 `"hl"` 或 `"close"`。读取这些图形的价格时，运行环境需提供相同品种、周期、时段和构图参数的柱数据。缺少对应数据源时脚本明确报错。已有数据源但尚未收线时返回缺值。同一时间段内形成的多个砖块按数据源顺序保留。
 
 用 `runtime.calculation.mode == runtime.calculation.mode.alert` 判断当前是否为独立警报计算。普通图表及回放使用 `runtime.calculation.mode.chart`。同品种警报可在请求的品种位置直接写 `ticker.heikinashi(syminfo.tickerid)`。警报仍限制跨品种和无法静态确定品种的请求。
 

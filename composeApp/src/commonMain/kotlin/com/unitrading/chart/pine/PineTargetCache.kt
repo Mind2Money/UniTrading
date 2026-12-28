@@ -6,7 +6,8 @@ import com.unitrading.broker.Instrument
 internal typealias PineTargetSeries = Pair<List<PineSecurityWindow>, List<Any?>>
 
 internal data class PineTargetPlan(val script: PineScript, val nested: Boolean, val intrabar: Boolean,
-    val incremental: Boolean = false, val peerIncremental: Boolean = false, val lowerColumns: Int = 0)
+    val incremental: Boolean = false, val peerIncremental: Boolean = false, val lowerColumns: Int = 0,
+    val readsMetadata: Boolean = false)
 
 internal data class PineTargetCheckpoint(val runtime: PineRuntime, val nextBar: Int, val seeds: PineIntrabarState,
     val estimatedBytes: Long,
@@ -18,13 +19,14 @@ internal data class PineTargetEvaluation(val series: PineTargetSeries, val check
 
 internal data class PineTargetSite(
     val scope: String, val call: Int, val resolution: PineResolution, val intrabars: Boolean, val symbol: String,
-    val barsCount: Int = 0, val heikinAshi: Boolean = false,
+    val barsCount: Int = 0, val heikinAshi: Boolean = false, val priceChart: PinePriceChart? = null,
 )
 
 internal data class PineTargetSignature(
     val script: PineScript, val instrument: Instrument, val regular: Boolean, val electronic: Boolean,
     val confirmed: Boolean, val foreground: Int, val background: Int, val inputs: Map<String, String>, val replay: Boolean,
     val mainTickerId: String, val mainPeriod: String, val alertCalculation: Boolean = false,
+    val metadataKey: Any? = null,
 )
 
 /** A single chart script owns this cache, and accesses it from its sequential background worker. */

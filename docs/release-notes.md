@@ -6,6 +6,8 @@
 - 优化密集标记和表格绘制。Pine 性能面板新增计算 P95、调度与准备时间、执行根数、缓存统计和受支持桌面环境下的内存分配量。
 - 补充数组、填充、表格和周期函数的可选参数，修复跨周期收线及等待行情时盘中状态重复更新的问题。可按指标开启严格动态请求检查。
 - 新增 Pine v5 指标导入检查、兼容模式和恢复原稿功能。开发者可分批导出 TA 对照脚本，定位到具体柱和结果列。
+- Pine 指标新增公司资料、财报和分红字段，支持读取已提供的汇率、经济指标、财务数据、Quandl 和 Pine Seeds 数据。缺少数据时按脚本参数返回缺值或明确报错。
+- 支持构造 Renko、Kagi、Line Break 和点数图标识。读取价格需要对应的非标准图行情。修复 VWAP 选择公司事件时在期货上中断的问题。
 
 ## English
 
@@ -13,6 +15,8 @@
 - Improved rendering of dense markers and tables. The Pine performance panel now shows P95 calculation time, scheduling and preparation time, bars evaluated, cache statistics and memory allocated in KiB on supported desktop runtimes.
 - Added optional arguments for arrays, fills, tables and timeframes. Fixed cross-timeframe closes and duplicate intrabar state updates while waiting for data. Strict checks for dynamic requests are available per indicator.
 - Added Pine v5 import checks, a compatibility mode and an option to restore the original draft. Developers can export TA reference scripts in batches and trace differences to a specific bar and output column.
+- Pine indicators can read optional company metadata, corporate events, exchange rates, economic and financial series, Quandl and Pine Seeds snapshots. Missing data returns a missing value or raises a diagnostic according to the request options.
+- Added Renko, Kagi, Line Break and Point & Figure ticker constructors. Reading prices requires the matching chart feed. A missing issuer event on a futures contract no longer interrupts VWAP.
 
 # v2.0.0
 

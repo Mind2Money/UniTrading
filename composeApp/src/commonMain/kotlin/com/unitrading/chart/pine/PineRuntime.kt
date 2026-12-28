@@ -157,6 +157,7 @@ internal class PineRuntime(
     private val chartContext: PineChartContext = PineChartContext.wholeFeed(candles),
     private val budget: PineWorkBudget = requestOrigin?.budget ?: PineWorkBudget(),
     private val heikin: PineHeikinPrices? = null,
+    private val priceChart: PinePriceChart? = null,
 ) {
     private val executionTime = security?.asOf ?: Clock.System.now().toEpochMilliseconds()
     private var logs = PineLogs()
@@ -489,7 +490,9 @@ internal class PineRuntime(
     }
 
     private val factor = pinePriceFactor(instrument)
-    private val marketContext by lazy(LazyThreadSafetyMode.NONE) { PineMarketContext(instrument, factor) }
+    private val marketContext by lazy(LazyThreadSafetyMode.NONE) {
+        PineMarketContext(instrument, factor, security?.metadataFor(instrument.symbol))
+    }
     private val scope = createScope(null, "root")
     private val volumeSeries = mutableMapOf<String, Series>()
     private val volumeTotals = mutableMapOf<String, Double>()
@@ -514,7 +517,8 @@ internal class PineRuntime(
         }
     }
     private val footprintSources by lazy { mutableSetOf<PineFootprintSource>() }
-    private val localSecurity by lazy { PineSecurityContext(emptyMap()) }
+    private val fallbackSecurity = lazy(LazyThreadSafetyMode.NONE) { PineSecurityContext(emptyMap()) }
+    private val localSecurity by fallbackSecurity
     private val parsedInputs = buildMap<Int, Any> {
         for (spec in script.inputs) {
             val raw = inputOverrides[spec.key] ?: continue
@@ -730,7 +734,7 @@ internal class PineRuntime(
         checkCancelled()
         budget.checkTime(activeLine)
         val sources = if (script.usesFootprint) footprintSources.toSet() else emptySet()
-        val warnings = security?.targetWarnings.orEmpty()
+        val warnings = security?.targetWarnings ?: if (fallbackSecurity.isInitialized()) localSecurity.targetWarnings else emptySet()
         val messages = logs.snapshot().let { original ->
             if (warnings.isEmpty() || candles.isEmpty()) original else original + warnings.map {
                 PineLogEntry(PineLogLevel.WARNING, candles.last().timeMs, it, states[candles.lastIndex].realtime)
@@ -795,7 +799,7 @@ internal class PineRuntime(
         val copy = PineRuntime(script, nextCandles, instrument, timeframe, chartForeground, chartBackground,
             lastBarConfirmed, inputOverrides, nextCheckCancelled, nextSecurity, frameResolution, nextFrameWindows,
             if (requestDepth > 0) sessionRegular else nextSecurity?.regular ?: sessionRegular, nextRequestOrigin, requestDepth, chartContext,
-            nextRequestOrigin?.budget ?: budget, heikin?.checkpoint(nextCandles.size))
+            nextRequestOrigin?.budget ?: budget, heikin?.checkpoint(nextCandles.size), priceChart)
         copy.functions = functions.checkpoint()
         copy.textFormats = textFormats
         copy.logs = logs
@@ -1544,7 +1548,7 @@ internal class PineRuntime(
     private fun market(name: String, index: Int): Any? = when (name) {
         "runtime.calculation.mode" -> if (security?.alertCalculation == true) "alert" else "chart"
         "syminfo.ticker" -> instrument.symbol.take(MAX_PINE_TEXT)
-        "syminfo.tickerid" -> if (heikin == null) instrument.symbol.take(MAX_PINE_TEXT) else heikinTickerId
+        "syminfo.tickerid" -> if (heikin == null && priceChart == null) instrument.symbol.take(MAX_PINE_TEXT) else syntheticTickerId
         "syminfo.main_tickerid" -> (requestOrigin?.instrument ?: instrument).symbol.take(MAX_PINE_TEXT)
         "syminfo.root" -> marketContext.root.take(MAX_PINE_TEXT)
         "syminfo.prefix" -> marketContext.prefix.take(MAX_PINE_TEXT)
@@ -1555,6 +1559,9 @@ internal class PineRuntime(
         "syminfo.volumetype" -> "n/a"
         "syminfo.basecurrency" -> marketContext.baseCurrency
         "syminfo.country" -> marketContext.country
+        "syminfo.industry" -> marketContext.metadata?.industry?.take(MAX_PINE_TEXT)
+        "syminfo.sector" -> marketContext.metadata?.sector?.take(MAX_PINE_TEXT)
+        "syminfo.isin" -> marketContext.metadata?.isin.orEmpty().take(MAX_PINE_TEXT)
         "syminfo.session" -> pineNamedSession()
         "session.ismarket" -> pineSessionMarket(index)
         "session.ispremarket", "session.ispostmarket" -> false
@@ -1566,7 +1573,7 @@ internal class PineRuntime(
         "syminfo.timezone" -> exchangeTimeZone.id
         "chart.fg_color" -> PineColor(chartForeground)
         "chart.bg_color" -> PineColor(chartBackground)
-        in pineChartTypeNames -> if (heikin != null) name == "chart.is_heikinashi" else chartContext.type.pineName == name
+        in pineChartTypeNames -> if (heikin != null) name == "chart.is_heikinashi" else (priceChart?.type ?: chartContext.type).pineName == name
         "timeframe.period" -> currentPeriod
         "timeframe.main_period" -> requestOrigin?.resolution?.period ?: currentPeriod
         "timeframe.isticks" -> false // Only time-based chart resolutions currently exist.
@@ -1587,8 +1594,8 @@ internal class PineRuntime(
         else -> boxedNumber(marketNumber(name, index))
     }
 
-    private val heikinTickerId by lazy(LazyThreadSafetyMode.NONE) {
-        PineTicker(instrument.symbol, session = pineNamedSession(), heikinAshi = true).id()
+    private val syntheticTickerId by lazy(LazyThreadSafetyMode.NONE) {
+        PineTicker(instrument.symbol, session = pineNamedSession(), heikinAshi = heikin != null, priceChart = priceChart).id()
     }
 
     private fun openAt(i: Int) = heikin?.open(i) ?: candles[i].open.toDouble()
@@ -1609,7 +1616,7 @@ internal class PineRuntime(
             "high" -> highAt(index) / factor
             "low" -> lowAt(index) / factor
             "close" -> closeAt(index) / factor
-            "bid", "ask" -> missingNumber // Quote values require a 1T resolution, which is unavailable.
+            "bid", "ask", "aggressor_side" -> missingNumber // Tick fields require a 1T resolution, which is unavailable.
             "volume" -> candle.volume?.toDouble() ?: Double.NaN
             "time" -> (frameWindows?.getOrNull(index)?.start ?: candle.timeMs).toDouble()
             "time_close" -> chartTimeWindow(index).timeValue(close = true)
@@ -1641,7 +1648,7 @@ internal class PineRuntime(
             }
             "ta.vwap" -> vwapVariable(index)
             "ta.accdist", "ta.nvi", "ta.pvi", "ta.obv", "ta.pvt", "ta.wad" -> volumeIndicator(name, index)
-            else -> missingNumber
+            else -> marketContext.metadata?.let { pineMetadataNumbers[name]?.read?.invoke(it)?.toDouble() } ?: missingNumber
         }
     }
 
@@ -1925,7 +1932,8 @@ internal class PineRuntime(
 
     private fun call(call: PineExpr.Call, scope: Scope, temporaryArray: Boolean): Any? {
         if (!call.isMethod && call.name == "indicator") return null
-        if (call.request) return security(call, scope)
+        if (call.request || call.financial && requestDepth > 0 && !script.dynamicRequests)
+            return security(call, scope)
         val binding = scope.binding(call.id) { bindCall(call, scope) }
         val plan = binding.plan
         // Only literal arguments are side-effect free. Preserve per-bar work accounting and stay
@@ -1949,7 +1957,15 @@ internal class PineRuntime(
             activeLine = call.line
             val function = plan.function
             return if (function != null) userFunction(function, call.line, args, scope, plan)
-                else builtinCall(binding, call, args, temporaryArray).also { if (plan.literalInput) binding.input = it }
+                else if (call.financial) {
+                    val data = security ?: localSecurity
+                    val key = pineFinancialKey(plan.name, args)
+                    if (script.dynamicRequests && inputOverrides[PINE_STRICT_REQUESTS_INPUT] == "true")
+                        data.checkDynamicRequest(call, scope.key, instrument, currentResolution, sessionRegular,
+                            heikin != null, states[bar], requestDepth, priceChart, key, args.text("currency", "NONE").uppercase())
+                    val interval = chartTimeWindow(bar) ?: return Double.NaN
+                    data.financialValue(key, args, instrument, interval, chartTimeWindow(bar - 1)?.end, states[bar])
+                } else builtinCall(binding, call, args, temporaryArray).also { if (plan.literalInput) binding.input = it }
         } finally {
             args.clear()
             argumentDepth--
@@ -2024,8 +2040,6 @@ internal class PineRuntime(
                 val standard = if (prefix.isEmpty() || ':' in instrument.symbol) instrument.symbol else "$prefix:${instrument.symbol}"
                 return pineTickerCall(name, args, instrument.symbol, pineNamedSession(), standard)
             }
-            "request.earnings", "request.dividends", "request.splits" ->
-                throw PineException("当前行情源不提供财报、分红或拆股数据，无法使用此锚点", call.line)
         }
         plan.record?.let { definition ->
             when {
@@ -2120,10 +2134,55 @@ internal class PineRuntime(
         return if (result !== NoBranch) result else if (plan.booleanResult) false else null
     }
 
+    private fun requestBarsCount(call: PineExpr.Call, scope: Scope, expression: PineExpr?): Int {
+        if (expression == null) return 0
+        val count = pineNumber(eval(expression, scope), call.line)
+        if (!count.isFinite() || count < 0 || count > Int.MAX_VALUE || count % 1 != 0.0)
+            throw PineException("calc_bars_count 需要非负整数", call.line)
+        return count.toInt()
+    }
+
+    private fun validateRequestCapture(call: PineExpr.Call, scope: Scope, expression: PineExpr) {
+        if (scope !== this.scope) {
+            val captures = script.securityCaptures["${scope.key}:${call.id}"]
+            val unsupported = captures?.unsupported ?: pineSecurityReferencesLocal(expression) { name ->
+                scope.variable(name)?.let { it !== this.scope.variable(name) } == true
+            }
+            if (unsupported) throw PineException("跨周期表达式暂不支持引用可变或循环局部变量", call.line)
+        }
+    }
+
+    private fun seed(call: PineExpr.Call, scope: Scope, argument: (String) -> PineExpr?): Any? {
+        fun text(name: String) = eval(requireNotNull(argument(name)), scope) as? String
+            ?: throw PineException("request.seed 的 $name 需要字符串", call.line)
+        val source = text("source")
+        val symbol = text("symbol")
+        val ignore = argument("ignore_invalid_symbol")?.let { pineTruth(eval(it, scope), call.line) } ?: false
+        val count = requestBarsCount(call, scope, argument("calc_bars_count"))
+        val data = security ?: localSecurity
+        val feed = data.externalData.seeds[source to symbol]
+        if (feed == null) {
+            if (!ignore) throw PineException("request.seed 缺少本地数据 $source:$symbol", call.line)
+            data.targetWarnings.add("request.seed 缺少可用数据，已按忽略无效请求设置返回 na。")
+            return script.securityTypes["${scope.key}:${call.id}"].pineMissingValue()
+        }
+        if (requestDepth >= MAX_PINE_REQUEST_DEPTH) throw PineException("跨周期请求嵌套层数超过限制", call.line)
+        if (script.dynamicRequests && inputOverrides[PINE_STRICT_REQUESTS_INPUT] == "true")
+            data.checkDynamicRequest(call, scope.key, feed.instrument, feed.resolution, false, false, states[bar], requestDepth)
+        val expression = requireNotNull(argument("expression"))
+        validateRequestCapture(call, scope, expression)
+        val result = data.seedValue(script, call, scope.key, feed, expression, chartForeground, chartBackground,
+            inputOverrides, checkCancelled, requestOrigin ?: localRequestOrigin, requestDepth, count,
+            chartTimeWindow(bar) ?: data.chartWindow(candles, bar, timeframe, instrument), chartTimeWindow(bar - 1)?.end, states[bar])
+        if (isObjectResult(result)) currentRequests[PineTargetSite(scope.key, call.id, feed.resolution,
+            true, feed.instrument.symbol, count)] = checkNotNull(result)
+        return receiveSecurityValue(result, call.line)
+    }
+
     private fun security(call: PineExpr.Call, scope: Scope): Any? {
         val names = script.arguments.getValue(call.id)
         fun argument(name: String) = call.arguments.getOrNull(names.indexOf(name))?.value
-        argument("currency")?.let {
+        if (!call.financial) argument("currency")?.let {
             val currency = eval(it, scope) as? String ?: throw PineException("${call.name} 的 currency 需要字符串", call.line)
             if (currency != "NONE")
                 throw PineException("${call.name} 无法转换到 $currency：当前行情没有汇率数据", call.line)
@@ -2137,6 +2196,7 @@ internal class PineRuntime(
                 false, instrument.symbol)] = checkNotNull(result)
             return receiveSecurityValue(result, call.line)
         }
+        if (call.name == "request.seed") return seed(call, scope, ::argument)
         val lower = call.name == "request.security_lower_tf"
         val tickerId = eval(requireNotNull(argument("symbol")), scope) as? String
             ?: throw PineException("request.security 的品种必须是字符串", call.line)
@@ -2149,12 +2209,7 @@ internal class PineRuntime(
         val target = if (text.isBlank()) currentResolution else parseResolution(text)
             ?: throw PineException("不支持的跨周期格式：$text", call.line)
         val expression = requireNotNull(argument("expression"))
-        val barsCount = argument("calc_bars_count")?.let { value ->
-            val count = pineNumber(eval(value, scope), call.line)
-            if (!count.isFinite() || count < 0 || count > Int.MAX_VALUE || count % 1 != 0.0)
-                throw PineException("calc_bars_count 需要非负整数", call.line)
-            count.toInt()
-        } ?: 0
+        val barsCount = requestBarsCount(call, scope, argument("calc_bars_count"))
         val requestedInstrument = symbols[symbol] ?: pineResolveSymbol(symbol, instrument, security?.instruments.orEmpty())?.also {
             if (symbols.size < 128) symbols[symbol] = it
         }
@@ -2178,12 +2233,17 @@ internal class PineRuntime(
             (target == currentResolution || frameResolution == null && !target.aggregated && target.nominalFrame == timeframe)
         // Empty symbol inherits the requesting price context. Raw and synthetic requests
         // may share the same broker subscription, but never the expression result.
-        val synthetic = ticker.heikinAshi || (tickerId.isEmpty() && heikin != null)
+        val targetHeikin = ticker.heikinAshi || (tickerId.isEmpty() && heikin != null)
+        val targetChart = if (tickerId.isEmpty()) priceChart else ticker.priceChart
+        // A non-time-based parent has its own timeline. Its child must never use these
+        // candles as the source of a standard or Heikin-Ashi request.
+        val reuseSource = same && priceChart == null && targetChart == null
         if (script.dynamicRequests && inputOverrides[PINE_STRICT_REQUESTS_INPUT] == "true" &&
             (!lower || target.nominalFrame.seconds <= timeframe.seconds))
             (security ?: localSecurity).checkDynamicRequest(call, scope.key, requestedInstrument, target,
-                targetRegular, synthetic, states[bar], requestDepth)
-        if (script.dynamicRequests && !lower && same && barsCount == 0 && synthetic == (heikin != null))
+                targetRegular, targetHeikin, states[bar], requestDepth, targetChart)
+        if (script.dynamicRequests && !lower && same && barsCount == 0 &&
+            targetHeikin == (heikin != null) && targetChart == priceChart)
             return eval(expression, scope)
         if (requestDepth >= MAX_PINE_REQUEST_DEPTH) throw PineException("跨周期请求嵌套层数超过限制", call.line)
         if (lower && target.nominalFrame.seconds > timeframe.seconds) {
@@ -2191,29 +2251,25 @@ internal class PineRuntime(
             if (!ignore) throw PineException("request.security_lower_tf 的周期必须不高于图表周期", call.line)
             return intrabarArrays(call, scope, emptyList(), invalid = true)
         }
-        if (scope !== this.scope) {
-            val captures = script.securityCaptures["${scope.key}:${call.id}"]
-            val unsupported = captures?.unsupported ?: pineSecurityReferencesLocal(expression) { name ->
-                scope.variable(name)?.let { it !== this.scope.variable(name) } == true
-            }
-            if (unsupported) throw PineException("跨周期表达式暂不支持引用可变或循环局部变量", call.line)
-        }
-        val data = security ?: if (same) localSecurity else throw PineSecurityPending(target.sourceFrame, alternateFeed)
+        validateRequestCapture(call, scope, expression)
+        val data = security ?: if (same || targetChart != null) localSecurity else throw PineSecurityPending(target.sourceFrame, alternateFeed)
         val origin = requestOrigin ?: localRequestOrigin
         if (lower) {
             val rows = data.intrabars(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar],
                 target, expression, chartForeground, chartBackground, inputOverrides, checkCancelled, origin, requestDepth, chartInstrument = instrument,
-                sameContext = same, barsCount = barsCount, chartIntervals = frameWindows,
-                targetRegular = targetRegular, alternateFeed = alternateFeed, heikinAshi = synthetic)
-            includeIntrabars(requestedInstrument.symbol, target, targetRegular, rows.size)
+                sameContext = reuseSource, barsCount = barsCount, chartIntervals = frameWindows,
+                targetRegular = targetRegular, alternateFeed = alternateFeed, heikinAshi = targetHeikin, priceChart = targetChart)
+            val countedSymbol = if (targetChart == null) requestedInstrument.symbol else
+                PineTicker(requestedInstrument.symbol, priceChart = targetChart).id()
+            includeIntrabars(countedSymbol, target, targetRegular, rows.size)
             return intrabarArrays(call, scope, rows)
         }
         val result = data.value(script, call, scope.key, requestedInstrument, timeframe, candles, bar, states[bar], target, expression,
             gaps as PineBarMerge, lookahead as PineBarMerge, chartForeground, chartBackground, inputOverrides, checkCancelled, origin, requestDepth,
-            chartInstrument = instrument, barsCount = barsCount, chartSource = candles.takeIf { same }, chartIntervals = frameWindows,
-            targetRegular = targetRegular, alternateFeed = alternateFeed, heikinAshi = synthetic)
+            chartInstrument = instrument, barsCount = barsCount, chartSource = candles.takeIf { reuseSource }, chartIntervals = frameWindows,
+            targetRegular = targetRegular, alternateFeed = alternateFeed, heikinAshi = targetHeikin, priceChart = targetChart)
         if (isObjectResult(result)) currentRequests[PineTargetSite(scope.key, call.id, target, false,
-            alternateFeed ?: requestedInstrument.symbol, barsCount, synthetic)] = checkNotNull(result)
+            alternateFeed ?: requestedInstrument.symbol, barsCount, targetHeikin, targetChart)] = checkNotNull(result)
         return receiveSecurityValue(result, call.line)
     }
 

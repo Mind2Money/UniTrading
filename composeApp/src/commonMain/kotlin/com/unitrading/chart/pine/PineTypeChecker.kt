@@ -582,6 +582,9 @@ internal class PineTypeChecker(
         if (path in pineSeriesBooleanMarkets) return type("bool", Qualifier.SERIES)
         if (path in pineSimpleBooleanMarkets) return type("bool", Qualifier.SIMPLE)
         if (path in pineChartViewportNames) return type("int", Qualifier.INPUT)
+        if (path == "aggressor_side") return type("int", Qualifier.SERIES)
+        if (path == "aggressor.buy" || path == "aggressor.sell") return type("int", Qualifier.CONST)
+        pineMetadataNumbers[path]?.let { return type(it.kind, it.qualifier) }
         if (path in setOf("session.regular", "session.extended") || path.startsWith("currency.") ||
             path.substringBefore('.') in setOf("earnings", "dividends", "splits"))
             return type("string", Qualifier.CONST)
@@ -877,11 +880,26 @@ internal class PineTypeChecker(
             integer("max_polylines_count"); integer("calc_bars_count")
             return type("void")
         }
+        if (call.name in pineFinancialRequests) {
+            requireBuiltinArguments(call.name, args, call.line)
+            if (!dynamicRequests) for ((name, value) in args)
+                requireQualifier(value, Qualifier.SIMPLE, call.line, "${call.name} 的 $name")
+            if (checking) {
+                val site = "${scope.path}:${call.id}"
+                securityTypes[site] = PineSecurityType.Value("float")
+                if (!dynamicRequests && scope.parent != null && "/definition:" !in scope.path)
+                    staticRequestCaptures[site] = captureSecurity(call, scope)
+            }
+            return type("float", Qualifier.SERIES)
+        }
         if (call.name in pineRequestSignatures) {
             requireBuiltinArguments(call.name, args, call.line)
             if (reachable && "calc_bars_count" in args) usesRequestBarLimit = true
-            requireType(arg("symbol"), "string", call.line, "request.security 的 symbol")
-            requireType(arg("timeframe"), "string", call.line, "request.security 的 timeframe")
+            requireType(arg("symbol"), "string", call.line, "${call.name} 的 symbol")
+            if (call.name == "request.seed") {
+                requireType(arg("source"), "string", call.line, "request.seed 的 source")
+                args["ignore_invalid_symbol"]?.let { requireQualifier(it, Qualifier.INPUT, call.line, "ignore_invalid_symbol") }
+            } else requireType(arg("timeframe"), "string", call.line, "${call.name} 的 timeframe")
             for (name in listOf("gaps", "lookahead")) args[name]?.let { requireType(it, "enum", call.line, "request.security 的 $name") }
             args["ignore_invalid_timeframe"]?.let { requireType(it, "bool", call.line, "ignore_invalid_timeframe") }
             args["ignore_invalid_symbol"]?.let { requireType(it, "bool", call.line, "ignore_invalid_symbol") }
@@ -1119,10 +1137,18 @@ internal class PineTypeChecker(
         }
         if (call.name in pineTickerFunctions) {
             for ((name, value) in args) {
-                requireType(value, "string", call.line, name)
+                when (name) {
+                    "request_wicks" -> requireType(value, "bool", call.line, name)
+                    "number_of_lines" -> integer(name)
+                    "reversal" -> if (call.name == "ticker.kagi") numeric(name) else integer(name)
+                    "param" -> numeric(name)
+                    else -> requireType(value, "string", call.line, name)
+                }
                 if (name == "backadjustment" || name == "settlement_as_close") requireQualifier(value, Qualifier.SIMPLE, call.line, name)
             }
-            return type("string", q.with(Qualifier.SIMPLE))
+            // The three-argument Kagi overload accepts a series style even with a simple result.
+            val result = if (call.name == "ticker.kagi" && "style" in args) qualificationOf(listOf(arg("symbol"), arg("param"))) else q
+            return type("string", result.with(Qualifier.SIMPLE))
         }
         if (call.name == "ta.pivot_point_levels") {
             requireType(arg("type"), "string", call.line, "type")

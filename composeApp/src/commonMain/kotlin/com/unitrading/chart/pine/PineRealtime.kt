@@ -110,7 +110,12 @@ internal class PineRealtimeSession(
         priorFootprintFeeds = footprintFeeds
         priorFootprintTape = tape
         priorFootprintClock = clock
-        if (context != lastChart || (security?.alertCalculation == true) != (lastSecurity?.alertCalculation == true))
+        // External publications can change a series without any change to the source candles.
+        val external = security?.externalData ?: PineExternalData.Empty
+        if (context != lastChart || (security?.alertCalculation == true) != (lastSecurity?.alertCalculation == true) ||
+            external !== (lastSecurity?.externalData ?: PineExternalData.Empty) ||
+            external !== PineExternalData.Empty && (security?.replay != lastSecurity?.replay ||
+                external.visibilityChanged(lastSecurity?.asOf, security?.asOf)))
             return rebuild(sample, realtime, lastConfirmed, security, windows, context)
         val requestUpdate = if (script.securityTypes.isEmpty()) SecurityUpdate.UNCHANGED
             else securityUpdate(security, sample, realtime, lastConfirmed)

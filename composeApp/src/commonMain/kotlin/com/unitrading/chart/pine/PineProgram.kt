@@ -149,6 +149,7 @@ internal sealed interface PineExpr {
         val isMethod: Boolean = false, val library: String? = null,
     ) : PineExpr {
         val request = !isMethod && name in pineRequestSignatures
+        val financial = !isMethod && name in pineFinancialRequests
     }
 }
 
