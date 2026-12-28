@@ -99,7 +99,7 @@ internal class DesktopCopyPolicy(
     }
 
     private fun CopyTrialSetup?.restriction(): String {
-        val allowed = this?.let { listOfNotNull(it.symbol, copyTrialPeer(it.symbol)).joinToString("、") }
+        val allowed = this?.scope?.joinToString("、")
         return "跟单运行中，主账户仅允许开仓 ${allowed ?: "已选合约"}"
     }
 
@@ -112,9 +112,16 @@ internal class DesktopCopyPolicy(
         }?.key?.account
     }
 
+    private fun CopyTrialSetup.leaderBindingCurrent(g: CopyGroup, symbol: String): Boolean {
+        if (selections.none { it.continuousSymbol != null }) return true
+        val main = registry.plugins.singleOrNull { it.descriptor.id == g.master.broker } ?: return false
+        return bindingCurrent(main.instruments, symbol)
+    }
+
     /** Scope and route restrictions must not prevent a confirmed reduction or protection edit. */
     private fun CopyView.restrictionFor(g: CopyGroup, symbol: String): String? {
         val setup = trialSetups[g.id]
+        if (setup != null && !setup.leaderBindingCurrent(g, symbol)) return COPY_BINDING_CHANGED
         if (setup?.allows(symbol) != true) return setup.restriction()
         val child = suspendedRoute(g, symbol) ?: return null
         return "${child.account} 的 $symbol 跟单异常，请先核对并恢复该合约"
@@ -210,6 +217,7 @@ internal class DesktopCopyPolicy(
     fun refusal(g: CopyGroup, rule: CopyFollower, leader: AccountSnapshot, child: AccountSnapshot, order: OrderRequest): String? {
         val view = state.value
         val setup = view.trialSetups[g.id] ?: return "请核对跟单合约"
+        if (!setup.leaderBindingCurrent(g, order.symbol)) return COPY_BINDING_CHANGED
         if (!setup.allows(order.symbol)) return "不在跟单合约范围"
         val follower = registry.plugins.singleOrNull { it.descriptor.id == rule.account.broker }
             ?: return "跟随账户已离线"

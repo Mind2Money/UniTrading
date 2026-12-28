@@ -2,10 +2,12 @@
 
 ## 简体中文
 
+- 桌面跟单组新增「切换到主账户」。可从组内切换主窗口的登录和交易账户，已选中的主账户显示「当前账户」。
+- 跟单支持多选到期合约和已绑定的连续合约。按主账户当前绑定的月份匹配，重复合约只跟一次。绑定发生变化时限制相关开仓，请核对后重新选约。各合约分别核对，按折算后的最小上限共用整组额度。
 - 桌面跟单对新组和未设置止损要求的旧组默认允许无止损成交。可在组内开启「必须设置止损才跟单」。TDV 和 Rithmic 支持仅设止盈、仅设止损、双保护及开仓后调整。单条保护改为组合时可能短暂无保护。
 - 修复主账户手动平仓后跟随平仓回执不明便立即暂停的问题。先核对空仓、成交和剩余委托，核对通过后继续跟单，未确认时暂停且不重发平仓单。
 - 桌面跟单分合约显示运行状态，支持核对后单独恢复。整组平仓保留主账户入场挂单，跟单继续运行。主账户平仓后，运行中的跟随账户核对并平掉同合约已确认的跟单残仓，随后继续跟随。
-- 启动前检查两个规格及报价。增仓前只重算余额变化的实盘账户，模拟账户沿用缓存。加强 Rithmic 额度、部分成交和在途委托核对，跟单日志增加六个时间点。
+- 启动前检查所选合约、同月配对及报价。增仓前只重算余额变化的实盘账户，模拟账户沿用缓存。加强 Rithmic 额度、部分成交和在途委托核对，跟单日志增加六个时间点。
 - 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数或倍数跟单。止盈止损固定跟随主账户价格。使用旧版指定合约、合约转换、固定手数、固定风险、跟随距离或独立保护的组须重新确认并保存。请仅用模拟或测试账户。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
 - 桌面跟单启动和恢复时选择试算合约。运行期间，主账户在本机只能开仓所选合约及同月配对的 Mini 或 Micro。跟随账户原样跟随成交品种和规格。可逐账户填写额度换算比例，也可一键应用到全组。
 - 桌面跟单按账户和试算合约缓存本地开仓额度，启动时仅试算缺少额度的账户。组上限取全部成员的最小值，并考虑放大倍数。可查看持仓、挂单、在途和剩余额度。TDV 试算只代表当时的参考合约与方向。
@@ -90,12 +92,14 @@
 
 ## English
 
+- Switch the desktop trading window to a saved group’s leader directly from Copy. A check mark identifies the current account.
+- Select multiple dated contracts and continuous symbols with confirmed trading months. Copy matches the leader’s bound expiry once per contract. If a binding changes, review the selection before adding exposure. All contracts share the lowest converted limit.
 - Desktop Copy now allows fills without a stop by default for new and existing groups. Enable “Require a stop to copy entries” per group to require full coverage. TDV and Rithmic support either exit, both, or neither, and changes after entry. Replacing one exit with an OCO pair may briefly leave a position unprotected.
 - After a manual leader close, an uncertain follower receipt now triggers a check of fills, the flat position and remaining orders. Copy continues after confirmation and pauses if the outcome remains unclear. It never resends the close.
 - Desktop Copy tracks and resumes each contract separately. Closing a group keeps copying active and leaves leader entry orders in place. When the leader closes, active followers check and close confirmed residual positions in that contract and continue with new fills.
-- Startup checks both contracts and quotes. Before increasing exposure, only live accounts with changed cash balances need another estimate. Demo accounts keep their cached limits. Copy checks Rithmic limits, partial fills and outstanding orders, and records six timing events.
+- Startup checks all selected contracts, their same-month pairs and quotes. Before increasing exposure, only live accounts with changed cash balances need another estimate. Demo accounts keep their cached limits. Copy checks Rithmic limits, partial fills and outstanding orders, and records six timing events.
 - Desktop adds local Copy trading across Tradovate and Rithmic accounts. Use only demo or test accounts. Copy matches only the same product and expiry. Choose the same quantity or a multiplier. Stops and targets always use the leader’s prices. Review and save groups that previously used fixed contracts, contract conversion, fixed quantity, risk sizing, distance tracking or independent protection before starting. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
-- When starting or resuming Copy, choose a dated contract. While the group runs, the leader can open only that contract and its same-month Mini or Micro counterpart locally. Followers keep the traded size class. Enter the capacity conversion ratio per account or apply one ratio to all accounts.
+- While Copy runs, the leader can open only selected contracts and their same-month Mini or Micro counterparts locally. Followers keep the traded size class. Enter the capacity conversion ratio per account or apply one ratio to all accounts.
 - Desktop Copy remembers limits per account and trial contract. Only missing limits are checked at startup. The group uses the smallest member limit after accounting for higher multipliers. View held, working, in-flight and remaining quantities. A TDV estimate is specific to the contract and side checked.
 - Followers cannot enable separate trading risk rules or manually enter, add or reverse while assigned, even when paused. Frozen accounts cannot join. Manual reductions, closes and detected external trades pause the affected follower. Improved partial-fill protection, exits after limit breaches and handling of rapid close/reopen sequences.
 - Each time you open Copy on desktop, a warning asks you to use only demo or test accounts. Acknowledging it opens the panel. Account permissions and running groups remain unchanged.

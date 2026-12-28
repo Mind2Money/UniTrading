@@ -480,6 +480,14 @@ internal class CopyDock(
     val panel: @Composable (close: () -> Unit) -> Unit,
 )
 internal val LocalCopyDock = staticCompositionLocalOf<CopyDock?> { null }
+
+/** The main window owns the selected login and subaccount. The Copy panel only requests a change. */
+internal data class CopyAccountSelection(
+    val brokerId: String, val accountId: String, val enabled: Boolean,
+    val select: (brokerId: String, accountId: String) -> Unit,
+)
+internal val LocalCopyAccountSelection = compositionLocalOf<CopyAccountSelection?> { null }
+
 private const val COPY_WIDTH = 408f
 private const val COPY_MIN_WIDTH = 360f
 

@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -337,38 +338,62 @@ internal fun CopyRatioField(account: CopyAccount, value: String, applyAll: (() -
     }
 }
 
-/** Select a dated contract already loaded on the reviewed leader. Search is entirely local. */
+/** Dated contracts and confirmed continuous aliases from the reviewed leader. Search is local. */
 @Composable
-internal fun CopyTrialContractField(contracts: List<Instrument>, selected: Instrument?, choose: (Instrument) -> Unit) {
+internal fun CopyTrialContractField(contracts: List<Instrument>, selected: List<Instrument>,
+                                    clear: () -> Unit, choose: (Instrument) -> Unit) {
     val t = copyWords()
     val c = TradingColors
     val tag = "copy-trial-contract"
-    val title = t("跟单及试算合约", "Copy and trial contract")
+    val title = t("跟单及试算合约 · 可多选", "Copy and trial contracts · Select one or more")
+    val count = t("已选 ${selected.size} 项", "${selected.size} selected")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AlertLabel(title)
-        CopyFieldMenu(tag, title, field = {
-            if (selected == null) Text(t("请选择到期合约", "Select a dated contract"),
-                color = c.Muted, style = MaterialTheme.typography.bodyMedium)
-            else TrialContractName(selected)
+        CopyFieldMenu(tag, title, multiple = true, field = {
+            when (selected.size) {
+                0 -> Text(t("选择连续合约或到期合约", "Choose a continuous or dated contract"),
+                    color = c.Muted, style = MaterialTheme.typography.bodyMedium)
+                1 -> TrialContractName(selected.first())
+                else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusBadge(count, c.Accent)
+                    Text(selected.joinToString("  ·  ") { if (it.isContinuous) "${it.symbol} → ${it.executionSymbol}" else it.symbol },
+                        Modifier.weight(1f), color = c.Ink, style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }) { close ->
             var query by remember { mutableStateOf("") }
             val matches = remember(contracts, query) { marketSearchResults(contracts, query) }
             CopyMenuSearch(tag, query, t("搜索合约代码或名称", "Search symbol or name")) { query = it }
-            if (matches.isEmpty()) Text(t("没有匹配的到期合约", "No matching dated contracts"),
+            if (matches.isEmpty()) Text(t("没有匹配的合约。连续合约需先绑定可交易月份。",
+                "No matches. A continuous symbol needs a confirmed trading month."),
                 Modifier.padding(12.dp), color = c.Muted, style = MaterialTheme.typography.bodyMedium)
             key(query) {
                 LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                     items(matches, key = { it.symbol }) { spec ->
-                        CopyOption(selected == spec, Modifier.testTag("$tag-${spec.symbol}"), {
-                            close()
-                            choose(spec)
-                        }) { TrialContractName(spec) }
+                        val checked = spec in selected
+                        Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(MaterialTheme.shapes.small)
+                            .then(if (checked) Modifier.background(c.Selection) else Modifier)
+                            .testTag("$tag-${spec.symbol}").toggleable(checked, role = Role.Checkbox) { choose(spec) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Checkbox(checked, onCheckedChange = null, modifier = Modifier.size(18.dp),
+                                colors = CheckboxDefaults.colors(checkedColor = c.Accent, uncheckedColor = c.Muted))
+                            TrialContractName(spec)
+                        }
                     }
                 }
             }
+            DividerLine()
+            Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(count, Modifier.weight(1f), color = c.Muted, style = MaterialTheme.typography.bodySmall)
+                TextButton(clear, Modifier.testTag("$tag-clear"), enabled = selected.isNotEmpty()) { Text(t("清空", "Clear")) }
+                Button(close, Modifier.testTag("$tag-done"), shape = MaterialTheme.shapes.small) { Text(t("完成", "Done")) }
+            }
         }
-        if (contracts.isEmpty()) Text(t("请先在主账户加载可交易的到期合约。",
-            "Load a tradable dated contract on the leader first."), color = c.Caution, style = MaterialTheme.typography.bodySmall)
+        if (contracts.isEmpty()) Text(t("请先在主账户加载到期合约或确认连续合约绑定。",
+            "Load a dated contract or confirm a continuous binding on the leader first."), color = c.Caution, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -377,14 +402,19 @@ private fun TrialContractName(spec: Instrument) {
     val c = TradingColors
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(spec.symbol, style = MaterialTheme.typography.bodyMedium, color = c.Ink, fontWeight = FontWeight.SemiBold)
-        if (spec.name != spec.symbol) Text(spec.name, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+        if (spec.isContinuous) {
+            StatusBadge(copyWords()("连续", "Continuous"), c.Accent)
+            Spacer(Modifier.weight(1f))
+            Text("→  ${spec.executionSymbol}", style = MaterialTheme.typography.bodyMedium,
+                color = c.Accent, fontWeight = FontWeight.SemiBold)
+        } else if (spec.name != spec.symbol) Text(spec.name, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
             color = c.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        spec.futures?.expirationDate?.let { Text(it.toString(), color = c.Muted, style = MaterialTheme.typography.bodySmall) }
+        if (!spec.isContinuous) spec.futures?.expirationDate?.let { Text(it.toString(), color = c.Muted, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
 @Composable
-private fun <T> CopySelect(title: String, tag: String, selected: T, items: List<T>, label: (T) -> String,
+internal fun <T> CopySelect(title: String, tag: String, selected: T, items: List<T>, label: (T) -> String,
                             modifier: Modifier, choose: (T) -> Unit) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AlertLabel(title)
@@ -392,10 +422,12 @@ private fun <T> CopySelect(title: String, tag: String, selected: T, items: List<
             Text(label(selected), style = MaterialTheme.typography.bodyMedium,
                 color = if (selected in items) TradingColors.Ink else TradingColors.Loss, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }) { close ->
-            items.forEach { item ->
-                CopyOption(selected == item, Modifier.testTag("$tag-$item"), { close(); choose(item) }) {
-                    Text(label(item), style = MaterialTheme.typography.bodyMedium,
-                        color = if (selected == item) TradingColors.Accent else TradingColors.Ink)
+            LazyColumn(Modifier.fillMaxWidth()) {
+                items(items) { item ->
+                    CopyOption(selected == item, Modifier.testTag("$tag-$item"), { close(); choose(item) }) {
+                        Text(label(item), style = MaterialTheme.typography.bodyMedium,
+                            color = if (selected == item) TradingColors.Accent else TradingColors.Ink)
+                    }
                 }
             }
         }
@@ -417,7 +449,7 @@ private fun CopyOption(selected: Boolean, modifier: Modifier, select: () -> Unit
 
 /** The visible menu follows the field width as the user resizes the dock. Leave room for the shadow on both sides. */
 @Composable
-private fun CopyFieldMenu(tag: String, title: String, field: @Composable () -> Unit,
+private fun CopyFieldMenu(tag: String, title: String, multiple: Boolean = false, field: @Composable () -> Unit,
                           menu: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
     val c = TradingColors
     var open by remember { mutableStateOf(false) }
@@ -438,7 +470,8 @@ private fun CopyFieldMenu(tag: String, title: String, field: @Composable () -> U
                 Surface(Modifier.padding(4.dp).width(fieldWidth).heightIn(max = 348.dp).testTag("$tag-menu"),
                     shape = AlertShape, border = BorderStroke(1.dp, alertBorder), color = c.Surface,
                     contentColor = c.Ink, shadowElevation = 3.dp) {
-                    Column(Modifier.fillMaxWidth().padding(4.dp).selectableGroup()) { menu { open = false } }
+                    Column(Modifier.fillMaxWidth().padding(4.dp)
+                        .then(if (multiple) Modifier else Modifier.selectableGroup())) { menu { open = false } }
                 }
             }
         }

@@ -226,6 +226,7 @@ internal fun DesktopCopyPanel(controller: CopyController, close: () -> Unit) {
     CopyManager(view, close, controller::save, controller::pause, controller::checkGroup,
         { id, account, paused -> controller.setFollowerPaused(id, account, paused, view) },
         CopyCapacityActions(controller::recheck, controller::confirmLimit),
+        latestView = { controller.state.value },
         recover = { id, key -> controller.resumeRoute(id, key, view) }) { action, group ->
         review = view.review(action, group)
     }
@@ -234,7 +235,8 @@ internal fun DesktopCopyPanel(controller: CopyController, close: () -> Unit) {
             val latest = controller.state.value
             if (!snapshot.current(latest) || (snapshot.action == CopyAction.START &&
                     (setup == null || !latest.review(CopyAction.START, snapshot.group).canStart() ||
-                        latest.trialChoices(snapshot.group).none { it.symbol == setup.symbol }))) return@CopyActionReview
+                        !latest.trialChoices(snapshot.group).map { it.symbol }.containsAll(setup.selections.map { it.symbol }) ||
+                        !setup.bindingCurrent(latest.trialContracts[snapshot.group.master.broker].orEmpty())))) return@CopyActionReview
             review = null
             val id = snapshot.group.id
             when (snapshot.action) {
@@ -254,6 +256,7 @@ internal fun CopyManager(
     setFollowerPaused: (String, CopyAccount, Boolean) -> Unit = { _, _, _ -> },
     capacities: CopyCapacityActions? = null,
     recover: ((String, CopyRouteKey) -> Unit)? = null,
+    latestView: () -> CopyView = { view },
     review: (CopyAction, CopyGroup) -> Unit,
 ) {
     val t = copyWords()
@@ -335,7 +338,7 @@ internal fun CopyManager(
                             }
                         }
                         items(view.groups, key = { it.id }) { group ->
-                            CopyGroupCard(group, view, capacities, recover, { editor = CopyDraft(group) }, { pause(group.id) },
+                            CopyGroupCard(group, view, latestView, capacities, recover, { editor = CopyDraft(group) }, { pause(group.id) },
                                 { check(group.id) }, { follower, paused -> setFollowerPaused(group.id, follower.account, paused) }) {
                                 review(it, group)
                             }
@@ -390,7 +393,7 @@ private fun CopyActivity(logs: List<String>) {
 private class PauseRequest(val lastFollower: CopyFollower? = null)
 
 @Composable
-private fun CopyGroupCard(g: CopyGroup, view: CopyView, capacities: CopyCapacityActions?,
+private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyView, capacities: CopyCapacityActions?,
                           recover: ((String, CopyRouteKey) -> Unit)?, edit: () -> Unit, pause: () -> Unit,
                           check: () -> Unit, setPaused: (CopyFollower, Boolean) -> Unit, review: (CopyAction) -> Unit) {
     val t = copyWords()
@@ -437,7 +440,8 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, capacities: CopyCapacity
                 }
             }
             if (!g.needsReview) CopyLimitSummary(g, view)
-            CopyAccountRow(view, g.master, g.symbol, limit = limit, inspect = inspect)
+            CopyAccountRow(view, g.master, g.symbol, limit = limit, inspect = inspect,
+                leaderAction = { CopyLeaderAction(g, view, latestView) })
             g.followers.forEachIndexed { index, f ->
                 DividerLine(Modifier.padding(horizontal = 12.dp))
                 CopyAccountRow(view, f.account, f.symbol, f, limit = limit, inspect = inspect,
@@ -550,8 +554,37 @@ internal fun copyBalance(micros: Long?): String = micros?.let {
 } ?: "—"
 
 @Composable
+private fun CopyLeaderAction(group: CopyGroup, view: CopyView, latestView: () -> CopyView) {
+    val picker = LocalCopyAccountSelection.current ?: return
+    val leader = group.master
+    val t = copyWords()
+    val c = TradingColors
+    if (picker.brokerId == leader.broker && picker.accountId == leader.account) {
+        Row(Modifier.height(28.dp).testTag("copy-current-${group.id}").padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(AppIcons.Check, null, Modifier.size(15.dp), tint = c.Accent)
+            Text(t("当前账户", "Current account"), color = c.Accent, style = MaterialTheme.typography.labelMedium)
+        }
+        return
+    }
+    fun available(snapshot: CopyView) = snapshot.groups.singleOrNull { it.id == group.id }?.master == leader &&
+        snapshot.accounts.singleOrNull { it.account == leader }?.ready == true
+    TextButton(onClick = {
+        if (available(latestView())) picker.select(leader.broker, leader.account)
+    }, enabled = picker.enabled && available(view),
+        modifier = Modifier.height(28.dp).testTag("copy-switch-${group.id}"), shape = MaterialTheme.shapes.small,
+        colors = ButtonDefaults.textButtonColors(containerColor = c.Selection, contentColor = c.Accent,
+            disabledContainerColor = c.Raised, disabledContentColor = c.Muted),
+        contentPadding = PaddingValues(start = 9.dp, end = 5.dp)) {
+        Text(t("切换到主账户", "Switch to leader"), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        Icon(AppIcons.ChevronRight, null, Modifier.size(15.dp))
+    }
+}
+
+@Composable
 internal fun CopyIdentity(account: CopyAccount, choice: CopyChoice?, follower: Boolean, showRole: Boolean,
-                          contract: String? = null, extra: (@Composable () -> Unit)? = null) {
+                          contract: String? = null, leaderAction: (@Composable () -> Unit)? = null,
+                          extra: (@Composable () -> Unit)? = null) {
     val t = copyWords()
     val c = TradingColors
     val type = MaterialTheme.typography
@@ -575,6 +608,7 @@ internal fun CopyIdentity(account: CopyAccount, choice: CopyChoice?, follower: B
         Text(if (offline) t("未连接", "Offline") else if (live) t("实盘", "LIVE") else t("模拟", "SIM"),
             style = type.labelSmall, color = if (offline || live) c.Loss else c.Accent)
         Text(if (title == id) login else "$login · $id", Modifier.weight(1f), style = type.bodySmall, color = c.Muted)
+        leaderAction?.invoke()
     }
     if (choice != null || contract != null || extra != null) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -600,14 +634,14 @@ internal fun CopyIdentity(account: CopyAccount, choice: CopyChoice?, follower: B
 @Composable
 private fun CopyAccountRow(view: CopyView, account: CopyAccount, symbol: String, follower: CopyFollower? = null,
                            flatten: Boolean = false, limit: CopyLimit? = null, inspect: ((CopyAccount) -> Unit)? = null,
-                           controlTag: String? = null, onToggle: () -> Unit = {}) {
+                           leaderAction: (@Composable () -> Unit)? = null, controlTag: String? = null, onToggle: () -> Unit = {}) {
     val t = copyWords()
     val c = TradingColors
     val choice = view.accounts.find { it.account == account }
     val automatic = symbol == COPY_AUTO
     val target = symbol.takeUnless { it.startsWith("*") }
     Column(Modifier.fillMaxWidth().padding(12.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        CopyIdentity(account, choice, follower != null, showRole = true, contract = target,
+        CopyIdentity(account, choice, follower != null, showRole = true, contract = target, leaderAction = leaderAction,
             extra = if (!automatic || flatten) null else ({
                 CopyCapacityLabel(account, view.capacities[account], limit?.limiting?.contains(account) == true, inspect)
             }))
@@ -650,8 +684,9 @@ private fun CopyAccountRow(view: CopyView, account: CopyAccount, symbol: String,
 }
 
 private fun CopyView.trialChoices(group: CopyGroup): List<Instrument> =
-    trialContracts[group.master.broker].orEmpty().filter { it.copyEligible() }
-        .groupBy { it.symbol }.values.mapNotNull { it.singleOrNull() }
+    trialContracts[group.master.broker].orEmpty().copyTrialChoices()
+
+private data class TrialSelection(val row: Instrument, val execution: Instrument)
 
 @Composable
 internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () -> Unit, confirm: (CopyTrialSetup?) -> Unit) {
@@ -663,18 +698,31 @@ internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () 
         if (starting) view.trialChoices(g) else emptyList()
     }
     val saved = view.trialSetups[g.id]
-    // Pin a reviewed instrument. A stale or ambiguous selection may never fall back to another expiry.
-    var picked by remember(review) {
-        mutableStateOf(contracts.singleOrNull { it.symbol == saved?.symbol && copyDelivery(it.symbol) == saved.contract })
+    val choices = remember(contracts) {
+        val bySymbol = contracts.associateBy { it.symbol }
+        contracts.associateWith { TrialSelection(it, bySymbol.getValue(requireNotNull(it.executionSymbol))) }
     }
-    val selected = picked?.takeIf { it in contracts }
+    // Pin every alias and dated row. Never restore a partial set or silently change expiry.
+    var picked by remember(review) {
+        val previous = saved?.selections.orEmpty()
+        val restored = previous.mapNotNull { last ->
+            choices.values.singleOrNull { it.row.symbol == (last.continuousSymbol ?: last.symbol) &&
+                it.execution.symbol == last.symbol && copyDelivery(it.execution.symbol) == last.contract }
+        }
+        mutableStateOf(if (restored.size == previous.size) restored else emptyList())
+    }
+    val changed = picked.any { choices[it.row] != it }
+    val items = picked.map { CopyTrialContract(it.execution.symbol, continuousSymbol = it.row.takeIf { row -> row.isContinuous }?.symbol) }
+    val selected = items.firstOrNull()
     val members = remember(g) { listOf(g.master) + g.followers.map { it.account } }
     var inputs by remember(review) { mutableStateOf(members.associateWith { saved?.ratios?.get(it)?.toString().orEmpty() }) }
-    val setup = if (selected == null || inputs.values.any { it.copyRatio() == null }) null
-        else CopyTrialSetup(selected.symbol, inputs.mapValues { it.value.toInt() })
+    val scope = selected?.let { CopyTrialSetup(it.symbol, inputs.mapNotNull { (key, value) ->
+        value.copyRatio()?.let { ratio -> key to ratio }
+    }.toMap(), it.contract, it.continuousSymbol, items.drop(1)) }
+    val setup = scope?.takeIf { !changed && it.ratios.size == members.size }
     val preview = when {
         !starting || setup != null && setup == saved -> view
-        selected != null && selected.symbol == saved?.symbol -> view.copy(limits = emptyMap())
+        !changed && items == saved?.selections -> view.copy(limits = emptyMap())
         else -> view.copy(limits = emptyMap(), capacities = emptyMap(), trialSetups = emptyMap())
     }
     val live = if (starting) view.review(CopyAction.START, g) else review
@@ -710,23 +758,37 @@ internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () 
             ReviewNote(t.stopRule(g.requireStop), if (g.requireStop) TradingColors.Muted else TradingColors.Caution)
             ReviewNote(t("新增第二条保护时，交易通道可能先撤原单再提交止盈止损组合，期间会短暂无保护。请核对回报。",
                 "Adding a second exit may briefly leave the position unprotected while the broker replaces the first order with an OCO pair. Check the reports."))
-            CopyTrialContractField(contracts, selected) { picked = it }
-            if (picked != null && selected == null)
-                ReviewNote(t("试算合约已变化，请重新选择。", "The trial contract changed. Select it again."), TradingColors.Caution)
+            CopyTrialContractField(contracts, picked.map { it.row }, clear = { picked = emptyList() }) { row ->
+                val current = choices[row] ?: return@CopyTrialContractField
+                // An alias and its dated contract are two ways to select one order route.
+                picked = if (current in picked) picked - current else picked.filterNot {
+                    it.row.symbol == row.symbol || copyDelivery(it.execution.symbol) == copyDelivery(current.execution.symbol)
+                } + current
+            }
+            if (changed)
+                ReviewNote(t("所选合约已变化，请重新选择或清空。", "A contract changed. Reselect it or clear the list."), TradingColors.Caution)
+            else if (picked.isEmpty() && saved != null && saved.selections.any { it.continuousSymbol != null })
+                ReviewNote(t("上次选择 ${saved.displaySymbol}，请重新核对当前绑定。", "Last selection: ${saved.displaySymbol}. Check current bindings."), TradingColors.Caution)
+            else if (items.any { it.continuousSymbol != null })
+                ReviewNote(t("按绑定的到期合约试算和跟单。绑定变化后请重新选约，不自动移仓。",
+                    "Copy and capacity checks use the bound expiry. Review a new binding before copying it. Positions do not roll automatically."))
             val peer = selected?.let { copyTrialPeer(it.symbol) }
             ReviewNote(when {
-                selected == null -> t("启动后，主账户只能开仓所选合约及其同月 Mini / Micro 配对合约（如有）。",
-                    "While copying, the leader can open only the selected contract and its same-month Mini / Micro counterpart, if available.")
+                selected == null || scope == null || changed -> t("启动后，主账户只能开仓所选合约及其同月 Mini / Micro 配对合约（如有）。",
+                    "The leader can open only selected contracts and their same-month Mini / Micro counterparts, if available.")
+                items.size > 1 -> t("可开仓合约（含同月配对） · ", "Allowed contracts including pairs · ") + scope.scope.joinToString("、")
                 peer == null -> t("启动后，主账户只能开仓 ${selected.symbol}，跟随账户仅跟随该合约的成交。",
                     "While copying, the leader can open only ${selected.symbol}. Followers copy only fills in this contract.")
                 else -> t("启动后，主账户只能开仓 ${selected.symbol} 和 $peer。跟随账户按实际成交合约跟单，Mini 跟 Mini，Micro 跟 Micro。",
                     "While copying, the leader can open only ${selected.symbol} and $peer. Followers copy Mini fills as Mini and Micro fills as Micro.")
             }, TradingColors.Accent)
-            ReviewNote(t("按所选合约试算额度。请按各账户的规则填写换算比例，仅用于合计额度和持仓。",
-                "Limits use the selected trial contract. Enter each account’s conversion ratio to calculate capacity and exposure."))
-            if (setup != null && setup == saved) CopyLimitSummary(g, view)
-            else if (setup != null) ReviewNote(t("确认后检查两个规格的行情，仅对缺少缓存的账户试算所选合约。",
-                "Only accounts missing a matching limit will need an estimate after confirmation."))
+            if (items.size > 1) ReviewNote(t("所选合约分别试算，按各账户的换算比例取最小上限。所有合约共用整组额度。",
+                "Each selection is checked separately. The lowest converted limit applies across all contracts."))
+            else ReviewNote(t("按所选合约试算额度。请按各账户的规则填写换算比例，仅用于合计额度和持仓。",
+                "Enter each account’s conversion ratio to calculate capacity and exposure."))
+            if (setup != null && setup == saved) CopyLimitSummary(g, view, showSelection = false)
+            else if (setup != null) ReviewNote(t("确认后核对全部合约的行情，仅补充缺少的试算额度。",
+                "Quotes are checked for all contracts. Only missing limits are estimated."))
             val issue = live.startIssue()
             if (issue != null) ReviewNote(issue.message(t), TradingColors.Loss)
             else if (live.bindings.firstOrNull()?.exposure == CopyExposure.WORKING)

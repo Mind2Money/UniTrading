@@ -1469,8 +1469,18 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
 
         val workspaceHelp = remember(runtime) { WorkspaceHelpState(runtime.helpProgress) }
         val privateCalendar = rememberPersonalCalendar(runtime)
+        val copySelection = if (LocalCopyDock.current == null) null else {
+            // Keep the same account picker checks, editor cleanup and saved child as the main toolbar.
+            val logins = plugins
+            CopyAccountSelection(plugin.descriptor.id, mainAccountId, !accountOperationPending()) { login, child ->
+                val target = logins.singleOrNull { it.descriptor.id == login }
+                if (target != null && target.market.value.let { it.connected && it.tradingReady } &&
+                    target.catalog.value.accounts.singleOrNull { it.id == child }?.readOnly == false)
+                    chooseDesktopAccount(target, child)
+            }
+        }
         CompositionLocalProvider(LocalTicketEditor provides ticket, LocalManualProgress provides runtime.helpProgress,
-            LocalPersonalCalendar provides privateCalendar) {
+            LocalPersonalCalendar provides privateCalendar, LocalCopyAccountSelection provides copySelection) {
         Surface(Modifier.fillMaxSize(), color = colors.Shell) {
             val density = LocalDensity.current
             val imeBottom = WindowInsets.ime.getBottom(density)

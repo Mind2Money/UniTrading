@@ -19,35 +19,53 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 internal class CopyCapacityActions(
-    val recheck: (CopyAccount) -> Unit,
-    val confirm: (CopyAccount, Int) -> Unit,
+    val recheck: (CopyAccount, String) -> Unit,
+    val confirm: (CopyAccount, Int, String) -> Unit,
 )
 
 /** Only render snapshots here. Opening the panel and looking up details cannot start a trial. */
 @Composable
-internal fun CopyLimitSummary(group: CopyGroup, view: CopyView) {
+internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: Boolean = true) {
     val t = copyWords()
     val c = TradingColors
+    val setup = view.trialSetups[group.id]
+    val multiple = setup != null && setup.additional.isNotEmpty()
     val blocked = view.routes.filter { (key, route) ->
         key.account in view.runningFollowers[group.id].orEmpty() && route.mode != CopyRouteMode.READY
-    }.keys.map { isCopyMicro(it.symbol) }.toSet()
+    }.keys.mapNotNull { copyDelivery(it.symbol) }.toSet()
+    val catalog = view.trialContracts[group.master.broker].orEmpty()
+    val changed = setup != null && group.id in view.active && !setup.bindingCurrent(catalog)
     val limit = view.limits[group.id]?.let { cap ->
-        if (blocked.isEmpty()) cap else cap.copy(
-            remaining = 0,
-            miniRemaining = if (false in blocked) 0 else cap.miniRemaining,
-            microRemaining = if (true in blocked) 0 else cap.microRemaining)
+        if (setup == null || blocked.isEmpty() && !changed) cap else {
+            val open = setup.scope.filter { copyDelivery(it) !in blocked && (!changed || setup.bindingCurrent(catalog, it)) }
+            val mini = if (open.any { !isCopyMicro(it) }) cap.miniRemaining else 0
+            val micro = if (open.any { isCopyMicro(it) }) cap.microRemaining else 0
+            cap.copy(remaining = if (isCopyMicro(setup.symbol)) micro else mini,
+                miniRemaining = mini, microRemaining = micro)
+        }
     }
-    val setup = view.trialSetups[group.id]
-    val peer = setup?.let { copyTrialPeer(it.symbol) }
     Column(Modifier.fillMaxWidth().testTag("copy-limits-${group.id}").padding(12.dp, 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (setup != null) {
-            Text(t("跟单及试算 · ", "Copy & trial · ") + setup.symbol + (peer?.let { t("  同月配对 · ", "  Pair · ") + it } ?: ""),
-                color = c.Ink, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-        }
-        if (setup != null) {
+            if (showSelection) {
+                val explicit = setup.selections.map { it.contract }.toSet()
+                val peers = setup.scope.filterNot { copyDelivery(it) in explicit }
+                Text(t("跟单及试算 · ", "Copy & trial · ") + setup.displaySymbol,
+                    color = c.Ink, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                if (peers.isNotEmpty()) Text(t("同月配对 · ", "Same-month pairs · ") + peers.joinToString("、"),
+                    color = c.Muted, style = MaterialTheme.typography.bodySmall)
+                if (multiple) Text(t("多合约共用额度，按折算后的最小上限计算。", "Contracts share the lowest converted limit."),
+                    color = c.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            if (multiple && blocked.isNotEmpty()) Text(t("部分合约已限制开仓，剩余额度仅供可交易合约使用。",
+                "Remaining capacity applies only to available contracts."), color = c.Caution, style = MaterialTheme.typography.bodySmall)
+            if (changed)
+                Text(t("绑定已变化或待确认，相关合约已限制开仓和加仓。请核对持仓，空仓后暂停并重新选约。",
+                    "The binding changed or is unavailable. Affected entries and increases are blocked. Pause and reselect when flat."),
+                    color = c.Caution, style = MaterialTheme.typography.bodySmall)
             val cached = group.members().mapNotNull { key -> view.capacities[key]?.let { key to it } }
-            val stale = cached.count { (_, cap) -> cap.valid && cap.crossedTradingDay(setup.symbol) }
+            val stale = cached.count { (_, cap) -> cap.valid && if (!multiple) cap.crossedTradingDay(setup.symbol)
+                else setup.selections.any { cap.byContract[it.contract]?.crossedTradingDay(it.symbol) == true } }
             if (stale > 0) Text(t("$stale 个账户的额度已跨交易日，建议核对。", "$stale saved limits are from an earlier session. Review recommended."),
                 style = MaterialTheme.typography.bodySmall, color = c.Caution)
             val tighter = cached.count { (key, cap) -> (cap.rms?.ratio ?: 101) < (setup.ratios[key] ?: 1) }
@@ -68,7 +86,7 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView) {
                 view.accounts.find { it.account == key }?.alias?.takeIf { it.isNotBlank() } ?: key.account
             }
             if (setup != null) {
-                if (peer == null) {
+                if (setup.scope.size == 1 || setup.scope.none { isCopyMicro(it) }) {
                     Row(Modifier.fillMaxWidth()) {
                         LimitMetric("max", t("组上限（张）", "Limit (contracts)"), limit.max, true)
                         LimitMetric("remaining", t("单次可开（张）", "Per order"), limit.remaining, true)
@@ -166,9 +184,15 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
     val t = copyWords()
     val c = TradingColors
     val choice = view.accounts.find { it.account == account }
-    val cached = view.capacities[account]
+    val combined = view.capacities[account]
     val active = group.id in view.active
-    val setup = view.trialSetups[group.id]
+    val reviewed = view.trialSetups[group.id]
+    val options = remember(reviewed) { reviewed?.trials().orEmpty() }
+    var index by remember(reviewed, account) {
+        mutableIntStateOf(options.indexOfFirst { combined?.byContract?.get(it.contract)?.valid != true }.coerceAtLeast(0))
+    }
+    val setup = options.getOrNull(index)
+    val cached = if (options.size > 1) setup?.let { combined?.byContract?.get(it.contract) } else combined
     val ratio = setup?.ratios?.get(account)
     val editable = actions != null && !active && choice?.ready == true && !choice.blocked && setup != null && ratio != null
     var value by remember(account, cached, setup, editable) { mutableStateOf("") }
@@ -179,13 +203,17 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
         if (editable) t("确认额度", "Save limit") else t("关闭", "Close"), dismiss, {
             if (!editable) dismiss() else if (quantity != null && confirmed) {
                 dismiss()
-                actions.confirm(account, quantity)
+                actions.confirm(account, quantity, setup.contract)
             }
         }, tag = "copy-limit-confirm", cancelTag = "copy-limit-cancel", width = 448.dp,
         cancel = if (editable) t("取消", "Cancel") else null,
         enabled = !editable || (quantity != null && confirmed)) {
         CopyIdentity(account, choice, follower = account != group.master, showRole = true)
-        if (setup != null && ratio != null) ReviewNote(t("试算合约", "Trial contract") + " · ${setup.symbol}    1 Mini = $ratio Micro")
+        if (options.size > 1 && setup != null) {
+            CopySelect(t("核对合约", "Contract to review"), "copy-limit-contract", index, options.indices.toList(),
+                { options[it].displaySymbol }, Modifier.fillMaxWidth()) { index = it }
+        }
+        if (setup != null && ratio != null) ReviewNote(t("试算合约", "Trial contract") + " · ${setup.displaySymbol}    1 Mini = $ratio Micro")
         if (cached != null) {
             val source = if (cached.source == "自定义") t("手动确认", "Manual") else cached.source
             val time = Instant.ofEpochMilli(cached.checkedAt).atZone(ZoneId.systemDefault()).format(timeFormat)
@@ -211,7 +239,7 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
         if (editable) {
             OutlinedButton({
                 dismiss()
-                actions.recheck(account)
+                actions.recheck(account, setup.contract)
             }, Modifier.testTag("copy-limit-recheck").fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                 Icon(AppIcons.Sync, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))

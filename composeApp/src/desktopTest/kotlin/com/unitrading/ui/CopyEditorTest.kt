@@ -405,6 +405,99 @@ class CopyEditorUiTest {
         compose.runOnIdle { assertEquals(1, confirmed) }
     }
 
+    @Test fun leaderSwitchRejectsBusyOfflineOrReassignedRowsAtNarrowWidth() {
+        val group = draft.group(demo, CopyWords(false))
+        var view by mutableStateOf(demo.copy(groups = listOf(group)))
+        var latest = view
+        var enabled by mutableStateOf(false)
+        val switches = mutableListOf<CopyAccount>()
+        compose.setContent {
+            val picker = CopyAccountSelection("other", leader.account, enabled) { login, id -> switches += CopyAccount(login, id) }
+            CompositionLocalProvider(LocalCopyAccountSelection provides picker, LocalDensity provides Density(.8f)) {
+                TradingTheme {
+                    Column(Modifier.requiredSize(360.dp, 680.dp)) {
+                        CopyManager(view, {}, {}, {}, {}, latestView = { latest }) { _, _ -> fail("group action") }
+                    }
+                }
+            }
+        }
+        val button = compose.onNodeWithTag("copy-switch-${group.id}")
+        button.assertIsDisplayed().assertIsNotEnabled()
+        compose.runOnIdle { enabled = true; view = view.copy(accounts = emptyList()) }
+        button.assertIsNotEnabled()
+        compose.runOnIdle { view = latest; latest = view.copy(groups = listOf(group.copy(master = child))) }
+        button.assertIsEnabled().performClick()
+        compose.runOnIdle { assertTrue(switches.isEmpty()); latest = view }
+        button.performClick()
+        compose.runOnIdle { assertEquals(listOf(leader), switches) }
+    }
+
+    @Test fun continuousPickerConfirmsOnlyTheDisplayedMonthAndInvalidatesARebind() {
+        val group = draft.group(demo, CopyWords(false))
+        val alias = tdv.copy(symbol = "@NQ", isContinuous = true, tradeSymbol = tdv.symbol, quoteSymbol = "NQM7")
+        val next = tdv.copy(symbol = "NQM7")
+        val ratios = group.members().associateWith { 10 }
+        fun catalog(row: com.unitrading.broker.Instrument) = mapOf(leader.broker to listOf(tdv, next, row))
+        var view by mutableStateOf(demo.copy(groups = listOf(group), trialContracts = catalog(alias),
+            trialSetups = mapOf(group.id to CopyTrialSetup(tdv.symbol, ratios))))
+        val review = view.review(CopyAction.START, group)
+        var confirmed: CopyTrialSetup? = null
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(.65f)) {
+                TradingTheme { CopyActionReview(review, view, {}) { confirmed = it } }
+            }
+        }
+        openMenu("copy-trial-contract")
+        compose.onNodeWithTag("copy-trial-contract-search").performTextInput("@nq")
+        compose.onNodeWithTag("copy-trial-contract-@NQ").assertTextContains("NQH7", substring = true).performClick()
+        compose.onNodeWithTag("copy-trial-contract-done").performClick()
+        val confirm = compose.onNodeWithTag("copy-confirm-START")
+        confirm.assertIsEnabled()
+        compose.runOnIdle { view = view.copy(trialContracts = catalog(alias.copy(tradeSymbol = next.symbol))) }
+        confirm.assertIsNotEnabled()
+        openMenu("copy-trial-contract")
+        compose.onNodeWithTag("copy-trial-contract-@NQ").assertTextContains("NQM7", substring = true).performClick()
+        compose.onNodeWithTag("copy-trial-contract-done").performClick()
+        confirm.assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(CopyTrialSetup("NQM7", ratios, continuousSymbol = "@NQ"), confirmed) }
+    }
+
+    @Test fun multiSelectRemembersChoicesAcrossSearchAndDeduplicatesAnAliasAndItsExpiry() {
+        val group = draft.group(demo, CopyWords(false))
+        val ratios = group.members().associateWith { 10 }
+        val alias = tdv.copy(symbol = "@NQ", isContinuous = true, tradeSymbol = tdv.symbol)
+        val es = tdv.copy(symbol = "ESH7", name = "S&P")
+        val setup = CopyTrialSetup(tdv.symbol, ratios, continuousSymbol = alias.symbol,
+            additional = listOf(CopyTrialContract(es.symbol)))
+        val view = demo.copy(groups = listOf(group), trialContracts = mapOf(leader.broker to listOf(tdv, alias, es)),
+            trialSetups = mapOf(group.id to setup))
+        val review = view.review(CopyAction.START, group)
+        var confirmed: CopyTrialSetup? = null
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(.65f)) {
+                TradingTheme { CopyActionReview(review, view, {}) { confirmed = it } }
+            }
+        }
+        val confirm = compose.onNodeWithTag("copy-confirm-START")
+        val field = "copy-trial-contract"
+        openMenu(field)
+        compose.onNodeWithTag("$field-@NQ").assertIsOn()
+        compose.onNodeWithTag("$field-ESH7").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithTag("$field-clear").performClick()
+        compose.onNodeWithTag("$field-done").performClick()
+        confirm.assertIsNotEnabled()
+        openMenu(field)
+        compose.onNodeWithTag("$field-NQH7").performClick().assertIsOn()
+        compose.onNodeWithTag("$field-@NQ").performClick().assertIsOn()
+        compose.onNodeWithTag("$field-NQH7").assertIsOff()
+        compose.onNodeWithTag("$field-search").performTextReplacement("esh")
+        compose.onNodeWithTag("$field-ESH7").performClick().assertIsOn()
+        compose.onNodeWithTag("$field-done").performClick()
+        compose.onNodeWithText("NQH7、MNQH7、ESH7、MESH7", substring = true).assertExists()
+        confirm.assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(setup, confirmed) }
+    }
+
     @Test fun startNeedsADatedLeaderContractAndExplicitRatiosForAllMembers() {
         val group = draft.group(demo, CopyWords(false))
         val duplicate = tdv.copy(symbol = "NQM7")
@@ -429,6 +522,7 @@ class CopyEditorUiTest {
         compose.onNodeWithTag("copy-trial-contract-search").performTextInput("nq")
         compose.onNodeWithTag("copy-trial-contract-ESH7").assertDoesNotExist()
         compose.onNodeWithTag("copy-trial-contract-NQH7").performClick()
+        compose.onNodeWithTag("copy-trial-contract-done").performClick()
         compose.onNodeWithText("NQH7 和 MNQH7", substring = true).assertExists()
         confirm.assertIsNotEnabled()
         val masterRatio = compose.onNodeWithTag("copy-trial-ratio-tdv-101")
@@ -464,9 +558,10 @@ class CopyEditorUiTest {
             }
         }
         val confirm = compose.onNodeWithTag("copy-confirm-START")
-        compose.onNodeWithText("请选择到期合约").assertExists()
+        compose.onNodeWithText("选择连续合约或到期合约").assertExists()
         openMenu("copy-trial-contract")
         compose.onNodeWithTag("copy-trial-contract-ZNH7").performClick()
+        compose.onNodeWithTag("copy-trial-contract-done").performClick()
         compose.onNodeWithText("主账户只能开仓 ZNH7，", substring = true).assertExists()
         confirm.assertIsNotEnabled()
         compose.onNodeWithTag("copy-trial-ratio-rithmic-202").performScrollTo().performTextReplacement("100")
@@ -611,7 +706,7 @@ class CopyEditorUiTest {
             TradingTheme {
                 Column(Modifier.requiredSize(420.dp, 740.dp)) {
                     CopyManager(view, {}, {}, {}, {}, capacities = CopyCapacityActions(
-                        { checked = it }, { _, _ -> fail("unexpected edit") })) { _, _ -> }
+                        { account, _ -> checked = account }, { _, _, _ -> fail("unexpected edit") })) { _, _ -> }
                 }
             }
         }
@@ -627,12 +722,41 @@ class CopyEditorUiTest {
         compose.runOnIdle { assertEquals(child, checked) }
     }
 
+    @Test fun changingTheContractToReviewClearsManualLimitsAndRechecksOnlyTheSelectedExpiry() {
+        val group = draft.group(demo, CopyWords(false))
+        val setup = CopyTrialSetup(tdv.symbol, group.members().associateWith { 10 },
+            additional = listOf(CopyTrialContract("ESH7", continuousSymbol = "@ES")))
+        val values = setup.selections.associate { it.contract to CopyCapacity(2, "Test", 1, unit = "Mini") }
+        val combined = assertNotNull(setup.sharedCapacity(leader, values))
+        val view = demo.copy(groups = listOf(group), trialSetups = mapOf(group.id to setup),
+            capacities = mapOf(leader to combined))
+        var checked: Pair<CopyAccount, String>? = null
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(.65f)) {
+                TradingTheme {
+                    CopyCapacityDialog(leader, group, view, CopyCapacityActions(
+                        { account, contract -> checked = account to contract },
+                        { _, _, _ -> fail("unexpected edit") })) {}
+                }
+            }
+        }
+        val confirm = compose.onNodeWithTag("copy-limit-confirm")
+        compose.onNodeWithTag("copy-limit-input").performScrollTo().performTextReplacement("1")
+        compose.onNodeWithTag("copy-limit-ack").performScrollTo().performClick()
+        confirm.assertIsEnabled()
+        openMenu("copy-limit-contract")
+        compose.onNodeWithTag("copy-limit-contract-1").performClick()
+        confirm.assertIsNotEnabled()
+        compose.onNodeWithTag("copy-limit-recheck").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(leader to setup.additional.single().contract, checked) }
+    }
+
     @Test fun capacityRequiresAnExistingContractSetup() {
         val group = draft.group(demo, CopyWords(false))
         compose.setContent {
             TradingTheme {
                 CopyCapacityDialog(leader, group, demo, CopyCapacityActions(
-                    { fail("unexpected check") }, { _, _ -> fail("unexpected edit") })) {}
+                    { _, _ -> fail("unexpected check") }, { _, _, _ -> fail("unexpected edit") })) {}
             }
         }
         compose.onNodeWithTag("copy-limit-recheck").assertDoesNotExist()

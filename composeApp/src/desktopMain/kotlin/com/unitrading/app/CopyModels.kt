@@ -88,6 +88,8 @@ internal data class CopyCapacity(
     val rms: CopyRms? = null,
     // Confirmed cash at the last order check. Never use floating equity as a trigger.
     val liveBalanceMicros: Long? = null,
+    // Combined limits are derived locally. Only the individual dated entries go to disk.
+    @kotlinx.serialization.Transient val byContract: Map<String, CopyCapacity> = emptyMap(),
 )
 internal data class CopyLimit(
     val max: Int, val held: Int, val working: Int, val pending: Int, val remaining: Int,
@@ -96,11 +98,33 @@ internal data class CopyLimit(
     val miniRemaining: Int = remaining, val microRemaining: Int = remaining,
 )
 
-/** The reviewed trial contract is separate from the legacy route selector. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+internal data class CopyTrialContract(
+    val symbol: String,
+    // Keep the reviewed four-digit year even when the broker uses a one-digit suffix.
+    @EncodeDefault val contract: String = copyDelivery(symbol).orEmpty(),
+    val continuousSymbol: String? = null,
+) {
+    val label get() = continuousSymbol?.let { "$it → $symbol" } ?: symbol
+}
+
+/** Keep the original first contract and ratios readable for existing single-contract groups. */
 internal data class CopyTrialSetup(
     val symbol: String, val ratios: Map<CopyAccount, Int>,
     val contract: String = copyDelivery(symbol).orEmpty(),
-)
+    // The alias records the user's choice. All routes, quotas and orders use the dated symbol.
+    val continuousSymbol: String? = null,
+    val additional: List<CopyTrialContract> = emptyList(),
+) {
+    val selections = listOf(CopyTrialContract(symbol, contract, continuousSymbol)) + additional
+    val displaySymbol get() = selections.joinToString("、") { it.label }
+    val scope = selections.flatMap { listOfNotNull(it.symbol, copyTrialPeer(it.symbol)) }.distinctBy { copyDelivery(it) }
+    val deliveries = selections.flatMap { listOfNotNull(it.contract, copyTrialPeer(it.contract)) }.toSet()
+    fun trials(): List<CopyTrialSetup> = if (additional.isEmpty()) listOf(this) else selections.map {
+        CopyTrialSetup(it.symbol, ratios, it.contract, it.continuousSymbol)
+    }
+}
 
 internal data class CopyRouteKey(val account: CopyAccount, val symbol: String)
 internal enum class CopyRouteMode { READY, MANAGE, STOPPED }

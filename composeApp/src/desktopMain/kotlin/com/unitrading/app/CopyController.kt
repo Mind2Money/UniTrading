@@ -19,8 +19,10 @@ import java.time.format.DateTimeFormatter
 private data class SavedRatio(val key: CopyAccount, val ratio: Int)
 
 @Serializable
-private data class SavedTrial(val symbol: String, val contract: String, val ratios: List<SavedRatio>) {
-    fun setup(g: CopyGroup) = CopyTrialSetup(symbol, ratios.filter { it.key in g.members() }.associate { it.key to it.ratio }, contract)
+private data class SavedTrial(val symbol: String, val contract: String, val ratios: List<SavedRatio>,
+                              val continuousSymbol: String? = null, val additional: List<CopyTrialContract> = emptyList()) {
+    fun setup(g: CopyGroup) = CopyTrialSetup(symbol, ratios.filter { it.key in g.members() }.associate { it.key to it.ratio },
+        contract, continuousSymbol, additional)
 }
 
 @Serializable
@@ -154,14 +156,22 @@ internal class CopyController(
 
     private fun contracts() = disk.groups.map { it.master.broker }.distinct().associateWith { id ->
         runtime.registry.plugins.singleOrNull { it.descriptor.id == id && it.supported() }
-            ?.instruments.orEmpty().filter { it.copyEligible() }
+            ?.instruments.orEmpty().filter { it.isContinuous || it.copyEligible() }
     }
 
     private fun setup(g: CopyGroup) = disk.trials[g.id]?.setup(g)
     private fun membership(key: CopyAccount) = disk.groups.singleOrNull { key in it.members() }
-    private fun capacities() = disk.groups.flatMap { it.members() }.mapNotNull { key ->
-        saved(key)?.value?.takeIf { it.max in 0..COPY_QTY_CEILING }?.let { key to it }
-    }.toMap()
+    private fun capacities() = buildMap {
+        for (g in disk.groups) {
+            val selected = setup(g) ?: continue
+            for (key in g.members()) {
+                val values = selected.selections.mapNotNull { item ->
+                    saved(key, item.contract)?.value?.takeIf { it.max in 0..COPY_QTY_CEILING }?.let { item.contract to it }
+                }.toMap()
+                selected.sharedCapacity(key, values)?.let { put(key, it) }
+            }
+        }
+    }
 
     private fun summaries(cache: Map<CopyAccount, CopyCapacity>) = disk.groups.mapNotNull { g ->
         val setup = setup(g) ?: return@mapNotNull null
@@ -444,11 +454,10 @@ internal class CopyController(
         return child
     }
 
-    private fun saved(key: CopyAccount): StoredCopyLimit? {
-        val trial = membership(key)?.let { disk.trials[it.id] } ?: return null
-        if (trial.contract.isEmpty() || trial.contract != copyDelivery(trial.symbol)) return null
+    private fun saved(key: CopyAccount, contract: String): StoredCopyLimit? {
+        if (contract.isEmpty()) return null
         val current = plugin(key)
-        return disk.limits.singleOrNull { it.key == key && it.contract == trial.contract &&
+        return disk.limits.singleOrNull { it.key == key && it.contract == contract &&
             (current == null || current.descriptor.environment == it.environment) && it.value.checkedAt > 0 }
     }
 
@@ -463,10 +472,10 @@ internal class CopyController(
         val invalid = capacityDenial.containsMatchIn(reason)
         if (invalid || "不明" in reason || "未返回" in reason) policy.manageOnly.add(key)
         scope.launch {
-            val old = saved(key)
+            val old = membership(key)?.let(::setup)?.selections.orEmpty().mapNotNull { saved(key, it.contract) }
             if (key in policy.manageOnly) status(key, "仅管理持仓 · ${reason.take(100)}")
-            if (invalid && old != null) cache(old.copy(value = old.value.copy(valid = false)),
-                "额度待核对 · ${reason.take(100)}", required = false)
+            if (invalid && old.isNotEmpty()) for (limit in old) cache(limit.copy(value = limit.value.copy(valid = false)),
+                "${limit.contract} 额度待核对 · ${reason.take(100)}", required = false)
             else record("${key.account} · 指令未通过 · ${reason.take(100)}")
         }
     }
@@ -477,17 +486,20 @@ internal class CopyController(
         return Participant(key).also { it.admit(group.master == key) }
     }
 
-    private fun reviewedSetup(key: CopyAccount, view: CopyView): CopyTrialSetup {
+    private fun reviewedSetup(key: CopyAccount, view: CopyView, contract: String?): CopyTrialSetup {
         val group = requireNotNull(membership(key)) { "账户已移除" }
         val setup = requireNotNull(setup(group)) { "请先在启动时选择试算合约" }
         require(view.groups.singleOrNull { it.id == group.id } == group && view.trialSetups[group.id] == setup &&
-            setup.contract == copyDelivery(setup.symbol) && setup.ratios[key] in 1..100) { "请重新核对跟单组及试算合约" }
-        return setup
+            setup.selections.all { it.contract == copyDelivery(it.symbol) } &&
+            setup.ratios[key] in 1..100) { "请重新核对跟单组及试算合约" }
+        return requireNotNull(setup.trials().singleOrNull { contract == null || it.contract == contract }) { "请选择要核对的合约" }
     }
 
     private suspend fun trialSpec(p: Participant, setup: CopyTrialSetup): Instrument {
         val g = requireNotNull(membership(p.key))
-        val source = Participant(g.master).endpoint(setup.symbol).spec
+        val main = Participant(g.master)
+        require(setup.bindingCurrent(main.plugin.instruments)) { COPY_BINDING_CHANGED }
+        val source = main.endpoint(setup.symbol).spec
         val dest = if (p.key == g.master) source else p.match(source, COPY_AUTO).spec
         require(copyDelivery(dest.symbol) == setup.contract) { "试算合约月份不符" }
         CopyPlan(source, dest, CopyFollower(p.key, symbol = dest.symbol))
@@ -499,17 +511,17 @@ internal class CopyController(
         return (quota.remaining(setup.symbol, 0) / 100).toInt()
     }
 
-    fun confirmLimit(account: CopyAccount, max: Int) {
+    fun confirmLimit(account: CopyAccount, max: Int, contract: String? = null) {
         val view = state.value
         runAction {
             require(max in 1..COPY_QTY_CEILING) { "请输入 1 至 $COPY_QTY_CEILING 张" }
             val participant = editable(account)
-            val setup = reviewedSetup(account, view)
+            val setup = reviewedSetup(account, view, contract)
             val plugin = participant.plugin
             val spec = trialSpec(participant, setup)
             val rms = (plugin as? RithmicBroker)?.copyRms(account.account, spec, manual = true)
             val ceiling = if (plugin is RithmicBroker) rms?.native(setup, account)
-                else saved(account)?.brokerMax
+                else saved(account, setup.contract)?.brokerMax
             require(ceiling == null || max <= ceiling) { "不能超过已知额度 $ceiling 张，请先重新试算" }
             cache(StoredCopyLimit(account, plugin.descriptor.environment, CopyCapacity(max, "自定义 · ${spec.symbol}",
                 System.currentTimeMillis(), unit = if (isCopyMicro(spec.symbol)) "Micro" else "Mini", rms = rms?.rms,
@@ -520,7 +532,7 @@ internal class CopyController(
 
     private suspend fun trial(p: Participant, setup: CopyTrialSetup, spec: Instrument) {
         val key = p.key
-        val old = saved(key)
+        val old = saved(key, setup.contract)
         publish("${key.account} · 正在试算 ${spec.symbol} 账户额度")
         val result = try {
             probeCopyLimit(key, p.plugin, p.session, runtime.orderCapacity, old, spec, setup)
@@ -535,7 +547,7 @@ internal class CopyController(
     }
 
     /** Called only before an increase. The order guard invokes this before acquiring
-     * its write locks. Each account serializes its own checks, including both specs. */
+     * its write locks. Each account serializes checks across all selected contracts. */
     private suspend fun refreshBeforeEntry(g: CopyGroup, follower: CopyAccount? = null) = withContext(dispatcher) {
         val current = group(g.id)
         val epoch = pauses[g.id] ?: 0L
@@ -551,33 +563,36 @@ internal class CopyController(
             liveChecks.getOrPut(key) { Mutex() }.withLock {
                 require(active()) { "跟单组已变化，请重新确认" }
                 val p = Participant(key)
-                val previous = requireNotNull(saved(key)?.takeIf { it.value.valid }) { "${key.account} 额度待核对" }
                 val cash = p.session.state.value.copyBalance()
-                if (cash == previous.value.liveBalanceMicros) return@withLock
-                p.admit(key == current.master)
-                val spec = trialSpec(p, selected)
-                val next = try {
-                    probeCopyLimit(key, p.plugin, p.session, runtime.orderCapacity, previous, spec, selected, liveRefresh = true)
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) {
-                    record("${key.account} · 实盘余额变化，试算未确认，本次不增加仓位")
-                    throw e
+                for (trial in selected.trials()) {
+                    val previous = requireNotNull(saved(key, trial.contract)?.takeIf { it.value.valid }) { "${key.account} 额度待核对" }
+                    if (cash == previous.value.liveBalanceMicros) continue
+                    require(active()) { "跟单组已变化，请重新确认" }
+                    p.admit(key == current.master)
+                    val spec = trialSpec(p, trial)
+                    val next = try {
+                        probeCopyLimit(key, p.plugin, p.session, runtime.orderCapacity, previous, spec, trial, liveRefresh = true)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        record("${key.account} · 实盘余额变化，试算未确认，本次不增加仓位")
+                        throw e
+                    }
+                    require(active() && p.current() && saved(key, trial.contract) == previous && p.endpoint(spec.symbol).spec == spec &&
+                        p.session.state.value.copyBalance() == cash) { "实盘试算期间账户或合约已变化" }
+                    cache(next, "实盘余额变化 · 重新试算 ${spec.symbol} · ${next.value.max} ${next.value.unit}")
+                    require(next.value.valid) { "${key.account} 没有可用额度" }
                 }
-                require(active() && p.current() && saved(key) == previous && p.endpoint(spec.symbol).spec == spec &&
-                    p.session.state.value.copyBalance() == cash) { "实盘试算期间账户或合约已变化" }
-                cache(next, "实盘余额变化 · 重新试算 ${spec.symbol} · ${next.value.max} ${next.value.unit}")
-                require(next.value.valid) { "${key.account} 没有可用额度" }
             }
         }
     }
 
-    fun recheck(account: CopyAccount) {
+    fun recheck(account: CopyAccount, contract: String? = null) {
         if (!trialRequests.add(account)) return
         val before = state.value
         runAction {
             if (state.value.capacities[account] == before.capacities[account]) {
                 val p = editable(account)
-                val setup = reviewedSetup(account, before)
+                val setup = reviewedSetup(account, before, contract)
                 trial(p, setup, trialSpec(p, setup))
             }
         }.invokeOnCompletion { trialRequests.remove(account) }
@@ -587,11 +602,17 @@ internal class CopyController(
     // allowance can tighten the cached pool. Never auto-raise a manual cap.
     private suspend fun tightenRms(key: CopyAccount, force: Boolean = false) {
         val broker = plugin(key) as? RithmicBroker ?: return
-        val previous = saved(key)?.takeIf { it.value.valid } ?: return
-        val setup = membership(key)?.let(::setup) ?: return
+        val selected = membership(key)?.let(::setup) ?: return
         val signal = broker to broker.openSession(key.account).state.value.orderCapacityRevision
         if (!force && rmsRevision[key] == signal) return
         rmsRevision[key] = signal
+        for (trial in selected.trials()) {
+            val previous = saved(key, trial.contract)?.takeIf { it.value.valid } ?: continue
+            tightenTrialRms(key, broker, previous, trial)
+        }
+    }
+
+    private suspend fun tightenTrialRms(key: CopyAccount, broker: RithmicBroker, previous: StoredCopyLimit, setup: CopyTrialSetup) {
         val next = try {
             val spec = broker.instruments.single { it.copyEligible() && copyDelivery(it.symbol) == setup.contract }
             broker.copyRms(key.account, spec, manual = !previous.value.source.startsWith("RMS"))
@@ -614,17 +635,21 @@ internal class CopyController(
     private suspend fun initialize(g: CopyGroup, epoch: Long, setup: CopyTrialSetup): List<CopyEndpoint> {
         val endpoints = mutableListOf<CopyEndpoint>()
         for (key in g.members()) {
-            require((pauses[g.id] ?: 0L) == epoch) { "已取消启动" }
-            val current = saved(key)?.takeIf { it.value.max in 0..COPY_QTY_CEILING }
-            // A paused, offline member still constrains the group through its saved limit.
-            if (current == null || plugin(key) != null) {
-                val p = Participant(key)
-                val spec = trialSpec(p, setup)
-                endpoints += p.endpoint(spec.symbol)
-                if (current == null) trial(p, setup, spec)
-                else tightenRms(key, force = true)
+            for (item in setup.trials()) {
+                require((pauses[g.id] ?: 0L) == epoch) { "已取消启动" }
+                val current = saved(key, item.contract)?.takeIf { it.value.max in 0..COPY_QTY_CEILING }
+                // A paused, offline member still constrains the group through its saved limits.
+                if (current == null || plugin(key) != null) {
+                    val p = Participant(key)
+                    val spec = trialSpec(p, item)
+                    endpoints += p.endpoint(spec.symbol)
+                    if (current == null) trial(p, item, spec)
+                }
             }
-            require(saved(key)?.value?.valid == true) { "${key.account} 额度待核对，请重新试算或确认" }
+            tightenRms(key, force = true)
+            for (item in setup.selections) require(saved(key, item.contract)?.value?.valid == true) {
+                "${key.account} ${item.symbol} 额度待核对，请重新试算或确认"
+            }
         }
         return endpoints
     }
@@ -640,7 +665,7 @@ internal class CopyController(
         checkOrders(snapshot, setup)
         val budgets = requireNotNull(g.quotas(capacities(), setup)) { "账户额度待核对" }.values
         require(policy.reservations.outstanding(g.master, snapshot) == 0L) { "主账户仍有在途委托，请核对" }
-        require(listOfNotNull(setup.symbol, copyTrialPeer(setup.symbol)).any { symbol ->
+        require(setup.scope.any { symbol ->
             budgets.all { it.available(isCopyMicro(symbol), CopyLots()) > 0L }
         }) { "倍数过高，整组不足一张" }
         require(!budgets.exceeded(snapshot)) { "主账户开仓挂单超过整组上限" }
@@ -648,17 +673,16 @@ internal class CopyController(
 
     private data class ReadyRoute(val src: CopyEndpoint, val dst: CopyEndpoint)
 
-    private suspend fun resolvePair(main: Participant, children: List<Participant>, setup: CopyTrialSetup): Map<CopyAccount, List<ReadyRoute>> {
-        val sources = mutableListOf(main.endpoint(setup.symbol))
-        copyTrialPeer(setup.symbol)?.let { peer ->
-            val delivery = copyDelivery(peer)
+    private suspend fun resolveRoutes(main: Participant, children: List<Participant>, setup: CopyTrialSetup): Map<CopyAccount, List<ReadyRoute>> {
+        val sources = setup.scope.map { symbol ->
+            val delivery = copyDelivery(symbol)
             fun find() = main.plugin.instruments.filter { it.copyEligible() && copyDelivery(it.symbol) == delivery }
             if (find().isEmpty()) {
-                val query = peer.trimEnd { it.isDigit() }
-                check(withTimeoutOrNull(10000) { main.plugin.searchInstruments(query); true } == true) { "配对合约 $peer 查询超时" }
+                val query = symbol.trimEnd { it.isDigit() }
+                check(withTimeoutOrNull(10000) { main.plugin.searchInstruments(query); true } == true) { "跟单合约 $symbol 查询超时" }
             }
-            val spec = requireNotNull(find().singleOrNull()) { "主账户缺少唯一的同月配对合约 $peer" }
-            sources.add(main.endpoint(spec.symbol))
+            val spec = requireNotNull(find().singleOrNull()) { "主账户缺少唯一的同月配对合约 $symbol" }
+            main.endpoint(spec.symbol)
         }
         return children.associate { child ->
             child.key to sources.map { source ->
@@ -670,15 +694,16 @@ internal class CopyController(
         }
     }
 
-    /** Keep both feeds warm without extra capacity trials. A failed start releases its demand. */
+    /** Subscribe once per actual contract. A failed start releases its demand. */
     private suspend fun prepareRoutes(g: CopyGroup, main: Participant, children: List<Participant>, setup: CopyTrialSetup,
                                       epoch: Long, activate: suspend (Map<CopyAccount, List<ReadyRoute>>) -> Unit) {
         val old = quoteSets[g.id]
         check(warming.add(g.id)) { "正在准备跟单" }
         var activated = false
         try {
+            require(setup.bindingCurrent(main.plugin.instruments)) { COPY_BINDING_CHANGED }
             publish("${g.name} · 正在核对跟单合约和行情")
-            val pairs = resolvePair(main, children, setup)
+            val pairs = resolveRoutes(main, children, setup)
             val endpoints = pairs.values.flatten().flatMap { listOf(it.src, it.dst) }.distinctBy { it.key to it.spec.symbol }
             val subscriptions = endpoints.groupBy { it.key }.mapValues { (_, ends) -> ends.map { it.spec.symbol }.toSet() }
             quoteSets[g.id] = old.orEmpty() + subscriptions
@@ -709,7 +734,7 @@ internal class CopyController(
     }
 
     fun start(id: String, request: CopyTrialSetup) {
-        val setup = request.copy(ratios = request.ratios.toMap())
+        val setup = request.copy(ratios = request.ratios.toMap(), additional = request.additional.toList())
         val epoch = pauses[id] ?: 0L
         reviewed(id) {
             val g = group(id)
@@ -723,12 +748,18 @@ internal class CopyController(
             require(setup.ratios.keys == g.members().toSet() && setup.ratios.values.all { it in 1..100 }) {
                 "请为每个账户填写 1 至 100 的 Mini / Micro 换算比例"
             }
-            val selected = main.endpoint(setup.symbol).spec
-            require(setup.contract == copyDelivery(selected.symbol) &&
-                CopyMatch(selected, COPY_AUTO).resolve(main.plugin.instruments) == selected) { "请重新选择到期合约" }
+            require(setup.bindingCurrent(main.plugin.instruments)) { COPY_BINDING_CHANGED }
+            require(setup.selections.distinctBy { it.contract }.size == setup.selections.size) { "同一到期合约不能重复选择" }
+            val selected = setup.selections.map { choice ->
+                val spec = main.endpoint(choice.symbol).spec
+                require(choice.contract == copyDelivery(spec.symbol) &&
+                    CopyMatch(spec, COPY_AUTO).resolve(main.plugin.instruments) == spec) { "请重新选择到期合约" }
+                spec
+            }
             checkOrders(main.session.state.value, setup)
-            val trial = SavedTrial(setup.symbol, setup.contract, setup.ratios.map { (k, v) -> SavedRatio(k, v) })
-            if (disk.trials[id] != trial) record("${g.name} · 试算合约 ${setup.symbol}", required = true,
+            val trial = SavedTrial(setup.symbol, setup.contract, setup.ratios.map { (k, v) -> SavedRatio(k, v) },
+                setup.continuousSymbol, setup.additional)
+            if (disk.trials[id] != trial) record("${g.name} · 试算合约 ${setup.displaySymbol}", required = true,
                 trials = disk.trials + (id to trial))
             prepareRoutes(g, main, children.map { it.second }, setup, epoch) { pairs ->
                 val endpoints = initialize(g, epoch, setup)
@@ -740,13 +771,14 @@ internal class CopyController(
                 // complete leader book immediately before activating the entry gate.
                 runtime.accountRisk.withCopyBinding {
                     require((pauses[id] ?: 0L) == epoch && group(id) == g) { "已取消启动" }
-                    require(endpoints.all { it.current() } && main.endpoint(setup.symbol).spec == selected) { "试算合约已变化" }
+                    require(endpoints.all { it.current() } && selected.all { main.endpoint(it.symbol).spec == it }) { "试算合约已变化" }
+                    require(setup.bindingCurrent(main.plugin.instruments)) { COPY_BINDING_CHANGED }
                     checkMembers(g, g)
                     children.forEach { it.second.arm(leader = false) }
                     main.arm(leader = true)
                     checkBudget(g, main)
                     val action = if (id in state.value.startedGroups) "已恢复" else "已启动"
-                    val allowed = listOfNotNull(setup.symbol, copyTrialPeer(setup.symbol)).joinToString("、")
+                    val allowed = setup.scope.joinToString("、")
                     val stopRule = if (g.requireStop) "必须设置止损" else "允许无止损跟单"
                     record("${g.name} · ${action}成交跟单 · $allowed · $stopRule", required = true)
                     clearBindings(g)
@@ -885,10 +917,12 @@ internal class CopyController(
                     val main = prepareLeader(next)
                     val child = prepareChild(main, rule)
                     main.arm(leader = true)
-                    prepareRoutes(g, main, listOf(child), requireNotNull(setup(g)), epoch) { pairs ->
+                    val trial = requireNotNull(setup(g))
+                    prepareRoutes(g, main, listOf(child), trial, epoch) { pairs ->
                         tightenRms(account, force = true)
                         runtime.accountRisk.withCopyBinding {
                             require(group(id) == g && id in jobs && (pauses[id] ?: 0L) == epoch) { "运行状态已变化，请重新确认" }
+                            require(trial.bindingCurrent(main.plugin.instruments)) { COPY_BINDING_CHANGED }
                             main.arm(leader = true)
                             child.arm(leader = false)
                             checkBudget(next, main)
@@ -939,6 +973,7 @@ internal class CopyController(
                     group(id) == g && state.value.trialSetups[id] == shown.trialSetups[id]) { "跟单已变化，请重新核对" }
                 require(g.master !in policy.manageOnly && key.account !in policy.manageOnly &&
                     g.quotas(capacities(), requireNotNull(setup(g))) != null) { "账户额度待核对，请先暂停整组并确认额度" }
+                require(requireNotNull(setup(g)).bindingCurrent(plugin(g.master)?.instruments.orEmpty(), key.symbol)) { COPY_BINDING_CHANGED }
                 owner.resume()
             }
         }

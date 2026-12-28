@@ -321,6 +321,177 @@ class CopyLimitsTest {
         }
     }
 
+    @Test fun aliasesRequireAConfirmedUniqueExecutionContractWithoutQuoteFallback() {
+        val alias = tdv.copy(symbol = "@NQ", isContinuous = true, tradeSymbol = tdv.symbol, quoteSymbol = "NQM7")
+        val setup = CopyTrialSetup(tdv.symbol, emptyMap(), continuousSymbol = alias.symbol)
+        assertEquals(listOf(alias, tdv), listOf(alias, tdv).copyTrialChoices())
+        for (catalog in listOf(listOf(alias), listOf(alias, alias, tdv), listOf(alias, tdv, tdv),
+            listOf(alias.copy(tradeSymbol = null, quoteSymbol = tdv.symbol), tdv),
+            listOf(alias.copy(tradeSymbol = "@NQ"), tdv), listOf(alias, tdv.copy(tickSize = 0)))) {
+            assertFalse(setup.bindingCurrent(catalog))
+            assertTrue(catalog.copyTrialChoices().none { it.isContinuous })
+        }
+        assertFalse(setup.allows("@NQ"))
+        assertFalse(setup.allows("NQM7"))
+    }
+
+    @Test fun boundExpiryDrivesBothChannelsAndRebindingStillAllowsVerifiedExits() = runBlocking {
+        for ((main, child) in listOf(a to b, d to c)) {
+            val store = MemorySnapshotStore()
+            val g = group(main, child)
+            val alias = main.spec.copy(symbol = "@NQ", isContinuous = true, tradeSymbol = main.spec.symbol)
+            val other = child.spec.copy(symbol = "@NQ", isContinuous = true, tradeSymbol = "NQM7")
+            main.instruments += alias
+            child.instruments += other
+            val setup = CopyTrialSetup(main.spec.symbol, g.members().associateWith { 10 }, continuousSymbol = alias.symbol)
+            exercise(listOf(main, child), store) { runtime ->
+                save(g)
+                state.first { g in it.groups && alias in it.trialContracts[main.key.broker].orEmpty() }
+                start(g.id, setup)
+                val armed = state.first { g.id in it.active || it.message.startsWith("操作未完成") }
+                assertTrue(g.id in armed.active, armed.message)
+                assertEquals(listOf(main.spec.symbol), main.probes)
+                assertEquals(listOf(child.spec.symbol), child.probes)
+                main.fill(100, withStop = false)
+                child.state.first { it.positions.isNotEmpty() }
+                assertEquals(listOf(child.spec.symbol), child.sent.map { it.symbol })
+                val order = OrderRequest(main.spec.symbol, Side.BUY, OrderKind.MARKET, 100)
+                val gate = assertNotNull(runtime.accountRisk.copyPolicy.value)
+                val pending = assertNotNull(gate.reserve(main, main, RiskCheck.Place(order)))
+                assertTrue(pending.validForSend())
+                main.instruments = main.instruments - alias + alias.copy(tradeSymbol = null, quoteSymbol = main.spec.symbol)
+                assertFalse(pending.validForSend())
+                pending.finish(TradeResult(false, "not sent", outcome = CommandOutcome.NOT_SENT))
+                assertEquals(COPY_BINDING_CHANGED, gate.entryRefusal(main, main, RiskCheck.Place(order)))
+                assertNull(gate.entryRefusal(main, main, RiskCheck.Place(order.copy(side = Side.SELL))))
+                main.fill(0)
+                child.state.first { it.positions.isEmpty() }
+                assertEquals(1, child.sent.size)
+                stopTeam()
+            }
+            exercise(listOf(main, child), store) {
+                assertEquals(setup, state.value.trialSetups[g.id])
+                start(g.id, setup)
+                val denied = state.first { it.message.contains(COPY_BINDING_CHANGED) || g.id in it.active }
+                assertTrue(denied.active.isEmpty())
+            }
+        }
+    }
+
+    @Test fun multipleContractsShareOnePoolRouteEachFillOnceAndRestoreTheReviewedSet() = runBlocking {
+        val store = MemorySnapshotStore()
+        val g = group(a, b)
+        val alias = tdv.copy(symbol = "@NQ", isContinuous = true, tradeSymbol = tdv.symbol)
+        a.instruments += alias
+        listOf("ESH7", "MESH7").forEach(a::loadContract)
+        listOf("ESH27", "MESH27").forEach(b::loadContract)
+        val setup = CopyTrialSetup(tdv.symbol, g.members().associateWith { 10 }, continuousSymbol = alias.symbol,
+            additional = listOf(CopyTrialContract("ESH7"), CopyTrialContract("MNQH7")))
+        assertEquals(listOf("NQH7", "MNQH7", "ESH7", "MESH7"), setup.scope)
+        b.onCheck = { b.capacity = if (b.probes.last() == "MNQH27") 2500 else 1000 }
+        exercise(listOf(a, b), store) { runtime ->
+            save(g)
+            state.first { g in it.groups }
+            start(g.id, setup)
+            val live = state.first { g.id in it.active || it.message.startsWith("操作未完成") }
+            assertTrue(g.id in live.active, live.message)
+            assertEquals(listOf("NQH7", "ESH7", "MNQH7"), a.probes)
+            assertEquals(listOf("NQH27", "ESH27", "MNQH27"), b.probes)
+            val gate = assertNotNull(runtime.accountRisk.copyPolicy.value)
+            fun room(symbol: String) = gate.room(a, a, OrderRequest(symbol, Side.BUY, OrderKind.MARKET, 100))
+            assertEquals(200L, room("ESH7"))
+            assertEquals(2000L, room("MNQH7"))
+            assertEquals(0L, room("ESM7"))
+            a.fill(100, withStop = false)
+            b.state.first { it.positions.size == 1 }
+            assertEquals(100L, room("ESH7"))
+            val pending = assertNotNull(gate.reserve(a, a, RiskCheck.Place(OrderRequest("ESH7", Side.BUY, OrderKind.MARKET, 100))))
+            assertEquals(0L, room("MNQH7"))
+            pending.finish(TradeResult(false, "not sent", outcome = CommandOutcome.NOT_SENT))
+            a.fill(100, symbol = "ESH7", withStop = false)
+            b.state.first { it.positions.size == 2 }
+            assertEquals(0L, room("MESH7"))
+            assertEquals(listOf("NQH27", "ESH27"), b.sent.map { it.symbol })
+            a.instruments = a.instruments - alias + alias.copy(tradeSymbol = "NQM7")
+            a.fill(0, withStop = false)
+            b.state.first { it.positions.size == 1 }
+            assertEquals(0L, room("MNQH7"))
+            assertEquals(100L, room("ESH7"))
+            a.fill(0, symbol = "ESH7", withStop = false)
+            b.state.first { it.positions.isEmpty() }
+            assertEquals(2, b.sent.size)
+            stopTeam()
+        }
+        a.instruments = a.instruments.filterNot { it.isContinuous } + alias
+        exercise(listOf(a, b), store) {
+            assertEquals(setup, state.value.trialSetups[g.id])
+            val es = requireNotNull(copyDelivery("ESH7"))
+            confirmLimit(b.key, 1, es)
+            state.first { it.capacities[b.key]?.byContract?.get(es)?.max == 1 }
+            assertEquals(10, state.value.capacities[b.key]?.max)
+            recheck(b.key, es)
+            state.first { it.capacities[b.key]?.byContract?.get(es)?.max == 10 }
+            start(g.id, setup)
+            val live = state.first { g.id in it.active || it.message.startsWith("操作未完成") }
+            assertTrue(g.id in live.active, live.message)
+            assertEquals(3, a.probes.size)
+            assertEquals(listOf("NQH27", "ESH27", "MNQH27", "ESH27"), b.probes)
+        }
+    }
+
+    @Test fun multiContractLimitRequiresEveryTrialAndRetainsNativeRmsAndBalanceChecks() {
+        val setup = CopyTrialSetup("NQH7", mapOf(b.key to 10), additional = listOf(CopyTrialContract("MESH7")))
+        val first = CopyCapacity(3, "RMS", 1, unit = "Mini", liveBalanceMicros = 1,
+            rms = CopyRms(10, 3, 20, 1, 9, 3))
+        val second = CopyCapacity(22, "MESH7", 2, unit = "Micro", liveBalanceMicros = 2,
+            rms = CopyRms(5, 2, 15, 2, 6, 3))
+        val nq = setup.contract
+        val mes = setup.additional.single().contract
+        fun merged(vararg values: Pair<String, CopyCapacity>) = assertNotNull(setup.sharedCapacity(b.key, mapOf(*values)))
+        assertFalse(merged(nq to first).valid)
+        assertFalse(merged(nq to first, mes to second.copy(valid = false)).valid)
+        val limit = merged(nq to first, mes to second)
+        assertEquals(22, limit.max)
+        assertNull(limit.liveBalanceMicros)
+        assertEquals(2L, merged(nq to first.copy(liveBalanceMicros = 2), mes to second).liveBalanceMicros)
+        val quota = assertNotNull(limit.quota(setup.symbol, 10))
+        assertEquals(100L, quota.available(false, CopyLots()))
+        assertEquals(600L, quota.available(true, CopyLots()))
+        assertEquals(0L, quota.available(true, CopyLots(mini = 100, micro = 1000)))
+        assertEquals(200L, quota.available(true, CopyLots(mini = 200)))
+    }
+
+    @Test fun duplicateOrUnresolvedContractStopsTheWholeStartBeforeAnyTrial() = runBlocking {
+        val g = group(a, b)
+        exercise(listOf(a, b)) {
+            save(g)
+            state.first { g in it.groups }
+            val setup = CopyTrialSetup(tdv.symbol, g.members().associateWith { 10 },
+                additional = listOf(CopyTrialContract(tdv.symbol)))
+            start(g.id, setup)
+            state.first { "不能重复" in it.message }
+            start(g.id, setup.copy(additional = listOf(CopyTrialContract("ESH7", continuousSymbol = "@ES"))))
+            state.first { COPY_BINDING_CHANGED in it.message }
+            assertTrue(state.value.active.isEmpty())
+            assertTrue(a.probes.isEmpty() && b.probes.isEmpty())
+        }
+    }
+
+    @Test fun bindingChangedDuringCapacityCheckCannotArmTheOldMonth() = runBlocking {
+        val g = group(a, b)
+        val alias = tdv.copy(symbol = "@NQ", isContinuous = true, tradeSymbol = tdv.symbol)
+        a.instruments += alias
+        b.onCheck = { a.instruments = a.instruments - alias + alias.copy(tradeSymbol = "NQM7") }
+        exercise {
+            save(g)
+            state.first { g in it.groups }
+            start(g.id, CopyTrialSetup(tdv.symbol, g.members().associateWith { 10 }, continuousSymbol = "@NQ"))
+            val checked = state.first { it.message.contains(COPY_BINDING_CHANGED) || it.active.isNotEmpty() }
+            assertTrue(checked.active.isEmpty())
+            assertTrue(b.sent.isEmpty())
+        }
+    }
+
     @Test fun selectedPairLimitsLeaderEntryChangesReversalAndExternalFillsUntilPause() = runBlocking {
         a.instruments += tdv.copy(symbol = "ESH7")
         b.instruments += rith.copy(symbol = "ESH27")

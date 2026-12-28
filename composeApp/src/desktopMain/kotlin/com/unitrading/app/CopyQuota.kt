@@ -115,7 +115,8 @@ internal fun CopyCapacity.quota(
     miniWeight: Int,
     maxContracts: Int = COPY_QTY_CEILING,
 ): CopyQuota? {
-    if (!valid || max !in 1..COPY_QTY_CEILING || maxContracts !in 1..COPY_QTY_CEILING ||
+    val ceiling = if (byContract.isEmpty()) COPY_QTY_CEILING else COPY_QTY_CEILING * 100
+    if (!valid || max !in 1..ceiling || maxContracts !in 1..COPY_QTY_CEILING ||
         miniWeight !in 1..100 || symbol.isBlank()) return null
     val selectedWeight = if (isCopyMicro(symbol)) 1L else miniWeight.toLong()
     val sourceWeight = when (unit) {
@@ -134,6 +135,21 @@ internal fun CopyCapacity.quota(
         listOfNotNull(rms.account, rms.miniProduct, rms.microProduct, rms.miniOrder, rms.microOrder)
             .any { it !in 0..COPY_QTY_CEILING })) return null
     return CopyQuota(miniWeight, minOf(pool, product ?: pool), raw, rms)
+}
+
+/** All selected products share the same exposure and reservations. Convert each native
+ * trial into this member's Micro units before taking the minimum, never the sum. */
+internal fun CopyTrialSetup.sharedCapacity(key: CopyAccount, cached: Map<String, CopyCapacity>): CopyCapacity? {
+    if (additional.isEmpty()) return cached[contract]
+    val ratio = ratios[key] ?: return null
+    val quotas = selections.mapNotNull { cached[it.contract]?.quota(it.symbol, ratio) }
+    val complete = quotas.size == selections.size
+    val pool = if (complete) quotas.minOf { it.capacity } / 100 else 0L
+    val rms = quotas.mapNotNull { it.rms }.reduceOrNull { a, b -> a.tighten(b) }
+    return CopyCapacity(pool.toInt(), "多合约", cached.values.minOfOrNull { it.checkedAt } ?: 0,
+        valid = complete && pool > 0, unit = "Micro", rms = rms,
+        liveBalanceMicros = cached.values.map { it.liveBalanceMicros }.distinct().singleOrNull(),
+        byContract = cached)
 }
 
 /** Project each member's budget onto the leader. Different ratios mean the

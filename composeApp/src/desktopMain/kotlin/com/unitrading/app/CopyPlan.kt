@@ -49,12 +49,38 @@ internal fun copyDelivery(symbol: String, year: Int = java.time.Year.now(java.ti
 
 internal fun CopyTrialSetup.allows(symbol: String): Boolean {
     val candidate = copyDelivery(symbol) ?: return false
-    return candidate == contract || candidate == copyTrialPeer(contract)
+    return candidate in deliveries
 }
 
 internal fun Instrument.copyEligible() = !isContinuous && futures != null && currency == "USD" &&
     tickSize > 0 && tickValueMicrosPerLot > 0 && priceDecimals in 0..12 &&
     contractCode.matches(symbol.uppercase())
+
+/** Only an unambiguous trading binding may be selected. quoteSymbol is indicative, never executable. */
+internal fun List<Instrument>.copyTrialChoices(): List<Instrument> {
+    val unique = groupBy { it.symbol }.mapValues { it.value.singleOrNull() }
+    return unique.values.filterNotNull().filter { spec ->
+        spec.copyEligible() || spec.isContinuous && unique[spec.executionSymbol]?.copyEligible() == true
+    }
+}
+
+internal fun CopyTrialSetup.bindingCurrent(catalog: List<Instrument>, orderSymbol: String? = null): Boolean {
+    val delivery = orderSymbol?.let { copyDelivery(it) }
+    return selections.all { choice ->
+        choice.continuousSymbol == null ||
+            (delivery != null && delivery != choice.contract && delivery != copyTrialPeer(choice.contract)) ||
+            choice.bindingCurrent(catalog)
+    }
+}
+
+private fun CopyTrialContract.bindingCurrent(catalog: List<Instrument>): Boolean {
+    val alias = continuousSymbol ?: return true
+    val row = catalog.singleOrNull { it.symbol == alias } ?: return false
+    return row.isContinuous && row.executionSymbol == symbol &&
+        catalog.singleOrNull { it.symbol == symbol }?.copyEligible() == true && copyDelivery(symbol) == contract
+}
+
+internal const val COPY_BINDING_CHANGED = "连续合约绑定已变化或未确认，请重新选择跟单合约"
 
 /** Match the contract actually traded. Never send a continuous symbol or the destination's front month. */
 internal class CopyMatch(private val source: Instrument, selector: String) {
