@@ -330,7 +330,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
 }
 
 @Composable
-internal fun AlertEmptyState(history: Boolean, compact: Boolean, add: () -> Unit, showCreate: Boolean = true) {
+internal fun AlertEmptyState(history: Boolean, compact: Boolean, add: () -> Unit, showCreate: Boolean = true, currentSymbol: String? = null) {
     val c = TradingColors
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (compact) 8.dp else 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -357,7 +357,12 @@ internal fun AlertEmptyState(history: Boolean, compact: Boolean, add: () -> Unit
         }
         if (!history && showCreate) {
             Spacer(Modifier.height(if (compact) 8.dp else 20.dp))
-            AlertAction("新建警报", "alert-new", AppIcons.Add, click = add)
+            if (currentSymbol.isNullOrBlank()) AlertAction("新建警报", "alert-new", AppIcons.Add, click = add)
+            else Button(add, Modifier.testTag("alert-new"), colors = brandButtonColors()) {
+                Icon(AppIcons.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(reviewText("为 $currentSymbol 创建警报", "Create alert for $currentSymbol"))
+            }
         }
     }
 }

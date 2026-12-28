@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.broker.BrokerEnvironment
@@ -140,7 +141,9 @@ internal fun PanelHeader(
 internal fun Metric(label: String, value: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified, valueTag: String? = null) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(value, if (valueTag != null) Modifier.testTag(valueTag) else Modifier, style = MaterialTheme.typography.titleSmall, color = color, maxLines = 1)
+        Text(value, if (valueTag != null) Modifier.testTag(valueTag) else Modifier, style = if (desktopReview)
+            MaterialTheme.typography.titleSmall.copy(fontSize = LocalDesktopUi.current.numberSp.sp)
+        else MaterialTheme.typography.titleSmall, color = color, maxLines = 1)
     }
 }
 

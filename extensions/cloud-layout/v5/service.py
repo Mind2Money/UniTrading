@@ -731,6 +731,8 @@ def social_schema(db):
     community_extra.schema(db)
     import community_studio
     community_studio.schema(db)
+    import private_calendar
+    private_calendar.schema(db)
     # A committed change invalidates the public ranking in every worker, even
     # when a share is withdrawn, made private or its author is suspended.
     for table in ('social_day', 'access_state', 'users'):
@@ -781,6 +783,9 @@ def community_social(db, now, who, data=None):
     enabled=extra.ENABLED
     if db.execute("SELECT 1 FROM social_muted WHERE name=?",(who,)).fetchone():
         return reply('DENIED',403)
+    if op == 'privateCalendar':
+        import private_calendar
+        return private_calendar.handle(db, now, who, data, reply)
     import community_studio as studio
     if op=='forgetStats':
         db.execute("DELETE FROM community_history WHERE author=?",(who,))
@@ -1056,6 +1061,38 @@ def social_page(db, now, who, user, day, board, page, mode, query, only, offset,
             start,end=studio.interval(day,period,ago)
             result['stats']['rows'],result['more']=studio.standings(db,who,board,start,end,period,only,offset,limit)
     return reply(json.dumps(result,ensure_ascii=False,separators=(',',':')))
+
+
+# BEGIN UNITRADING CME CALENDAR V1
+# Public, fixed file only. No database session, cloud login, product query or upstream I/O.
+@app.post(prefix+'cme-calendar')
+def cme_calendar_v1():
+    def packet(body, status=200):
+        response = Response(body, status=status, content_type='application/octet-stream')
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        return response
+
+    if request.content_length not in (None, 0, 64):
+        return packet(b'FORMAT', 400)
+    revision = request.stream.read(65)
+    if revision and not re.fullmatch(b'[0-9a-f]{64}', revision):
+        return packet(b'FORMAT', 400)
+    try:
+        with open('/var/lib/unitrading-cme/active.bin', 'rb') as f:
+            header = f.read(65)
+            size = os.fstat(f.fileno()).st_size
+            if not re.fullmatch(b'[0-9a-f]{64}\n', header) or not 85 < size <= 2097152:
+                return packet(b'UNAVAILABLE', 503)
+            if revision == header[:64]:
+                return packet(b'SAME')
+            data = f.read(size - 65)
+            if len(data) != size - 65 or not data.startswith(b'\x1f\x8b'):
+                return packet(b'UNAVAILABLE', 503)
+            return packet(header + data)
+    except OSError:
+        return packet(b'UNAVAILABLE', 503)
+# END UNITRADING CME CALENDAR V1
 
 
 @app.post(prefix+'<action>')

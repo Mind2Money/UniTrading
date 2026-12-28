@@ -47,13 +47,13 @@ class AccountAnalyticsUiTest {
         val since = LocalDateTime(2026, 10, 20, 23, 30).toInstant(TimeZone.of("America/Chicago")).toEpochMilliseconds()
         var cachedSince by mutableStateOf<Long?>(since)
         setContent { TradingTheme { AccountAnalyticsPage(AccountInfo("a", "Demo 50K"), emptyList(), Modifier.requiredSize(400.dp, 800.dp), cachedSinceMs = cachedSince) } }
-        onNodeWithTag("analytics-coverage").assertTextEquals("Demo 50K · 券商已同步记录 + 本机缓存（自 2026-10-20 起，仅含本机运行并选中该子账户时同步到的记录） · USD")
+        onNodeWithTag("analytics-coverage").assertTextEquals("Demo 50K · 券商已同步记录 + 本机缓存（自 2026-10-21 起，仅含本机运行并选中该子账户时同步到的记录） · USD")
         onNodeWithText("30 天", substring = true).assertDoesNotExist()
         capture("account-analytics-cached-header")
-        // The day is the one of the zone the page groups trades by.
+        // 23:30 in Chicago is already the next CME trade date.
         onNodeWithText("北京时间").assertDoesNotExist()
-        onNodeWithText("UTC").performClick()
-        onNodeWithTag("analytics-coverage").assertTextContains("自 2026-10-21 起", substring = true)
+        onNodeWithText("UTC").assertDoesNotExist()
+        onNodeWithTag("analytics-cme").assertTextContains("CME 交易日", substring = true)
         runOnIdle { cachedSince = null }
         onNodeWithTag("analytics-coverage").assertTextEquals("Demo 50K · 已加载平仓记录 · USD")
     }

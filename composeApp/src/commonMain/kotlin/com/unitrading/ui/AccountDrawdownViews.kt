@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.*
 import kotlin.math.round
@@ -20,7 +21,7 @@ import kotlin.math.round
 private const val UNKNOWN = "—"
 
 /** The rule as prop firms name it: TDD trails during the day, EOD at the close. */
-private fun drawdownKind(rule: DrawdownRule): String {
+internal fun drawdownKind(rule: DrawdownRule): String {
     val kind = when (rule.mode) {
         DrawdownMode.REAL_TIME -> "TDD"
         DrawdownMode.END_OF_DAY -> "EOD"
@@ -94,7 +95,7 @@ internal fun drawdownDetail(drawdown: AccountDrawdown?): String {
 }
 
 @Composable
-private fun dangerColor(danger: Double): Color = when (dangerTone(danger)) {
+internal fun dangerColor(danger: Double): Color = when (dangerTone(danger)) {
     DangerTone.SAFE -> TradingColors.Profit
     DangerTone.CAUTION -> TradingColors.Caution
     DangerTone.ALARM -> TradingColors.Loss
@@ -117,9 +118,25 @@ private fun DangerValue(danger: Double?, modifier: Modifier) {
 
 /** Screen readers get the percentage and its source as one figure. */
 @Composable
-private fun Modifier.dangerSemantics(drawdown: AccountDrawdown?, connected: Boolean): Modifier {
+internal fun Modifier.dangerSemantics(drawdown: AccountDrawdown?, connected: Boolean): Modifier {
     val language = LocalLanguage.current
     return testTag("drawdown-danger").semantics(mergeDescendants = true) { contentDescription = language.render("危险度 ${drawdownDangerLabel(drawdown, connected)}") }
+}
+
+@Composable
+internal fun DrawdownRoomMeter(drawdown: AccountDrawdown?, width: Dp = 108.dp) {
+    // Show room left, not danger consumed. Missing limits are never drawn as zero.
+    val amount = drawdown?.rule?.amountMicros
+    val room = drawdown?.roomMicros
+    if (!LocalTabletWorkspace.current && room != null && amount != null && amount > 0L) {
+        val left = (room.toDouble() / amount).coerceIn(0.0, 1.0)
+        val shape = RoundedCornerShape(3.dp)
+        val label = reviewText("剩余回撤", "Drawdown room") + " ${(left * 100).toInt()}%"
+        Box(Modifier.width(width).height(4.dp).clip(shape).background(TradingColors.Border)
+            .testTag("drawdown-room-meter").semantics { contentDescription = label }) {
+            if (left > 0) Box(Modifier.fillMaxWidth(left.toFloat()).fillMaxHeight().background(dangerColor(1.0 - left)))
+        }
+    }
 }
 
 /** Desktop status bar: the room and the meter on one line, how the line comes about on hover. */
@@ -130,7 +147,11 @@ internal fun DrawdownStrip(drawdown: AccountDrawdown?, connected: Boolean) {
     // Not focusable: a focusable tooltip shown by hover would swallow a click elsewhere.
     TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(drawdownDetail(drawdown)) } }, rememberTooltipState(), focusable = false) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Metric(drawdownRuleText(drawdown)?.let { "可回撤额度（$it）" } ?: "可回撤额度", drawdownRoom(drawdown), color = TradingColors.pnl(drawdown?.roomMicros), valueTag = "drawdown-room-value")
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Metric(drawdownRuleText(drawdown)?.let { "可回撤额度（$it）" } ?: "可回撤额度", drawdownRoom(drawdown),
+                    color = TradingColors.pnl(drawdown?.roomMicros), valueTag = "drawdown-room-value")
+                DrawdownRoomMeter(drawdown)
+            }
             Column(Modifier.dangerSemantics(drawdown, connected), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 val source = drawdownSource(drawdown, connected).takeIf { drawdown?.danger != null && it.isNotEmpty() }
                 Text(source?.let { "危险度（$it）" } ?: "危险度", style = type.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)

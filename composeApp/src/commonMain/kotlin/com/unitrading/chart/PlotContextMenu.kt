@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import com.unitrading.ui.LocalPhonePanel
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import com.unitrading.ui.LocalTabletWorkspace
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -136,7 +138,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
     phone: Boolean = false, compact: Boolean = false, moveStopToEntry: (() -> Unit)? = null, onAlert: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null) {
     val colors = TradingColors
-    val extended = menu.desktop || phone
+    val extended = menu.desktop || phone || (compact && menu.longPress)
     val shortcut = menu.desktop && !phone
     val compactVisual = phone || compact
     val itemText = if (compactVisual) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge
@@ -175,7 +177,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
         // Keep sufficient room for the platform's minimum touch-target sizing as well.
         maxOf(340.dp, with(density) { widest.toDp() } + 120.dp)
     } else 0.dp
-    val itemSize = if (phone) Modifier else if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
+    val itemSize = if (phone || LocalTabletWorkspace.current) Modifier else if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
         val frame = when {
             phone -> Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu")
@@ -217,7 +219,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                     OrderAction(compactVisual, side = order.side,
                         text = {
                             Text(plotOrderLabel(instrument, order, lotsHundredths, menu.price, stopRequiredForSizing, attached),
-                                color = if (order.side == Side.BUY) colors.UpText else colors.DownText, style = itemText, maxLines = if (compactVisual) 2 else Int.MAX_VALUE)
+                                color = if (order.side == Side.BUY) colors.UpText else colors.DownText, style = itemText, maxLines = if (compactVisual && !LocalTabletWorkspace.current) 2 else Int.MAX_VALUE)
                         },
                         leadingIcon = if (extended) ({ PlotMenuIcon(if (order.side == Side.BUY) AppIcons.ExpandLess else AppIcons.ExpandMore,
                             "${order.side.name}-${order.kind.name}", if (order.side == Side.BUY) colors.UpText else colors.DownText, compactVisual) }) else null,
@@ -229,7 +231,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
             if (extended && desktopActions != null) {
                 if (!phone) OrderAction(compactVisual, text = { Text("以 ${instrument.formatPrice(menu.price)} 打开下单面板", style = itemText) }, enabled = desktopActions.openOrder != null,
                     leadingIcon = { PlotMenuIcon(AppIcons.OrderEntry, "open-order", phone = compactVisual) },
-                    trailingIcon = { OrderKey("Shift + T", compactVisual) },
+                    trailingIcon = if (shortcut) ({ OrderKey("Shift + T", compactVisual) }) else null,
                     onClick = { onDismiss(); desktopActions.openOrder?.invoke() }, modifier = itemSize.testTag("plot-open-order"))
                 OrderDivider(compactVisual)
                 if (!phone) {
@@ -263,6 +265,10 @@ internal fun ChartOrderMenu(onDismiss: () -> Unit, modifier: Modifier, compact: 
     val colors = TradingColors
     val density = if (compact) LocalCompactMenuDensity.current ?: LocalDensity.current else LocalDensity.current
     CompositionLocalProvider(LocalDensity provides density, LocalPhonePanel provides phone) {
+        if (compact && !phone && LocalTabletWorkspace.current) {
+            TabletChartMenu(modifier, onDismiss, rememberScrollState(), content)
+            return@CompositionLocalProvider
+        }
         DropdownMenu(true, onDismiss, modifier, offset = offset, shape = RoundedCornerShape(12.dp), containerColor = colors.Surface,
             border = BorderStroke(1.dp, colors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp, content = content)
     }
@@ -274,7 +280,7 @@ internal fun OrderAction(
     leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null,
     enabled: Boolean = true, side: Side? = null,
 ) {
-    if (compact && LocalPhonePanel.current) {
+    if (compact && (LocalPhonePanel.current || LocalTabletWorkspace.current)) {
         // Material menu rows impose a 48 dp minimum. Keep two-line protection labels legible.
         Row(modifier.fillMaxWidth().clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
             .heightIn(min = 38.dp).padding(horizontal = 12.dp, vertical = 3.dp),

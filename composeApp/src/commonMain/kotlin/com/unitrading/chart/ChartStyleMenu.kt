@@ -3,13 +3,12 @@ package com.unitrading.chart
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.width
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
 import com.unitrading.ui.ChartToolMenu
 import com.unitrading.ui.ChartToolItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,11 +41,7 @@ internal fun ChartStyleMenu(style: ChartStyle, framed: Boolean, onStyle: (ChartS
     var open by remember { mutableStateOf(false) }
     Box {
         val scheme = MaterialTheme.colorScheme
-        Surface(
-            shape = MaterialTheme.shapes.small,
-            color = scheme.surfaceContainerHigh.copy(alpha = .94f),
-            border = BorderStroke(1.dp, scheme.outlineVariant),
-        ) {
+        ChartControlFrame(Modifier.width(36.dp).testTag("chart-style-frame")) {
             ActionIcon(ChartStyleIcons[style], "图表类型：${style.label}", "chart-style-menu", Modifier.size(32.dp),
                 tint = scheme.onSurfaceVariant, iconSize = 20.dp) { open = true }
         }

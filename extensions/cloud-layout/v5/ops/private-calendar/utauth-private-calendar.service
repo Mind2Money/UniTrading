@@ -1,0 +1,21 @@
+[Unit]
+Description=Expire out-of-window UniTrading private calendar rows
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=@UID@
+Group=@GID@
+WorkingDirectory=/opt/utauth
+ExecStart=/usr/bin/python3 -I -B /opt/utauth/private_calendar_prune.py
+TimeoutStartSec=2h
+UMask=0077
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/utauth
+Restart=on-failure
+RestartSec=5min

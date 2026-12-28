@@ -24,7 +24,7 @@ internal fun DesktopApiExportRow(choose: ((String) -> File?)? = null) {
     var busy by remember { mutableStateOf(false) }
     var status by remember(english) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    SettingsRow(title, status ?: hint, AppIcons.Download, API_EXPORT_TAG, {
+    SettingsRow(title, status ?: hint, AppIcons.Download, API_LOG_EXPORT_TAG, {
         if (busy) return@SettingsRow
         busy = true
         scope.launch {

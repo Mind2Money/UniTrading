@@ -17,12 +17,32 @@ internal data class PositionRow(
     val pnl: Long?,
     val ticks: Long?,
     val quoteTime: Long?,
+    val localDemo: Boolean = false,
 ) {
     fun level(role: OrderRole): Long? {
         val matching = orders.filter { it.role == role }
         if (matching.isNotEmpty()) return matching.singleOrNull()?.request?.entryPrice
         return if (role == OrderRole.STOP_LOSS) position.stopLoss else position.takeProfit
     }
+}
+
+/** Two exits protect the same position. Never add SL and TP sizes, or infer remote orders from levels. */
+internal data class ExitCoverage(val stop: Long, val target: Long) {
+    val paired get() = minOf(stop, target)
+}
+
+internal fun PositionRow.exitCoverage(): ExitCoverage? {
+    val p = position
+    if (state == ExitState.VERIFY || spec == null || p.lotsHundredths <= 0) return null
+    if (orders.isEmpty() && localDemo) return ExitCoverage(
+        if (p.stopLoss != null) p.lotsHundredths else 0L, if (p.takeProfit != null) p.lotsHundredths else 0L)
+    if (orders.any { o ->
+            val price = o.request.entryPrice
+            val reported = if (o.role == OrderRole.STOP_LOSS) p.stopLoss else p.takeProfit
+            price == null || (reported != null && reported != price) || o.request.lotsHundredths > p.lotsHundredths
+        }) return null
+    fun size(role: OrderRole) = orders.singleOrNull { it.role == role }?.request?.lotsHundredths ?: 0L
+    return ExitCoverage(size(OrderRole.STOP_LOSS), size(OrderRole.TAKE_PROFIT))
 }
 
 internal fun terminalRows(account: AccountSnapshot, groups: TerminalOrders, specs: Map<String, Instrument>,
@@ -55,7 +75,7 @@ internal fun terminalRows(account: AccountSnapshot, groups: TerminalOrders, spec
         val pnl = if (q != null && mark != null && spec != null && spec.tickValueMicrosPerLot > 0)
             runCatching { positionPnl(spec, p, q) }.getOrNull() else null
         PositionRow(p, spec, exits, state, q?.lastTrade, mark, pnl,
-            spec?.let { tickDistance(it, p.side, p.entryPrice, mark) }, q?.timeMs)
+            spec?.let { tickDistance(it, p.side, p.entryPrice, mark) }, q?.timeMs, localDemo)
     }
 }
 

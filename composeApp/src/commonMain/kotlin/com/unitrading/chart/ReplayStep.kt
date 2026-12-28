@@ -35,12 +35,15 @@ internal fun replayStepLabel(frame: Timeframe): String = when {
 internal fun replayStepThrough(next: Long, step: Timeframe, source: Timeframe, symbol: String,
     regular: Boolean, electronic: Boolean, custom: ReplaySession? = null): Long {
     if (source == step) return next
-    val session = if (electronic) cmeElectronicSessionAt(next) else null
+    val published = if (!regular && step.seconds < Timeframe.DAY)
+        com.unitrading.broker.CmeTradingCalendars.schedule(symbol)?.at(next) else null
+    val session = if (electronic) cmeElectronicSessionAt(symbol, next) else null
     val end = when {
         regular -> regularChartSession(symbol, next, custom)?.let {
             if (custom != null && step == Timeframe.D1) it.closeMs else it.bucketEnd(it.bucketStart(next, step), step)
         } ?: return next
         session != null -> session.bucketEnd(session.bucketStart(next, step), step)
+        published != null -> minOf(next - next.mod(step.millis) + step.millis, published.closeMs)
         else -> next - next.mod(step.millis) + step.millis
     }
     return maxOf(next, end - source.millis)

@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.*
 import com.unitrading.chart.dateTime
@@ -169,13 +170,20 @@ internal fun HeadCell(label: String, modifier: Modifier) {
 }
 
 @Composable
+private fun PositionNumber(value: String, modifier: Modifier, color: Color = TradingColors.Ink,
+                           size: Int = 13, bold: Boolean = false) {
+    val align = if (LocalTabletTerminal.current) TextAlign.Center else TextAlign.End
+    TerminalCell(value, modifier, color, size, bold, align)
+}
+
+@Composable
 private fun SortCell(label: String, column: PositionSort, view: TerminalView, modifier: Modifier) {
     val selected = column == view.sort
     val tone = if (selected) TradingColors.Accent else TradingColors.Muted
+    val centered = LocalTabletTerminal.current || column == PositionSort.CONTRACT
     Row(modifier.testTag("terminal-sort-${column.name}").clickable { view.order(column) }.heightIn(min = 28.dp),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        // Reserve the same width on both sides so the label stays on the column axis.
-        Spacer(Modifier.width(11.dp))
+        horizontalArrangement = if (centered) Arrangement.Center else Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+        if (centered) Spacer(Modifier.width(11.dp))
         TerminalValue(label, Modifier.weight(1f, fill = false), tone, size = 12)
         Icon(if (selected && view.ascending) AppIcons.ExpandLess else AppIcons.ExpandMore,
             null, Modifier.size(11.dp), tint = tone.copy(alpha = if (selected) 1f else .62f))
@@ -194,18 +202,23 @@ internal fun PositionHead(view: TerminalView, width: Float, ticks: Boolean) {
     val toggle = LocalToggleFloatingUnit.current
     TerminalHead {
         SortCell(reviewText("合约", "Contract"), PositionSort.CONTRACT, view, field(if (wide) 17f else 16f))
+        if (wide && !LocalTabletTerminal.current && view.shows(PositionDetail.ORIGIN))
+            HeadCell(reviewText("来源", "Source"), field(10f))
         HeadCell(reviewText("方向", "Side"), field(8f))
         SortCell(reviewText("数量", "Qty"), PositionSort.QUANTITY, view, field(8f))
-        SortCell(if (two) reviewText("均价 / 最新", "Entry / Last") else reviewText("开仓均价", "Avg entry"),
+        if (view.shows(PositionDetail.PRICES)) SortCell(if (two) reviewText("均价 / 最新", "Entry / Last") else reviewText("开仓均价", "Avg entry"),
             PositionSort.ENTRY, view, field(if (two) 15f else 11f))
-        if (!two) SortCell(reviewText("最新价", "Last"), PositionSort.LAST, view, field(11f))
-        Row(field(if (wide) 20f else if (two) 15f else 18f), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        if (!two && view.shows(PositionDetail.PRICES)) SortCell(reviewText("最新价", "Last"), PositionSort.LAST, view, field(11f))
+        Row(field(if (wide) 20f else if (two) 15f else 18f),
+            horizontalArrangement = if (LocalTabletTerminal.current) Arrangement.Center else Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             SortCell(reviewText("浮动盈亏", "P&L"), PositionSort.PNL, view, Modifier.weight(1f, fill = false))
             if (width >= 810f) TerminalValue(if (ticks) " Ticks⌄" else " USD⌄", Modifier.testTag("terminal-unit")
                 .clickable(enabled = toggle != null) { toggle?.invoke() }, TradingColors.Accent, size = 11)
         }
-        HeadCell(if (two) "SL / TP" else reviewText("止损 SL", "SL"), field(if (two) 15f else 10f))
-        if (!two) HeadCell(reviewText("止盈 TP", "TP"), field(10f))
+        if (view.shows(PositionDetail.EXITS)) {
+            PositionNumber(if (two) "SL / TP" else reviewText("止损 SL", "SL"), field(if (two) 15f else 10f), TradingColors.Muted, 12)
+            if (!two) PositionNumber(reviewText("止盈 TP", "TP"), field(10f), TradingColors.Muted, 12)
+        }
         if (wide) HeadCell(reviewText("保护状态", "Protection"), field(12f))
         HeadCell(reviewText("操作", "Actions"), positionActions())
     }
@@ -215,12 +228,19 @@ internal fun PositionHead(view: TerminalView, width: Float, ticks: Boolean) {
 private fun PositionResult(row: PositionRow, ticks: Boolean, points: List<Long>, showSpark: Boolean, modifier: Modifier) {
     val value = if (ticks) row.ticks else row.pnl
     val color = TradingColors.pnl(value)
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        TerminalValue(if (ticks) ticksText(value) else value?.let { money(it, true) } ?: "—",
-            Modifier.testTag("terminal-pnl-${row.position.id}"), color, 14, bold = true)
+    Column(modifier, horizontalAlignment = if (LocalTabletTerminal.current) Alignment.CenterHorizontally else Alignment.End) {
+        PositionNumber(if (ticks) ticksText(value) else value?.let { money(it, true) } ?: "—",
+            Modifier.fillMaxWidth().testTag("terminal-pnl-${row.position.id}"), color, 14, bold = true)
         if (showSpark && value != null && points.isNotEmpty())
             PnlSpark(points, color, Modifier.width(78.dp))
     }
+}
+
+@Composable
+private fun PositionOrigin(row: PositionRow, modifier: Modifier) {
+    // A copy-enabled account can also receive external fills. The broker snapshot has no origin ID.
+    TerminalValue(if (row.localDemo) reviewText("本地模拟", "Local demo") else reviewText("待核对", "Unverified"),
+        modifier.testTag("terminal-origin-${row.position.id}"), if (row.localDemo) TradingColors.Muted else TradingColors.Caution, 12)
 }
 
 @Composable
@@ -259,22 +279,28 @@ internal fun TerminalPosition(row: PositionRow, selected: Boolean, view: Termina
                 val caption: (@Composable () -> Unit)? = if (wide) null else ({ ProtectionBadge(row.state, badge) })
                 ContractCell(p.symbol, spec, field(if (wide) 17f else 16f), compact, expanded,
                     "terminal-expand-${p.id}", toggle, caption)
+                if (wide && !LocalTabletTerminal.current && view.shows(PositionDetail.ORIGIN)) PositionOrigin(row, field(10f))
                 DirectionPill(p.side, true, field(8f))
-                TerminalValue(quantity, field(8f).testTag("terminal-quantity-${p.id}"))
-                if (two) Column(field(15f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    TerminalValue(price(p.entryPrice))
-                    TerminalValue(last, color = colors.Muted)
-                } else {
-                    TerminalValue(price(p.entryPrice), field(11f).testTag("terminal-entry-${p.id}"))
-                    TerminalValue(last, field(11f).testTag("terminal-last-${p.id}"))
+                PositionNumber(quantity, field(8f).testTag("terminal-quantity-${p.id}"))
+                if (view.shows(PositionDetail.PRICES)) {
+                    if (two) Column(field(15f)) {
+                        PositionNumber(price(p.entryPrice), Modifier.fillMaxWidth())
+                        PositionNumber(last, Modifier.fillMaxWidth(), colors.Muted)
+                    } else {
+                        PositionNumber(price(p.entryPrice), field(11f).testTag("terminal-entry-${p.id}"))
+                        PositionNumber(last, field(11f).testTag("terminal-last-${p.id}"))
+                    }
                 }
-                PositionResult(row, ticks, points, width >= 810f, field(if (wide) 20f else if (two) 15f else 18f))
-                if (two) Column(field(15f).then(levelClick), horizontalAlignment = Alignment.CenterHorizontally) {
-                    TerminalValue(sl, color = colors.Stop)
-                    TerminalValue(tp, color = colors.Target)
-                } else {
-                    TerminalValue(sl, field(10f).then(levelClick), if (sl == "—") colors.Muted else colors.Ink)
-                    TerminalValue(tp, field(10f).then(levelClick), if (tp == "—") colors.Muted else colors.Ink)
+                PositionResult(row, ticks, points, width >= 810f && view.shows(PositionDetail.TREND),
+                    field(if (wide) 20f else if (two) 15f else 18f))
+                if (view.shows(PositionDetail.EXITS)) {
+                    if (two) Column(field(15f).then(levelClick)) {
+                        PositionNumber(sl, Modifier.fillMaxWidth(), colors.Stop)
+                        PositionNumber(tp, Modifier.fillMaxWidth(), colors.Target)
+                    } else {
+                        PositionNumber(sl, field(10f).then(levelClick), if (sl == "—") colors.Muted else colors.Ink)
+                        PositionNumber(tp, field(10f).then(levelClick), if (tp == "—") colors.Muted else colors.Ink)
+                    }
                 }
                 if (wide) ProtectionBadge(row.state, field(12f).then(badge))
                 Row(positionActions(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) { buttons() }
@@ -284,13 +310,19 @@ internal fun TerminalPosition(row: PositionRow, selected: Boolean, view: Termina
                 ContractCell(p.symbol, spec, Modifier.weight(1f), true, expanded, "terminal-expand-${p.id}", toggle)
                 DirectionPill(p.side, true)
                 TerminalValue(quantity)
-                PositionResult(row, ticks, points, width > 430f, Modifier.weight(1.1f))
+                PositionResult(row, ticks, points, width > 430f && view.shows(PositionDetail.TREND), Modifier.weight(1.1f))
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                TerminalValue(reviewText("均价 ", "Entry ") + price(p.entryPrice), Modifier.weight(1f), size = 12)
-                TerminalValue(reviewText("最新 ", "Last ") + last, Modifier.weight(1f), size = 12)
-                TerminalValue("SL $sl", Modifier.weight(1f).then(levelClick), colors.Stop, 12)
-                TerminalValue("TP $tp", Modifier.weight(1f).then(levelClick), colors.Target, 12)
+            if (view.shows(PositionDetail.PRICES) || view.shows(PositionDetail.EXITS)) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    if (view.shows(PositionDetail.PRICES)) {
+                        TerminalValue(reviewText("均价 ", "Entry ") + price(p.entryPrice), Modifier.weight(1f), size = 12)
+                        TerminalValue(reviewText("最新 ", "Last ") + last, Modifier.weight(1f), size = 12)
+                    }
+                    if (view.shows(PositionDetail.EXITS)) {
+                        TerminalValue("SL $sl", Modifier.weight(1f).then(levelClick), colors.Stop, 12)
+                        TerminalValue("TP $tp", Modifier.weight(1f).then(levelClick), colors.Target, 12)
+                    }
+                }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 ProtectionBadge(row.state, badge); Spacer(Modifier.width(10.dp)); buttons()
@@ -298,12 +330,12 @@ internal fun TerminalPosition(row: PositionRow, selected: Boolean, view: Termina
         }
         if (spec == null) TerminalNote(reviewText("缺少合约规格，交易操作不可用。", "Missing contract specifications. Actions unavailable."))
     }
-    if (expanded && spec != null) PositionDetails(row, spec, busy, actions)
+    if (expanded && spec != null) PositionDetails(row, spec, busy, actions, !wide && view.shows(PositionDetail.ORIGIN))
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PositionDetails(row: PositionRow, spec: Instrument, busy: Boolean, actions: TerminalActions) {
+private fun PositionDetails(row: PositionRow, spec: Instrument, busy: Boolean, actions: TerminalActions, origin: Boolean) {
     val p = row.position
     val levels = protectionDisplay(spec, p.side, p.entryPrice)
     val colors = TradingColors
@@ -312,6 +344,7 @@ private fun PositionDetails(row: PositionRow, spec: Instrument, busy: Boolean, a
         horizontalAlignment = Alignment.CenterHorizontally) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             TerminalValue("${spec.symbol} · #${shortId(p.id)}", bold = true)
+            if (origin && !LocalTabletTerminal.current) PositionOrigin(row, Modifier)
             spec.futures?.exchange?.let { TerminalValue(it) }
             TerminalValue(reviewText("开仓 ", "Opened ") + dateTime(p.openedAtMs, true) + " UTC", size = 12)
             val mark = if (p.side == Side.BUY) reviewText("买价 B", "Bid B") else reviewText("卖价 A", "Ask A")
@@ -327,6 +360,8 @@ private fun PositionDetails(row: PositionRow, spec: Instrument, busy: Boolean, a
         }
         if (row.state == ExitState.SIZE) TerminalNote(reviewText("保护单数量与当前持仓不符，请核对下方委托。", "Exit sizes differ from this position. Check the orders below."))
         if (row.state == ExitState.VERIFY) TerminalNote(reviewText("保护单关联或执行状态尚未确认。", "Exit linkage or status is unconfirmed."))
+        if (!LocalTabletTerminal.current) CoverageSummary(row, spec)
+        ProtectionHelp(row.state)
         if (row.orders.isNotEmpty()) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             row.orders.forEach { order ->
                 val estimate = order.request.entryPrice?.let { estimatedExitPnl(spec, p, order.request.lotsHundredths, it) }
@@ -336,4 +371,33 @@ private fun PositionDetails(row: PositionRow, spec: Instrument, busy: Boolean, a
         (listOfNotNull(p.protectionNote) + row.orders.mapNotNull { it.note }).distinct().forEach { TerminalNote(LocalLanguage.current.render(it)) }
     }
     DividerLine()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CoverageSummary(row: PositionRow, spec: Instrument) {
+    val exits = row.exitCoverage()
+    val id = row.position.id
+    val total = row.position.lotsHundredths
+    val unit = LocalLanguage.current.render(spec.quantityUnit)
+    val colors = TradingColors
+    FlowRow(Modifier.fillMaxWidth().background(colors.Raised, RoundedCornerShape(7.dp)).padding(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TerminalValue(reviewText("关联保护单", "Linked exits"), bold = true)
+        if (exits == null) {
+            TerminalValue(reviewText("覆盖数量待核对", "Coverage unverified"), Modifier.testTag("terminal-coverage-$id"), colors.Caution)
+        } else {
+            val coverage = "${spec.formatQuantity(exits.paired)} / ${spec.formatQuantity(total)} $unit"
+            val label = if (exits.paired == total) reviewText("已覆盖", "Covered") else reviewText("双向保护", "Both exits")
+            TerminalValue("$label $coverage", Modifier.testTag("terminal-coverage-$id"),
+                if (exits.paired == total) colors.Profit else colors.Caution, bold = true)
+            fun level(role: OrderRole, size: Long): String {
+                val price = row.level(role)?.let(spec::formatPrice) ?: "—"
+                return "$price × ${spec.formatQuantity(size)} $unit"
+            }
+            TerminalValue("SL " + level(OrderRole.STOP_LOSS, exits.stop), Modifier.testTag("terminal-sl-coverage-$id"), colors.Stop, 12)
+            TerminalValue("TP " + level(OrderRole.TAKE_PROFIT, exits.target), Modifier.testTag("terminal-tp-coverage-$id"), colors.Target, 12)
+        }
+    }
 }

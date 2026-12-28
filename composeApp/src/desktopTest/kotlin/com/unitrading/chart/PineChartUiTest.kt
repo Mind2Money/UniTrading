@@ -43,6 +43,8 @@ class PineChartUiTest {
     private val actions = ChartOrderActions({ it to OrderPreview(null) }, {}, { _, _ -> }, false, { _, _ -> OrderPreview(null) },
         { _, _ -> }, false, { _, _, _ -> OrderPreview(null) }, { _, _, _ -> }, { _, _, _ -> })
     private val configs = mutableStateOf<List<IndicatorConfig>>(emptyList())
+    private val currentInstrument = mutableStateOf(instrument)
+    private val tabAxis = mutableStateOf<ChartTabAxis?>(null)
     private val candles = mutableStateOf(bars)
     private val currentFrame = mutableStateOf(Timeframe.M1)
     private val quote = mutableStateOf<Quote?>(null)
@@ -55,11 +57,11 @@ class PineChartUiTest {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform) {
                 TradingTheme {
-                    TradingChart(orderAccount.value, instrument, quote.value, candles.value, currentFrame.value, {}, emptyList(), emptyList(), null, null, null, null,
+                    TradingChart(orderAccount.value, currentInstrument.value, quote.value, candles.value, currentFrame.value, {}, emptyList(), emptyList(), null, null, null, null,
                         emptyList(), actions, modifier = Modifier.size(720.dp, 460.dp), indicators = configs.value,
                         indicatorPaneFractions = paneFractions,
                         chrome = ChartChrome(sharedToolbar = true, showNavigation = false, desktopAxisStyle = platform == ChartPlatform.DESKTOP, priceAxis = axis, ordering = ordering,
-                            onEditIndicator = editIndicator, replayAxisSession = replaySession.value))
+                            onEditIndicator = editIndicator, replayAxisSession = replaySession.value, tabAxis = tabAxis.value))
                 }
             }
         }
@@ -258,7 +260,10 @@ class PineChartUiTest {
                 if (replay) replaySession.value = "run1:false:" + interval.seconds
             }
             compose.waitForIdle()
-            assertPriceOnly()
+            // Empty history replaces the canvas, including its pane-count semantics.
+            compose.onNodeWithTag("trading-chart").assertDoesNotExist()
+            compose.onNodeWithTag("resize-indicator-rsi").assertDoesNotExist()
+            compose.onNodeWithTag("resize-indicator-macd").assertDoesNotExist()
             compose.runOnIdle { candles.value = bars.filterIndexed { i, _ -> i % (interval.seconds / Timeframe.MINUTE) == 0 } }
             compose.waitForIdle()
             assertPriceOnly()
@@ -276,6 +281,53 @@ class PineChartUiTest {
     @Test fun priceStaysMaximizedAcrossLiveIntervals() = verifyPriceOnlyIntervalChanges(replay = false)
 
     @Test fun priceStaysMaximizedAcrossReplayIntervals() = verifyPriceOnlyIntervalChanges(replay = true)
+
+    @Test fun switchingSymbolsDoesNotReopenAPinePaneWhenHistoryArrives() {
+        configs.value = listOf(IndicatorConfig("detail", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("Detail", overlay=false)
+            plot(close)
+            plot(close, force_overlay=true)
+        """.trimIndent()))
+        display(paneFractions = mapOf("detail" to .16f))
+        compose.waitUntil(15_000) { chartValue("panes") == "1" && chartValue("overlays") == "1" }
+        val split = chartValue("plotBottom")
+        doubleClickPrice()
+        assertEquals("0", chartValue("panes"))
+        compose.runOnIdle {
+            currentInstrument.value = instrument.copy(symbol = "OTHER")
+            candles.value = emptyList()
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("trading-chart").assertDoesNotExist()
+        compose.runOnIdle { candles.value = bars }
+        // The price plot confirms that the new symbol's script has finished.
+        compose.waitUntil(15_000) { chartValue("overlays") == "1" }
+        assertEquals("0", chartValue("panes"))
+        compose.onNodeWithTag("resize-indicator-detail").assertDoesNotExist()
+        doubleClickPrice()
+        assertEquals("1", chartValue("panes"))
+        assertEquals(split, chartValue("plotBottom"))
+    }
+
+    @Test fun priceOnlyLayoutBelongsToOneOpenTabAcrossSymbolSwitches() {
+        val first = ChartTabAxis()
+        val second = ChartTabAxis()
+        tabAxis.value = first
+        configs.value = listOf(IndicatorConfig("rsi", IndicatorKind.RSI))
+        display()
+        compose.waitUntil(5_000) { chartValue("panes") == "1" }
+        doubleClickPrice()
+        compose.runOnIdle { currentInstrument.value = instrument.copy(symbol = "OTHER") }
+        assertEquals("0", chartValue("panes"))
+        compose.runOnIdle { tabAxis.value = second }
+        assertEquals("1", chartValue("panes"))
+        compose.runOnIdle { tabAxis.value = first }
+        assertEquals("0", chartValue("panes"))
+        doubleClickPrice()
+        compose.runOnIdle { currentInstrument.value = instrument }
+        assertEquals("1", chartValue("panes"))
+    }
 
     @Test fun replayPinePaneDoesNotReopenWhenItsNewIntervalFinishesLoading() {
         orderAccount.value = "local-historical-replay-run1-main"

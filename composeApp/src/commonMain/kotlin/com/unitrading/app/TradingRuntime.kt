@@ -177,6 +177,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     internal val analyticsCache by lazy { AnalyticsTradeCache(store) }
     internal var replayHistoryArchive: ReplayHistoryArchive? = null
     internal val replayHistory by lazy { ReplayHistoryCache(replayStore, replayHistoryArchive) }
+    internal val helpProgress by lazy { HelpProgress(store) }
     internal val replayRecords by lazy { ReplayRecords(store) }
     /** System notice (Android Live Update, iOS Live Activity) with the displayed account; the platform runs it with its presenter. */
     val livePnl: LivePnlController by lazy {

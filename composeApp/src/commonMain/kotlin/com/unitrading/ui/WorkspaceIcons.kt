@@ -8,6 +8,7 @@ internal object WorkspaceIcons {
     val removeIndicators = outline("removeIndicators", Function + "M13.6 11L20 19M21.6 11L12 19M17 5H22")
     val objects = outline("objects", "M3 3H10V8H3ZM6.5 8V19H12M6.5 12H12M13 9.5H21V14.5H13ZM13 17H21V22H13Z")
     val orderFlow = outline("orderFlow", "M12 2.5V21.5M6 5H9M2.5 9.7H9M5 14.3H9M8 19H9M15 5H20M15 9.7H17M15 14.3H21.5M15 19H19", 2f)
+    val help = outline("workspaceHelp", "M2 5Q7 3 12 6Q17 3 22 5V19Q17 17 12 20Q7 17 2 19ZM12 6V20M15.1 9.4C15.1 7 19 7 19 9.4C19 11 17 11 17 12.7M17 15V15.1")
     val resetLayout = outline("resetLayout", "M3 17V5Q3 3 5 3H19Q21 3 21 5V10M3 8H21M9 8V20H5Q3 20 3 17M13 16A4.5 4.5 0 1 1 14 20M13 12.5V16.5H17")
     val period = outline("period", "M12 2.5A9.5 9.5 0 1 0 12 21.5A9.5 9.5 0 1 0 12 2.5M12 6.5V12L16 14.5")
     val copy = outline("copy", "M8 10Q8 8 10 8H19Q21 8 21 10V19Q21 21 19 21H10Q8 21 8 19ZM4.5 16H4Q2.5 16 2.5 14.5V4Q2.5 2.5 4 2.5H14.5Q16 2.5 16 4V4.5")

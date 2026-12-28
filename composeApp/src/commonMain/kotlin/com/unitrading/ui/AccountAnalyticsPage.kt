@@ -32,7 +32,7 @@ import kotlinx.datetime.*
 import kotlin.math.roundToInt
 import kotlin.time.Clock
 
-private fun ratio(value: Double?, percent: Boolean = false): String = when {
+internal fun analyticsRatio(value: Double?, percent: Boolean = false): String = when {
     value == null -> "—"
     value.isInfinite() -> "∞"
     else -> formatFixed((value * 100).toLong(), 2) + if (percent) "%" else ""
@@ -45,29 +45,85 @@ private fun ratio(value: Double?, percent: Boolean = false): String = when {
  */
 @Composable
 internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade>, modifier: Modifier = Modifier, name: String = account.name, cachedSinceMs: Long? = null,
-    showHeading: Boolean = true, replayMode: Boolean = false) {
+    showHeading: Boolean = true, replayMode: Boolean = false,
+    ledgerAccount: LedgerAccount? = null, snapshot: AccountSnapshot? = null, instruments: List<Instrument> = emptyList(),
+    historyStore: AnalyticsHistoryStore? = null, historyProvider: AnalyticsHistoryProvider? = null) {
     val language = LocalLanguage.current
+    val desktop = desktopReview
+    val workspace = !showHeading && !replayMode && (desktop || LocalTabletWorkspace.current)
+    val tradingScope = ledgerAccount?.takeIf { workspace && it.accountId == account.id && snapshot?.accountId == account.id }
+    // The cloud is a read-only supplement to analytics. It must never seed the live account,
+    // the broker reconciliation cache or public community reports.
+    val cloudRows = if (workspace) privateCalendarRows(tradingScope) else emptyList()
+    val checkedRows = remember(trades, cloudRows) { mergeHistory(trades, cloudRows) }
+    val history = if (tradingScope != null && historyStore != null)
+        rememberAnalysisHistory(historyStore, historyProvider, tradingScope, checkedRows.rows, snapshot?.executions.orEmpty()) else null
+    val book = history?.book ?: HistoryBook()
+    val supplemented = remember(trades, book.trades, cloudRows) {
+        if (book.trades.isEmpty()) checkedRows else {
+            val local = mergeHistory(trades, book.trades)
+            val merged = mergeHistory(local.rows, cloudRows)
+            HistoryMerge(merged.rows, local.conflicts + merged.conflicts)
+        }
+    }
+    val loaded = supplemented.rows
     var symbol by remember { mutableStateOf<String?>(null) }
-    var zoneId by remember { mutableStateOf("America/Chicago") }
-    val zone = remember(zoneId) { TimeZone.of(zoneId) }
-    val today = Clock.System.now().toLocalDateTime(zone).date
-    val initialDate = if (replayMode) trades.maxByOrNull { it.closedAtMs }?.closeDate(zone) ?: today else today
+    val zone = chicagoZone
+    val calendar by CmeTradingCalendars.snapshots.collectAsState()
+    val dates = remember(calendar) { AnalysisDates(true, zone, calendar) }
+    val since = remember(cachedSinceMs, trades, dates) {
+        cachedSinceMs?.let { time ->
+            trades.firstOrNull { it.closedAtMs == time }?.let { dates.close(it).date }
+                ?: dates.assign("ES", time).date
+        }
+    }
+    val now = Clock.System.now().toEpochMilliseconds()
+    val today = dates.assign(symbol ?: "ES", now).date
+    val initialDate = if (replayMode) trades.maxByOrNull { it.closedAtMs }?.let { dates.close(it).date } ?: today else today
     var month by remember { mutableStateOf(LocalDate(initialDate.year, initialDate.month, 1)) }
     var monthOnly by remember { mutableStateOf(!replayMode) }
     var cumulative by remember { mutableStateOf(true) }
     var selectedDay by remember { mutableStateOf<LocalDate?>(null) }
     var showTrades by remember { mutableStateOf(false) }
     val currency = account.currency
-    val symbols = trades.map { it.symbol }.distinct().sorted()
+    val live = snapshot?.takeIf { it.accountId == account.id && ledgerAccount?.accountId == account.id }
+    val symbols = remember(loaded, live?.executions, live?.orders, book.executions) {
+        (loaded.map { it.symbol } + book.executions.map { it.symbol } + live?.executions.orEmpty().map { it.symbol } +
+            live?.orders.orEmpty().map { it.request.symbol }).distinct().sorted()
+    }
     val effectiveSymbol = symbol?.takeIf { it in symbols }
-    val filtered = remember(trades, effectiveSymbol) { trades.filter { effectiveSymbol == null || it.symbol == effectiveSymbol } }
-    val daily = remember(filtered, zone) { filtered.groupBy { it.closeDate(zone) } }
-    val monthRecords = remember(filtered, zone, month) { filtered.filter { val d = it.closeDate(zone); d.year == month.year && d.month == month.month } }
+    val filtered = remember(loaded, effectiveSymbol) { loaded.filter { effectiveSymbol == null || it.symbol == effectiveSymbol } }
+    val daily = remember(filtered, dates) { filtered.groupBy { dates.close(it).date } }
+    val monthRecords = remember(filtered, dates, month) { filtered.filter { val d = dates.close(it).date; d.year == month.year && d.month == month.month } }
     val records = if (monthOnly) monthRecords else filtered
-    val desktop = desktopReview
-    val pending = remember(records, desktop) { if (desktop) records.filter { it.netPnlMicros == null } else emptyList() }
+    val pending = remember(records, desktop, workspace) {
+        if (desktop || workspace) records.filter { it.netPnlMicros == null } else emptyList()
+    }
     val stats = remember(records) { tradeStatistics(records) }
-    val chartDays = remember(records, zone) { records.groupBy { it.closeDate(zone) }.toList().sortedBy { it.first } }
+    val chartDays = remember(records, dates) { records.groupBy { dates.close(it).date }.toList().sortedBy { it.first } }
+    if (workspace) {
+        val nets = remember(chartDays) { chartDays.map { (date, rows) -> date to tradeStatistics(rows).netMicros } }
+        val period = month.takeIf { monthOnly }
+        val ledger = remember(ledgerAccount, loaded, live?.executions, live?.orders, live?.positions,
+            live?.holdingsComplete, effectiveSymbol, period, dates, book.executions) {
+            analyticsLedger(ledgerAccount, live, loaded, effectiveSymbol, period, zone, dates, book.executions)
+        }
+        val coverage = remember(dates, book, effectiveSymbol, month, daily, ledger, today) {
+            calendarCoverage(dates, book, effectiveSymbol, month, now, daily, ledger.fills.map { it.fill })
+        }
+        val prices = remember(instruments) { instruments.associateBy { it.symbol } }
+        AnalysisWorkspace(
+            AnalysisSnapshot(name, currency, since, symbols, effectiveSymbol, zone, month, monthOnly, today,
+                cumulative, selectedDay, stats, records, pending, daily, nets, ledger, prices, dates, coverage, history, supplemented.conflicts),
+            modifier,
+            chooseSymbol = { symbol = it; selectedDay = null },
+            chooseMonth = { month = it; selectedDay = null },
+            chooseRange = { monthOnly = it },
+            chooseDay = { selectedDay = it },
+            choosePlot = { cumulative = it },
+        )
+        return
+    }
     val colors = TradingColors
     val calendarCellHeight = (104 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
     CompositionLocalProvider(LocalContentColor provides colors.Ink) {
@@ -76,17 +132,17 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
         item {
             if (showHeading) Text("交易分析", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
             // The cache holds only what was synchronized on this device, so the header names its start instead of a fixed span.
-            val coverage = cachedSinceMs?.let {
-                "券商已同步记录 + 本机缓存（自 ${kotlin.time.Instant.fromEpochMilliseconds(it).toLocalDateTime(zone).date} 起，仅含本机运行并选中该子账户时同步到的记录）"
+            val coverage = since?.let {
+                "券商已同步记录 + 本机缓存（自 $it 起，仅含本机运行并选中该子账户时同步到的记录）"
             } ?: "已加载平仓记录"
             Text("$name · $coverage · $currency", Modifier.testTag("analytics-coverage"), color = colors.Muted, style = MaterialTheme.typography.bodySmall)
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 AnalyticsChoices(listOf<String?>(null) + symbols, effectiveSymbol, { it ?: "全部合约" }) { symbol = it; selectedDay = null }
-                AnalyticsChoices(listOf("America/Chicago", "UTC"), zoneId,
-                    { if (it == "America/Chicago") "芝加哥" else "UTC" }) { zoneId = it; selectedDay = null }
-                Text("按所选时区的平仓自然日归类，非交易所结算日。分批平仓按券商返回的平仓记录计数。", color = colors.Muted, style = MaterialTheme.typography.labelSmall)
+                Text(reviewText("按平仓所属的 CME 交易日归类。分批平仓按券商返回的平仓记录计数。",
+                    "Grouped by CME trade date of the close. Partial closes are counted separately."),
+                    Modifier.testTag("analytics-cme"), color = colors.Muted, style = MaterialTheme.typography.labelSmall)
             }
         }
         item {
@@ -96,7 +152,7 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
             }
             if (desktop) {
                 val range = if (monthOnly) month.toString().take(7) else reviewText("全部已加载", "All loaded")
-                Text("$range  ·  $zoneId  ·  $currency", style = MaterialTheme.typography.labelMedium, color = colors.Muted)
+                Text("$range  ·  CME  ·  $currency", style = MaterialTheme.typography.labelMedium, color = colors.Muted)
                 ReviewNote(reviewText("共 ${stats.total} 笔，净盈亏、胜率和曲线仅统计 ${stats.known} 笔已知记录。另有 ${stats.unknown} 笔待确认。",
                     "${stats.total} trades · P&L, win rate and plot use ${stats.known} known results. ${stats.unknown} pending."),
                     if (stats.unknown > 0) colors.Caution else colors.Muted)
@@ -107,11 +163,11 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AnalyticsMetric("${if (stats.unknown > 0) "已知部分净盈亏" else "净盈亏"} · $currency", stats.netMicros?.let { money(it, true) } ?: "—", Modifier.weight(1f), stats.netMicros)
-                    AnalyticsMetric(if (desktop) reviewText("已知胜率", "Known win rate") else "胜率", if (!desktop && stats.unknown > 0) "待确认" else ratio(stats.winRate, true), Modifier.weight(1f))
+                    AnalyticsMetric(if (desktop) reviewText("已知胜率", "Known win rate") else "胜率", if (!desktop && stats.unknown > 0) "待确认" else analyticsRatio(stats.winRate, true), Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AnalyticsMetric("盈利因子", ratio(stats.profitFactor), Modifier.weight(1f))
-                    AnalyticsMetric("平均盈亏比", ratio(stats.averageWinLoss), Modifier.weight(1f))
+                    AnalyticsMetric("盈利因子", analyticsRatio(stats.profitFactor), Modifier.weight(1f))
+                    AnalyticsMetric("平均盈亏比", analyticsRatio(stats.averageWinLoss), Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AnalyticsMetric("已实现最大回撤", stats.drawdownMicros?.let { money(it) } ?: "—", Modifier.weight(1f))
@@ -223,7 +279,7 @@ internal fun AccountAnalyticsPage(account: AccountInfo, trades: List<ClosedTrade
             item {
                 val detailStats = tradeStatistics(detailRecords)
                 Text(if (showTrades) "本月平仓记录" else selectedDay.toString(), style = MaterialTheme.typography.titleLarge)
-                Text("${if (detailStats.unknown > 0) "已知部分 " else ""}${detailStats.netMicros?.let { money(it, true) } ?: "—"} $currency · ${detailStats.total}笔 · 胜率 ${if (detailStats.unknown > 0) "待确认（${detailStats.known}/${detailStats.total}笔已知）" else ratio(detailStats.winRate, true)}", color = colors.Muted)
+                Text("${if (detailStats.unknown > 0) "已知部分 " else ""}${detailStats.netMicros?.let { money(it, true) } ?: "—"} $currency · ${detailStats.total}笔 · 胜率 ${if (detailStats.unknown > 0) "待确认（${detailStats.known}/${detailStats.total}笔已知）" else analyticsRatio(detailStats.winRate, true)}", color = colors.Muted)
                 if (detailRecords.isEmpty()) Text("暂无已加载平仓记录", color = colors.Muted)
             }
             items(detailRecords, key = { it.id }) { trade ->
@@ -262,13 +318,13 @@ private fun AnalyticsMetric(title: String, value: String, modifier: Modifier, pn
     }
 }
 
-private fun compactPnl(micros: Long): String {
+internal fun compactPnl(micros: Long): String {
     val units = micros / 1_000_000.0
     val sign = if (units > 0) "+" else ""
     return when {
-        kotlin.math.abs(units) >= 1_000_000 -> sign + ratio(units / 1_000_000) + "M"
-        kotlin.math.abs(units) >= 1_000 -> sign + ratio(units / 1_000) + "k"
-        else -> sign + ratio(units)
+        kotlin.math.abs(units) >= 1_000_000 -> sign + analyticsRatio(units / 1_000_000) + "M"
+        kotlin.math.abs(units) >= 1_000 -> sign + analyticsRatio(units / 1_000) + "k"
+        else -> sign + analyticsRatio(units)
     }
 }
 
@@ -285,7 +341,7 @@ private fun PnlPlot(daily: List<Double?>, cumulative: Boolean) {
     val values = if (cumulative) listOf<Double?>(0.0) + daily.map { value -> value?.let { running += it; running } } else daily
     val low = minOf(0.0, values.filterNotNull().min()); val high = maxOf(0.0, values.filterNotNull().max())
     val span = (high - low).coerceAtLeast(1.0)
-    Text("${ratio(high)} / ${ratio(low)}", color = colors.Muted, style = MaterialTheme.typography.labelSmall)
+    Text("${analyticsRatio(high)} / ${analyticsRatio(low)}", color = colors.Muted, style = MaterialTheme.typography.labelSmall)
     Canvas(Modifier.fillMaxWidth().height(180.dp).semantics { contentDescription = language.render(if (cumulative) "已知平仓累计盈亏曲线" else "已知每日净盈亏柱状图") }) {
         fun y(value: Double) = (12 + (high - value) / span * (size.height - 24)).toFloat()
         repeat(5) { index -> val yy = 12f + index * (size.height - 24) / 4; drawLine(colors.Border, Offset(0f, yy), Offset(size.width, yy)) }

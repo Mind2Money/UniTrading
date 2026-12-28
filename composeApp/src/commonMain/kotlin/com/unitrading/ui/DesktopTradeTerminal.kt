@@ -45,6 +45,7 @@ internal class TerminalControls(
     fun reveal() { if (!open) setOpen(true) }
 }
 internal val LocalTerminalControls = compositionLocalOf<TerminalControls?> { null }
+internal val LocalTabletTerminal = staticCompositionLocalOf { false }
 
 internal class TerminalActions(
     val select: (Position) -> Unit,
@@ -60,11 +61,26 @@ internal class TerminalActions(
     val review: ((ClosedTrade, Instrument) -> Unit)? = null,
 )
 
+// Never hide the contract, side, position size, P&L, protection warning or action buttons.
+internal enum class PositionDetail(val cn: String, val en: String) {
+    ORIGIN("来源", "Source"),
+    PRICES("均价与最新价", "Entry and last"),
+    EXITS("止损与止盈", "Stop and target"),
+    TREND("盈亏走势", "P&L trend"),
+}
+
 internal class TerminalView {
     var section by mutableStateOf(TerminalSection.POSITIONS)
     var filter by mutableStateOf(TerminalFilter.ALL)
     var search by mutableStateOf("")
     var compact by mutableStateOf(false)
+    var hidden by mutableStateOf(emptySet<PositionDetail>())
+    fun shows(column: PositionDetail) = column !in hidden
+    fun toggleColumn(column: PositionDetail) {
+        hidden = if (shows(column)) hidden + column else hidden - column
+        if (column == PositionDetail.PRICES && !shows(column) && (sort == PositionSort.ENTRY || sort == PositionSort.LAST))
+            sort = null
+    }
     var sort by mutableStateOf<PositionSort?>(null)
     var ascending by mutableStateOf(true)
     var expanded by mutableStateOf<String?>(null)
@@ -87,11 +103,12 @@ internal class TerminalView {
 internal fun DesktopTradeTerminal(
     plugin: BrokerPlugin, account: AccountSnapshot, market: MarketSnapshot, history: List<ClosedTrade>,
     current: String?, selected: String?, busy: Boolean, actions: TerminalActions, modifier: Modifier,
+    tablet: Boolean = false,
     notice: @Composable () -> Unit = {},
 ) {
     // Match the workspace, watchlist and funds strip, including custom surface and text colours.
     key(plugin, account.accountId) {
-        val view = remember { TerminalView() }
+        val view = remember(tablet) { TerminalView().apply { compact = tablet } }
         val groups = remember(account.positions, account.orders) { terminalOrders(account) }
         val counts = listOf(account.positions.size, groups.rows.size, account.executions.size, history.size)
         val open = LocalTerminalControls.current?.open != false
@@ -101,10 +118,12 @@ internal fun DesktopTradeTerminal(
             val width = maxWidth.value / scale
             val height = maxHeight.value / scale
             val noticeHeight = maxHeight * .28f
-            Column(if (open) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
-                TerminalToolbar(view, width, counts, ticks, actions.details)
-                if (open) TerminalList(plugin, account, market, history, current, selected, busy, actions, notice,
-                    view, groups, ticks, width, height, noticeHeight)
+            CompositionLocalProvider(LocalTabletTerminal provides tablet) {
+                Column(if (open) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+                    TerminalToolbar(view, width, counts, ticks, actions.details)
+                    if (open) TerminalList(plugin, account, market, history, current, selected, busy, actions, notice,
+                        view, groups, ticks, width, height, noticeHeight)
+                }
             }
         }
     }
@@ -115,7 +134,7 @@ internal fun DesktopTradeTerminal(
 private fun ColumnScope.TerminalList(
     plugin: BrokerPlugin, account: AccountSnapshot, market: MarketSnapshot, history: List<ClosedTrade>,
     current: String?, selected: String?, busy: Boolean, actions: TerminalActions, notice: @Composable () -> Unit,
-    view: TerminalView, groups: TerminalOrders, ticks: Boolean, width: Float, height: Float, noticeHeight: Dp,
+    view: TerminalView, groups: TerminalOrders, ticks: Boolean, viewportWidth: Float, height: Float, noticeHeight: Dp,
 ) {
     val catalog = plugin.instruments
     val specs = remember(catalog) { catalog.associateBy { it.symbol } }
@@ -150,7 +169,15 @@ private fun ColumnScope.TerminalList(
     }
     val small = height < 188f
     val compact = view.compact || small
-    val footer = height >= 150f
+    val tablet = LocalTabletTerminal.current
+    val footer = height >= if (tablet) 204f else 150f
+    // Keep the desktop table on tablets even when a panel or large type narrows the chart.
+    // The header and rows scroll together. The tabs, risk notice and totals stay in view.
+    val width = if (tablet) viewportWidth.coerceAtLeast(680f) else viewportWidth
+    val table = if (width > viewportWidth) {
+        val scroll = key(tab) { rememberScrollState() }
+        Modifier.horizontalScroll(scroll).width(width.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
+    } else Modifier
     val sectionTag = when (tab) {
         TerminalSection.POSITIONS -> "positions"
         TerminalSection.ORDERS -> "orders"
@@ -159,7 +186,7 @@ private fun ColumnScope.TerminalList(
     }
     DividerLine()
     Box(Modifier.fillMaxWidth().heightIn(max = noticeHeight).verticalScroll(rememberScrollState())) { notice() }
-    Column(Modifier.weight(1f).fillMaxWidth().testTag("terminal-section-$sectionTag")) {
+    Column(Modifier.weight(1f).fillMaxWidth().testTag("terminal-section-$sectionTag").then(table)) {
         if (width >= 680f && height >= 129f) {
             if (tab == TerminalSection.POSITIONS) PositionHead(view, width, ticks)
             else RecordHead(tab, width)
@@ -190,7 +217,7 @@ private fun ColumnScope.TerminalList(
             }
         }
     }
-    if (footer) TerminalFooter(view, totals, query.active, width, compact,
+    if (footer) TerminalFooter(view, totals, query.active, viewportWidth, compact,
         account.holdingsComplete && account.accountId.isNotBlank() && market.connected)
 }
 
@@ -217,6 +244,8 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
     val colors = TradingColors
     val controls = LocalTerminalControls.current
     val focus = LocalFocusManager.current
+    val tablet = LocalTabletTerminal.current
+    val touchSize = if (tablet) 40.dp else 30.dp
     val regular = width >= 860f
     val showSearch = !regular && view.searchVisible && controls?.open != false
     fun selectTab(tab: TerminalSection) {
@@ -228,11 +257,11 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
         .padding(start = if (regular) 14.dp else 6.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showSearch) {
             TerminalSearch(view, Modifier.weight(1f))
-            ActionIcon(AppIcons.Close, reviewText("结束搜索", "End search"), modifier = Modifier.size(30.dp), iconSize = 17.dp) {
+            ActionIcon(AppIcons.Close, reviewText("结束搜索", "End search"), modifier = Modifier.size(touchSize), iconSize = 17.dp) {
                 view.search = ""; view.searchVisible = false
             }
         } else {
-            if (width < 500f) {
+            if (!tablet && width < 500f) {
                 var showTabs by remember { mutableStateOf(false) }
                 Box(Modifier.weight(1f).testTag("desktop-trade-actions")) {
                     Row(Modifier.testTag("desktop-trade-tab-${view.section.name}").clickable { showTabs = true }
@@ -272,7 +301,7 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
                         }.selectable(active, role = Role.Tab, onClick = { selectTab(tab) }), contentAlignment = Alignment.Center) {
                         Row(Modifier.padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(label, color = tone, fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
-                            if (width >= 520f || active) {
+                            if (tablet || width >= 520f || active) {
                                 Spacer(Modifier.width(5.dp))
                                 Text(counts[index].toString(), Modifier.background(tone.copy(alpha = .12f), RoundedCornerShape(5.dp))
                                     .padding(horizontal = 5.dp, vertical = 1.dp), color = tone, fontSize = 11.sp, lineHeight = 15.sp)
@@ -286,7 +315,7 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
             }
             if (regular) TerminalSearch(view, Modifier.width(if (width >= 1000f) 152.dp else 120.dp))
             else ActionIcon(AppIcons.Search, reviewText("搜索合约", "Search contracts"), "terminal-show-search",
-                Modifier.size(30.dp), iconSize = 17.dp, tint = colors.Muted) {
+                Modifier.size(touchSize), iconSize = 17.dp, tint = colors.Muted) {
                 view.searchVisible = true
                 controls?.reveal()
             }
@@ -295,11 +324,17 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
             Spacer(Modifier.width(5.dp))
             TerminalFilterPicker(view, width)
         }
+        if (!showSearch && width >= 640f) HelpShortcut(when (view.section) {
+            TerminalSection.POSITIONS -> "09-07"
+            TerminalSection.ORDERS -> "08-06"
+            TerminalSection.EXECUTIONS -> "10-09"
+            TerminalSection.CLOSED_TRADES -> "10-08"
+        }, "help-terminal", touchSize, reviewText("交易记录与持仓帮助", "Trading panel help"))
         TerminalSettings(view, ticks, controls)
         controls?.maximize?.let { toggle ->
             ActionIcon(if (controls.maximized) AppIcons.FullscreenExit else AppIcons.Fullscreen,
                 if (controls.maximized) reviewText("恢复图表", "Restore chart") else reviewText("放大交易面板", "Maximize panel"),
-                "terminal-maximize", Modifier.size(30.dp), tint = colors.Muted, iconSize = 20.dp) {
+                "terminal-maximize", Modifier.size(touchSize), tint = colors.Muted, iconSize = 20.dp) {
                 focus.clearFocus(force = true)
                 toggle()
             }
@@ -308,7 +343,7 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
             .background(colors.Border))
         if (controls != null) ActionIcon(if (controls.open) AppIcons.ExpandMore else AppIcons.ExpandLess,
             if (controls.open) reviewText("收起交易面板", "Collapse panel") else reviewText("展开交易面板", "Expand panel"),
-            controls.tag, Modifier.size(30.dp), tint = colors.Muted, iconSize = 20.dp) {
+            controls.tag, Modifier.size(touchSize), tint = colors.Muted, iconSize = 20.dp) {
             focus.clearFocus(force = true)
             controls.setOpen(!controls.open)
         }
@@ -348,7 +383,9 @@ private fun TerminalFilterPicker(view: TerminalView, width: Float) {
     val tradeSide = view.section == TerminalSection.ORDERS || view.section == TerminalSection.EXECUTIONS
     val label = filterLabel(view.filter, tradeSide)
     Box {
-        Row(Modifier.heightIn(min = 30.dp).clip(RoundedCornerShape(6.dp))
+        val touchSize = if (LocalTabletTerminal.current) 40.dp else 30.dp
+        Row(Modifier.sizeIn(minHeight = touchSize, minWidth = if (LocalTabletTerminal.current) touchSize else 0.dp)
+            .clip(RoundedCornerShape(6.dp))
             .border(1.dp, if (active || open) colors.Accent else colors.Border, RoundedCornerShape(6.dp))
             .testTag("terminal-filter").clickable { open = true }.padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -395,7 +432,7 @@ private fun TerminalSettings(view: TerminalView, ticks: Boolean, controls: Termi
     val toggle = LocalToggleFloatingUnit.current
     val label = reviewText("显示设置", "Display settings")
     Box {
-        ActionIcon(AppIcons.Tune, label, "terminal-settings", Modifier.size(32.dp),
+        ActionIcon(AppIcons.Tune, label, "terminal-settings", Modifier.size(if (LocalTabletTerminal.current) 40.dp else 32.dp),
             iconSize = 18.dp, tint = if (open) TradingColors.Accent else TradingColors.Muted) { open = true }
         ChartToolMenu(open, { open = false }, label, AppIcons.Tune,
             Modifier.widthIn(min = 218.dp).testTag("terminal-settings-menu")) {
@@ -414,6 +451,18 @@ private fun TerminalSettings(view: TerminalView, ticks: Boolean, controls: Termi
                         open = false
                         if (ticks != unit) toggle?.invoke()
                     }
+                }
+            }
+            if (!LocalTabletTerminal.current && view.section == TerminalSection.POSITIONS) {
+                ChartToolDivider()
+                for (column in PositionDetail.entries) {
+                    TerminalOption(reviewText(column.cn, column.en), "terminal-column-${column.name}", view.shows(column)) {
+                        view.toggleColumn(column)
+                    }
+                }
+                TerminalOption(reviewText("恢复默认列", "Reset columns"), "terminal-columns-reset", enabled = view.hidden.isNotEmpty()) {
+                    view.hidden = emptySet()
+                    open = false
                 }
             }
             controls?.reset?.let { reset ->
@@ -501,18 +550,22 @@ internal fun TerminalButton(label: String, tag: String, enabled: Boolean, danger
     Box(Modifier.testTag(tag).clip(shape).background(ink.copy(alpha = if (hovered) .14f else if (danger) .08f else .03f))
         .border(1.dp, if (danger || hovered) ink.copy(alpha = .34f) else colors.Border, shape)
         .hoverable(hover, enabled).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .heightIn(min = 27.dp).padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
+        .heightIn(min = if (LocalTabletTerminal.current) 36.dp else 27.dp).padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
         Text(label, fontSize = 12.sp, lineHeight = 16.sp, color = ink, maxLines = 1)
     }
 }
 
 @Composable
 internal fun TerminalValue(text: String, modifier: Modifier = Modifier, color: Color = TradingColors.Ink,
-    size: Int = 13, bold: Boolean = false) {
+    size: Int = 13, bold: Boolean = false) =
+    TerminalCell(text, modifier, color, size, bold, TextAlign.Center)
+
+@Composable
+internal fun TerminalCell(text: String, modifier: Modifier, color: Color, size: Int, bold: Boolean, align: TextAlign) {
     Text(text, modifier, color = color, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
         style = TextStyle(fontFeatureSettings = "tnum", lineHeight = (size + 4).sp),
         autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = size.sp),
-        textAlign = TextAlign.Center, softWrap = false, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        textAlign = align, softWrap = false, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable

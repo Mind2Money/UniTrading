@@ -15,10 +15,12 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unitrading.app.DesktopOrderMode
 import com.unitrading.app.DesktopLayoutController
 import com.unitrading.app.DesktopLayoutPreferences
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -33,6 +35,8 @@ class DesktopWorkspaceTest {
     private var height by mutableStateOf(1000.dp)
 
     private fun render() {
+        // This suite checks that a floating ticket never resizes the plot. New profiles default to docked.
+        runBlocking { assertTrue(runtime.tradingPreferences.setDesktopOrderMode(DesktopOrderMode.FLOATING)) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) {
             Box(Modifier.requiredSize(width, height)) { TradingScreen(runtime) }
         } }

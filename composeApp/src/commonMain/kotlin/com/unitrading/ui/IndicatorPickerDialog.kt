@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -28,7 +29,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.UiLanguage
 import com.unitrading.app.IndicatorController
@@ -64,6 +64,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
     val pine = community?.pine
     val sections = IndicatorSection.entries.filter { it != IndicatorSection.COMMUNITY || pine != null }
     val phone = LocalPhonePanel.current
+    val tablet = LocalTabletWorkspace.current && !phone
     val shelf by library.settings.collectAsState()
     val chart by controller.settings.collectAsState()
     val scope = rememberCoroutineScope()
@@ -152,19 +153,34 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
         PineInputConfirmationDialog(pending.title, pending.inputs, onCancel = { confirmation = null }, onApply = pending.apply)
     }
 
-    Dialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false)) {
+    TabletPanelDialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false), tablet, width = 752.dp, height = 736.dp) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp).imePadding(), contentAlignment = Alignment.Center) {
+            val focus = LocalFocusManager.current
             val narrow = phone || maxWidth < 540.dp
+            // Use the full working width for the editor on smaller tablets. Keyboard height
+            // must never change the category layout and recreate the focused text field.
+            val topSections = phone || (tablet && maxWidth < 700.dp)
+            val search = !editingLibrary && section != IndicatorSection.COMMUNITY
+            val sourceLines = when {
+                phone -> 5
+                tablet && maxHeight < 380.dp -> 4
+                tablet && maxHeight < 560.dp -> 7
+                narrow -> 7
+                else -> 11
+            }
             val bounds = if (phone) {
                 // Do not resize the keyboard's target with each search keystroke.
                 val emptyShelf = section == IndicatorSection.FAVORITES && shelf.favorites.isEmpty() &&
                     shelf.bundledPineFavorites.isEmpty() && shelf.scripts.none { it.favorite }
                 val height = if (emptyShelf) 224.dp else if (section == IndicatorSection.COMMUNITY) maxHeight * .94f else (maxHeight * .66f).coerceIn(324.dp, 540.dp)
                 Modifier.widthIn(max = 434.dp).fillMaxWidth(.94f).height(minOf(height, maxHeight))
+            } else if (tablet) {
+                Modifier.widthIn(max = 736.dp).fillMaxWidth().height(minOf(maxHeight, 720.dp))
             } else {
                 Modifier.widthIn(max = 920.dp).fillMaxWidth().height(minOf(maxHeight * if (narrow) .98f else .88f, 660.dp))
             }
             fun selectSection(item: IndicatorSection) {
+                if (tablet) focus.clearFocus()
                 section = item
                 query = ""
                 feedback = null
@@ -173,19 +189,26 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), color = TradingColors.Surface,
                 border = androidx.compose.foundation.BorderStroke(1.dp, TradingColors.Border), shadowElevation = 8.dp) {
                 Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().height(if (phone) 46.dp else 58.dp)
+                    Row(Modifier.fillMaxWidth().height(if (phone) 46.dp else if (tablet) 54.dp else 58.dp)
                         .padding(start = if (phone) 14.dp else 20.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         ChartPanelIcon(WorkspaceIcons.indicators)
                         Spacer(Modifier.width(10.dp))
                         Text("指标", Modifier.weight(1f).semantics { heading() },
-                            style = if (phone) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
+                            style = if (phone || tablet) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (tablet && search) {
+                            Box(Modifier.weight(2.4f).padding(horizontal = 8.dp)) {
+                                PanelSearch(query, "搜索指标", "indicator-search") { query = it }
+                            }
+                        }
+                        if (!phone) ModalHelpButton("06-03", "help-indicators", "指标与 Pine 帮助")
                         if (chart.indicators.size > 1) ActionIcon(AppIcons.DragIndicator, "调整指标顺序", "indicator-sort",
                             enabled = !working, onClick = { sorting = true })
                         ActionIcon(AppIcons.Close, "关闭指标", "close-indicator-picker", enabled = !working, onClick = onDismiss)
                     }
                     HorizontalDivider(color = TradingColors.Border)
-                    if (phone) {
+                    if (topSections) {
                         val zh = LocalLanguage.current == UiLanguage.CHINESE
                         SegmentedChoice(sections, section, { item ->
                             when (item) {
@@ -196,10 +219,11 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                 IndicatorSection.COMMUNITY -> if (zh) "社区" else "Public"
                             }
                         }, { "indicator-section-${it.tag}" }, ::selectSection,
-                            Modifier.fillMaxWidth().padding(horizontal = 10.dp), enabled = !working, height = 38.dp)
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(top = if (tablet) 6.dp else 0.dp),
+                            enabled = !working, height = if (tablet) 50.dp else 38.dp)
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        if (!phone) {
+                        if (!topSections) {
                             Column(Modifier.width(if (narrow) 78.dp else 166.dp).fillMaxHeight()
                                 .background(colors.surfaceContainerLow).verticalScroll(rememberScrollState())
                                 .padding(horizontal = if (narrow) 5.dp else 10.dp, vertical = 10.dp),
@@ -213,14 +237,14 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                             VerticalDivider()
                         }
                         Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = if (narrow) 10.dp else 20.dp)) {
-                            if (!editingLibrary && section != IndicatorSection.COMMUNITY) {
+                            if (!tablet && search) {
                                 Spacer(Modifier.height(if (phone) 6.dp else 12.dp))
                                 PanelSearch(query, "搜索指标", "indicator-search") { query = it }
                             }
                             val currentFeedback = feedback ?: if (chartFull && !editingLibrary) IndicatorFeedback(
                                 "当前图表已添加 ${IndicatorSettings.MAX_INDICATORS} 个指标。", false) else null
                             currentFeedback?.let {
-                                val feedbackArea = if (phone) Modifier.heightIn(max = 56.dp).verticalScroll(rememberScrollState()) else Modifier
+                                val feedbackArea = if (phone || tablet) Modifier.heightIn(max = 56.dp).verticalScroll(rememberScrollState()) else Modifier
                                 Text(it.text, feedbackArea.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)
                                     .testTag(if (it.isError) "indicator-picker-error" else "indicator-picker-status")
                                     .semantics { liveRegion = LiveRegionMode.Polite },
@@ -257,7 +281,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (editingSource && search.isEmpty()) item {
                                         Row(Modifier.fillMaxWidth().testTag("pine-editor-toggle").clickable { editorExpanded = !editorExpanded }
-                                            .heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            .heightIn(min = if (tablet) 48.dp else 42.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Icon(if (editingLibrary) SettingsGlyph.shelf else SettingsGlyph.pine, null,
                                                 Modifier.size(18.dp), tint = TradingColors.Accent)
                                             Text(if (editingLibrary) "Pine 库源码" else "Pine 源码", Modifier.weight(1f).padding(start = 9.dp))
@@ -277,9 +301,10 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                 Modifier.fillMaxWidth().testTag(if (editingLibrary) "pine-library-source" else "indicator-pine-add-source"),
                                                 label = { Text(if (editingLibrary) "Pine 库源码" else "Pine 源码") },
                                                 placeholder = { Text(if (editingLibrary) "粘贴带 library() 的源码" else "粘贴 Pine Script 源码") },
-                                                enabled = !working, minLines = if (phone) 3 else 4, maxLines = if (phone) 5 else if (narrow) 7 else 11,
+                                                enabled = !working, minLines = if (tablet) 2 else if (phone) 3 else 4, maxLines = sourceLines,
                                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+                                                textStyle = (if (tablet) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall)
+                                                    .copy(fontFamily = FontFamily.Monospace))
                                             val actionPadding = if (phone) PaddingValues(horizontal = 12.dp) else ButtonDefaults.ContentPadding
                                             FlowRow(horizontalArrangement = Arrangement.spacedBy(if (phone) 6.dp else 8.dp)) {
                                                 OutlinedButton({
@@ -427,9 +452,10 @@ private fun IndicatorPickerRow(title: String, favorite: Boolean, favoriteTag: St
     deleteTag: String? = null, onDelete: (() -> Unit)? = null) {
     val language = LocalLanguage.current
     val scheme = MaterialTheme.colorScheme
+    val touch = if (LocalTabletWorkspace.current) 48.dp else 42.dp
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         ActionIcon(if (favorite) AppIcons.Star else AppIcons.StarBorder, if (favorite) "取消收藏 $title" else "收藏 $title",
-            favoriteTag, Modifier.size(42.dp), canFavorite, if (favorite) scheme.primary else scheme.onSurfaceVariant, 19.dp, onFavorite)
+            favoriteTag, Modifier.size(touch), canFavorite, if (favorite) scheme.primary else scheme.onSurfaceVariant, 19.dp, onFavorite)
         Row(Modifier.weight(1f).clip(MaterialTheme.shapes.medium).testTag(addTag)
             .clickable(enabled = canAdd, onClickLabel = language.render("添加 $title"), role = Role.Button, onClick = onAdd)
             .heightIn(min = 46.dp).padding(horizontal = 8.dp, vertical = 6.dp),
@@ -439,7 +465,7 @@ private fun IndicatorPickerRow(title: String, favorite: Boolean, favoriteTag: St
                 tint = if (canAdd) scheme.primary else scheme.onSurfaceVariant)
         }
         if (onDelete != null) {
-            ActionIcon(AppIcons.Delete, "删除 $title", deleteTag, Modifier.size(42.dp), canFavorite,
+            ActionIcon(AppIcons.Delete, "删除 $title", deleteTag, Modifier.size(touch), canFavorite,
                 scheme.onSurfaceVariant, 18.dp, onDelete)
         }
     }

@@ -22,7 +22,7 @@ internal fun ChartSessionControls(
     onSession: (ChartSession) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val chipColors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
+    val chipColors = AssistChipDefaults.assistChipColors(containerColor = toolbarSurface(colors.surfaceContainerHigh.copy(alpha = .94f)),
         labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant)
     val customHours = custom?.let { "${replayCutoffText(it.start)}–${replayCutoffText(it.end)}" }
     val regularLabel = if (customHours == null) "RTH" else "RTH · $customHours"

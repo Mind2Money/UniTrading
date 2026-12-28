@@ -11,7 +11,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -30,6 +33,69 @@ class DesktopFloatingTicketTest {
         file.parentFile.mkdirs()
         waitForIdle()
         ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(),"png",file)
+    }
+
+    @Test fun desktopIdentityAndSubmitStayReadableWhileResizing() = runDesktopComposeUiTest(width = 550, height = 900) {
+        val spec = broker.spec.copy(symbol = "@MNQ", tradeSymbol = "MNQH7", isContinuous = true)
+        val editor = TicketEditor(runtime, broker, broker.accounts.single(), AccountBrackets())
+        val draft = OrderDraft(quantity = "2")
+        var width by mutableStateOf(360)
+        var height by mutableStateOf(780)
+        var profile by mutableStateOf(DesktopDensity.STANDARD)
+        var skip by mutableStateOf(false)
+        var copy by mutableStateOf<String?>("跟单主账户 · 2 个跟随")
+        var submits = 0
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP,
+                LocalDesktopUi provides DesktopAppearance(profile), LocalTicketCopyLabel provides copy,
+                LocalTicketEditor provides editor) {
+                TradingTheme {
+                    DesktopTicket(editor, spec, Quote(550000, 550025, 0), broker.capabilities,
+                        draft, {}, OrderPreview(550025), false, { submits++ }, Modifier.requiredSize(width.dp, height.dp),
+                        BrokerEnvironment.REMOTE_DEMO, QuantityCapacityState(2000), null, skip, {}, draft.request(spec),
+                        "50K 练习", "TDV", null)
+                }
+            }
+        }
+        val action = onNodeWithTag("review-order")
+        for (density in DesktopDensity.entries) for (w in listOf(260, 520)) {
+            runOnIdle { width = w; profile = density }
+            onNodeWithTag("order-platform").assertTextContains("50K 练习")
+            val contract = onNodeWithTag("order-execution-contract").assertIsDisplayed().assertTextContains("MNQH7")
+            val layouts = mutableListOf<TextLayoutResult>()
+            contract.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertEquals(density.numberSp.sp, layouts.single().layoutInput.style.fontSize)
+            onNodeWithTag("order-copy-status").assertTextContains("跟单主账户 · 2 个跟随")
+            action.assertTextContains("检查买入 2 张 · MNQH7")
+        }
+        runOnIdle { width = 260; height = 320; skip = true; copy = null }
+        onNodeWithTag("order-copy-status").assertDoesNotExist()
+        action.assertTextContains("立即买入 2 张 · MNQH7")
+        val before = action.fetchSemanticsNode().boundsInRoot
+        onNodeWithTag("order-summary").performScrollTo().assertIsDisplayed()
+        assertEquals(before, action.assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
+        action.performClick()
+        runOnIdle { assertEquals(1, submits); assertTrue(broker.placed.isEmpty()) }
+    }
+
+    @Test fun managedBracketsAlsoIdentifyTheExecutionContractAndCopyRole() = runDesktopComposeUiTest(width = 340, height = 700) {
+        val spec = broker.spec.copy(symbol = "@MNQ", tradeSymbol = "MNQH7", isContinuous = true)
+        val brackets = AccountBrackets(loss = 100_000_000L)
+        val editor = TicketEditor(runtime, broker, broker.accounts.single(), brackets)
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP,
+                LocalTicketEditor provides editor, LocalTicketCopyLabel provides "跟单主账户 · 1 个跟随") {
+                TradingTheme {
+                    OrderTicket(spec, Quote(550000, 550025, 0), broker.capabilities, OrderDraft(quantity = "1"), {},
+                        null, false, { error("preview only") }, Modifier.fillMaxSize(), accountName = "50K 练习",
+                        brackets = brackets, environment = BrokerEnvironment.REMOTE_DEMO)
+                }
+            }
+        }
+        onNodeWithTag("order-execution-contract").assertIsDisplayed().assertTextContains("MNQH7")
+        onNodeWithTag("order-account-name").assertIsDisplayed().assertTextContains("50K 练习")
+        onNodeWithTag("order-copy-status").assertIsDisplayed().assertTextContains("跟单主账户 · 1 个跟随")
+        onNodeWithTag("review-order").assertIsNotEnabled()
     }
 
     @Test fun referencePanel() = runDesktopComposeUiTest(width = 524,height = 889) {

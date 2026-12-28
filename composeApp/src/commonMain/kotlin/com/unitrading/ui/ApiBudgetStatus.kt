@@ -16,21 +16,28 @@ import com.unitrading.rithmic.RithmicApiUsage
 import com.unitrading.tradovate.ApiPressure
 import com.unitrading.tradovate.ApiUsage
 import com.unitrading.tradovate.GLOBAL_HOURLY_WARNING
+import com.unitrading.tradovate.DRYRUN_HOURLY_LIMIT
 import kotlinx.coroutines.flow.StateFlow
 
 /** Read only in the account strip. No network, timer or chart recomposition. */
 @Composable
 internal fun ApiPercent(usage: StateFlow<ApiUsage>) {
     val current by usage.collectAsState()
+    Metric("API", "${current.totalPercent}%", color = apiTone(current), valueTag = "api-percent")
+}
+
+internal val ApiUsage.totalPercent get() = total.toLong() * 100 / GLOBAL_HOURLY_WARNING
+internal val ApiUsage.dryPercent get() = dryrun.toLong() * 100 / DRYRUN_HOURLY_LIMIT
+
+@Composable
+internal fun apiTone(current: ApiUsage): Color {
     val dark = TradingColors.Surface.luminance() < .5f
-    val color = when (current.pressure) {
+    return when (current.pressure) {
         ApiPressure.NORMAL -> if (dark) Color(0xFF63DAB3) else Color(0xFF067852)
         ApiPressure.YELLOW -> if (dark) Color(0xFFFFDA55) else Color(0xFF806400)
         ApiPressure.ORANGE -> if (dark) Color(0xFFFFA44D) else Color(0xFFAF4E00)
         ApiPressure.RED -> if (dark) Color(0xFFFF7373) else Color(0xFFC52029)
     }
-    val percent = current.total.toLong() * 100 / GLOBAL_HOURLY_WARNING
-    Metric("API", "$percent%", color = color, valueTag = "api-percent")
 }
 
 /** Rithmic has no configured warning threshold. Do not apply Tradovate's budget here. */

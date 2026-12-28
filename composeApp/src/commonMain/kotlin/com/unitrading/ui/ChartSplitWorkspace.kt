@@ -2,6 +2,8 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import com.unitrading.chart.TabletMenuSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -110,12 +112,16 @@ internal fun ChartLayoutMenu(
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Box {
-        AssistChip(onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
-            label = { Text("布局") }, leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(15.dp)) },
-            colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
-                labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
-            border = BorderStroke(1.dp, colors.outlineVariant))
-        ChartToolMenu(expanded, { expanded = false }, "布局", AppIcons.ViewQuilt, Modifier.width(404.dp)) {
+        DesktopHint(reviewText("分屏与多图同步", "Split charts and sync")) {
+            AssistChip(onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
+                label = { Text(if (desktopReview) reviewText("分屏", "Split") else "布局") }, leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(15.dp)) },
+                colors = AssistChipDefaults.assistChipColors(containerColor = toolbarSurface(colors.surfaceContainerHigh.copy(alpha = .94f)),
+                    labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
+                border = BorderStroke(1.dp, colors.outlineVariant))
+        }
+        val tablet = LocalTabletWorkspace.current
+        if (!expanded) return@Box
+        val choices: @Composable ColumnScope.() -> Unit = {
             Column(Modifier.padding(horizontal = 10.dp)) {
                 ChartSplitLayout.byCount.forEach { (count, options) ->
                     if (count > 1) HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
@@ -124,7 +130,7 @@ internal fun ChartLayoutMenu(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             options.forEach { option ->
                                 val current = option == layout
-                                Box(Modifier.size(34.dp).clip(RoundedCornerShape(7.dp))
+                                Box(Modifier.size(if (tablet) 46.dp else 34.dp).clip(RoundedCornerShape(7.dp))
                                     .background(if (current) TradingColors.Selection else Color.Transparent)
                                     .clickable(role = Role.Button) { expanded = false; onLayout(option) }
                                     .testTag("chart-layout-${option.name}")
@@ -136,11 +142,32 @@ internal fun ChartLayoutMenu(
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                Text("同步到当前布局", Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("同步到当前布局", Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 4.dp),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    val help = LocalWorkspaceHelp.current
+                    if (help != null) ActionIcon(WorkspaceIcons.help, "双图与多窗口帮助", "help-layout",
+                        Modifier.size(30.dp), iconSize = 17.dp) {
+                        expanded = false
+                        help.read("04-01", linked = true)
+                    }
+                }
                 ChartSyncOptions(synchronization, onSynchronization)
             }
         }
+        val close = { expanded = false }
+        val tag = Modifier.testTag("chart-layout-choices")
+        if (tablet) {
+            TabletMenuSurface(tag, close, rememberScrollState(), compact = true, layoutPicker = true) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ChartPanelIcon(AppIcons.ViewQuilt)
+                    Text("布局", style = MaterialTheme.typography.titleSmall, color = TradingColors.Ink)
+                }
+                ChartToolDivider()
+                choices()
+            }
+        } else ChartToolMenu(true, close, "布局", AppIcons.ViewQuilt, Modifier.width(404.dp).then(tag), content = choices)
     }
 }
 
@@ -218,7 +245,7 @@ internal fun PhoneLayoutMenu(
 
 @Composable
 private fun ChartSyncToggle(label: String, id: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(RoundedCornerShape(6.dp))
+    Row(Modifier.fillMaxWidth().heightIn(min = if (LocalTabletWorkspace.current) 48.dp else 38.dp).clip(RoundedCornerShape(6.dp))
         .toggleable(checked, role = Role.Switch, onValueChange = onChange)
         .testTag("chart-sync-$id").padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {

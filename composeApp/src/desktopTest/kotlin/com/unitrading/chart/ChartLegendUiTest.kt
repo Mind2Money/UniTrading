@@ -26,6 +26,85 @@ class ChartLegendUiTest {
     private val feed = OfflineOrderBroker()
     private val time = Instant.parse("2026-12-16T06:00:00Z").toEpochMilliseconds()
 
+    @Test fun anEmptyChartCanRetryAndKeepRecoveredBarsVisibleWhileLiveUpdatesAreUnavailable() =
+        runDesktopComposeUiTest(width = 720, height = 460) {
+            val actions = ChartOrderActions({ it to OrderPreview(null) }, {}, { _, _ -> }, false,
+                { _, _ -> OrderPreview(null) }, { _, _ -> }, false, { _, _, _ -> OrderPreview(null) },
+                { _, _, _ -> }, { _, _, _ -> })
+            val attempts = androidx.compose.runtime.mutableStateOf(0)
+            setContent {
+                TradingTheme {
+                    val step = attempts.value
+                    val bars = if (step == 0) emptyList() else listOf(Candle(time, 10000, 10050, 9975, 10025))
+                    val notice = when (step) {
+                        0 -> ChartHistoryIssue.UNAVAILABLE.message
+                        1 -> ChartHistoryIssue.LIVE_UNAVAILABLE.message
+                        else -> null
+                    }
+                    TradingChart("history", feed.spec, null, bars, Timeframe.M1, {}, emptyList(), emptyList(),
+                        null, null, null, null, emptyList(), actions, modifier = Modifier.fillMaxSize(),
+                        chrome = ChartChrome(sharedToolbar = true, sessionNotice = notice, historyNotice = notice,
+                            onHistoryRetry = if (notice != null) ({ attempts.value++ }) else null))
+                }
+            }
+            onNodeWithText("历史行情服务暂不可用，请稍后重试").assertIsDisplayed()
+            onNodeWithText("交易商拒绝了历史行情请求，请检查行情权限").assertDoesNotExist()
+            onNodeWithTag("chart-history-retry").performClick()
+            onNodeWithTag("trading-chart").assertExists()
+            onNodeWithTag("older-history-notice").assertExists()
+            onNodeWithTag("chart-history-retry").performClick()
+            onNodeWithTag("chart-history-retry").assertDoesNotExist()
+            onNodeWithTag("trading-chart").assertExists()
+            assertEquals(2, attempts.value)
+        }
+
+    @Test fun calendarBadgeShowsLiveReopeningAndOptionalDetailsWithoutSendingAnOrder() =
+        runDesktopComposeUiTest(width = 540, height = 350) {
+            val spec = Instrument("@MNQ", "Micro Nasdaq", "连续合约", 2, tickValueMicrosPerLot = 1000,
+                isContinuous = true, tradeSymbol = "MNQH7")
+            var action: Side? = null
+            val state = androidx.compose.runtime.mutableStateOf(MarketSessionState.CLOSED)
+            val now = androidx.compose.runtime.mutableLongStateOf(Instant.parse("2026-12-27T14:16:00Z").toEpochMilliseconds())
+            setContent {
+                TradingTheme {
+                    ChartLegend(spec, Timeframe.M5, null, null, null, true, false, {}, { action = it },
+                        marketState = state.value,
+                        calendarContext = CalendarContext(now.longValue, BrokerEnvironment.RITHMIC_PAPER, null))
+                }
+            }
+            onNodeWithTag("chart-market-session").performClick()
+            onNodeWithTag("cme-calendar-info").assertIsDisplayed()
+            onNodeWithText("休市").assertIsDisplayed()
+            onNodeWithTag("market-closed-countdown").assertTextEquals("市场已关闭，它将在8小时44分钟后重新开放。")
+            onNodeWithText("周日").assertIsDisplayed()
+            onNodeWithText("18:00").assertIsDisplayed()
+            onNodeWithText("交易所时区：纽约 (UTC-5)").assertIsDisplayed()
+            onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertDoesNotExist()
+            runOnIdle { now.longValue += 60_000 }
+            onNodeWithTag("market-closed-countdown").assertTextEquals("市场已关闭，它将在8小时43分钟后重新开放。")
+            onNodeWithTag("market-calendar-details").performClick()
+            onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertExists()
+            onNodeWithText("备用 · 本地时段规则").assertExists()
+            onNodeWithTag("market-zone-chicago").performScrollTo().performClick()
+            onNodeWithText("交易所时区：芝加哥 (UTC-6)").assertExists()
+            onNodeWithText("17:00").assertExists()
+            runOnIdle {
+                now.longValue = Instant.parse("2026-12-27T23:00:00Z").toEpochMilliseconds()
+                state.value = MarketSessionState.OPEN
+            }
+            onNodeWithTag("cme-calendar-info").assertDoesNotExist()
+            onNodeWithTag("chart-market-session").performClick()
+            onNodeWithTag("market-closed-countdown").assertDoesNotExist()
+            onNodeWithText("一切良好 — 市场开启。").assertIsDisplayed()
+            onNodeWithTag("market-open-countdown").assertTextEquals("它将会在23小时后关闭。")
+            onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertDoesNotExist()
+            runOnIdle { now.longValue += (4 * 60 + 9) * 60_000L }
+            onNodeWithTag("market-open-countdown").assertTextEquals("它将会在18小时和51分钟后关闭。")
+            onNodeWithTag("market-calendar-details").performClick()
+            onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertExists()
+            assertNull(action)
+        }
+
     @Test fun emptyAreasPreserveCandleAndPlotPixelsWhileClockAndControlsRemainUsable() =
         runDesktopComposeUiTest(width = 830, height = 340) {
             val bar = Candle(time, 2628325, 2630675, 2626075, 2627500)

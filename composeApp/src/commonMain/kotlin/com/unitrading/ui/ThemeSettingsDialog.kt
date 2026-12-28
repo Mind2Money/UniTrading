@@ -87,7 +87,8 @@ internal fun ThemeEditor(controller: ThemeController, navigation: SettingsNaviga
     val dark = isSystemInDarkTheme()
     val invalid = draft.colors.filterValues { !it.matches(hexPattern) }.keys
     // Preview only the example. Even a white-on-white draft must leave the editor readable.
-    val preview = remember(draft, dark) { themePalette(draft.copy(colors = draft.colors - invalid), dark) }
+    val desktop = desktopReview
+    val preview = remember(draft, dark, desktop) { themePalette(draft.copy(colors = draft.colors - invalid), dark, desktop) }
     val colors = TradingColors
     val focus = LocalFocusManager.current
     fun change(role: ThemeColor, hex: String?) {
@@ -204,7 +205,8 @@ private fun ThemePresets(preset: ThemePreset, enabled: Boolean, modifier: Modifi
         horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         ThemePreset.entries.forEach { option ->
             val chosen = option == preset
-            val tokens = remember(option, dark) { themePalette(ThemeSettings(option), dark) }
+            val useDesktopTheme = desktopReview
+            val tokens = remember(option, dark, useDesktopTheme) { themePalette(ThemeSettings(option), dark, useDesktopTheme) }
             val shape = MaterialTheme.shapes.small
             BoxWithConstraints(Modifier.weight(1f).heightIn(min = if (desktopPanel) 36.dp else 44.dp).clip(shape)
                 .background(if (chosen) colors.Surface else Color.Transparent)

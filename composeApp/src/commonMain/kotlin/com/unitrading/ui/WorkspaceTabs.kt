@@ -8,7 +8,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,15 +23,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -119,7 +126,7 @@ private class WorkspaceTabDrag(
     }
 }
 
-/** Tabs remain independent workspaces; drag horizontally to reorder or vertically to detach. */
+/** Overflowing tablet strips scroll on swipe and reorder on long press. Only desktop tabs can detach. */
 @Composable
 internal fun WorkspaceTabStrip(
     tabs: List<WorkspaceTabData>, selected: String,
@@ -142,16 +149,33 @@ internal fun WorkspaceTabStrip(
     val edgeZone = with(density) { 40.dp.toPx() }
     val speed = with(density) { 300.dp.toPx() }
     val scroll = rememberScrollState()
-    LaunchedEffect(tabs.size, replaySymbol != null, communityOpen) {
-        withFrameNanos { }
-        scroll.animateScrollTo(scroll.maxValue)
-    }
-    LaunchedEffect(selected) {
-        if (selected == REPLAY_TAB || selected == COMMUNITY_TAB) {
+    val detachable = canDetach && !touchSized
+    val windowWidth = if (touchSized) with(density) { LocalWindowInfo.current.containerSize.width.toDp() } else null
+    val showPrice = windowWidth == null || windowWidth >= 950.dp
+    val showChange = windowWidth == null || windowWidth >= 1240.dp
+    val scrollOnSwipe = touchSized && scroll.maxValue > 0
+    val selectedTab = remember { BringIntoViewRequester() }
+    if (touchSized) {
+        // Keep the active tab visible on rotation or closing a tab to its left. Quote ticks
+        // and manual scrolling must not snap the strip back to the current workspace.
+        LaunchedEffect(selected, tabs.size, scroll.viewportSize, windowWidth) {
+            withFrameNanos { }
+            selectedTab.bringIntoView()
+        }
+    } else {
+        LaunchedEffect(tabs.size, replaySymbol != null, communityOpen) {
             withFrameNanos { }
             scroll.animateScrollTo(scroll.maxValue)
         }
+        LaunchedEffect(selected) {
+            if (selected == REPLAY_TAB || selected == COMMUNITY_TAB) {
+                withFrameNanos { }
+                scroll.animateScrollTo(scroll.maxValue)
+            }
+        }
     }
+    fun Modifier.activeTab(active: Boolean): Modifier = if (!touchSized) this else
+        semantics { this.selected = active }.then(if (active) Modifier.bringIntoViewRequester(selectedTab) else Modifier)
     val placements = remember { mutableMapOf<String, LayoutCoordinates>() }
     var viewport by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var drag by remember { mutableStateOf<WorkspaceTabDrag?>(null) }
@@ -168,9 +192,9 @@ internal fun WorkspaceTabStrip(
         val duration = (abs(end - scroll.value) * 1000f / speed).roundToInt().coerceAtLeast(1)
         scroll.animateScrollTo(end, tween(duration, easing = LinearEasing))
     }
-    Row(modifier.fillMaxHeight().guideAnchor(GuideTarget.TABS, guideAnchors)
-        .onGloballyPositioned { viewport = it }.horizontalScroll(scroll).testTag("chart-workspace-tabs"),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    val strip = modifier.fillMaxHeight().guideAnchor(GuideTarget.TABS, guideAnchors)
+    val scrolling = Modifier.onGloballyPositioned { viewport = it }.horizontalScroll(scroll).testTag("chart-workspace-tabs")
+    val content: @Composable RowScope.() -> Unit = {
         tabs.forEachIndexed { index, tab -> key(tab.id) {
             val active = tab.id == selected
             val shape = if (titleBarStyle) RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp) else RoundedCornerShape(7.dp)
@@ -184,30 +208,40 @@ internal fun WorkspaceTabStrip(
                 index in target until held.from -> held.widths[held.from] + spacing
                 else -> 0f
             }
-            Row(Modifier.height(if (titleBarStyle) 40.dp else if (touchSized) 38.dp else 32.dp).widthIn(min = 150.dp, max = 300.dp)
+            Row(Modifier.height(if (titleBarStyle) 40.dp else if (touchSized) 38.dp else 32.dp).widthIn(min = if (showPrice) 150.dp else 100.dp, max = 300.dp)
+                .activeTab(active)
                 .onGloballyPositioned { placements[tab.id] = it }.zIndex(if (mine != null) 1f else 0f)
                 .graphicsLayer { translationX = shift; if (mine != null) shadowElevation = 5.dp.toPx() }
                 .clip(shape).background(if (titleBarStyle) { if (active) colors.surface else colors.surfaceContainerHigh } else if (active) colors.secondaryContainer else colors.surfaceContainerHigh)
                 .border(1.dp, if (titleBarStyle) { if (mine != null) colors.primary.copy(alpha = .6f) else androidx.compose.ui.graphics.Color.Transparent } else if (active || mine != null) colors.primary.copy(alpha = .6f) else colors.outlineVariant, shape)
-                .pointerInput(tab.id, canDetach) {
-                    detectDragGestures(onDragStart = { position ->
+                .pointerInput(tab.id, detachable, scrollOnSwipe) {
+                    val start: (Offset) -> Unit = { position ->
                         val ids = currentTabs.map { it.id }
                         val rows = ids.mapNotNull { placements[it] }
                         if (rows.size == ids.size && tab.id in ids) drag = WorkspaceTabDrag(tab.id, ids,
                             rows.map { it.positionInWindow().x }, rows.map { it.size.width.toFloat() }, scroll.value, position.x)
-                    }, onDragEnd = {
+                    }
+                    val finish: () -> Unit = {
                         val finished = drag?.takeIf { it.id == tab.id }
                         drag = null
                         if (finished != null && finished.ids == currentTabs.map { it.id }) {
-                            if (finished.detaching(threshold)) { if (canDetach) detach(tab.id) }
+                            if (finished.detaching(threshold)) { if (detachable) detach(tab.id) }
                             else {
                                 val to = finished.target(scroll.value, threshold)
                                 if (to != finished.from) reorder(finished.ids.toMutableList().apply { add(to, removeAt(finished.from)) })
                             }
                         }
-                    }, onDragCancel = { drag = null }) { change, amount ->
+                    }
+                    val move: (PointerInputChange, Offset) -> Unit = { change, amount ->
                         drag?.takeIf { it.id == tab.id }?.let { it.x += amount.x; it.y += amount.y }
                         change.consume()
+                    }
+                    if (scrollOnSwipe) {
+                        detectDragGesturesAfterLongPress(onDragStart = start, onDragEnd = finish,
+                            onDragCancel = { drag = null }, onDrag = move)
+                    } else {
+                        detectDragGestures(onDragStart = start, onDragEnd = finish,
+                            onDragCancel = { drag = null }, onDrag = move)
                     }
                 }.clickable(interactionSource = remember(tab.id) { MutableInteractionSource() },
                     indication = if (active) null else LocalIndication.current) { onSelect(tab.id) }.testTag("workspace-tab-${tab.id}")
@@ -225,21 +259,25 @@ internal fun WorkspaceTabStrip(
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (active && !titleBarStyle) colors.onSecondaryContainer else colors.onSurfaceVariant)
-                Spacer(Modifier.width(5.dp))
-                Text(tab.price, Modifier.widthIn(max = 82.dp).testTag("workspace-price-${tab.id}"), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
-                Spacer(Modifier.width(5.dp))
-                val arrow = when { tab.direction > 0 -> "▲ "; tab.direction < 0 -> "▼ "; else -> "" }
-                Text(arrow + tab.change, Modifier.widthIn(max = 70.dp).testTag("workspace-change-${tab.id}"), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
-                    color = when { tab.direction > 0 -> palette.UpText; tab.direction < 0 -> palette.DownText; else -> palette.Muted })
-                if (canDetach) IconButton({ onDetach(tab.id) }, Modifier.size(25.dp)
+                if (showPrice) {
+                    Spacer(Modifier.width(5.dp))
+                    Text(tab.price, Modifier.widthIn(max = 82.dp).testTag("workspace-price-${tab.id}"), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                }
+                if (showChange) {
+                    Spacer(Modifier.width(5.dp))
+                    val arrow = when { tab.direction > 0 -> "▲ "; tab.direction < 0 -> "▼ "; else -> "" }
+                    Text(arrow + tab.change, Modifier.widthIn(max = 70.dp).testTag("workspace-change-${tab.id}"), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
+                        color = when { tab.direction > 0 -> palette.UpText; tab.direction < 0 -> palette.DownText; else -> palette.Muted })
+                }
+                if (detachable) IconButton({ onDetach(tab.id) }, Modifier.size(25.dp)
                     .then(if (active) Modifier.guideAnchor(GuideTarget.TAB_DETACH, guideAnchors) else Modifier)
                     .testTag("detach-workspace-${tab.id}")) {
                     Icon(AppIcons.OpenInNew, "拖出图表布局", Modifier.size(15.dp))
                 }
                 IconButton({ onClose(tab.id) }, enabled = tabs.size > 1,
-                    modifier = Modifier.size(if (touchSized) 36.dp else 25.dp).testTag("close-workspace-${tab.id}")) {
+                    modifier = Modifier.size(if (touchSized) 40.dp else 25.dp).testTag("close-workspace-${tab.id}")) {
                     Icon(AppIcons.Close, "关闭图表布局", Modifier.size(15.dp))
                 }
             }
@@ -247,10 +285,10 @@ internal fun WorkspaceTabStrip(
         if (replaySymbol != null) {
             val active = selected == REPLAY_TAB
             val shape = if (titleBarStyle) RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp) else RoundedCornerShape(7.dp)
-            Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).clip(shape)
+            Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).activeTab(active).clip(shape)
                 .background(if (active) colors.surface else colors.surfaceContainerHigh)
-                .pointerInput(canDetach) {
-                    if (canDetach) {
+                .pointerInput(detachable) {
+                    if (detachable) {
                         var dy = 0f
                         detectDragGestures(onDragStart = { dy = 0f }, onDragEnd = {
                             if (abs(dy) > threshold) detach(REPLAY_TAB)
@@ -263,10 +301,10 @@ internal fun WorkspaceTabStrip(
                 androidx.compose.material3.Text(replaySymbol, Modifier.widthIn(max = 100.dp).testTag("workspace-symbol-replay"),
                     style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
                     color = if (active) colors.primary else colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (canDetach) IconButton({ onDetach(REPLAY_TAB) }, Modifier.size(25.dp).testTag("detach-workspace-replay")) {
+                if (detachable) IconButton({ onDetach(REPLAY_TAB) }, Modifier.size(25.dp).testTag("detach-workspace-replay")) {
                     Icon(AppIcons.OpenInNew, "拖出图表布局", Modifier.size(15.dp), tint = colors.onSurfaceVariant)
                 }
-                IconButton({ onClose(REPLAY_TAB) }, Modifier.size(25.dp).testTag("close-workspace-replay")) {
+                IconButton({ onClose(REPLAY_TAB) }, Modifier.size(if (touchSized) 40.dp else 25.dp).testTag("close-workspace-replay")) {
                     Icon(AppIcons.Close, "关闭回放", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
                 }
             }
@@ -275,7 +313,7 @@ internal fun WorkspaceTabStrip(
         if (communityOpen) {
             val active = selected == COMMUNITY_TAB
             val ink = if (active) colors.primary else colors.onSurfaceVariant
-            Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp)
+            Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).activeTab(active)
                 .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
                 .background(if (active) colors.surface else colors.surfaceContainerHigh)
                 .clickable { onSelect(COMMUNITY_TAB) }.testTag("workspace-tab-community")
@@ -283,14 +321,26 @@ internal fun WorkspaceTabStrip(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(SettingsGlyph.group, null, Modifier.size(17.dp), tint = ink)
                 Text("社区", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink)
-                IconButton({ onClose(COMMUNITY_TAB) }, Modifier.size(if (touchSized) 36.dp else 25.dp)
+                IconButton({ onClose(COMMUNITY_TAB) }, Modifier.size(if (touchSized) 40.dp else 25.dp)
                     .testTag("close-workspace-community")) {
                     Icon(AppIcons.Close, "关闭社区", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
                 }
             }
         }
-        if (onAdd != null) WorkspaceAddButton(Modifier.size(if (touchSized) 40.dp else 32.dp)
-            .testTag("chart-new-workspace"), canAdd, launcher, onAdd)
+    }
+    val gap = Arrangement.spacedBy(4.dp)
+    if (touchSized) {
+        // Reserve the add action even when all of the available width is used by tabs.
+        Row(strip, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+            Row(Modifier.weight(1f, fill = false).fillMaxHeight().then(scrolling),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap, content = content)
+            if (onAdd != null) WorkspaceAddButton(Modifier.size(40.dp).testTag("chart-new-workspace"), canAdd, launcher, onAdd)
+        }
+    } else {
+        Row(strip.then(scrolling), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+            content()
+            if (onAdd != null) WorkspaceAddButton(Modifier.size(32.dp).testTag("chart-new-workspace"), canAdd, launcher, onAdd)
+        }
     }
 }
 

@@ -241,7 +241,7 @@ class MobileOrderPagesTest {
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.75f)) { TradingTheme { Column {
             MobileOrderSheet(spec, quote, plugin.capabilities, draft, { draft = it }, MobileOrderPanelState.MINIMIZED, {}, {}, {}, true,
                 Modifier.requiredSize(400.dp, 400.dp), brackets = brackets, calculatedLots = 300, content = {}, body = {})
-            Box(Modifier.requiredSize(400.dp, 97.dp)) {
+            Box(Modifier.requiredSize(400.dp, MobileOrderDockPeekHeight)) {
                 MobileOrderDock(spec, quote, plugin.capabilities, "账户", draft, { draft = it }, MobileOrderPanelState.MINIMIZED, {}, {}, {}, true,
                     busy = false, skipConfirmation = false, keyboardOpen = false, brackets = brackets, calculatedLots = 300) {}
             }
@@ -252,7 +252,7 @@ class MobileOrderPagesTest {
             repeat(2) { compose.onAllNodesWithTag(tag)[it].check() }
         }
         // Sized from a loss amount: the quantity is the computed one, and the stop that sizing needs is not a switch.
-        both("restore-order") { assertTextContains("${spec.formatQuantity(300)} ${spec.quantityUnit} · 买入") }
+        both("restore-order") { assertTextContains("买入 ${spec.formatQuantity(300)} ${spec.quantityUnit}", substring = true) }
         both("compact-sl") { assertIsNotEnabled(); assertIsOff() }
         both("compact-tp") { assertIsEnabled(); assertIsOff() }
         compose.runOnIdle { draft = draft.withProtectionPrice(true, spec.formatPrice(quote!!.bid - 100 * spec.tickSize)) }
@@ -261,7 +261,7 @@ class MobileOrderPagesTest {
         both("compact-tp") { assertIsOn() }
         // Cash brackets attach both protections themselves.
         compose.runOnIdle { brackets = AccountBrackets(loss = 100_000_000, profit = 200_000_000); draft = OrderDraft() }
-        both("restore-order") { assertTextContains("${draft.quantity} ${spec.quantityUnit} · 买入") }
+        both("restore-order") { assertTextContains("买入 ${draft.quantity} ${spec.quantityUnit}", substring = true) }
         both("compact-sl") { assertIsNotEnabled(); assertIsOn() }
         both("compact-tp") { assertIsNotEnabled(); assertIsOn() }
         // Without account rules both are plain switches again.
@@ -278,6 +278,8 @@ class MobileOrderPagesTest {
         compose.onNodeWithTag("restore-order").assertTextContains(plugin.accounts.first().name)
         compose.onNodeWithTag("order-quantity").performTextReplacement("0.23")
         compose.onNodeWithTag("minimize-order").performClick()
-        compose.onNodeWithTag("restore-order").assertTextContains("0.23 手 · 买入")
+        compose.onNodeWithTag("restore-order").assertTextContains("买入 0.23 手", substring = true)
+        compose.onNodeWithTag("restore-order").assertTextContains(plugin.accounts.first().name)
+        compose.onNodeWithTag("compact-submit-order").assertTextEquals("检查买入")
     }
 }

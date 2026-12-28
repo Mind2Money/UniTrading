@@ -101,6 +101,36 @@ class RithmicCacheTest {
         assertEquals(five, CandleCache(disk, namespace).read(symbol to Timeframe.M5, start))
     }
 
+    @Test fun retryOfFailedReplayStillChecksTheServerAfterTheBasisWarmsUp() = runTest {
+        val disk = Store()
+        val source = List(50) { i -> bar(start - (50 - i) * minute) }
+        CandleCache(disk, namespace).write(symbol to Timeframe.M1, source)
+        val server = FakeRithmicServer().apply {
+            rejectTimeReplayCode = "14"
+            rejectTimeReplay = { it.int(Rf.BAR_PERIOD) == 5 }
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_PERIOD) == 1) listOf(source.last())
+                else listOf(bar(start - 5 * minute, 97))
+            }
+        }
+        val broker = client(server, disk)
+        broker.connect()
+        broker.watch(symbol, Timeframe.M5)
+        runCurrent()
+        assertEquals(ChartHistoryIssue.UNAVAILABLE, broker.chartHistoryIssue(symbol, Timeframe.M5))
+        broker.watchAll(listOf(symbol to Timeframe.M1, symbol to Timeframe.M5))
+        runCurrent()
+        assertEquals(ChartHistoryIssue.UNAVAILABLE, broker.chartHistoryIssue(symbol, Timeframe.M5))
+        server.rejectTimeReplay = null
+        broker.retryChartHistory(symbol, Timeframe.M5)
+        runCurrent()
+        assertEquals(2, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count { it.int(Rf.BAR_PERIOD) == 5 })
+        assertNull(broker.chartHistoryIssue(symbol, Timeframe.M5))
+        assertEquals(97L, broker.history(symbol, Timeframe.M5).last().volume)
+        assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_UPDATE).size)
+        broker.disconnect()
+    }
+
     @Test fun sparseOrUnfinishedBasisNeverPromotesAnIncompleteBucket() {
         val source = List(15) { i -> bar(start - (15 - i) * minute) }
         val frame = Timeframe.M5

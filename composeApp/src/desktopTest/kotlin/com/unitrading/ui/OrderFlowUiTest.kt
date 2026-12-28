@@ -66,7 +66,7 @@ class OrderFlowUiTest {
         items.forEach { (tag, label) ->
             onNodeWithTag("$tag-item").performScrollTo().assertIsDisplayed()
             val item = bounds("$tag-item")
-            assertTrue(item.height >= 80f, "$label has room for its native toggle and permanent label")
+            assertTrue(item.height >= 56f, "$label has room for its toggle and visible label")
             previousTag?.let { assertTrue(item.top >= bounds("$it-item").bottom, "Rail entries do not overlap") }
             assertTrue(item.left >= rail.left && item.right <= rail.right + 1f)
             previousTag = tag

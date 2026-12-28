@@ -37,8 +37,8 @@ import com.unitrading.ui.LocalizedIcon as Icon
 import com.unitrading.ui.LocalizedText as Text
 
 internal val AlertShape = RoundedCornerShape(9.dp)
-internal val alertFill: Color @Composable get() = lerp(TradingColors.Surface, TradingColors.Ink, .047f)
-internal val alertBorder: Color @Composable get() = TradingColors.Ink.copy(alpha = .13f)
+internal val alertFill: Color @Composable get() = if (desktopReview) TradingColors.Raised else lerp(TradingColors.Surface, TradingColors.Ink, .047f)
+internal val alertBorder: Color @Composable get() = if (desktopReview) TradingColors.Border else TradingColors.Ink.copy(alpha = .13f)
 
 internal val AlertChannel.glyph: ImageVector get() = when (this) {
     AlertChannel.POPUP -> AppIcons.ViewQuilt
@@ -180,7 +180,7 @@ internal fun AlertInput(
             }),
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             decorationBox = { input ->
-                Row(Modifier.fillMaxWidth().heightIn(min = if (multi) 72.dp else 42.dp)
+                Row(Modifier.fillMaxWidth().heightIn(min = if (multi) 72.dp else if (desktopReview) LocalDesktopUi.current.fieldDp.dp else 42.dp)
                     .background(alertFill, AlertShape).border(1.dp, if (focused) c.Accent else alertBorder, AlertShape)
                     .padding(start = 12.dp, end = if (trailing == null) 12.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -206,7 +206,7 @@ internal fun <T> AlertSelect(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AlertLabel(title)
         Box {
-            Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(AlertShape).background(alertFill)
+            Row(Modifier.fillMaxWidth().heightIn(min = if (desktopReview) LocalDesktopUi.current.fieldDp.dp else 42.dp).clip(AlertShape).background(alertFill)
                 .border(1.dp, if (expanded) TradingColors.Accent else alertBorder, AlertShape)
                 .testTag(tag).semantics { contentDescription = name }.clickable(enabled, role = Role.Button) { expanded = true }
                 .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -214,10 +214,14 @@ internal fun <T> AlertSelect(
                     overflow = TextOverflow.Ellipsis)
                 Icon(AppIcons.ExpandMore, null, Modifier.size(18.dp), TradingColors.Muted)
             }
-            DropdownMenu(expanded, { expanded = false }) {
+            DropdownMenu(expanded, { expanded = false },
+                containerColor = if (desktopReview) TradingColors.Surface else MaterialTheme.colorScheme.surfaceContainer,
+                shape = if (desktopReview) MaterialTheme.shapes.medium else RoundedCornerShape(4.dp)) {
                 items.forEach { option ->
                     DropdownMenuItem({ Text(label(option), color = if (option == selected) TradingColors.Accent else TradingColors.Ink) },
-                        onClick = { expanded = false; choose(option) }, modifier = Modifier.testTag("$tag-$option"),
+                        onClick = { expanded = false; choose(option) }, modifier = Modifier.testTag("$tag-$option")
+                            .then(if (desktopReview) Modifier.heightIn(max = LocalDesktopUi.current.rowDp.dp)
+                                .background(if (selected == option) TradingColors.Selection else Color.Transparent) else Modifier),
                         trailingIcon = { if (selected == option) Icon(AppIcons.Check, null, Modifier.size(16.dp), TradingColors.Accent) })
                 }
             }
