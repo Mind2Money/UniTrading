@@ -61,19 +61,63 @@ internal fun marketClosedMessage(remainingMs: Long?, english: Boolean) = buildAn
     }
 }
 
+internal fun marketCloseCountdown(remainingMs: Long?, english: Boolean): String {
+    if (remainingMs == null || remainingMs <= 0) return if (english) "Closing time unconfirmed." else "本段收盘时间待确认。"
+    val total = remainingMs / 60_000L
+    if (total == 0L) return if (english) "It will close in less than a minute." else "它将在1分钟内关闭。"
+    val hours = total / 60
+    val minutes = total % 60
+    val duration = listOfNotNull(
+        if (hours == 0L) null else if (english) "${hours}h" else "${hours}小时",
+        if (minutes == 0L) null else if (english) "${minutes}m" else "${minutes}分钟",
+    ).joinToString(if (english) " " else "和")
+    return if (english) "It will close in $duration." else "它将会在${duration}后关闭。"
+}
+
 @Composable
-internal fun MarketClosedCard(reopening: MarketReopening?, now: Long, english: Boolean, details: Boolean, toggle: () -> Unit) {
+internal fun MarketStatusCard(state: MarketSessionState, reopening: MarketReopening?, closing: MarketClosing?,
+    now: Long, english: Boolean, eastern: Boolean, details: Boolean, toggle: () -> Unit) {
     val colors = TradingColors
     val type = MaterialTheme.typography
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 18.dp, top = 8.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.padding(top = 2.dp)) { ClosedMarketIcon(20.dp) }
+    fun t(zh: String, en: String) = if (english) en else zh
+    val open = state == MarketSessionState.OPEN
+    val closed = state == MarketSessionState.CLOSED
+    val tone = if (open) colors.Profit else if (closed) colors.Ink else colors.Muted
+    val title = when (state) {
+        MarketSessionState.OPEN -> t("开市", "Market open")
+        MarketSessionState.CLOSED -> t("休市", "Market closed")
+        MarketSessionState.DELAYED -> t("行情延迟", "Delayed quotes")
+        MarketSessionState.DISCONNECTED -> t("未连接", "Disconnected")
+        MarketSessionState.WAITING -> t("等待行情", "Waiting for quotes")
+    }
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 22.dp, top = 10.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.padding(top = 2.dp)) {
+            if (closed) ClosedMarketIcon(20.dp) else Canvas(Modifier.size(20.dp)) {
+                drawCircle(tone.copy(alpha = .12f))
+                drawCircle(tone, radius = size.minDimension * .21f)
+            }
+        }
         Column(Modifier.weight(1f)) {
-            Text(if (english) "Market closed" else "休市", color = colors.Ink, style = type.titleMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-            Text(marketClosedMessage(reopening?.openMs?.minus(now), english), Modifier.testTag("market-closed-countdown"),
-                color = colors.Ink, style = type.bodyMedium)
-            val day = reopening?.day
+            Text(title, color = tone, style = type.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            if (closed) {
+                Text(marketClosedMessage(reopening?.openMs?.minus(now), english), Modifier.testTag("market-closed-countdown"),
+                    color = colors.Ink, style = type.bodyMedium)
+            } else {
+                val (info, next) = when (state) {
+                    MarketSessionState.OPEN -> t("一切良好 — 市场开启。", "The market is open.") to
+                        marketCloseCountdown(closing?.closeMs?.minus(now), english)
+                    MarketSessionState.DISCONNECTED -> t("行情通道尚未连接。", "The market feed is offline.") to
+                        t("连接恢复后再确认市场状态。", "Check market status after reconnecting.")
+                    else -> t("最新报价尚未更新。", "No recent quote available.") to
+                        t("请核对行情连接和最近报价。", "Check the feed and the last quote.")
+                }
+                Text(info, color = colors.Ink, style = type.bodyMedium)
+                Text(next, Modifier.padding(top = 3.dp).testTag(if (open) "market-open-countdown" else "market-feed-help"),
+                    color = colors.Ink, style = type.bodyLarge, fontWeight = FontWeight.SemiBold)
+            }
+            val day = closing?.day ?: reopening?.day
             if (day != null) {
                 Spacer(Modifier.height(14.dp))
                 ReopeningTimeline(day, english)
@@ -82,7 +126,8 @@ internal fun MarketClosedCard(reopening: MarketReopening?, now: Long, english: B
             Row(Modifier.fillMaxWidth().padding(top = 3.dp).clip(RoundedCornerShape(6.dp)).testTag("market-calendar-details")
                 .clickable(onClickLabel = caption, onClick = toggle).padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                val zone = if (english) "Exchange time zone: Chicago" else "交易所时区：芝加哥"
+                val city = if (eastern) t("纽约", "New York") else t("芝加哥", "Chicago")
+                val zone = t("交易所时区：", "Exchange time zone: ") + city
                 Text(if (day == null) caption else "$zone (UTC${day.utcOffsetHours})",
                     modifier = Modifier.weight(1f, fill = false), color = colors.Muted, style = type.labelSmall)
                 Icon(if (details) AppIcons.ExpandLess else AppIcons.ExpandMore, null, Modifier.size(16.dp), tint = colors.Muted)
@@ -116,19 +161,18 @@ private fun ReopeningTimeline(day: ReopeningDay, english: Boolean) {
                 }
                 day.nowPosition?.let { position ->
                     val x = position * size.width
+                    drawLine(colors.Surface, Offset(x, 0f), Offset(x, size.height), strokeWidth = 4.dp.toPx())
                     drawLine(colors.Ink, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
                 }
             }
-            // Centre the opening label on its tick and omit midnight if the labels would overlap.
+            // Keep the time label inside the bar at either end of the day.
             Layout(content = {
-                Text("00:00", color = colors.Muted, style = type)
                 Text(time, color = colors.Muted, style = type)
             }, modifier = Modifier.fillMaxWidth()) { labels, constraints ->
-                val (midnight, next) = labels.map { it.measure(constraints.copy(minWidth = 0)) }
-                val width = if (constraints.hasBoundedWidth) constraints.maxWidth else midnight.width + next.width
+                val next = labels.single().measure(constraints.copy(minWidth = 0))
+                val width = if (constraints.hasBoundedWidth) constraints.maxWidth else next.width
                 val x = (width * day.openPosition - next.width / 2f).roundToInt().coerceIn(0, width - next.width)
-                layout(width, maxOf(midnight.height, next.height)) {
-                    if (x >= midnight.width / 2 + 6.dp.roundToPx()) midnight.place(-midnight.width / 2, 0)
+                layout(width, next.height) {
                     next.place(x, 0)
                 }
             }

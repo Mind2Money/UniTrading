@@ -52,6 +52,16 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
+    @Test fun emptyAlertsUseOneCreateButtonAndOnlyOpenAnEditor() {
+        show()
+        tap("open-alerts")
+        compose.onAllNodesWithTag("alert-new").assertCountEquals(1)
+        node("alert-new").assertIsDisplayed().assertTextContains("创建警报", substring = true).performClick()
+        node("alert-schedule-always").assertIsSelected()
+        assertTrue(list().isEmpty())
+        assertTrue(broker.placed.isEmpty())
+    }
+
     @Test fun customScheduleValidatesAndSurvivesEditingAndChannelSettings() {
         show()
         tap("open-alerts")

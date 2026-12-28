@@ -20,6 +20,24 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class TabletRotationUiTest {
+    @Test fun landscapeTwelveHundredKeepsQuotesAndOrderBesideTheChart() =
+        runDesktopComposeUiTest(width = 1200, height = 820) {
+            val broker = OfflineOrderBroker()
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+            val saved = runtime.desktopLayout.preferences.value
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.ANDROID) {
+                    TradingScreen(runtime)
+                }
+            }
+            onNodeWithTag("desktop-order").assertIsDisplayed()
+            onNodeWithTag("desktop-market").assertIsDisplayed()
+            onNodeWithTag("rail-copy").assertDoesNotExist()
+            assertTrue(onNodeWithTag("desktop-chart").fetchSemanticsNode().boundsInRoot.width >= 544f)
+            assertEquals(saved, runtime.desktopLayout.preferences.value)
+            assertTrue(broker.placed.isEmpty())
+        }
+
     @Test fun rotateDockedDraftAndOpenAlerts() = checkRotation(false)
     @Test fun rotateFloatingDraftAndOpenAlerts() = checkRotation(true)
 

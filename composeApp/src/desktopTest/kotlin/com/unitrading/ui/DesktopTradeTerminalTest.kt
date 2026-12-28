@@ -244,7 +244,32 @@ class DesktopTradeTerminalTest {
         assertEquals(listOf("close-L"), calls)
     }
 
-    @Test fun numericCellsAndSortLabelsShareTheirColumnCentres() =
+    @Test fun columnsKeepTradingActionsPinnedAndShowOnlyVerifiedCoverage() =
+        runDesktopComposeUiTest(width = 1300, height = 640) {
+            val target = exit.copy(id = "tp", role = OrderRole.TAKE_PROFIT,
+                request = exit.request.copy(kind = OrderKind.LIMIT, entryPrice = 551000, lotsHundredths = 300))
+            val stop = exit.copy(request = exit.request.copy(lotsHundredths = 300))
+            val data = snapshot.copy(orders = listOf(stop, target))
+            setContent { TradingTheme {
+                DesktopTradeTerminal(broker, data, broker.market.value, emptyList(), null, null, false, actions, Modifier.fillMaxSize())
+            } }
+            onNodeWithTag("terminal-origin-L", true).assertTextEquals("待核对")
+            val close = onNodeWithTag("close-position-L")
+            val before = close.fetchSemanticsNode().boundsInRoot.right
+            onNodeWithTag("terminal-settings").performClick()
+            onNodeWithTag("terminal-column-PRICES").performClick()
+            onNodeWithTag("terminal-entry-L", true).assertDoesNotExist()
+            assertEquals(before, close.fetchSemanticsNode().boundsInRoot.right, 1f)
+            onNodeWithTag("terminal-columns-reset").performClick()
+            onNodeWithTag("terminal-entry-L", true).assertExists()
+            onNodeWithTag("terminal-expand-L").performClick()
+            onNodeWithTag("terminal-coverage-L").assertTextEquals("已覆盖 3 / 3 张")
+            onNodeWithTag("terminal-sl-coverage-L").assertTextEquals("SL 5490.00 × 3 张")
+            onNodeWithTag("terminal-tp-coverage-L").assertTextEquals("TP 5510.00 × 3 张")
+            assertEquals(listOf("select-L"), calls)
+        }
+
+    @Test fun numericCellsAlignWithTheEndOfTheSortableColumn() =
         runDesktopComposeUiTest(width = 1320, height = 540) {
             val width = mutableStateOf(1280)
             setContent {
@@ -261,13 +286,13 @@ class DesktopTradeTerminalTest {
                 runOnIdle { width.value = w }
                 for ((name, label) in listOf("quantity" to "数量", "entry" to "开仓均价", "last" to "最新价")) {
                     val tag = "terminal-sort-${name.uppercase()}"
-                    val header = onNode(hasText(label) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+                    val header = onNodeWithTag(tag).assertTextContains(label)
                     val value = onNodeWithTag("terminal-$name-L", useUnmergedTree = true)
                     val results = mutableListOf<TextLayoutResult>()
                     value.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
-                    assertEquals(TextAlign.Center, results.single().layoutInput.style.textAlign)
-                    val x = value.fetchSemanticsNode().boundsInRoot.center.x
-                    assertEquals(x, header.fetchSemanticsNode().boundsInRoot.center.x, 1f, "$w dp / $name")
+                    assertEquals(TextAlign.End, results.single().layoutInput.style.textAlign)
+                    val x = value.fetchSemanticsNode().boundsInRoot.right
+                    assertEquals(x, header.fetchSemanticsNode().boundsInRoot.right, 1f, "$w dp / $name")
                 }
                 onNodeWithTag("terminal-flatten").assertDoesNotExist()
                 onNodeWithTag("close-position-L").assertIsDisplayed()

@@ -23,6 +23,23 @@ class TerminalDataTest {
     private fun rows(a: AccountSnapshot = account, market: MarketSnapshot = broker.market.value, local: Boolean = false) =
         terminalRows(a, terminalOrders(a), catalog, market, local)
 
+    @Test fun protectionCoverageDoesNotDoubleCountOrInventOwnership() {
+        fun coverage(vararg orders: PendingOrder) = rows(account.copy(orders = orders.toList())).first().exitCoverage()
+        assertEquals(300L, coverage(sl, tp)?.paired)
+        assertEquals(ExitCoverage(100, 300), coverage(sl.copy(request = sl.request.copy(lotsHundredths = 100)), tp))
+        assertEquals(ExitCoverage(300, 0), coverage(sl))
+        assertEquals(0L, coverage(sl)?.paired)
+        assertNull(coverage(sl.copy(filledLotsHundredths = 50), tp))
+        assertNull(coverage(sl.copy(positionId = null), tp))
+        assertNull(coverage(sl.copy(request = sl.request.copy(lotsHundredths = 400)), tp))
+        val levels = account.copy(positions = listOf(long.copy(stopLoss = 548000, takeProfit = 553000)))
+        assertNull(rows(levels).single().exitCoverage())
+        assertFalse(rows(levels).single().localDemo)
+        val demo = rows(levels, local = true).single()
+        assertTrue(demo.localDemo)
+        assertEquals(300L, demo.exitCoverage()?.paired)
+    }
+
     @Test fun quotesUseTheExecutableSideAndKeepTheLastTradeSeparate() {
         val quotes = broker.market.value.quotes.mapValues { it.value.copy(lastTrade = 550_100) }
         val (one, two) = rows(market = MarketSnapshot(quotes))

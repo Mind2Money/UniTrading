@@ -128,7 +128,7 @@ internal fun AlertPanelList(
             if (history) {
                 Text(reviewText("触发记录", "Alert events"), Modifier.weight(1f).padding(start = 6.dp), color = c.Muted, fontSize = 12.sp)
             } else {
-                if (!phone) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize), tint = c.Accent, iconSize = 22.dp, onClick = add)
+                if (!phone && (book.rules.isNotEmpty() || input.isNotBlank())) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize), tint = c.Accent, iconSize = 22.dp, onClick = add)
                 Text(symbol, Modifier.weight(1f).padding(start = if (phone) 6.dp else 0.dp),
                     color = c.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -169,7 +169,7 @@ internal fun AlertPanelList(
         if (if (history) days.isEmpty() else rules.isEmpty()) {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 15.dp), contentAlignment = Alignment.Center) {
                 if (input.isNotBlank()) Text(reviewText("没有匹配的结果", "No matches"), color = c.Muted)
-                else AlertEmptyState(history, maxHeight < 280.dp, add, showCreate = false)
+                else AlertEmptyState(history, maxHeight < 280.dp, add, showCreate = !phone, currentSymbol = symbol)
             }
         } else if (history) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("alert-events"), state = logState) {

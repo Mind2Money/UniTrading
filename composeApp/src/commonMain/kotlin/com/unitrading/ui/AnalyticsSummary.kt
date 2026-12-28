@@ -13,8 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -72,11 +70,10 @@ internal fun AnalysisNumber(text: String, modifier: Modifier = Modifier, color: 
 
 @Composable
 private fun RowScope.Figure(name: String, value: String, tag: String, weight: Float = 1f,
-    size: Int = 19, color: Color = TradingColors.Ink, note: String = "") {
+    size: Int = 19, color: Color = TradingColors.Ink) {
     Column(Modifier.weight(weight).padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         AnalysisLabel(name)
         AnalysisNumber(value, Modifier.fillMaxWidth().testTag("analytics-value-$tag"), color, size)
-        if (note.isNotBlank()) Text(note, fontSize = 11.sp, lineHeight = 15.sp, color = TradingColors.Muted)
     }
 }
 
@@ -89,47 +86,40 @@ private fun FigureDivider() {
 internal fun AnalysisMetrics(data: AnalysisSnapshot, wide: Boolean, review: () -> Unit) {
     val s = data.stats
     val c = TradingColors
-    val scale = LocalDensity.current.fontScale
-    val count = reviewText("已知 ${s.known} 笔", "${s.known} known")
     val pnl = reviewText(if (s.unknown > 0) "已知净盈亏" else "净盈亏", if (s.unknown > 0) "Known net" else "Net P&L")
     val wins = reviewText("盈利 ${s.wins} · 亏损 ${s.losses} · 持平 ${s.breakeven}", "${s.wins} wins · ${s.losses} losses · ${s.breakeven} flat")
     AnalysisPanel(Modifier.fillMaxWidth().testTag("analytics-metrics")) {
-        val main: @Composable RowScope.() -> Unit = {
-            Figure("$pnl · ${data.currency}", s.netMicros?.let { money(it, true) } ?: "—", "net", 1.55f, 23,
-                c.pnl(s.netMicros), if (wide) count else "")
-            FigureDivider()
-            Figure(reviewText("胜率", "Win rate"), analyticsRatio(s.winRate, true), "win", 1f, 21,
-                note = if (wide) reviewText("${s.wins} 盈 · ${s.losses} 亏", "${s.wins} W · ${s.losses} L") else "")
-            if (s.known > 0 && scale <= 1.3f) {
-                Canvas(Modifier.padding(end = 5.dp).size(if (wide) 35.dp else 30.dp)) {
-                    val ring = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Butt)
-                    drawCircle(c.Border, style = ring)
-                    val won = s.wins * 360f / s.known
-                    drawArc(c.Profit, -90f, won, useCenter = false, style = ring)
-                    drawArc(c.Loss, -90f + won, s.losses * 360f / s.known, useCenter = false, style = ring)
-                }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val oneRow = maxWidth >= 452.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val size = if (wide) 21 else 17
+            val main: @Composable RowScope.() -> Unit = {
+                Figure("$pnl · ${data.currency}", s.netMicros?.let { money(it, true) } ?: "—", "net",
+                    if (oneRow) 1.32f else 1f, size, c.pnl(s.netMicros))
+                FigureDivider()
+                Figure(reviewText("胜率", "Win rate"), analyticsRatio(s.winRate, true), "win", size = size)
+            }
+            val risk: @Composable RowScope.() -> Unit = {
+                Figure(reviewText("平均盈亏比", "Avg win/loss"), analyticsRatio(s.averageWinLoss), "ratio", size = size)
+                FigureDivider()
+                Figure(reviewText("最大回撤", "Max drawdown"), s.drawdownMicros?.let { money(it) } ?: "—",
+                    "drawdown", if (oneRow) 1.18f else 1f, size, if ((s.drawdownMicros ?: 0) > 0) c.Loss else c.Ink)
+            }
+            if (oneRow) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                main()
+                FigureDivider()
+                risk()
+            } else Column {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = main)
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.Border)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = risk)
             }
         }
-        val ratios: @Composable RowScope.() -> Unit = {
-            Figure(reviewText("盈利因子", "Profit factor"), analyticsRatio(s.profitFactor), "factor",
-                size = if (wide) 20 else 16, note = if (wide) reviewText("净盈 / 净亏", "Wins / losses") else "")
-            FigureDivider()
-            Figure(if (scale > 1.25f && !wide) reviewText("盈亏比", "W/L") else reviewText("平均盈亏比", "Avg win/loss"), analyticsRatio(s.averageWinLoss), "ratio",
-                size = if (wide) 20 else 16, note = if (wide) reviewText("按已知记录", "Known only") else "")
-            FigureDivider()
-            Figure(reviewText("最大回撤", "Max drawdown"), s.drawdownMicros?.let { money(it) } ?: "—",
-                "drawdown", 1.24f, if (wide) 20 else 16, if ((s.drawdownMicros ?: 0) > 0) c.Loss else c.Ink,
-                if (wide) reviewText("已实现", "Realized") else "")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AnalysisLabel(reviewText("已知 ${s.known} / ${s.total} 笔", "${s.known} / ${s.total} known"), Modifier.weight(1f))
+            AnalysisLabel(reviewText("盈利因子", "Profit factor"))
+            AnalysisNumber(analyticsRatio(s.profitFactor), Modifier.testTag("analytics-value-factor"), size = 14)
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            main()
-            if (wide) { FigureDivider(); ratios() }
-        }
-        if (!wide) {
-            HorizontalDivider(Modifier.padding(vertical = 9.dp), color = c.Border)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = ratios)
-        }
-        Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(c.Shell)
             .testTag("analytics-pending-count").clickable(role = Role.Button, onClick = review).padding(horizontal = 9.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically) {

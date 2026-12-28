@@ -112,11 +112,13 @@ internal fun ChartLayoutMenu(
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Box {
-        AssistChip(onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
-            label = { Text("布局") }, leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(15.dp)) },
-            colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
-                labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
-            border = BorderStroke(1.dp, colors.outlineVariant))
+        DesktopHint(reviewText("分屏与多图同步", "Split charts and sync")) {
+            AssistChip(onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
+                label = { Text(if (desktopReview) reviewText("分屏", "Split") else "布局") }, leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(15.dp)) },
+                colors = AssistChipDefaults.assistChipColors(containerColor = toolbarSurface(colors.surfaceContainerHigh.copy(alpha = .94f)),
+                    labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
+                border = BorderStroke(1.dp, colors.outlineVariant))
+        }
         val tablet = LocalTabletWorkspace.current
         if (!expanded) return@Box
         val choices: @Composable ColumnScope.() -> Unit = {

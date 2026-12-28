@@ -45,7 +45,7 @@ internal class TerminalControls(
     fun reveal() { if (!open) setOpen(true) }
 }
 internal val LocalTerminalControls = compositionLocalOf<TerminalControls?> { null }
-private val LocalTabletTerminal = staticCompositionLocalOf { false }
+internal val LocalTabletTerminal = staticCompositionLocalOf { false }
 
 internal class TerminalActions(
     val select: (Position) -> Unit,
@@ -61,11 +61,26 @@ internal class TerminalActions(
     val review: ((ClosedTrade, Instrument) -> Unit)? = null,
 )
 
+// Never hide the contract, side, position size, P&L, protection warning or action buttons.
+internal enum class PositionDetail(val cn: String, val en: String) {
+    ORIGIN("来源", "Source"),
+    PRICES("均价与最新价", "Entry and last"),
+    EXITS("止损与止盈", "Stop and target"),
+    TREND("盈亏走势", "P&L trend"),
+}
+
 internal class TerminalView {
     var section by mutableStateOf(TerminalSection.POSITIONS)
     var filter by mutableStateOf(TerminalFilter.ALL)
     var search by mutableStateOf("")
     var compact by mutableStateOf(false)
+    var hidden by mutableStateOf(emptySet<PositionDetail>())
+    fun shows(column: PositionDetail) = column !in hidden
+    fun toggleColumn(column: PositionDetail) {
+        hidden = if (shows(column)) hidden + column else hidden - column
+        if (column == PositionDetail.PRICES && !shows(column) && (sort == PositionSort.ENTRY || sort == PositionSort.LAST))
+            sort = null
+    }
     var sort by mutableStateOf<PositionSort?>(null)
     var ascending by mutableStateOf(true)
     var expanded by mutableStateOf<String?>(null)
@@ -438,6 +453,18 @@ private fun TerminalSettings(view: TerminalView, ticks: Boolean, controls: Termi
                     }
                 }
             }
+            if (!LocalTabletTerminal.current && view.section == TerminalSection.POSITIONS) {
+                ChartToolDivider()
+                for (column in PositionDetail.entries) {
+                    TerminalOption(reviewText(column.cn, column.en), "terminal-column-${column.name}", view.shows(column)) {
+                        view.toggleColumn(column)
+                    }
+                }
+                TerminalOption(reviewText("恢复默认列", "Reset columns"), "terminal-columns-reset", enabled = view.hidden.isNotEmpty()) {
+                    view.hidden = emptySet()
+                    open = false
+                }
+            }
             controls?.reset?.let { reset ->
                 ChartToolDivider()
                 TerminalOption(reviewText("恢复默认高度", "Reset height"), "terminal-reset-height") {
@@ -530,11 +557,15 @@ internal fun TerminalButton(label: String, tag: String, enabled: Boolean, danger
 
 @Composable
 internal fun TerminalValue(text: String, modifier: Modifier = Modifier, color: Color = TradingColors.Ink,
-    size: Int = 13, bold: Boolean = false) {
+    size: Int = 13, bold: Boolean = false) =
+    TerminalCell(text, modifier, color, size, bold, TextAlign.Center)
+
+@Composable
+internal fun TerminalCell(text: String, modifier: Modifier, color: Color, size: Int, bold: Boolean, align: TextAlign) {
     Text(text, modifier, color = color, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
         style = TextStyle(fontFeatureSettings = "tnum", lineHeight = (size + 4).sp),
         autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = size.sp),
-        textAlign = TextAlign.Center, softWrap = false, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        textAlign = align, softWrap = false, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable

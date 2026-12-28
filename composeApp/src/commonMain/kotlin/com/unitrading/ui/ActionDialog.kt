@@ -32,13 +32,16 @@ internal fun ActionDialog(
 ) {
     val c = TradingColors
     val type = MaterialTheme.typography
+    val desktop = desktopReview
+    val gap = if (desktop) LocalDesktopUi.current.gapDp.dp else 10.dp
+    val dialogWidth = if (desktop && width == 420.dp) (if (danger) 464.dp else 400.dp) else width
     val tint = if (danger) c.Loss else c.Accent
     val fill = if (danger) c.Loss else c.Brand
     TabletPanelDialog({ if (!busy) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false,
         dismissOnBackPress = !busy, dismissOnClickOutside = !busy),
         width = maxOf(width, 472.dp) + 24.dp, height = 752.dp) {
         val tablet = LocalTabletWorkspace.current
-        Surface(modifier.padding(12.dp).widthIn(max = if (tablet) maxOf(width, 472.dp) else width).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        Surface(modifier.padding(12.dp).widthIn(max = if (tablet) maxOf(width, 472.dp) else dialogWidth).fillMaxWidth(), shape = RoundedCornerShape(if (desktop) 12.dp else 16.dp),
             color = c.Surface, contentColor = c.Ink, border = BorderStroke(1.dp, c.Border), shadowElevation = 8.dp) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -50,12 +53,12 @@ internal fun ActionDialog(
                 }
                 ProvideTextStyle(type.bodyMedium) {
                     Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+                        verticalArrangement = Arrangement.spacedBy(gap), content = content)
                 }
                 if (action.isNotEmpty()) FlowRow(Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val shape = RoundedCornerShape(8.dp)
+                    val shape = MaterialTheme.shapes.small
                     if (cancel != null) OutlinedButton(onDismiss, Modifier.widthIn(min = 84.dp)
                         .then(if (cancelTag == null) Modifier else Modifier.testTag(cancelTag)).reviewConfirmation(false),
                         enabled = !busy, shape = shape, border = BorderStroke(1.dp, c.Border)) {
@@ -116,7 +119,7 @@ internal fun TradingFormDialog(
     } else {
         AlertDialog(onDismissRequest, confirmButton, modifier, dismissButton = dismissButton,
             properties = DialogProperties(usePlatformDefaultWidth = true),
-            shape = RoundedCornerShape(16.dp), containerColor = c.Surface,
+            shape = if (desktopReview) MaterialTheme.shapes.large else RoundedCornerShape(16.dp), containerColor = c.Surface,
             titleContentColor = c.Ink, textContentColor = c.Ink, tonalElevation = 0.dp,
             title = { ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title) },
             text = text)
@@ -127,12 +130,12 @@ internal fun TradingFormDialog(
 internal fun DialogActionButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit) {
     Button(onClick, modifier, enabled = enabled, colors = brandButtonColors(),
-        shape = RoundedCornerShape(8.dp), content = content)
+        shape = MaterialTheme.shapes.small, content = content)
 }
 
 @Composable
 internal fun DialogCancelButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit) {
     OutlinedButton(onClick, modifier, enabled = enabled, colors = ButtonDefaults.outlinedButtonColors(contentColor = TradingColors.Ink),
-        shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, TradingColors.Border), content = content)
+        shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, TradingColors.Border), content = content)
 }

@@ -99,6 +99,28 @@ class TradingPreferencesController(private val store: SnapshotStore) {
         TradingPreferences()
     })
     val preferences = current.asStateFlow()
+    private val appearanceKey = "device-desktop-appearance-v1"
+    private val appearance by lazy {
+        MutableStateFlow(runCatching {
+            store.read(appearanceKey)?.let { json.decodeFromString<DesktopAppearance>(it) }
+        }.getOrNull() ?: DesktopAppearance())
+    }
+    internal val desktopAppearance by lazy { appearance.asStateFlow() }
+
+    internal suspend fun changeAppearance(change: (DesktopAppearance) -> DesktopAppearance): Boolean = mutex.withLock {
+        val next = change(appearance.value)
+        if (next == appearance.value) return@withLock true
+        saving.value = true
+        try {
+            withContext(Dispatchers.Default) { store.write(appearanceKey, json.encodeToString(DesktopAppearance.serializer(), next)) }
+            appearance.value = next
+            error.value = null
+            true
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { error.value = "界面设置保存失败，已保留原设置。"; false }
+        finally { saving.value = false }
+    }
+
     private val panelKey = "device-order-panel-v1"
     private val mode = MutableStateFlow(runCatching {
         DesktopOrderMode.valueOf(store.read(panelKey).orEmpty())

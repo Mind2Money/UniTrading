@@ -27,8 +27,12 @@ internal val LocalTabletPresentation = compositionLocalOf<TabletPresentation?> {
 
 internal enum class TabletTier { DRAWER, SINGLE, DUAL }
 
-internal fun tabletTier(width: Dp) = when {
-    width >= 1240.dp -> TabletTier.DUAL
+// Reserve the rail, both splitters and readable panel widths before offering two docks.
+// Portrait is always handled by the bottom drawer in TradingScreen.
+internal fun tabletTier(width: Dp) = tabletTier(width, PANEL_RAIL.dp)
+
+internal fun tabletTier(width: Dp, rail: Dp) = when {
+    width - rail - (2 * PANEL_DIVIDER).dp - 280.dp - 272.dp >= 544.dp -> TabletTier.DUAL
     width >= 950.dp -> TabletTier.SINGLE
     else -> TabletTier.DRAWER
 }

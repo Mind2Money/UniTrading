@@ -78,11 +78,11 @@ class ChartContextMenuUiTest {
             "plot-remove-drawings" to "个绘图", "plot-settings" to "设置")
         for ((tag, label) in rows) {
             val row = compose.onNode(hasText(label, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
-            row.assertMenuFontSize(16.sp)
+            row.assertMenuFontSize(14.sp)
             row.assertMenuSingleLine()
         }
-        compose.onNodeWithText("Alt + R", useUnmergedTree = true).assertMenuFontSize(16.sp)
-        compose.onNodeWithText("Shift + T", useUnmergedTree = true).assertMenuFontSize(16.sp)
+        compose.onNodeWithText("Alt + R", useUnmergedTree = true).assertMenuFontSize(14.sp)
+        compose.onNodeWithText("Shift + T", useUnmergedTree = true).assertMenuFontSize(14.sp)
         val label = compose.onNode(hasText("打开下单面板", substring = true), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val shortcut = compose.onNodeWithText("Shift + T", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue(label.right < shortcut.left, "The shortcut and label must not overlap")

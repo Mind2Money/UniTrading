@@ -305,6 +305,12 @@ private fun desktopApplication(args: Array<String>) = application {
                     }
                     CompositionLocalProvider(com.unitrading.ui.LocalCommunity provides community?.actions,
                         LocalCopyDock provides copyDock,
+                        com.unitrading.ui.LocalRiskMembership provides { broker, account ->
+                            com.unitrading.ui.DesktopRiskMembership(copy.state.collectAsState().value, broker, account)
+                        },
+                        com.unitrading.ui.LocalTicketRole provides { broker, account ->
+                            com.unitrading.ui.ticketRole(copy, broker, account)
+                        },
                         com.unitrading.ui.LocalCopyExportRow provides { com.unitrading.ui.DesktopCopyExportRow({ copy.state.value.logs }) },
                         com.unitrading.ui.LocalApiExportRow provides { com.unitrading.ui.DesktopApiExportRow() }) {
                         TradingScreen(runtime, login, updates = updates)

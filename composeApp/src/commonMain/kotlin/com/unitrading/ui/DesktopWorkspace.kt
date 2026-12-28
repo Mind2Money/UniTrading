@@ -19,6 +19,11 @@ import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
@@ -39,6 +44,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.DesktopLayoutController
@@ -97,7 +105,9 @@ internal fun DesktopWorkspace(
         help?.mounted = true
         onDispose { help?.mounted = false }
     }
-    val railWidth = if (tablet) 65f else PANEL_RAIL
+    val desktop = desktopReview && !tablet
+    val ui = LocalDesktopUi.current
+    val railWidth = if (desktop) ui.railDp + 1f else 65f
     val preferred by controller.preferences.collectAsState()
     val error by controller.error.collectAsState()
     val scope = rememberCoroutineScope()
@@ -112,7 +122,6 @@ internal fun DesktopWorkspace(
     val flowInline = flowOpen && WorkspacePanel.ORDER_FLOW !in detached
     val chartInline = WorkspacePanel.CHART !in detached
     val terminalInline = WorkspacePanel.TERMINAL !in detached
-    val desktop = desktopReview && !tablet
     val integrated = desktop || tablet
     val copyDock = LocalCopyDock.current.takeIf { desktop }
     var copyOpen by remember(copyDock) { mutableStateOf(false) }
@@ -140,8 +149,9 @@ internal fun DesktopWorkspace(
     }
     var analyticsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(contextOrderRequest) { if (contextOrderRequest > 0) analyticsOpen = false }
-    var alertsWidth by remember { mutableFloatStateOf(380f) }
-    var copyWidth by remember { mutableFloatStateOf(COPY_WIDTH) }
+    var tabletAlertsWidth by remember { mutableFloatStateOf(defaults.alertsWidth) }
+    val alertsWidth = if (tablet) tabletAlertsWidth else preferred.alertsWidth
+    val copyWidth = preferred.copyWidth
     val showAnalytics = !showDock && analytics != null &&
         (if (tabletSlot != null) tabletSlot.pane == TabletPane.ANALYSIS else analyticsOpen)
     val sidebarInline = !overlay && (showDock || showAnalytics || (marketSelected && WorkspacePanel.MARKET !in detached))
@@ -161,7 +171,7 @@ internal fun DesktopWorkspace(
                         else -> preferred.sidebarWidth
                     },
                     tabletSidebarWidth = if (showAlerts) alertsWidth else preferred.tabletSidebarWidth),
-                flowInline, showAnalytics, railWidth, tablet)
+                flowInline, showAnalytics, railWidth, tablet, preferChart = desktop && chartInline && ui.preferChart)
             val measured = measurePanels(sidebarInline)
             // Keep the chart usable in a narrow workspace by sliding the dock over it.
             val overlayDock = when {
@@ -267,24 +277,25 @@ internal fun DesktopWorkspace(
                         else -> "行情栏宽度"
                     }
                     val dimension = if (showCopy) layout.sidebar.copy(min = COPY_MIN_WIDTH) else layout.sidebar
-                    PanelResizeHandle(resizeLabel, "resize-sidebar", horizontal = true, dimension = dimension, direction = -1f,
-                        onChange = { if (showCopy) copyWidth = it else if (showAlerts) alertsWidth = it else controller.update(when {
-                            tablet && showAnalytics -> preferred.copy(tabletAnalyticsWidth = it)
-                            tablet -> preferred.copy(tabletSidebarWidth = it)
-                            showAnalytics -> preferred.copy(analyticsWidth = it)
-                            else -> preferred.copy(sidebarWidth = it)
-                        }) }, onFinish = { if (!showDock) save() },
-                        onReset = {
-                            if (showCopy) copyWidth = COPY_WIDTH else if (showAlerts) alertsWidth = 380f else {
-                                controller.update(when {
-                                    tablet && showAnalytics -> preferred.copy(tabletAnalyticsWidth = defaults.tabletAnalyticsWidth)
-                                    tablet -> preferred.copy(tabletSidebarWidth = defaults.tabletSidebarWidth)
-                                    showAnalytics -> preferred.copy(analyticsWidth = defaults.analyticsWidth)
-                                    else -> preferred.copy(sidebarWidth = defaults.sidebarWidth)
-                                })
-                                save()
-                            }
+                    fun resizeSidebar(width: Float?) {
+                        if (tablet && showAlerts) {
+                            tabletAlertsWidth = width ?: defaults.alertsWidth
+                            return
+                        }
+                        val layout = controller.preferences.value
+                        controller.update(when {
+                            showCopy -> layout.copy(copyWidth = width ?: defaults.copyWidth)
+                            showAlerts -> layout.copy(alertsWidth = width ?: defaults.alertsWidth)
+                            tablet && showAnalytics -> layout.copy(tabletAnalyticsWidth = width ?: defaults.tabletAnalyticsWidth)
+                            tablet -> layout.copy(tabletSidebarWidth = width ?: defaults.tabletSidebarWidth)
+                            showAnalytics -> layout.copy(analyticsWidth = width ?: defaults.analyticsWidth)
+                            else -> layout.copy(sidebarWidth = width ?: defaults.sidebarWidth)
                         })
+                    }
+                    fun persistSidebar() { if (!(tablet && showAlerts)) save() }
+                    PanelResizeHandle(resizeLabel, "resize-sidebar", horizontal = true, dimension = dimension, direction = -1f,
+                        onChange = { resizeSidebar(it) }, onFinish = ::persistSidebar,
+                        onReset = { resizeSidebar(null); persistSidebar() })
                     Box(Modifier.width(layout.sidebar.value.dp).fillMaxHeight().background(TradingColors.Surface).testTag("desktop-sidebar")) {
                         // Keep docks mounted in one place while switching between inline and overlay layouts.
                         if (showAnalytics) analytics(Modifier.fillMaxSize().testTag("desktop-analytics")) {
@@ -299,68 +310,100 @@ internal fun DesktopWorkspace(
                     header = { if (onNewChartWindow == null) Text("面板", Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.labelMedium)
                         else Spacer(Modifier.height(8.dp)) }) {
                     CompositionLocalProvider(LocalRailWidth provides (railWidth - 1f).dp,
-                        LocalCompactRail provides compactRail) {
+                        LocalDesktopRail provides desktop, LocalCompactRail provides compactRail) {
+                    @Composable fun windowsButton() {
+                        if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter {
+                            (it != WorkspacePanel.ORDER || toggleFloatingOrder == null) &&
+                                (it != WorkspacePanel.ORDER_FLOW || orderFlow != null)
+                        }, { panel -> setDetached(panel, panel !in detached) }, windowMenuExtra)
+                    }
+                    @Composable fun fundsButton() {
+                        if (integrated && !preferred.fundsOpen) RestoreFundsButton("rail-funds") { setOpen(DesktopPanel.FUNDS, true) }
+                    }
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-                    RailToggle(AppIcons.TrendingUp, "行情", "rail-market", marketSelected && !showAnalytics && !showDock,
-                        modifier = Modifier.guideAnchor(GuideTarget.PANELS)) {
-                        showSocial(false)
-                        if (showAlerts) onOpenAlerts?.invoke()
-                        copyOpen = false
-                        if (tabletSlot != null && showAlerts) tabletSlot.pane = TabletPane.MARKET
-                        else if (tabletSlot != null) tabletSlot.toggle(TabletPane.MARKET)
-                        else if (showAnalytics || showDock) { analyticsOpen = false; setOpen(DesktopPanel.MARKET, true) }
-                        else setOpen(DesktopPanel.MARKET, !preferred.marketOpen)
-                    }
-                    // Tablets can open the sidebar on demand even when the workspace is narrow.
-                    if (tabletSlot != null || toggleFloatingOrder != null || wide || WorkspacePanel.ORDER in detached || onCompactOrderOpen != null)
-                        RailToggle(AppIcons.OrderEntry, "下单", "rail-order", if (toggleFloatingOrder != null) floatingOrder else orderSelected || (WorkspacePanel.ORDER in detached && preferred.orderOpen)) {
-                            showSocial(false)
-                            if (showAlerts && tabletSlot != null) onOpenAlerts?.invoke()
-                            if (toggleFloatingOrder != null) {
-                                if (overlay) tabletSlot?.dismiss()
-                                toggleFloatingOrder()
-                            } else if (tabletSlot != null && showAlerts) tabletSlot.pane = TabletPane.ORDER
-                            else if (tabletSlot != null) tabletSlot.toggle(TabletPane.ORDER)
-                            else if (onCompactOrderOpen != null && !wide) onCompactOrderOpen()
-                            else setOpen(DesktopPanel.ORDER, !preferred.orderOpen)
+                    val navigation = if (desktop) remember(ui.railOrder) { desktopRailOrder(ui.railOrder) } else touchRailOrder
+                    for (item in navigation) key(item) {
+                        val hidden = desktop && item.optional && item.name in ui.hiddenRail
+                        when (item) {
+                            RailItem.MARKET -> {
+                                RailToggle(AppIcons.TrendingUp, "行情", "rail-market", marketSelected && !showAnalytics && !showDock,
+                                    modifier = Modifier.guideAnchor(GuideTarget.PANELS)) {
+                                    showSocial(false)
+                                    if (showAlerts) onOpenAlerts?.invoke()
+                                    copyOpen = false
+                                    if (tabletSlot != null && showAlerts) tabletSlot.pane = TabletPane.MARKET
+                                    else if (tabletSlot != null) tabletSlot.toggle(TabletPane.MARKET)
+                                    else if (showAnalytics || showDock) { analyticsOpen = false; setOpen(DesktopPanel.MARKET, true) }
+                                    else setOpen(DesktopPanel.MARKET, !preferred.marketOpen)
+                                }
+                            }
+                            RailItem.ORDER -> {
+                                // Tablets can open the sidebar on demand even when the workspace is narrow.
+                                if (tabletSlot != null || toggleFloatingOrder != null || wide || WorkspacePanel.ORDER in detached || onCompactOrderOpen != null)
+                                    RailToggle(AppIcons.OrderEntry, "下单", "rail-order", if (toggleFloatingOrder != null) floatingOrder else orderSelected || (WorkspacePanel.ORDER in detached && preferred.orderOpen)) {
+                                        showSocial(false)
+                                        if (showAlerts && tabletSlot != null) onOpenAlerts?.invoke()
+                                        if (toggleFloatingOrder != null) {
+                                            if (overlay) tabletSlot?.dismiss()
+                                            toggleFloatingOrder()
+                                        } else if (tabletSlot != null && showAlerts) tabletSlot.pane = TabletPane.ORDER
+                                        else if (tabletSlot != null) tabletSlot.toggle(TabletPane.ORDER)
+                                        else if (onCompactOrderOpen != null && !wide) onCompactOrderOpen()
+                                        else setOpen(DesktopPanel.ORDER, !preferred.orderOpen)
+                                    }
+                            }
+                            RailItem.POSITIONS -> {
+                                RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { showSocial(false); if (overlay) tabletSlot?.dismiss(); setTerminalOpen(!preferred.terminalOpen) }
+                            }
+                            RailItem.ANALYSIS -> {
+                                if (analytics != null && (!hidden || showAnalytics)) RailToggle(AppIcons.Analytics, "分析", "rail-analytics", showAnalytics) {
+                                    showSocial(false)
+                                    if (showAlerts) onOpenAlerts?.invoke()
+                                    copyOpen = false
+                                    if (tabletSlot != null) tabletSlot.toggle(TabletPane.ANALYSIS) else analyticsOpen = !showAnalytics
+                                }
+                            }
+                            RailItem.ALERTS -> {
+                                if (onOpenAlerts != null)
+                                    RailToggle(AppIcons.Notifications, "警报", "open-alerts", alertsOpen,
+                                        modifier = Modifier.guideAnchor(GuideTarget.ALERTS, revealInScroll = true), onToggle = { showSocial(false); copyOpen = false; onOpenAlerts() })
+                            }
+                            RailItem.COMMUNITY -> {
+                                if (!hidden || socialVisible) LocalCommunity.current?.let { community ->
+                                    RailToggle(SettingsGlyph.group, "社区", "open-community", socialVisible) {
+                                        copyOpen = false
+                                        if (socialView == null || community.pine == null) community.account() else showSocial(!socialVisible)
+                                    }
+                                }
+                            }
+                            RailItem.COPY -> {
+                                copyDock?.rail?.invoke(showCopy) {
+                                    showSocial(false)
+                                    if (showAlerts) onOpenAlerts?.invoke()
+                                    copyOpen = !showCopy
+                                }
+                            }
+                            RailItem.SETTINGS -> {
+                                if (onOpenSettings != null)
+                                    RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = { showSocial(false); onOpenSettings() })
+                            }
+                            RailItem.FLOW -> {
+                                if (orderFlow != null && (!hidden || flowOpen)) RailToggle(WorkspaceIcons.orderFlow, "订单流", "rail-order-flow", flowOpen) {
+                                    onOrderFlowOpenChange(!flowOpen)
+                                }
+                            }
                         }
-                    RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { showSocial(false); if (overlay) tabletSlot?.dismiss(); setTerminalOpen(!preferred.terminalOpen) }
-                    if (analytics != null) RailToggle(AppIcons.Analytics, "分析", "rail-analytics", showAnalytics) {
-                        showSocial(false)
-                        if (showAlerts) onOpenAlerts?.invoke()
-                        copyOpen = false
-                        if (tabletSlot != null) tabletSlot.toggle(TabletPane.ANALYSIS) else analyticsOpen = !showAnalytics
                     }
-                    if (onOpenAlerts != null)
-                        RailToggle(AppIcons.Notifications, "警报", "open-alerts", alertsOpen,
-                            modifier = Modifier.guideAnchor(GuideTarget.ALERTS, revealInScroll = true), onToggle = { showSocial(false); copyOpen = false; onOpenAlerts() })
-                    if (!desktop && onOpenSettings != null)
-                        RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = { showSocial(false); onOpenSettings() })
-                    LocalCommunity.current?.let { community ->
-                        RailToggle(SettingsGlyph.group, "社区", "open-community", socialVisible) {
-                            copyOpen = false
-                            if (socialView == null || community.pine == null) community.account() else showSocial(!socialVisible)
-                        }
-                    }
-                    copyDock?.rail?.invoke(showCopy) {
-                        showSocial(false)
-                        if (showAlerts) onOpenAlerts?.invoke()
-                        copyOpen = !showCopy
-                    }
-                    if (desktop && onOpenSettings != null)
-                        RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = { showSocial(false); onOpenSettings() })
-                    if (orderFlow != null) RailToggle(WorkspaceIcons.orderFlow, "订单流", "rail-order-flow", flowOpen) {
-                        onOrderFlowOpenChange(!flowOpen)
-                    }
+                    if (scrollFooter) windowsButton()
                     if (!pinHelp) helpButton()
-                    if (scrollFooter) resetButton()
+                    if (scrollFooter) { resetButton(); fundsButton() }
                     }
-                    if (host != null && onNewChartWindow == null) WindowMenu(detached, WorkspacePanel.entries.filter { (it != WorkspacePanel.ORDER || toggleFloatingOrder == null) && (it != WorkspacePanel.ORDER_FLOW || orderFlow != null) },
-                        { panel -> setDetached(panel, panel !in detached) }, windowMenuExtra)
-                    if (pinHelp) helpButton()
-                    if (!scrollFooter) resetButton()
-                    if (integrated && !preferred.fundsOpen)
-                        RestoreFundsButton("rail-funds") { setOpen(DesktopPanel.FUNDS, true) }
+                    if (!scrollFooter) {
+                        windowsButton()
+                        if (pinHelp) helpButton()
+                        resetButton()
+                        fundsButton()
+                    }
                     }
                 }
             }
@@ -375,9 +418,9 @@ internal fun DesktopWorkspace(
                 val width = when {
                     !overlayDock -> layout.sidebar.value
                     tablet -> minOf(380f, maxWidth.value - railWidth - 48f)
-                    showCopy -> copyWidth
-                    else -> alertsWidth
-                }
+                    showCopy -> copyWidth.coerceIn(COPY_MIN_WIDTH, 520f)
+                    else -> alertsWidth.coerceIn(280f, 520f)
+                }.coerceIn(0f, (maxWidth.value - railWidth).coerceAtLeast(0f))
                 val dockModifier = Modifier.align(Alignment.CenterEnd).padding(end = railWidth.dp)
                     .width(width.dp).fillMaxHeight()
                 if (showCopy) SlidingDockFrame(dockModifier, "desktop-copy") {
@@ -442,10 +485,11 @@ private fun DetachedBar(panel: WorkspacePanel, onDock: () -> Unit) {
 private fun WindowMenu(detached: Set<WorkspacePanel>, panels: List<WorkspacePanel>, onToggle: (WorkspacePanel) -> Unit, extra: @Composable (close: () -> Unit) -> Unit, label: String = "窗口") {
     val language = LocalLanguage.current
     var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.width((PANEL_RAIL - 1f).dp).heightIn(min = 80.dp).testTag("rail-windows-item"), contentAlignment = Alignment.Center) {
-        NavigationRailItem(detached.isNotEmpty(), { expanded = true }, { Icon(AppIcons.OpenInNew, contentDescription = null) },
-            Modifier.testTag("rail-windows").semantics { stateDescription = language.render(if (detached.isEmpty()) "没有独立窗口" else "${detached.size} 个面板在独立窗口中") },
-            label = { Text(label, maxLines = 1) }, alwaysShowLabel = true)
+    Box(Modifier.width(LocalRailWidth.current).testTag("rail-windows-item"), contentAlignment = Alignment.Center) {
+        val button = Modifier.testTag("rail-windows").semantics {
+            stateDescription = language.render(if (detached.isEmpty()) "没有独立窗口" else "${detached.size} 个面板在独立窗口中")
+        }
+        DesktopRailAction(AppIcons.OpenInNew, label, button, detached.isNotEmpty(), true) { expanded = true }
         DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 200.dp)) {
             Text("在独立窗口中显示", Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
             panels.forEach { panel ->
@@ -488,30 +532,85 @@ internal data class CopyAccountSelection(
 )
 internal val LocalCopyAccountSelection = compositionLocalOf<CopyAccountSelection?> { null }
 
-private const val COPY_WIDTH = 408f
 private const val COPY_MIN_WIDTH = 360f
 
+private val LocalDesktopRail = staticCompositionLocalOf { false }
 private val LocalCompactRail = staticCompositionLocalOf { false }
 
 private val LocalRailWidth = staticCompositionLocalOf { (PANEL_RAIL - 1f).dp }
 
-/** A native rail destination whose pill marks an open panel. Several panels can stay open, so each also reports as a toggle. */
+/** The same toggle semantics and target survive hiding the label or changing density. */
 @Composable
 internal fun RailToggle(icon: ImageVector, name: String, tag: String, open: Boolean, enabled: Boolean = true,
     modifier: Modifier = Modifier, onToggle: () -> Unit) {
     val language = LocalLanguage.current
-    Box(modifier.width(LocalRailWidth.current).heightIn(min = if (LocalCompactRail.current) 64.dp else 80.dp).testTag("$tag-item"), contentAlignment = Alignment.Center) {
+    val desktop = LocalDesktopRail.current
+    val minimum = if (desktop) 48.dp else if (LocalCompactRail.current) 64.dp else 80.dp
+    Box(modifier.width(LocalRailWidth.current).heightIn(min = minimum).testTag("$tag-item"), contentAlignment = Alignment.Center) {
         val reader = LocalWorkspaceHelp.current
-        NavigationRailItem(open, {
+        val activate = {
             val covered = reader?.visible == true && tag != "rail-help"
             if (covered) reader.close()
             // Tapping the covered sidebar restores that panel rather than closing it as well.
             if (!(covered && open && tag in setOf("rail-market", "rail-analytics", "open-alerts", "rail-copy"))) onToggle()
-        }, { Icon(icon, contentDescription = null) },
-            Modifier.testTag(tag).semantics {
-                toggleableState = if (open) ToggleableState.On else ToggleableState.Off
-                stateDescription = language.render(if (open) "已展开" else "已收起")
-            }, enabled = enabled, label = { Text(name, maxLines = 1) }, alwaysShowLabel = true)
+        }
+        val button = Modifier.testTag(tag).semantics {
+            toggleableState = if (open) ToggleableState.On else ToggleableState.Off
+            stateDescription = language.render(if (open) "已展开" else "已收起")
+        }
+        if (desktop) DesktopRailAction(icon, name, button, open, enabled, activate)
+        else NavigationRailItem(open, activate, { Icon(icon, contentDescription = null) },
+            button, enabled = enabled, label = { Text(name, maxLines = 1) }, alwaysShowLabel = true)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DesktopRailAction(
+    icon: ImageVector, label: String, modifier: Modifier, open: Boolean, enabled: Boolean, activate: () -> Unit,
+) {
+    val ui = LocalDesktopUi.current
+    val compact = LocalCompactRail.current
+    val iconsOnly = ui.iconsOnly
+    val width = LocalRailWidth.current
+    val c = TradingColors
+    val ink = when {
+        !enabled -> c.Muted.copy(alpha = .5f)
+        open -> c.Accent
+        else -> c.Muted
+    }
+    val itemHeight = when {
+        iconsOnly -> 48
+        compact || ui.railDp == 48 -> 56
+        ui.railDp == 72 -> 72
+        else -> 64
+    }
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(label) } },
+        rememberTooltipState(), focusable = false) {
+        Column(modifier.width(width).heightIn(min = itemHeight.dp)
+            .hoverable(hover, enabled).clickable(enabled = enabled, role = Role.Button, onClick = activate),
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            val pill = Modifier.width(minOf(44.dp, width - 8.dp)).height(if (iconsOnly) 34.dp else 30.dp)
+            val shape = RoundedCornerShape(16.dp)
+            Box(when {
+                open -> pill.background(c.Selection, shape)
+                hovered -> pill.background(c.Shell, shape)
+                else -> pill
+            }, contentAlignment = Alignment.Center) {
+                Icon(icon, if (iconsOnly) label else null, Modifier.size(21.dp), tint = ink)
+                // Never lose a running or fault indicator when labels are hidden.
+                if (iconsOnly && (label.endsWith(" !") || " · " in label)) {
+                    Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(7.dp)
+                        .background(if (label.endsWith(" !")) c.Loss else c.Accent, shape))
+                }
+            }
+            if (!iconsOnly) Text(label, Modifier.padding(horizontal = 2.dp), color = ink,
+                fontSize = if (width < 56.dp) 11.sp else 12.sp, lineHeight = 17.sp,
+                fontWeight = if (open) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

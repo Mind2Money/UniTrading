@@ -11,6 +11,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
+import com.unitrading.app.DesktopAppearance
+import com.unitrading.app.DesktopDensity
 import com.unitrading.app.DesktopLayoutController
 import com.unitrading.app.HelpProgress
 import com.unitrading.app.MemorySnapshotStore
@@ -22,7 +24,9 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class CopyDockTest {
-    private val controller = DesktopLayoutController(MemorySnapshotStore())
+    private val appearance = mutableStateOf(DesktopAppearance())
+    private val store = MemorySnapshotStore()
+    private val controller = DesktopLayoutController(store)
     private val dock = CopyDock(
         rail = { open, toggle -> CopyRailButton(open, 0, false, toggle) },
         panel = { close -> TextButton(close, Modifier.testTag("close-copy")) {} },
@@ -34,7 +38,7 @@ class CopyDockTest {
         val help = WorkspaceHelpState(HelpProgress(MemorySnapshotStore()))
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP,
-                LocalCommunity provides community, LocalCopyDock provides dock) {
+                LocalCommunity provides community, LocalCopyDock provides dock, LocalDesktopUi provides appearance.value) {
                 TradingTheme {
                     DesktopWorkspace(controller, true, Modifier.fillMaxSize(), tablet = tablet, help = help,
                         market = { m, _ -> Box(m) }, chart = { Box(it) }, order = { m, _ -> Box(m) },
@@ -55,6 +59,34 @@ class CopyDockTest {
         onNodeWithTag("copy-warning-continue").assertIsDisplayed().performClick()
         onNodeWithTag("copy-warning-message").assertDoesNotExist()
     }
+
+    @Test fun changingRailDensityAndHidingLabelsKeepsTheDockAndAccessibleActions() =
+        runDesktopComposeUiTest(width = 1440, height = 920) {
+            render()
+            val saved = controller.preferences.value
+            assertEquals(64f, bounds("desktop-panel-rail").width, 1f)
+            openCopy()
+            for (density in DesktopDensity.entries) {
+                runOnIdle { appearance.value = DesktopAppearance(density = density) }
+                assertEquals(density.railDp.toFloat(), bounds("desktop-panel-rail").width, 1f)
+                onNodeWithTag("rail-copy").assertIsOn().assertTextContains("跟单")
+                onNodeWithTag("desktop-copy").assertIsDisplayed()
+            }
+            runOnIdle { appearance.value = DesktopAppearance(iconsOnly = true) }
+            assertEquals(48f, bounds("desktop-panel-rail").width, 1f)
+            onNodeWithTag("rail-copy").assertContentDescriptionEquals("跟单").assertIsOn().performClick()
+            onNodeWithTag("desktop-copy").assertDoesNotExist()
+            onNodeWithTag("open-settings").assertContentDescriptionEquals("设置")
+            assertEquals(saved, controller.preferences.value)
+        }
+
+    @Test fun veryShortRailScrollsToEveryFooterAction() =
+        runDesktopComposeUiTest(width = 1000, height = 285) {
+            controller.setOpen(com.unitrading.app.DesktopPanel.FUNDS, false)
+            render()
+            for (tag in listOf("open-alerts", "rail-copy", "open-settings", "rail-help", "reset-desktop-layout", "rail-funds", "rail-market"))
+                onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+        }
 
     @Test fun warningPrecedesEveryOpenAndCancellingPreservesTheCurrentDock() =
         runDesktopComposeUiTest(width = 1440, height = 920) {
@@ -139,12 +171,16 @@ class CopyDockTest {
             onNodeWithTag("open-alerts").performClick()
             onNodeWithTag("desktop-copy").assertDoesNotExist()
             assertEquals(380f, bounds("alerts").width, 1f)
+            onNodeWithTag("resize-sidebar").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(315f) }
+            assertEquals(315f, bounds("alerts").width, 1f)
             openCopy()
             onNodeWithTag("alerts").assertDoesNotExist()
             assertEquals(460f, bounds("desktop-copy").width, 1f)
             onNodeWithTag("close-copy").performClick()
             onNodeWithTag("desktop-market").assertIsDisplayed()
-            assertEquals(saved, controller.preferences.value)
+            val resized = saved.copy(copyWidth = 460f, alertsWidth = 315f)
+            assertEquals(resized, controller.preferences.value)
+            waitUntil(timeoutMillis = 5000) { DesktopLayoutController(store).preferences.value == resized }
             openCopy()
             onNodeWithTag("open-community").performClick()
             onNodeWithTag("desktop-copy").assertDoesNotExist()

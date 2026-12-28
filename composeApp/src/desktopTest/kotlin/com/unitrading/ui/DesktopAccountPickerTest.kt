@@ -165,7 +165,7 @@ class DesktopAccountPickerTest {
         onNodeWithTag("rail-copy").performScrollTo().performClick()
         onNodeWithTag("copy-warning-continue").performClick()
         for (index in listOf(0, 1, 0)) {
-            onNodeWithTag("copy-groups").performScrollToIndex(index)
+            onNodeWithTag("copy-select-g$index").performScrollTo().performClick()
             onNodeWithTag("copy-switch-g$index").performScrollTo().performClick()
             onNodeWithTag("copy-current-g$index").assertIsDisplayed().assertHasNoClickAction()
             onNodeWithTag("quick-account-picker").assertTextContains(firms[index]).assertTextContains("50K 考试")

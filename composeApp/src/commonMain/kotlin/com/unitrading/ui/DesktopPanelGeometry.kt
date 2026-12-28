@@ -4,8 +4,8 @@ import com.unitrading.app.DesktopLayoutPreferences
 
 internal const val PANEL_DIVIDER = 8f
 
-/** The native 80dp Material rail and its one-dp divider at the window's right edge. */
-internal const val PANEL_RAIL = 81f
+/** The default desktop rail and its one-dp divider at the window's right edge. */
+internal const val PANEL_RAIL = 65f
 
 /** The title row every desktop panel shares; it is all that stays of the trade list when folded. */
 internal const val PANEL_BAR = 48f
@@ -28,7 +28,11 @@ internal data class DesktopPanelGeometry(
 )
 
 /** Sizes for the panels of a [width] by [height] workspace; a folded panel takes no width, so the chart gets its space. */
-internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, preferred: DesktopLayoutPreferences, orderFlowOpen: Boolean = false, analyticsOpen: Boolean = false, railWidth: Float = PANEL_RAIL, tablet: Boolean = false): DesktopPanelGeometry {
+internal fun desktopPanelGeometry(
+    width: Float, height: Float, wide: Boolean, preferred: DesktopLayoutPreferences,
+    orderFlowOpen: Boolean = false, analyticsOpen: Boolean = false, railWidth: Float = PANEL_RAIL,
+    tablet: Boolean = false, preferChart: Boolean = false,
+): DesktopPanelGeometry {
     fun dimension(value: Float, minimum: Float, maximum: Float): PanelDimension {
         val max = maximum.coerceAtLeast(0f)
         val min = minimum.coerceAtMost(max)
@@ -43,9 +47,14 @@ internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, pr
         else -> CHART_MIN_WIDTH
     }
     val dividerCount = listOf(preferred.marketOpen, orderOpen).count { it }
-    val room = width - railWidth - PANEL_DIVIDER * dividerCount - chartMinimum
     val sidebarMinimum = if (analyticsOpen) { if (tablet) 360f else 440f } else if (tablet) 252f else 280f
     val orderMinimum = if (tablet) 248f else 260f
+    val usable = width - railWidth - PANEL_DIVIDER * dividerCount
+    // Spend spare width on the chart first, without hiding a ticket or overriding a saved size.
+    val panelMinimum = (if (preferred.marketOpen) sidebarMinimum else 0f) + (if (orderOpen) orderMinimum else 0f)
+    val chartWidth = if (preferChart && !tablet) (usable - panelMinimum).coerceIn(chartMinimum, 560f)
+        else chartMinimum
+    val room = usable - chartWidth
     val sidebarPreference = if (analyticsOpen) { if (tablet) preferred.tabletAnalyticsWidth else preferred.analyticsWidth }
         else if (tablet) preferred.tabletSidebarWidth else preferred.sidebarWidth
     val sidebar = if (preferred.marketOpen) dimension(sidebarPreference, sidebarMinimum,

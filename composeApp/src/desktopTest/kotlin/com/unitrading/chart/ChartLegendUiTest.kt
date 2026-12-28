@@ -77,14 +77,17 @@ class ChartLegendUiTest {
             onNodeWithText("休市").assertIsDisplayed()
             onNodeWithTag("market-closed-countdown").assertTextEquals("市场已关闭，它将在8小时44分钟后重新开放。")
             onNodeWithText("周日").assertIsDisplayed()
-            onNodeWithText("17:00").assertIsDisplayed()
-            onNodeWithText("交易所时区：芝加哥 (UTC-6)").assertIsDisplayed()
+            onNodeWithText("18:00").assertIsDisplayed()
+            onNodeWithText("交易所时区：纽约 (UTC-5)").assertIsDisplayed()
             onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertDoesNotExist()
             runOnIdle { now.longValue += 60_000 }
             onNodeWithTag("market-closed-countdown").assertTextEquals("市场已关闭，它将在8小时43分钟后重新开放。")
             onNodeWithTag("market-calendar-details").performClick()
             onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertExists()
             onNodeWithText("备用 · 本地时段规则").assertExists()
+            onNodeWithTag("market-zone-chicago").performScrollTo().performClick()
+            onNodeWithText("交易所时区：芝加哥 (UTC-6)").assertExists()
+            onNodeWithText("17:00").assertExists()
             runOnIdle {
                 now.longValue = Instant.parse("2026-12-27T23:00:00Z").toEpochMilliseconds()
                 state.value = MarketSessionState.OPEN
@@ -92,6 +95,12 @@ class ChartLegendUiTest {
             onNodeWithTag("cme-calendar-info").assertDoesNotExist()
             onNodeWithTag("chart-market-session").performClick()
             onNodeWithTag("market-closed-countdown").assertDoesNotExist()
+            onNodeWithText("一切良好 — 市场开启。").assertIsDisplayed()
+            onNodeWithTag("market-open-countdown").assertTextEquals("它将会在23小时后关闭。")
+            onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertDoesNotExist()
+            runOnIdle { now.longValue += (4 * 60 + 9) * 60_000L }
+            onNodeWithTag("market-open-countdown").assertTextEquals("它将会在18小时和51分钟后关闭。")
+            onNodeWithTag("market-calendar-details").performClick()
             onNodeWithText("Rithmic  ·  @MNQ  ·  MNQH7").assertExists()
             assertNull(action)
         }

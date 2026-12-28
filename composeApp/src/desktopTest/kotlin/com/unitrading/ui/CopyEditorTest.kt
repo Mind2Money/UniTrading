@@ -275,7 +275,7 @@ class CopyEditorUiTest {
         }
         compose.onNodeWithTag("copy-toggle-${group.id}").assertDoesNotExist()
         compose.onNodeWithTag("copy-flatten-${group.id}").assertDoesNotExist()
-        compose.onNodeWithTag("copy-review-${group.id}").performScrollTo().performClick()
+        compose.onNodeWithTag("copy-review-${group.id}").assertIsDisplayed().performClick()
         compose.onNodeWithTag("copy-save").assertIsNotEnabled()
         compose.onNodeWithTag("copy-accept-rules").performClick()
         compose.onNodeWithTag("copy-save").assertIsNotEnabled()
@@ -329,7 +329,8 @@ class CopyEditorUiTest {
         compose.onNodeWithText("Alpha").assertIsDisplayed()
         compose.onNodeWithText("Rithmic · 202").assertIsDisplayed()
         compose.onNodeWithText("$5,212.00").assertIsDisplayed()
-        compose.onNodeWithText("NQH27", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("copy-expand-${group.id}-0").performClick()
+        compose.onNodeWithText("NQH27", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("copy-log-toggle").performClick()
         compose.onNodeWithText("example").assertIsDisplayed()
         compose.onNodeWithTag("copy-back").performClick()
@@ -383,7 +384,7 @@ class CopyEditorUiTest {
                 }
             }
         }
-        compose.onNodeWithTag("copy-toggle-${group.id}").performScrollTo().assertTextEquals("恢复跟单").performClick()
+        compose.onNodeWithTag("copy-toggle-${group.id}").assertIsDisplayed().assertTextEquals("恢复跟单").performClick()
         val confirm = compose.onNodeWithTag("copy-confirm-START")
         confirm.assertIsDisplayed().assertIsNotEnabled()
         compose.runOnIdle { view = flat }
@@ -430,6 +431,31 @@ class CopyEditorUiTest {
         compose.runOnIdle { assertTrue(switches.isEmpty()); latest = view }
         button.performClick()
         compose.runOnIdle { assertEquals(listOf(leader), switches) }
+    }
+
+    @Test fun selectedGroupSuppliesTheLeaderAndOtherRowsCannotSwitchTheWindow() {
+        val first = draft.group(demo, CopyWords(false))
+        val next = CopyGroup(name = "Second", master = CopyAccount("rithmic", "303"),
+            followers = listOf(CopyFollower(CopyAccount("tdv", "404"))))
+        val view = demo.copy(groups = listOf(first, next), accounts = demo.accounts + listOf(
+            CopyChoice(next.master, "Gamma", false, true),
+            CopyChoice(next.followers.single().account, "Delta", false, true)))
+        val switches = mutableListOf<CopyAccount>()
+        compose.setContent {
+            val picker = CopyAccountSelection(leader.broker, leader.account, true) { login, id -> switches += CopyAccount(login, id) }
+            CompositionLocalProvider(LocalCopyAccountSelection provides picker, LocalDensity provides Density(.8f)) {
+                TradingTheme {
+                    Column(Modifier.requiredSize(408.dp, 800.dp)) {
+                        CopyManager(view, {}, {}, {}, {}) { _, _ -> fail("unexpected group action") }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("copy-current-${first.id}").assertIsDisplayed()
+        compose.onNodeWithTag("copy-select-${next.id}").performClick()
+        compose.onNodeWithTag("copy-current-${first.id}").assertDoesNotExist()
+        compose.onNodeWithTag("copy-switch-${next.id}").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf(next.master), switches) }
     }
 
     @Test fun continuousPickerConfirmsOnlyTheDisplayedMonthAndInvalidatesARebind() {
@@ -585,8 +611,8 @@ class CopyEditorUiTest {
         confirm.assertDoesNotExist()
         compose.runOnIdle { assertTrue(paused.isEmpty()) }
 
-        compose.onNodeWithTag("copy-groups").performScrollToIndex(1)
-        compose.onNodeWithTag("copy-toggle-${second.id}").performScrollTo().performClick()
+        compose.onNodeWithTag("copy-select-${second.id}").performClick()
+        compose.onNodeWithTag("copy-toggle-${second.id}").assertIsDisplayed().performClick()
         confirm.assertIsDisplayed()
         compose.runOnIdle { assertTrue(paused.isEmpty()) }
         confirm.performClick()
@@ -715,8 +741,10 @@ class CopyEditorUiTest {
         compose.onNodeWithTag("copy-limit-remaining-mini").assertTextEquals("4 Mini")
         compose.onNodeWithTag("copy-limit-remaining-micro").assertTextEquals("40 Micro")
         compose.onNodeWithTag("copy-limit-held").assertTextEquals("30")
+        compose.onNodeWithTag("copy-shared-${g.id}").assertTextEquals("60 / 100")
         compose.onNodeWithTag("copy-limiting-${g.id}").assertTextContains("Beta", substring = true)
         assertNull(checked)
+        compose.onNodeWithTag("copy-expand-${g.id}-0").performScrollTo().performClick()
         compose.onNodeWithTag("copy-limit-rithmic-202").performScrollTo().performClick()
         compose.onNodeWithTag("copy-limit-recheck").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(child, checked) }
@@ -749,6 +777,77 @@ class CopyEditorUiTest {
         confirm.assertIsNotEnabled()
         compose.onNodeWithTag("copy-limit-recheck").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(leader to setup.additional.single().contract, checked) }
+    }
+
+    @Test fun abnormalRoutesExpandFirstAndClosingChoicesOnlyRequestReview() {
+        val extra = CopyAccount("tdv", "303")
+        val g = draft.group(demo, CopyWords(false)).copy(followers = listOf(CopyFollower(child), CopyFollower(extra)))
+        val view = demo.copy(groups = listOf(g), active = setOf(g.id), runningFollowers = mapOf(g.id to setOf(child, extra)),
+            accounts = demo.accounts + CopyChoice(extra, "Gamma", false, true),
+            routes = mapOf(CopyRouteKey(child, "NQH27") to CopyRouteState(CopyRouteMode.READY),
+                CopyRouteKey(extra, "MNQH7") to CopyRouteState(CopyRouteMode.READY),
+                CopyRouteKey(extra, "NQH7") to CopyRouteState(CopyRouteMode.STOPPED, "核对归属")))
+        val requested = mutableListOf<CopyAction>()
+        compose.setContent {
+            TradingTheme {
+                Column(Modifier.requiredSize(408.dp, 540.dp)) {
+                    CopyManager(view, {}, {}, {}, {}) { action, selected ->
+                        assertEquals(g, selected)
+                        requested += action
+                    }
+                }
+            }
+        }
+        val footer = compose.onNodeWithTag("copy-flatten-${g.id}")
+        val bottom = footer.fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("copy-route-303-NQH7").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("copy-route-303-MNQH7").assertExists()
+        compose.onNodeWithTag("copy-route-202-NQH27").assertDoesNotExist()
+        compose.onNodeWithTag("copy-expand-${g.id}-0").performScrollTo().performClick()
+        compose.onNodeWithTag("copy-route-202-NQH27").performScrollTo().assertIsDisplayed()
+        assertEquals(bottom, footer.fetchSemanticsNode().boundsInRoot)
+        footer.performClick()
+        compose.onNodeWithTag("copy-flatten-notice").assertTextContains("已暂停", substring = true)
+        compose.onNodeWithText("暂停整组").assertExists()
+        compose.onNodeWithText("继续跟单").assertExists()
+        compose.runOnIdle { assertTrue(requested.isEmpty()) }
+        compose.onNodeWithTag("copy-flatten-followers-${g.id}").performClick()
+        footer.performClick()
+        compose.onNodeWithTag("copy-flatten-all-${g.id}").performClick()
+        compose.runOnIdle { assertEquals(listOf(CopyAction.FOLLOWERS, CopyAction.ALL), requested) }
+    }
+
+    @Test fun firstFaultIsSelectedButUpdatesCannotRedirectAnOpenReview() {
+        val first = draft.group(demo, CopyWords(false))
+        val other = CopyAccount("tdv", "303")
+        val last = CopyAccount("rithmic", "404")
+        val second = CopyGroup(name = "B", master = other, followers = listOf(CopyFollower(last)))
+        var view by mutableStateOf(demo.copy(groups = listOf(first, second), active = setOf(first.id, second.id),
+            accounts = demo.accounts + listOf(CopyChoice(other, "Gamma", false, true), CopyChoice(last, "Delta", false, true)),
+            status = mapOf(last to "未确认，请人工核对"), message = "B · 未确认，请人工核对"))
+        renderPauseControls({ view })
+        compose.onNodeWithTag("copy-toggle-${second.id}").assertIsDisplayed()
+        compose.onNodeWithTag("copy-feedback").performClick()
+        compose.runOnIdle { view = view.copy(message = "新消息", status = mapOf(child to "暂停 · 请核对")) }
+        compose.onNodeWithText("B · 未确认，请人工核对").assertIsDisplayed()
+        compose.onNodeWithTag("copy-feedback-close").performClick()
+        compose.onNodeWithTag("copy-toggle-${second.id}").assertIsDisplayed()
+        compose.onNodeWithTag("copy-select-${first.id}").performClick()
+        compose.onNodeWithTag("copy-toggle-${first.id}").assertIsDisplayed()
+    }
+
+    @Test fun lockedAccountCanInspectItsGroupWithoutOpeningTheTradingPanel() {
+        val g = draft.group(demo, CopyWords(false)).copy(followers = listOf(CopyFollower(child, size = CopySize.RATIO, value = 1.5, paused = true)))
+        val view = demo.copy(groups = listOf(g), trialSetups = mapOf(g.id to CopyTrialSetup("NQH7", mapOf(child to 10))))
+        compose.setContent { TradingTheme { DesktopRiskMembership(view, child.broker, child.account) } }
+        compose.onNodeWithText("NQH7 / MNQH7").assertIsDisplayed()
+        compose.onNodeWithText("跟随账户 · 1.5×").assertIsDisplayed()
+        compose.onNodeWithText("已暂停").assertIsDisplayed()
+        compose.onNodeWithTag("copy-risk-view").performClick()
+        compose.onNodeWithText("Alpha").assertExists()
+        compose.onNodeWithTag("copy-toggle-${g.id}").assertDoesNotExist()
+        compose.onNodeWithTag("copy-risk-close").performClick()
+        compose.onNodeWithText("Alpha").assertDoesNotExist()
     }
 
     @Test fun capacityRequiresAnExistingContractSetup() {

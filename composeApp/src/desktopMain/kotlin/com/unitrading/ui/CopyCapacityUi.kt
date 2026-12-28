@@ -92,8 +92,27 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: B
                         LimitMetric("remaining", t("单次可开（张）", "Per order"), limit.remaining, true)
                     }
                 } else {
+                    // Exposure is already weighted by the limiting member's ratio. The two
+                    // independently clamped product maxima must never be added together.
+                    val ratio = limit.limiting.firstOrNull()?.let { setup.ratios[it] }
+                    if (ratio != null && ratio > 0) {
+                        val used = limit.held.toLong() + limit.working + limit.pending
+                        val pool = limit.max.toLong() * if (isCopyMicro(setup.symbol)) 1 else ratio
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(t("共享额度 · 折合 Micro", "Shared · Micro equivalent"), Modifier.weight(1f),
+                                color = c.Muted, style = MaterialTheme.typography.labelMedium)
+                            Text("$used / $pool", Modifier.testTag("copy-shared-${group.id}"),
+                                fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+                        }
+                        if (pool > 0) LinearProgressIndicator(
+                            progress = { (used.toFloat() / pool).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(4.dp), color = if (used >= pool) c.Caution else c.Accent,
+                            trackColor = c.Selection)
+                    }
                     LimitUnits("max", t("组上限", "Limit"), limit.miniMax, limit.microMax)
                     LimitUnits("remaining", t("单次可开", "Per order"), limit.miniRemaining, limit.microRemaining)
+                    Text(t("两种规格共用额度，可开数量不能相加。", "Mini and Micro share a limit. Do not add the two amounts."),
+                        style = MaterialTheme.typography.bodySmall, color = c.Muted)
                 }
                 val basis = names.firstOrNull() ?: t("限制账户", "limiting account")
                 val ratio = limit.limiting.firstOrNull()?.let { setup.ratios[it] }

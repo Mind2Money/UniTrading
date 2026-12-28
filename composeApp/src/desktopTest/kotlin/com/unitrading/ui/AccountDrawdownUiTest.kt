@@ -39,12 +39,18 @@ class AccountDrawdownUiTest {
     @Test fun theStatusBarShowsTheRoomTheRuleAndTheDangerAndFollowsTheAccount() {
         var snapshot by mutableStateOf(funded)
         var connected by mutableStateOf(true)
-        compose.setContent { TradingTheme { AccountStrip(snapshot, Modifier.requiredWidth(1400.dp), connected = connected) } }
+        compose.setContent { TradingTheme { AccountStrip(snapshot, Modifier.requiredWidth(1000.dp), connected = connected) } }
         room().assertTextEquals("375.00")
-        compose.onNodeWithText("可回撤额度（TDD · 线 23500.00）", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("可回撤额度", useUnmergedTree = true).assertIsDisplayed()
         danger().assertContentDescriptionEquals("危险度 75% · 行情实时")
         compose.onNodeWithText("75%", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithText("危险度（行情实时）", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("funds-details-toggle").performClick()
+        compose.onNodeWithText("回撤线 TDD").assertExists()
+        compose.onNodeWithText("23,500.00").assertExists()
+        compose.onNodeWithText("危险度 行情实时").assertExists()
+        compose.onNodeWithTag("drawdown-room-meter", useUnmergedTree = true)
+            .assertContentDescriptionEquals("剩余回撤 25%")
+        compose.onNodeWithTag("funds-close").performClick()
         capture("account-drawdown-strip")
         compose.runOnIdle { connected = false }
         danger().assertContentDescriptionEquals("危险度 75% · 行情中断")
@@ -55,14 +61,16 @@ class AccountDrawdownUiTest {
 
     @Test fun theStatusBarNeverShowsAnUnknownFigureAsZero() {
         var snapshot by mutableStateOf(AccountSnapshot("demo", 25_000_000_000))
-        compose.setContent { TradingTheme { AccountStrip(snapshot, Modifier.requiredWidth(1400.dp)) } }
+        compose.setContent { TradingTheme { AccountStrip(snapshot, Modifier.requiredWidth(1000.dp)) } }
         room().assertTextEquals("—")
         danger().assertContentDescriptionEquals("危险度 —")
         compose.onNodeWithText("可回撤额度", useUnmergedTree = true).assertIsDisplayed()
         // A rule the broker names without a line: the rule shows, room and danger stay unknown.
         compose.runOnIdle { snapshot = snapshot.copy(drawdown = AccountDrawdown(DrawdownRule(mode = DrawdownMode.OTHER, reported = true, criteria = "Loss Limit"))) }
         room().assertTextEquals("—")
-        compose.onNodeWithText("可回撤额度（其他规则 · 券商未上报爆号线）", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("funds-details-toggle").performClick()
+        compose.onNodeWithText("其他规则 · 券商未上报爆号线").assertExists()
+        compose.onNodeWithTag("funds-close").performClick()
         // A line with nothing to measure it against: the room shows, danger stays unknown.
         compose.runOnIdle { snapshot = snapshot.copy(drawdown = AccountDrawdown(DrawdownRule(47_500_000_000, mode = DrawdownMode.FIXED, reported = true), 500_000_000, null, DrawdownValueSource.CASH)) }
         room().assertTextEquals("500.00")

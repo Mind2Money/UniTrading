@@ -128,7 +128,9 @@ class DesktopDetachedWorkspaceUiTest {
         assertTrue(source.placed.isEmpty(), "A child chart context menu only opens its own order form")
 
         onNodeWithTag("order-popup").assertDoesNotExist()
-        onNode(hasText("OTHRZ6", substring = true) and hasAnyAncestor(hasTestTag("detached-side-panel-c1"))).assertExists()
+        val side = hasAnyAncestor(hasTestTag("detached-side-panel-c1"))
+        onNode(hasTestTag("order-execution-contract") and side).assertTextContains("OTHRZ6", substring = true)
+        onNode(hasTestTag("review-order") and side).assertTextContains("OTHRZ6", substring = true)
         onNode(hasTestTag("review-order") and child).performClick()
         onNodeWithTag("desktop-order-confirmation").assertExists()
         onNode(hasText("OTHRZ6") and hasAnyAncestor(hasTestTag("desktop-order-confirmation"))).assertExists()

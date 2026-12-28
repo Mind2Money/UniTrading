@@ -148,15 +148,19 @@ internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Mo
                 LaunchedEffect(topic.id) { state.record(topic) }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(state::home, Modifier.testTag("help-home")) {
-                        Icon(AppIcons.ArrowBack, null, Modifier.size(16.dp))
-                        Text(" 全部文章")
-                    }
                     if (state.hasPreviousTopic) TextButton(state::back, Modifier.testTag("help-return-topic")) {
-                        Text("返回原文")
+                        Icon(AppIcons.ArrowBack, null, Modifier.size(16.dp))
+                        Text(reviewText(" 返回原文", " Back to article"))
                     }
                     if (state.returnQuery.isNotBlank()) TextButton({ state.search(state.returnQuery) },
-                        Modifier.testTag("help-back-to-results")) { Text("搜索结果") }
+                        Modifier.testTag("help-back-to-results")) {
+                        if (!state.hasPreviousTopic) Icon(AppIcons.ArrowBack, null, Modifier.size(16.dp))
+                        Text(reviewText(" 返回搜索结果", " Back to results"))
+                    }
+                    TextButton(state::home, Modifier.testTag("help-home")) {
+                        if (!state.hasPreviousTopic && state.returnQuery.isBlank()) Icon(AppIcons.ArrowBack, null, Modifier.size(16.dp))
+                        Text(" 全部文章")
+                    }
                     Text(section.name, Modifier.padding(horizontal = 6.dp), color = c.Muted, fontSize = 12.sp)
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {

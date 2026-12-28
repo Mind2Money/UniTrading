@@ -4,6 +4,24 @@ import com.unitrading.app.DesktopLayoutPreferences
 import kotlin.test.*
 
 class DesktopPanelGeometryTest {
+    @Test fun prioritizingTheChartTemporarilyBorrowsSpaceAndRestoresPreferredWidths() {
+        val saved = DesktopLayoutPreferences(sidebarWidth = 400f, orderWidth = 430f)
+        for (rail in listOf(49f, 65f, 73f)) {
+            fun measure(width: Float, prioritize: Boolean) =
+                desktopPanelGeometry(width, 900f, true, saved, railWidth = rail, preferChart = prioritize)
+            val standard = measure(1240f, false)
+            val tight = measure(1240f, true)
+            assertEquals(560f, 1240f - rail - 2 * PANEL_DIVIDER - tight.sidebar.value - tight.order.value)
+            assertTrue(tight.sidebar.value + tight.order.value < standard.sidebar.value + standard.order.value)
+            assertTrue(tight.sidebar.value >= 280f && tight.order.value >= 260f)
+            val large = measure(1600f, true)
+            assertEquals(saved.sidebarWidth, large.sidebar.value)
+            assertEquals(saved.orderWidth, large.order.value)
+        }
+        val tablet = desktopPanelGeometry(1040f, 760f, true, saved, tablet = true)
+        assertEquals(tablet, desktopPanelGeometry(1040f, 760f, true, saved, tablet = true, preferChart = true))
+    }
+
     @Test fun tabletsUseIndependentCompactWidthsAndKeepTheChartUsable() {
         val pref = DesktopLayoutPreferences()
         val tablet = desktopPanelGeometry(1440f, 900f, true, pref, railWidth = 65f, tablet = true)
@@ -114,7 +132,7 @@ class DesktopPanelGeometryTest {
         val layout = desktopPanelGeometry(900f, viewportHeight, false, preferred, orderFlowOpen = true)
         assertTrue(viewportHeight - PANEL_DIVIDER - layout.terminal.value >= 320f)
         assertTrue(layout.terminal.value >= 160f, "The trading header and section tabs remain usable")
-        assertEquals(396f, preferred.terminalHeight, "The saved preference remains unchanged")
+        assertEquals(186f, preferred.terminalHeight, "The saved preference remains unchanged")
     }
 
     @Test fun smallWindowsClampWithoutOverwritingPreferredDimensions() {

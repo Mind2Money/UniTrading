@@ -15,6 +15,7 @@ import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.*
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 @OptIn(ExperimentalTestApi::class)
 class AnalysisLayoutTest {
@@ -34,6 +35,26 @@ class AnalysisLayoutTest {
     private fun ComposeUiTest.save(tag: String, file: String) {
         val out = File("../artifacts/analytics-p1/$file.png").also { it.parentFile.mkdirs() }
         ImageIO.write(onNodeWithTag(tag).captureToImage().toAwtImage(), "png", out)
+    }
+
+    @Test fun periodAndReviewFollowTheActiveSymbol() = runDesktopComposeUiTest(width = 600, height = 820) {
+        setContent { TradingTheme {
+            AccountAnalyticsPage(account, rows, Modifier.requiredSize(600.dp, 820.dp), showHeading = false)
+        } }
+        onNodeWithTag("analytics-dates").assertTextContains(month.toString(), substring = true)
+        onNodeWithTag("analytics-filter-symbol").performClick()
+        onNodeWithTag("analytics-symbol-MNQH7").performClick()
+        onNodeWithTag("analytics-review-entry").assertTextContains("1 项待核对").performClick()
+        onNodeWithTag("analytics-tab-review").assertIsSelected()
+        onNodeWithTag("analytics-filter-range").performClick()
+        onNodeWithTag("analytics-range-all").performClick()
+        val dates = rows.filter { it.symbol == "MNQH7" }.map { Instant.fromEpochMilliseconds(it.closedAtMs).toLocalDateTime(zone).date }
+        onNodeWithTag("analytics-dates").assertTextEquals("${dates.min()} – ${dates.max()}")
+        onNodeWithTag("analytics-tab-overview").performClick()
+        val top = listOf("net", "win", "ratio", "drawdown").map {
+            onNodeWithTag("analytics-value-$it").fetchSemanticsNode().boundsInRoot.top
+        }
+        assertTrue(top.max() - top.min() < 1.1f)
     }
 
     @Test fun narrowAndWidePanelsRetainDataAndRespectTheme() = runDesktopComposeUiTest(width = 1440, height = 1024) {

@@ -96,7 +96,8 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
     val pending = remember(data.pending) { data.pending.sortedByDescending { it.closedAtMs } }
     val uncertain = remember(rows) { rows.filter { !it.directionKnown && it.netPnlMicros != null } }
     val reviewCount = pending.size + uncertain.size + data.ledger.issues.size
-    val coverage = analysisCoverageCaption(data)
+    val coverage = if (data.monthOnly) analysisCoverageCaption(data)
+        else reviewText("已载入 ${rows.size} 笔平仓", "${rows.size} closed trades loaded")
     val status = "${data.name} · $coverage · ${data.currency}"
     val openCalendar: (LocalDate) -> Unit = { controls.day(it); controls.tab(AnalysisTab.CALENDAR) }
     val seeTrades: () -> Unit = { controls.filters.clear(); controls.tab(AnalysisTab.TRADES) }
@@ -131,13 +132,7 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
                 if (!expanded) AnalysisIcon(false, controls.toggle)
             }
             if (!sideBySide) AnalysisFilters(data, controls)
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).testTag("analytics-coverage").clickable(onClick = seeReview)
-                .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(status, Modifier.weight(1f), color = c.Muted, fontSize = 11.sp,
-                    lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(reviewText("CME 交易日", "CME trade date"), Modifier.testTag("analytics-cme"), color = c.Muted, fontSize = 11.sp)
-                Icon(AppIcons.ChevronRight, null, Modifier.size(15.dp), tint = c.Muted)
-            }
+            AnalysisScope(data, status, reviewCount, compactTabs, seeReview)
             key(tab) {
                 val list = rememberLazyListState()
                 if (tab == AnalysisTab.CALENDAR) {
@@ -219,6 +214,43 @@ private fun AnalysisBody(data: AnalysisSnapshot, tab: AnalysisTab, controls: Ana
                     }
                 }
             }
+        }
+    }
+}
+
+/** For an all-loaded filter the bounds come from the filtered trading dates,
+ * not the month currently shown on the calendar. Missing days are never counted as verified. */
+internal fun analysisPeriod(month: LocalDate, monthOnly: Boolean, days: List<Pair<LocalDate, Long?>>): String? {
+    val first = if (monthOnly) month else days.firstOrNull()?.first ?: return null
+    val last = if (monthOnly) month.plus(1, DateTimeUnit.MONTH).minus(1, DateTimeUnit.DAY) else days.last().first
+    return if (first == last) first.toString() else "$first – $last"
+}
+
+@Composable
+private fun AnalysisScope(data: AnalysisSnapshot, status: String, reviewCount: Int, compact: Boolean, review: () -> Unit) {
+    val c = TradingColors
+    val period = analysisPeriod(data.month, data.monthOnly, data.nets)
+        ?: reviewText("暂无平仓记录", "No closed trades")
+    Text(status, Modifier.fillMaxWidth().testTag("analytics-coverage").clickable(onClick = review)
+        .padding(vertical = 3.dp), color = c.Muted, fontSize = 12.sp, lineHeight = 16.sp,
+        maxLines = 2, overflow = TextOverflow.Ellipsis)
+    @Composable fun dates() {
+        Text(period, Modifier.testTag("analytics-dates"), color = c.Ink, fontSize = 13.sp,
+            lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+    }
+    if (compact) dates()
+    Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (!compact) dates()
+        Text(reviewText("CME 交易日", "CME trade date"), Modifier.weight(1f).testTag("analytics-cme"),
+            color = c.Muted, fontSize = 12.sp, lineHeight = 16.sp)
+        val tint = if (reviewCount > 0) c.Caution else c.Muted
+        Row(Modifier.clip(RoundedCornerShape(6.dp)).background(tint.copy(alpha = .09f))
+            .testTag("analytics-review-entry").clickable(role = Role.Button, onClick = review)
+            .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(reviewText("$reviewCount 项待核对", "$reviewCount to review"), color = tint,
+                fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+            Icon(AppIcons.ChevronRight, null, Modifier.size(15.dp), tint = tint)
         }
     }
 }

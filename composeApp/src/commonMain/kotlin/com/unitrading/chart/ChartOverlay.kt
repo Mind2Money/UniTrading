@@ -37,7 +37,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.*
 import com.unitrading.app.ChartStyle
@@ -141,6 +143,7 @@ internal fun ChartToolbar(
         SymbolChip(instrument, instruments, onSymbol, showSearch = !narrow, tight = tight)
         if (tight) Spacer(Modifier.width(4.dp))
         IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow, phoneWheel = phoneWheel)
+        if (indicators != null) com.unitrading.ui.DesktopToolDivider()
         indicators?.let { Box(slot) { IndicatorChip(it, compact) } }
         onShare?.let { share -> Box(slot) {
             androidx.compose.material3.IconButton(share,Modifier.size(32.dp).testTag("share-chart")) {
@@ -179,7 +182,12 @@ internal fun ChartToolbar(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (tight) 0.dp else 4.dp)) {
                 BoxWithConstraints(Modifier.weight(1f)) {
                     val narrow = onAlerts != null && (if (phoneWheel) hideSearch else maxWidth < 340.dp)
-                    val gap = if (phoneWheel) phoneGap else if (narrow) 1.dp else 8.dp
+                    val gap = when {
+                        phoneWheel -> phoneGap
+                        narrow -> 1.dp
+                        com.unitrading.ui.desktopReview -> (com.unitrading.ui.LocalDesktopUi.current.gapDp / 2).dp
+                        else -> 8.dp
+                    }
                     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(gap)) { controls(narrow, tight, slot, inlineLayout) }
                 }
@@ -195,6 +203,20 @@ internal fun ChartToolbar(
 internal fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifier: Modifier = Modifier, active: Boolean = false,
     leading: ImageVector? = null, trailing: ImageVector? = null) {
     val scheme = MaterialTheme.colorScheme
+    if (com.unitrading.ui.desktopReview) {
+        val c = com.unitrading.ui.TradingColors
+        com.unitrading.ui.DesktopHint(label) {
+            AssistChip(onClick, { Text(label, maxLines = 1) },
+                modifier.testTag(tag).height(com.unitrading.ui.LocalDesktopUi.current.fieldDp.dp),
+                shape = MaterialTheme.shapes.small,
+                leadingIcon = leading?.let { icon -> { Icon(icon, null, Modifier.size(17.dp)) } },
+                trailingIcon = trailing?.let { icon -> { Icon(icon, null, Modifier.size(15.dp)) } },
+                colors = AssistChipDefaults.assistChipColors(containerColor = if (active) c.Selection else c.Surface,
+                    labelColor = if (active) c.Accent else c.Ink, leadingIconContentColor = c.Muted, trailingIconContentColor = c.Muted),
+                border = BorderStroke(1.dp, if (active) c.Accent.copy(alpha = .38f) else c.Border))
+        }
+        return
+    }
     AssistChip(onClick, { Text(label, maxLines = 1) }, modifier.testTag(tag),
         leadingIcon = leading?.let { icon -> { Icon(icon, contentDescription = null, Modifier.size(AssistChipDefaults.IconSize)) } },
         trailingIcon = trailing?.let { icon -> { Icon(icon, contentDescription = null, Modifier.size(AssistChipDefaults.IconSize)) } },
@@ -325,8 +347,8 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
                 PhoneIntervalPicker(timeframe, range?.ticks, intervals, onTimeframe, inline = false)
             }
         } else {
-            ToolbarPill(Modifier.height(32.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            ChartControlFrame(Modifier.testTag("interval-frame")) {
+                Row(Modifier.padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
                     val segments: @Composable () -> Unit = {
                         range?.ticks?.let { ticks ->
                             PillSegment("${ticks}r", true, Modifier.testTag("range-interval-active")) {
@@ -355,7 +377,7 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
                         segments()
                     }
                     Box(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { expanded = true }
-                        .semantics { contentDescription = language.render("选择图表周期") }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
+                        .semantics { contentDescription = language.render("选择图表周期") }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 4.dp)) {
                         Icon(AppIcons.ExpandMore, contentDescription = null, Modifier.size(18.dp), tint = colors.Muted)
                     }
                 }
@@ -537,6 +559,16 @@ internal fun ChartLegend(
     }
 }
 
+/** Match the unselected toolbar chips. Floating pan controls keep their raised surface. */
+@Composable
+internal fun ChartControlFrame(modifier: Modifier, content: @Composable () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val height = if (com.unitrading.ui.desktopReview) com.unitrading.ui.LocalDesktopUi.current.fieldDp.dp else 32.dp
+    Surface(modifier.height(height), shape = MaterialTheme.shapes.small,
+        color = com.unitrading.ui.toolbarSurface(scheme.surfaceContainerHigh.copy(alpha = .94f)),
+        border = BorderStroke(1.dp, scheme.outlineVariant), content = content)
+}
+
 /** Grouped controls on a chip-like surface. */
 @Composable
 private fun ToolbarPill(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -547,9 +579,11 @@ private fun ToolbarPill(modifier: Modifier = Modifier, content: @Composable () -
 @Composable
 private fun PillSegment(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Box(modifier.fillMaxHeight().background(if (selected) scheme.secondaryContainer else Color.Transparent)
+    Box(modifier.fillMaxHeight().clip(RoundedCornerShape(4.dp))
+        .background(if (selected) TradingColors.Selection else Color.Transparent)
         .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) TradingColors.Accent else scheme.onSurfaceVariant, maxLines = 1)
     }
 }
 

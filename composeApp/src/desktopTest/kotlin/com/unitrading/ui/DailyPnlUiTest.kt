@@ -22,9 +22,13 @@ class DailyPnlUiTest {
         var snapshot by mutableStateOf(AccountSnapshot("a", 25_000_000_000, dailyPnl = DailyPnl(123_450_000, tradingDay = "2026-11-02", updatedAtMs = 0)))
         compose.setContent { TradingTheme { AccountStrip(snapshot) } }
         compose.onNodeWithTag("daily-pnl-value").assertTextEquals("+123.45")
+        compose.onNodeWithTag("daily-pnl-source").assertDoesNotExist()
+        compose.onNodeWithTag("funds-details-toggle").performClick()
         compose.onNodeWithTag("daily-pnl-source").assertTextContains("2026-11-02 交易日 · 快照 00:00:00 UTC")
         compose.runOnIdle { snapshot = snapshot.copy(accountId = "b", dailyPnl = DailyPnl(-67_890_000, updatedAtMs = 1000)) }
         compose.onNodeWithTag("daily-pnl-value").assertTextEquals("-67.89")
+        compose.onNodeWithTag("funds-detail-popup").assertDoesNotExist()
+        compose.onNodeWithTag("funds-details-toggle").performClick()
         compose.runOnIdle { snapshot = snapshot.copy(dailyPnl = null) }
         compose.onNodeWithTag("daily-pnl-value").assertTextEquals("—")
         compose.onNodeWithTag("daily-pnl-source").assertTextEquals("等待券商数据")

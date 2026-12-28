@@ -5,6 +5,25 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class DesktopLayoutTest {
+    @Test fun oldOmittedSizesSurviveAndResetExplicitlySavesNewDefaults() = runTest {
+        val store = MemorySnapshotStore()
+        val fresh = DesktopLayoutController(store).preferences.value
+        assertEquals(DesktopLayoutPreferences(284f, 336f, 186f), fresh)
+        store.write("desktop-layout-v1", """{"fundsOpen":false}""")
+        val layout = DesktopLayoutController(store)
+        assertEquals(DesktopLayoutPreferences(320f, 296f, 396f, fundsOpen = false), layout.preferences.value)
+        val changed = layout.preferences.value.copy(copyWidth = 485f, alertsWidth = 310f)
+        layout.update(changed)
+        assertTrue(layout.save())
+        val reopened = DesktopLayoutController(store)
+        assertEquals(changed, reopened.preferences.value)
+        reopened.reset()
+        assertTrue(reopened.save())
+        assertEquals(fresh, DesktopLayoutController(store).preferences.value)
+        assertFailsWith<IllegalArgumentException> { layout.update(changed.copy(alertsWidth = Float.NaN)) }
+        assertFailsWith<IllegalArgumentException> { layout.update(changed.copy(copyWidth = 0f)) }
+    }
+
     @Test fun panelSizesPersistAndResetWithoutTouchingChartOrAccountState() = runTest {
         val store = MemorySnapshotStore()
         store.write("chart-v1", "unchanged")
@@ -79,7 +98,7 @@ class DesktopLayoutTest {
         store.write("desktop-layout-v1", """{"orderWidth":260.0,"accountsHeight":196.125,"terminalHeight":179.875}""")
         val controller = DesktopLayoutController(store)
         assertNull(controller.error.value)
-        assertEquals(DesktopLayoutPreferences(orderWidth = 260f, terminalHeight = 179.875f), controller.preferences.value, "the removed accounts height is dropped")
+        assertEquals(DesktopLayoutPreferences(sidebarWidth = 320f, orderWidth = 260f, terminalHeight = 179.875f), controller.preferences.value, "the removed accounts height is dropped")
         controller.setOpen(DesktopPanel.MARKET, false)
         controller.setOpen(DesktopPanel.TERMINAL, false)
         assertTrue(controller.save())

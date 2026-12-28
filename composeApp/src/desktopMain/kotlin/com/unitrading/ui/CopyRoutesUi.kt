@@ -21,7 +21,7 @@ internal fun CopyRouteRows(view: CopyView, group: CopyGroup, key: CopyAccount,
     if (routes.isNotEmpty()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp)
             .background(c.Raised, MaterialTheme.shapes.small).padding(horizontal = 10.dp, vertical = 4.dp)) {
-            for ((route, status) in routes) {
+            for ((route, status) in routes.entries.sortedBy { it.value.mode == CopyRouteMode.READY }) {
                 val fault = status.mode != CopyRouteMode.READY
                 val name = when (status.mode) {
                     CopyRouteMode.READY -> t("正常", "Ready")
@@ -44,6 +44,8 @@ internal fun CopyRouteRows(view: CopyView, group: CopyGroup, key: CopyAccount,
                         }
                     }
                 }
+                if (fault && status.note.isNotBlank()) Text(status.note, color = c.Caution,
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 6.dp))
             }
         }
     }

@@ -4,6 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -264,10 +267,12 @@ internal fun CopyManager(
     var logs by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf<CopyDraft?>(null) }
     var requested by remember { mutableStateOf<CopyGroup?>(null) }
+    var chosen by remember { mutableStateOf<String?>(null) }
     // Keep the draft on a broker or storage error. Saving never starts the group.
     LaunchedEffect(requested, view.groups) {
         val submitted = requested ?: return@LaunchedEffect
         if (submitted in view.groups) {
+            chosen = submitted.id
             editor = null
             requested = null
         }
@@ -317,9 +322,42 @@ internal fun CopyManager(
                 }
                 logs -> CopyActivity(view.logs)
                 else -> {
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("copy-groups"),
-                        contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (view.groups.isEmpty()) item {
+                    // Pick a fault on entry. Keep the current group stable when a live update
+                    // changes the alert state of a different group under the pointer.
+                    val faults = view.copyFaults()
+                    val flagged = view.groups.filter { candidate ->
+                        candidate.needsReview || candidate.members().any { view.needsAttention(it, faults) }
+                    }.mapTo(mutableSetOf()) { it.id }
+                    val group = view.groups.firstOrNull { it.id == chosen }
+                        ?: view.groups.firstOrNull { it.id in flagged } ?: view.groups.firstOrNull()
+                    LaunchedEffect(group?.id) { chosen = group?.id }
+                    if (group != null) {
+                        Column(Modifier.weight(1f).fillMaxWidth().testTag("copy-groups").padding(horizontal = 10.dp)) {
+                            if (view.groups.size > 1) {
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    view.groups.forEach { candidate ->
+                                        FilterChip(candidate.id == group.id, { chosen = candidate.id }, {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                if (candidate.id in flagged)
+                                                    Icon(AppIcons.ErrorOutline, t("待核对", "Review"), Modifier.size(16.dp), c.Caution)
+                                                else if (candidate.id in view.active) StatusDot(c.Profit, size = 6.dp)
+                                                Text(candidate.name, Modifier.widthIn(max = 164.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }, Modifier.testTag("copy-select-${candidate.id}"))
+                                    }
+                                }
+                            }
+                            key(group.id) {
+                                CopyGroupCard(group, view, latestView, capacities, recover, { editor = CopyDraft(group) }, { pause(group.id) },
+                                    { check(group.id) }, { follower, paused -> setFollowerPaused(group.id, follower.account, paused) }) {
+                                    review(it, group)
+                                }
+                            }
+                        }
+                    } else LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("copy-groups"),
+                        contentPadding = PaddingValues(12.dp)) {
+                        item {
                             Column(Modifier.fillParentMaxHeight(.88f).fillMaxWidth().padding(horizontal = 14.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                                 Box(Modifier.size(58.dp).background(c.Selection, RoundedCornerShape(16.dp)),
@@ -337,12 +375,6 @@ internal fun CopyManager(
                                 }
                             }
                         }
-                        items(view.groups, key = { it.id }) { group ->
-                            CopyGroupCard(group, view, latestView, capacities, recover, { editor = CopyDraft(group) }, { pause(group.id) },
-                                { check(group.id) }, { follower, paused -> setFollowerPaused(group.id, follower.account, paused) }) {
-                                review(it, group)
-                            }
-                        }
                     }
                     DividerLine()
                     AlertNote(t("收起面板后继续跟单。暂停或退出不会撤单或平仓。同一组请仅在一台设备运行。",
@@ -357,14 +389,26 @@ internal fun CopyManager(
 @Composable
 private fun CopyMessage(message: String) {
     val c = TradingColors
-    var expanded by remember(message) { mutableStateOf(false) }
-    var overflow by remember(message) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().background(c.Raised).clickable(enabled = expanded || overflow) { expanded = !expanded }
-        .padding(14.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val t = copyWords()
+    // Keep the text the user opened, even if the next broker event arrives during review.
+    var detail by remember { mutableStateOf<String?>(null) }
+    val caution = listOf("未确认", "操作未完成", "失败", "未通过", "人工核对").any { it in message }
+    val tint = if (caution) c.Caution else c.Accent
+    Row(Modifier.fillMaxWidth().background(c.Raised).testTag("copy-feedback")
+        .clickable { detail = message }.padding(12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(if (caution) AppIcons.ErrorOutline else AppIcons.History, null, Modifier.size(16.dp), tint)
         Text(message, Modifier.weight(1f).testTag("copy-message"), color = c.Ink,
-            style = MaterialTheme.typography.bodySmall, maxLines = if (expanded) 8 else 2,
-            overflow = TextOverflow.Ellipsis, onTextLayout = { overflow = it.hasVisualOverflow })
-        if (overflow || expanded) Icon(if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore, null, Modifier.size(16.dp))
+            style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(t("详情", "Details"), color = tint, style = MaterialTheme.typography.labelMedium)
+    }
+    detail?.let { snapshot ->
+        AlertDialog(onDismissRequest = { detail = null }, title = { Text(t("操作反馈", "Copy update")) },
+            text = {
+                SelectionContainer { Text(snapshot, Modifier.verticalScroll(rememberScrollState())) }
+            }, confirmButton = {
+                TextButton({ detail = null }, Modifier.testTag("copy-feedback-close")) { Text(t("关闭", "Close")) }
+            })
     }
 }
 
@@ -408,7 +452,8 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
     val limit = view.limits[g.id]
     val inspect: ((CopyAccount) -> Unit)? = if (g.needsReview) null else ({ selected = it })
     val faults = view.copyFaults()
-    val trouble = g.needsReview || g.members().any { it in faults || view.capacities[it]?.valid == false }
+    val issues = g.members().filterTo(mutableSetOf()) { view.needsAttention(it, faults) }
+    val trouble = g.needsReview || issues.isNotEmpty()
     val status = when {
         preparing -> t("准备中", "Preparing")
         trouble -> t("待核对", "Review")
@@ -416,7 +461,7 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
         else -> t("已暂停", "Paused")
     }
     val tint = if (trouble) c.Loss else if (active && !allPaused) c.Profit else c.Muted
-    Surface(Modifier.fillMaxWidth().testTag("copy-group-${g.id}"), shape = MaterialTheme.shapes.medium,
+    Surface(Modifier.fillMaxSize().testTag("copy-group-${g.id}"), shape = MaterialTheme.shapes.medium,
         color = c.Surface, contentColor = c.Ink, border = BorderStroke(1.dp, c.Border)) {
         Column {
             Row(Modifier.fillMaxWidth().background(c.Raised).padding(start = 12.dp, end = 6.dp).heightIn(min = 54.dp),
@@ -424,7 +469,7 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
                 Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
                     Text(g.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2,
                         overflow = TextOverflow.Ellipsis)
-                    Text(if (g.needsReview) t.mode() else t.mode() + " · " + t("同品种同月", "Same product & expiry"),
+                    Text(if (g.needsReview) t.mode() else t.mode() + " · " + t("同月同规格 · 跟随价格", "Same contract · Match price"),
                         style = MaterialTheme.typography.bodySmall, color = c.Muted)
                     if (!g.needsReview) Text(if (g.requireStop) t("必须设置止损", "Stop required")
                         else t("允许无止损跟单", "Stop optional"), style = MaterialTheme.typography.bodySmall,
@@ -439,21 +484,44 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
                         tint = c.Muted, iconSize = 17.dp) { review(CopyAction.REMOVE) }
                 }
             }
-            if (!g.needsReview) CopyLimitSummary(g, view)
-            CopyAccountRow(view, g.master, g.symbol, limit = limit, inspect = inspect,
-                leaderAction = { CopyLeaderAction(g, view, latestView) })
-            g.followers.forEachIndexed { index, f ->
-                DividerLine(Modifier.padding(horizontal = 12.dp))
-                CopyAccountRow(view, f.account, f.symbol, f, limit = limit, inspect = inspect,
-                    controlTag = if (g.needsReview) null else "copy-follower-toggle-${g.id}-$index") {
-                    when {
-                        active && f.paused -> resume = f
-                        active && running.singleOrNull() == f.account -> pendingPause = PauseRequest(f)
-                        else -> setPaused(f, !f.paused)
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("copy-details-${g.id}")) {
+                if (!g.needsReview) CopyLimitSummary(g, view)
+                CopyAccountRow(view, g.master, g.symbol, limit = limit, inspect = inspect,
+                    leaderAction = { CopyLeaderAction(g, view, latestView) })
+                Row(Modifier.fillMaxWidth().background(c.Raised).padding(12.dp, 7.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    val count = if (active) running.size else 0
+                    Text(t("跟随账户  $count / ${g.followers.size}", "Following  $count / ${g.followers.size}"),
+                        Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                    val alerts = view.routes.count { (route, state) ->
+                        route.account in running && state.mode != CopyRouteMode.READY
+                    }
+                    if (alerts > 0) Text(t("$alerts 个合约待核对", "$alerts routes to review"),
+                        color = c.Caution, style = MaterialTheme.typography.bodySmall)
+                }
+                g.followers.withIndex().sortedBy { (_, f) -> when {
+                    f.account in issues -> 0
+                    f.paused -> 2
+                    else -> 1
+                } }.forEach { (index, f) ->
+                    key(f.account) {
+                        DividerLine(Modifier.padding(horizontal = 12.dp))
+                        val problem = f.account in issues
+                        var expanded by remember(problem, g.needsReview) { mutableStateOf(problem || g.needsReview) }
+                        CopyFollowerSummary(g, view, f, index, problem, expanded, { expanded = !expanded }) {
+                            when {
+                                active && f.paused -> resume = f
+                                active && running.singleOrNull() == f.account -> pendingPause = PauseRequest(f)
+                                else -> setPaused(f, !f.paused)
+                            }
+                        }
+                        if (expanded) {
+                            if (active && f.account in running) CopyRouteRows(view, g, f.account,
+                                recover?.let { action -> { key -> action(g.id, key) } })
+                            CopyAccountRow(view, f.account, f.symbol, f, limit = limit, inspect = inspect, detailsOnly = true)
+                        }
                     }
                 }
-                if (active && f.account in running) CopyRouteRows(view, g, f.account,
-                    recover?.let { action -> { key -> action(g.id, key) } })
             }
             DividerLine()
             if (g.needsReview) {
@@ -471,12 +539,9 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
                         Text(t("平仓", "Flatten"), color = c.Loss)
                         Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), c.Loss)
                     }
-                    DropdownMenu(flatten, { flatten = false }, shape = AlertShape, containerColor = c.Surface,
-                        tonalElevation = 0.dp, shadowElevation = 3.dp, border = BorderStroke(1.dp, alertBorder)) {
-                        DropdownMenuItem({ Text(t("仅跟随账户平仓", "Flatten followers only"), color = c.Loss) },
-                            { flatten = false; review(CopyAction.FOLLOWERS) }, Modifier.testTag("copy-flatten-followers-${g.id}"))
-                        DropdownMenuItem({ Text(t("整组平仓（含主账户）", "Flatten group including leader"), color = c.Loss) },
-                            { flatten = false; review(CopyAction.ALL) }, Modifier.testTag("copy-flatten-all-${g.id}"))
+                    CopyFlattenMenu(g, active, flatten, { flatten = false }) { action ->
+                        flatten = false
+                        review(action)
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -634,14 +699,19 @@ internal fun CopyIdentity(account: CopyAccount, choice: CopyChoice?, follower: B
 @Composable
 private fun CopyAccountRow(view: CopyView, account: CopyAccount, symbol: String, follower: CopyFollower? = null,
                            flatten: Boolean = false, limit: CopyLimit? = null, inspect: ((CopyAccount) -> Unit)? = null,
-                           leaderAction: (@Composable () -> Unit)? = null, controlTag: String? = null, onToggle: () -> Unit = {}) {
+                           detailsOnly: Boolean = false, leaderAction: (@Composable () -> Unit)? = null) {
     val t = copyWords()
     val c = TradingColors
     val choice = view.accounts.find { it.account == account }
     val automatic = symbol == COPY_AUTO
     val target = symbol.takeUnless { it.startsWith("*") }
     Column(Modifier.fillMaxWidth().padding(12.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        CopyIdentity(account, choice, follower != null, showRole = true, contract = target, leaderAction = leaderAction,
+        if (detailsOnly) {
+            if (automatic) CopyCapacityLabel(account, view.capacities[account], limit?.limiting?.contains(account) == true, inspect)
+            else if (target != null) Text(target, color = c.Accent)
+            if (choice?.blocked == true || choice?.conflict == true)
+                Text(t("账户冻结或风控冲突，请核对。", "Frozen account or risk conflict. Review required."), color = c.Caution)
+        } else CopyIdentity(account, choice, follower != null, showRole = true, contract = target, leaderAction = leaderAction,
             extra = if (!automatic || flatten) null else ({
                 CopyCapacityLabel(account, view.capacities[account], limit?.limiting?.contains(account) == true, inspect)
             }))
@@ -662,17 +732,6 @@ private fun CopyAccountRow(view: CopyView, account: CopyAccount, symbol: String,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(t.detail(follower), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = c.Muted)
                 if (follower.paused) StatusBadge(t("已暂停", "Paused"), c.Caution)
-                if (controlTag != null) {
-                    OutlinedButton(onToggle, Modifier.testTag(controlTag).height(30.dp),
-                        shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, c.Border),
-                        contentPadding = PaddingValues(horizontal = 9.dp)) {
-                        val tint = if (follower.paused) c.Accent else c.Ink
-                        Icon(if (follower.paused) AppIcons.PlayArrow else AppIcons.Pause, null, Modifier.size(14.dp), tint)
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (follower.paused) t("恢复", "Resume") else t("暂停", "Pause"),
-                            color = tint, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
             }
         }
         view.status[account]?.takeUnless {

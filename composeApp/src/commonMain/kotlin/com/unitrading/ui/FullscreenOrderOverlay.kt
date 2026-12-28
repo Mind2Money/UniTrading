@@ -77,7 +77,7 @@ internal fun FullscreenOrderOverlay(symbol: String, onClose: () -> Unit, compact
         }.testTag("fullscreen-ticket-drag")
         Surface(Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.width(w)
             .then(if (integrated) Modifier.heightIn(max = h).onSizeChanged { measured = it.height } else Modifier.height(h))
-            .testTag("fullscreen-order-ticket"), shape = RoundedCornerShape(if (integrated) 17.dp else 12.dp),
+            .reportTicketBounds().testTag("fullscreen-order-ticket"), shape = RoundedCornerShape(if (integrated) 17.dp else 12.dp),
             color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             TabletPanelDensity(tablet, host = density) {

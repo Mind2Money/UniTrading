@@ -2,6 +2,14 @@
 
 ## 简体中文
 
+- TDV 和 Rithmic 的桌面下单面板新增「交易预览」。按手数下单并选择 R 止盈时，止损未填也能在图表上拖动 SL，或在面板内拖动止损条。松手只更新草稿，止盈按原有规则重算。普通手数下单仍可不设止损。
+- 资金栏改为单行，点击「详情」查看保证金、回撤线、剩余回撤和账户快照。未提供的用量显示为「—」。图表开市卡片显示本段收盘倒计时和交易时段，展开可切换纽约与芝加哥时间。周期和 K 线按钮底色与相邻工具一致。
+- 桌面「设置 → 全局设置」新增三档界面密度、图表宽度优先和右侧导航自定义。统一工具栏、菜单和弹窗样式，警报与跟单独立记忆宽度。下单面板突出实际合约、账户环境和跟单身份，保留原有交易确认流程。
+- 桌面持仓表可选显示列，展开后核对保护单数量。资金栏分开显示回撤、API 和试算用量。分析页集中显示统计日期、待核对记录和主要指标。
+- 跟单面板优先展示异常账户和合约，操作栏保留在底部。平仓菜单提前说明暂停和保留挂单的区别。跟随账户的风控设置可查看所属组的只读详情。
+- 行情栏可切换紧凑视图与分组，按券商返回的合约到期日显示提示。绘图收藏条临时避开浮动订单。优化警报空状态、布局管理按钮和帮助返回入口。
+- 平板横屏根据剩余图表空间安排行情和下单。手机最小化订单区分开关闭与提交，显示账户、执行合约、数量及是否需要确认。
+
 - 桌面跟单组新增「切换到主账户」。可从组内切换主窗口的登录和交易账户，已选中的主账户显示「当前账户」。
 - 跟单支持多选到期合约和已绑定的连续合约。按主账户当前绑定的月份匹配，重复合约只跟一次。绑定发生变化时限制相关开仓，请核对后重新选约。各合约分别核对，按折算后的最小上限共用整组额度。
 - 桌面跟单对新组和未设置止损要求的旧组默认允许无止损成交。可在组内开启「必须设置止损才跟单」。TDV 和 Rithmic 支持仅设止盈、仅设止损、双保护及开仓后调整。单条保护改为组合时可能短暂无保护。
@@ -91,6 +99,14 @@
 - 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
 
 ## English
+
+- The TDV and Rithmic desktop tickets now show a trade preview. Drag SL on the chart or in the ticket before entering a stop, even with a fixed quantity and an R target. Releasing the drag edits the draft and recalculates the target. Fixed-size orders without a stop remain available.
+- The single-line funds bar opens margin, drawdown and snapshot details. Unavailable usage figures display a dash. The market card counts down to the end of the current session and can display New York or Chicago time. Interval and chart style controls match the toolbar.
+- Desktop Global settings now offer three interface densities, a chart width preference and a customizable sidebar. Toolbars, menus and dialogs share a consistent style. Alerts and Copy remember their widths separately. The ticket highlights the execution contract, account environment and Copy role while retaining existing order confirmations.
+- Desktop position tables support column selection and display protective quantities in expanded rows. The funds strip separates drawdown, API use and order preview limits. Analytics groups the date range, outstanding reviews and key metrics.
+- Copy highlights exceptions by account and contract, keeps group actions in view and explains each flatten option before confirmation. Follower risk settings show read-only group details.
+- Watchlists support compact and grouped views and reminders for broker-reported expiration dates. Drawing favorites move clear of floating tickets. Updated the empty alert view, layout menu and help navigation.
+- Landscape tablets use remaining chart space to place orders and quotes side by side. Minimized phone tickets separate closing from submission and display account, contract, quantity and confirmation mode.
 
 - Switch the desktop trading window to a saved group’s leader directly from Copy. A check mark identifies the current account.
 - Select multiple dated contracts and continuous symbols with confirmed trading months. Copy matches the leader’s bound expiry once per contract. If a binding changes, review the selection before adding exposure. All contracts share the lowest converted limit.
