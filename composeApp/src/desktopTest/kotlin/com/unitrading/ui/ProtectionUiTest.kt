@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unitrading.app.DesktopDensity
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
@@ -241,6 +242,9 @@ class ProtectionUiTest {
         compose.onNodeWithTag("confirm-protection").performClick()
         compose.waitUntil(5000) { broker.protectionCalls == 1 }
         assertEquals(0, broker.entryCalls)
+        compose.waitForIdle()
+        assertEquals(bounds, chart.fetchSemanticsNode().size)
+        assertEquals(scale, chart.chartAxis(.6f))
     }
     @Test fun theDialogChecksTheMovedLineAgainstTheMarketAndNeverTheEntry() {
         val broker = OfflineProtectionBroker()
@@ -532,7 +536,7 @@ class ProtectionUiTest {
             else chart.performTouchInput { longClick(at) }
             val menu = onNodeWithTag("move-stop-to-entry").assertIsDisplayed()
             val font = when {
-                platform == ChartPlatform.DESKTOP -> 16.sp
+                platform == ChartPlatform.DESKTOP -> (DesktopDensity.STANDARD.bodySp + 1).sp
                 width < 600 -> 12.sp
                 else -> 14.sp
             }

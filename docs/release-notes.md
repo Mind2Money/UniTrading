@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- TDV 的交易结果未知警告改为悬浮显示。警告出现和消失时，图表和工具栏保持原位，交易核对及防重复下单规则保持不变。
+- 市价单按盈亏比止盈时，拖动止损以开始拖动时的报价为参考。实时行情继续更新，松手后按最新报价重算止盈和手数。
+- TDV 和 Rithmic 桌面端跟单开平仓、更新保护单或拖动止损止盈时，交易线不再自动改变当前价格轴范围。需要查看范围外的交易线时，可重置图表重新适配。
+- 点击桌面下单入口或订单编辑区即可显示图表预览。下单被受理后，面板立即按当前账户的默认设置显示下一笔预览，清空上一笔的指定价格。拒单、回执不明、改单和平仓不会重置下一笔草稿。
 - TDV 和 Rithmic 的桌面下单面板新增「交易预览」。按手数下单并选择 R 止盈时，止损未填也能在图表上拖动 SL，或在面板内拖动止损条。松手只更新草稿，止盈按原有规则重算。普通手数下单仍可不设止损。
 - 资金栏改为单行，点击「详情」查看保证金、回撤线、剩余回撤和账户快照。未提供的用量显示为「—」。图表开市卡片显示本段收盘倒计时和交易时段，展开可切换纽约与芝加哥时间。周期和 K 线按钮底色与相邻工具一致。
 - 桌面「设置 → 全局设置」新增三档界面密度、图表宽度优先和右侧导航自定义。统一工具栏、菜单和弹窗样式，警报与跟单独立记忆宽度。下单面板突出实际合约、账户环境和跟单身份，保留原有交易确认流程。
@@ -100,6 +104,10 @@
 
 ## English
 
+- The TDV warning for an unknown trade outcome now floats over the workspace. The toolbar and chart stay in place. Reconciliation and duplicate order safeguards are unchanged.
+- For a market ticket with an R-multiple target, dragging the stop uses the quote at the start of the gesture. Quotes keep updating. The target and quantity are recalculated with the latest quote on release.
+- On desktop, TDV and Rithmic copy fills, exits and edits to stops or targets no longer rescale the chart. Reset the chart to fit trade lines outside the current range.
+- Open the desktop ticket or click its fields to show the chart preview. An accepted ticket starts a fresh preview with the account defaults and no prices from the previous ticket. Rejections, uncertain receipts, amendments and position closes preserve the draft.
 - The TDV and Rithmic desktop tickets now show a trade preview. Drag SL on the chart or in the ticket before entering a stop, even with a fixed quantity and an R target. Releasing the drag edits the draft and recalculates the target. Fixed-size orders without a stop remain available.
 - The single-line funds bar opens margin, drawdown and snapshot details. Unavailable usage figures display a dash. The market card counts down to the end of the current session and can display New York or Chicago time. Interval and chart style controls match the toolbar.
 - Desktop Global settings now offer three interface densities, a chart width preference and a customizable sidebar. Toolbars, menus and dialogs share a consistent style. Alerts and Copy remember their widths separately. The ticket highlights the execution contract, account environment and Copy role while retaining existing order confirmations.

@@ -24,7 +24,12 @@ internal sealed interface EditableLine {
 }
 
 /** A line being dragged, with the price scale frozen at the start so the line follows the pointer exactly. */
-internal data class LineDrag(val line: EditableLine, val scale: PriceScale, val price: Long)
+internal data class LineDrag(val line: EditableLine, val scale: PriceScale, val price: Long,
+    val marketStop: MarketStopPreview? = null)
+
+/** Captured at the start of an SL drag. Only user edits or a context change replace
+ * [ticketKey]. [estimate] uses the opening quote for display, never for submission. */
+class MarketStopPreview(val ticketKey: Any, val estimate: (OrderRequest) -> Pair<OrderRequest, OrderPreview>)
 
 /** What a button on an order line does. The screen sends each one through the same checks and confirmation as the trade list. */
 sealed interface LineAction {
@@ -402,6 +407,7 @@ class ChartOrderActions(
     val onMoveStopToEntry: ((Position, Long) -> Unit)? = null,
     val shortcuts: TradingShortcuts? = null,
     val onShortcut: (TradingAction) -> Unit = {},
+    val marketStopPreview: MarketStopPreview? = null,
 )
 
 /** The side [key] trades under these trading keys; null for every other key, and for any key held with a modifier. */

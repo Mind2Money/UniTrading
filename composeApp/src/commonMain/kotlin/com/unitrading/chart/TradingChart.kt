@@ -523,9 +523,12 @@ fun TradingChart(
     // This quote is only painted; order previews, gestures and trading still use `quote`.
     val displayQuote = quote ?: chrome.statusQuote
     val chartPrice = chartPriceDisplay(instrument.symbol, chrome.regularSession, nowMs, candles.lastOrNull()?.close, displayQuote, chrome.replaySession)
-    /** Prices the automatic axis keeps in view: the quote, the position and its protection, orders and the draft. */
-    val tradingPrices = buildList {
-        chartPrice?.let { add(it.bid); it.ask?.let(::add) }
+    // Desktop trade lines are annotations on the live view. Sample their extents when
+    // opening/refitting the view, never on a fill, protection update or draft drop.
+    // Quotes, bars and indicator values below must continue to update on every tick.
+    val stableTradeAxis = nativeDesktop && remote && chrome.replayAxisSession == null
+    var tradeFitRevision by remember { mutableIntStateOf(0) }
+    fun tradeLevels(): List<Long> = buildList {
         if (showPositions) selectedPosition?.let { p -> add(p.entryPrice); p.stopLoss?.let(::add); p.takeProfit?.let(::add) }
         if (showOrders) orders.forEach { order ->
             order.request.entryPrice?.let(::add)
@@ -536,15 +539,26 @@ fun TradingChart(
         draft?.stopLoss?.let(::add)
         draft?.takeProfit?.let(::add)
     }
+    val levels = if (stableTradeAxis) {
+        remember(marketDataSource, accountKey, viewKey, instrument.executionSymbol, tradeFitRevision,
+            axis.chartOnly, axis.fitAllBars, axis.mode, margins, showPositions, showOrders, plotViewport.count) {
+            val initial = tradeLevels().filter { it > 0 }
+            listOfNotNull(initial.minOrNull(), initial.maxOrNull()).distinct()
+        }
+    } else tradeLevels()
+    val tradingPrices = buildList {
+        chartPrice?.let { add(it.bid); it.ask?.let(::add) }
+        addAll(levels)
+    }
     // A phone normally fits candles only. While editing, keep the editable ticket lines in view too.
     val ticketPrices = if (landscapePlot != null && draft != null) listOfNotNull(
         draft.entryPrice ?: preview?.entryPrice ?: quote?.let { if (draft.side == Side.BUY) it.ask else it.bid },
         draft.stopLoss, draft.takeProfit,
     ).filter { it > 0 } else emptyList()
     val extras = if (axis.chartOnly) ticketPrices else tradingPrices + overlayScaleValues(overlays, range) + pineScaleValues
-    // A newly enabled protection must be reachable even after the user manually zoomed the price axis.
-    // Only activation/direction/type changes fit the range; moving a line keeps its frozen drag scale.
-    LaunchedEffect(accountKey, instrument.symbol, draft?.side, draft?.kind, draft?.stopLoss != null, draft?.takeProfit != null) {
+    // Mobile and replay retain automatic reveal. On a live desktop chart the user's
+    // manual range also survives adding the first SL or automatically calculating TP.
+    if (!stableTradeAxis) LaunchedEffect(accountKey, instrument.symbol, draft?.side, draft?.kind, draft?.stopLoss != null, draft?.takeProfit != null) {
         val manual = manualScale
         val prices = ticketPrices.ifEmpty { listOfNotNull(draft?.stopLoss, draft?.takeProfit).filter { it > 0 } }
         if (manual != null && drag == null && prices.any { it < manual.low || it > manual.high }) {
@@ -605,6 +619,7 @@ fun TradingChart(
         logarithmic = logarithmic, inverted = axis.inverted)
     val ratio = remember(axis.lockRatio, axis.mode, viewKey, margins) { doubleArrayOf(Double.NaN) }
     fun resetView() {
+        tradeFitRevision++
         restoring = null
         navigateTo(resetChartViewport(nativeDesktop, plotWidth, candles.size, margins))
         manualScale = null; ratio[0] = Double.NaN
@@ -687,7 +702,13 @@ fun TradingChart(
             else -> null
         }
     }
-    val draftDrag = movedDraft?.let(actions.estimateDraft)
+    // An R target on a market ticket changes on each quote. That derived price must
+    // neither restart pointer input nor be mistaken for a manually edited target.
+    val draftGestureKey = actions.marketStopPreview?.ticketKey ?: draft
+    val stopPreview = drag?.marketStop
+    val draftDrag = if (stopPreview != null && movedDraft != null) {
+        remember(stopPreview, movedDraft) { stopPreview.estimate(movedDraft) }
+    } else movedDraft?.let(actions.estimateDraft)
     val activeDraft = draftDrag?.first ?: draft
     val dragEstimate = drag?.let { edit ->
         when (val line = edit.line) {
@@ -870,6 +891,10 @@ fun TradingChart(
             val index = candles.indexOfLast { it.timeMs <= focusedExecution.timeMs }
             if (index >= 0) navigateTo(viewport.copy(offset = candles.size - index - viewport.count / 2).bounded(candles.size))
         }
+    }
+    LaunchedEffect(actions.marketStopPreview?.ticketKey) {
+        val key = drag?.marketStop?.ticketKey
+        if (key != null && key !== actions.marketStopPreview?.ticketKey) drag = null
     }
     LaunchedEffect(selectedPosition?.id, selectedPosition?.version, positions.map { it.id }, orderVersions) { drag = null }
     LaunchedEffect(viewKey, replayRunKey, replayFocus, candles.size, candles.firstOrNull()?.timeMs, candles.lastOrNull()?.timeMs, rangeBars?.lastOrNull()?.key, sharedWindow, syncedDateRange) {
@@ -1223,7 +1248,7 @@ fun TradingChart(
                         pointAt(visibleIndex(point.x), point.y)
                     })
                 }
-                .pointerInput(accountKey, viewKey, size, priceColumn, alertGestures, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, fitVisibleBars) {
+                .pointerInput(accountKey, viewKey, size, priceColumn, alertGestures, selectedPosition?.id, selectedPosition?.version, orderVersions, draftGestureKey, panes.size, axis.left, axis.mode, axis.lockRatio, fitVisibleBars) {
                     var mode = ChartDragMode.NONE
                     var labelDragOffset = 0f
                     var requestedAtLeftEdge = false
@@ -1268,7 +1293,9 @@ fun TradingChart(
                                 grabAt(point, currentTags, currentLines, s, 22 * density.density, if (compact) 8 * density.density else 0f) else null
                             if (grab != null) {
                                 labelDragOffset = if (grab.onTag) point.y - s.y(grab.line.price) else 0f
-                                drag = LineDrag(grab.line, s, grab.line.price)
+                                val marketStop = if ((grab.line as? EditableLine.DraftProtection)?.stop == true)
+                                    currentActions.marketStopPreview else null
+                                drag = LineDrag(grab.line, s, grab.line.price, marketStop)
                             } else if (mode == ChartDragMode.PLOT && inputAnchorPick == null && alertActions != null &&
                                 lineAt(point, currentTags, currentLines, s, 8 * density.density) == null) {
                                 val hit = currentMarks.atLine(point.y, 5 * density.density)?.levels?.singleOrNull()
@@ -1305,6 +1332,7 @@ fun TradingChart(
                             if (alertGestures.drag != null) alertGestures.finish()
                             drag?.takeIf { it.price != it.line.price }?.let { edit ->
                                 val act = currentActions
+                                if (edit.marketStop != null && edit.marketStop.ticketKey !== act.marketStopPreview?.ticketKey) return@let
                                 when (val line = edit.line) {
                                     is EditableLine.Protection -> act.onProtection(line.position,
                                         if (line.stop) edit.price else line.position.stopLoss, if (line.stop) line.position.takeProfit else edit.price)
@@ -1347,6 +1375,7 @@ fun TradingChart(
                         if (heldTradingKeys.add(event.key)) {
                             if (shortcut == TradingAction.LATEST) {
                                 navigateTo(viewport.copy(offset = 0.0).bounded(candles.size))
+                                tradeFitRevision++
                                 manualScale = null
                             } else actions.onShortcut(shortcut)
                         }
@@ -1919,6 +1948,7 @@ fun TradingChart(
                                 onAlert = chrome.onPriceAlert?.let { open -> axisPopup.price?.let { price -> { open(price) } } },
                                 onChange = chrome.onPriceAxis, onAuto = {
                                     // Keep the displayed bounds when switching to manual scaling.
+                                    if (!fitting) tradeFitRevision++
                                     manualScale = if (fitting && visible.isNotEmpty()) scale else null
                                     chrome.onPriceAxis(axis.copy(fitAllBars = !fitting))
                                     ratio[0] = Double.NaN
@@ -2079,7 +2109,7 @@ fun TradingChart(
                     com.unitrading.ui.ChartMarginsDialog(margins, { showMargins = false }, chrome.onMargins)
                 if (showChartSettings) ChartSettingsDialog(axis, showHistory, chrome.onPriceAxis,
                     { visible -> setHistory(visible) },
-                    { chrome.onPriceAxis(axis.copy(fitAllBars = true)); manualScale = null; ratio[0] = Double.NaN }, onIndicators,
+                    { tradeFitRevision++; chrome.onPriceAxis(axis.copy(fitAllBars = true)); manualScale = null; ratio[0] = Double.NaN }, onIndicators,
                     { showChartSettings = false })
             }
             selectedPosition?.protectionNote?.takeIf { showPricePane }?.let { note ->

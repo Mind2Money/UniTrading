@@ -20,6 +20,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -556,6 +559,26 @@ internal fun DesktopTicket(
     val entry = preview?.entryPrice ?: order?.entryPrice ?: if (draft.kind == OrderKind.MARKET)
         (if (draft.side == Side.BUY) quote?.ask else quote?.bid) else spec.parsePrice(draft.entry)
     var details by remember(editor) { mutableStateOf(false) }
+    val currentControl by rememberUpdatedState(chartControl?.takeUnless { busy })
+    // Observe, never consume the gesture. In particular the visibility button must
+    // still be able to hide the preview and scrolling the ticket is not a click.
+    val activatePreview = if (chartControl == null) Modifier else Modifier.pointerInput(editor, spec) {
+        awaitPointerEventScope {
+            var down: androidx.compose.ui.geometry.Offset? = null
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+                val point = event.changes.firstOrNull()?.position ?: continue
+                when (event.type) {
+                    PointerEventType.Press -> down = point.takeIf { currentControl?.visible == false }
+                    PointerEventType.Move -> if (down?.let { (it - point).getDistance() > viewConfiguration.touchSlop } == true) down = null
+                    PointerEventType.Release -> {
+                        if (down != null && currentControl?.visible == false) currentControl?.display(true)
+                        down = null
+                    }
+                }
+            }
+        }
+    }
     BoxWithConstraints(modifier.testTag("desktop-order")) {
         val density = LocalDensity.current
         val touch = LocalTouchTicket.current
@@ -631,7 +654,7 @@ internal fun DesktopTicket(
                     else if (!compactHeight) desktopHeader(editor, spec, env, close, accountName, platform)
                     if (!compactHeight) Spacer(Modifier.height(if (short) 4.dp else if (touch) 12.dp else gap / 2))
                     val fields = if (scrollCard) Modifier else Modifier.weight(1f, fill = !touch).verticalScroll(fieldsScroll)
-                    Column(fields.fillMaxWidth().testTag("order-fields")) {
+                    Column(fields.fillMaxWidth().then(activatePreview).testTag("order-fields")) {
                         if (compactHeight) {
                             desktopHeader(editor, spec, env, close, accountName, platform)
                             Spacer(Modifier.height(gap / 2))

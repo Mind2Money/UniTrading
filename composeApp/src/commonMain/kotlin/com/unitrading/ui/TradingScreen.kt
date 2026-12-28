@@ -73,6 +73,7 @@ import com.unitrading.chart.LocalChartPineState
 import com.unitrading.chart.ChartPaneSynchronization
 import com.unitrading.chart.ChartSyncWorkspace
 import com.unitrading.chart.ChartOrderActions
+import com.unitrading.chart.MarketStopPreview
 import com.unitrading.chart.IntervalOptions
 import com.unitrading.chart.LineAction
 import com.unitrading.chart.RangeDiagnosticDialog
@@ -559,8 +560,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val terms = ticket.terms
         val brackets = terms.brackets(savedBrackets, instrument)
         val sizeByRisk = brackets.sizingRisk != null
-        val draftVisibility = remember(accountKey) { mutableMapOf<String, MutableState<Boolean>>() }
-        var showDraft by remember(accountKey, activeChart, symbol) { draftVisibility.getOrPut("$activeChart/$symbol") { mutableStateOf(false) } }
+        var showDraft by orderSession.previewVisible
         var selectedPositionId by remember(accountKey) { mutableStateOf<String?>(null) }
         var focusedTrade by remember(accountKey) { mutableStateOf<ClosedTrade?>(null) }
         var focusedExecution by remember(accountKey) { mutableStateOf<Execution?>(null) }
@@ -1356,7 +1356,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (closing != null && plugin is TradovateBroker && result.outcome == CommandOutcome.UNKNOWN && accountContextCurrent()) {
                         closingNotice = PendingCloseNotice(nextNoticeId, accountId, closing, origin, "$origin：${result.message}")
                     }
-                    if (result.accepted) { showDraft = false; onAccepted() }
+                    if (result.accepted && result.outcome == CommandOutcome.ACCEPTED) {
+                        if (!reviewDesktop) showDraft = false
+                        onAccepted()
+                    }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
@@ -1822,8 +1825,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                             val checked = placePreview(order)
                             if (!checked.valid) { showNotice(checked.errors.firstOrNull() ?: "订单参数无效", attention = true); return }
-                            perform({ if (compact && !action.fromChart) closeOrder() },
-                                closing = action.closing?.takeIf { order.kind == OrderKind.MARKET }) {
+                            val submitted = draft
+                            val submittedTerms = ticket.terms
+                            perform(onAccepted = {
+                                if (!action.fromChart) {
+                                    if (nativeDesktop && !compact) orderSession.startNextTicket(submitted, ticket, submittedTerms)
+                                    else if (compact) closeOrder()
+                                }
+                            }, closing = action.closing?.takeIf { order.kind == OrderKind.MARKET }) {
                                 val exit = action.closing?.let { position ->
                                     KeyboardExit(position) { verify ->
                                         scope.launch {
@@ -1903,7 +1912,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             val order = request
                             if (order == null || preview?.valid != true || order.lotsHundredths <= 0L)
                                 showNotice(preview?.errors?.firstOrNull() ?: "订单参数无效，请检查数量与报价", attention = true)
-                            else reviewTrade(Confirmation.Place(order, fromChart = true, ticket = ticketReview))
+                            // This line submits the ticket itself, unlike an independent chart shortcut.
+                            else reviewTrade(Confirmation.Place(order, fromChart = !nativeDesktop || compact, ticket = ticketReview))
                         }
                         LineAction.EditDraftQuantity -> Unit
                         LineAction.CloseDraft -> if (compact) closeOrder() else showDraft = false
@@ -2199,7 +2209,26 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     // Minimizing hides only the form; the active draft remains editable on the chart.
                     val draftShown = active && displayedAccountId == accountId && accountContextCurrent() && if (compact) orderActive else showDraft
                     // Draft lines take a drop at once; pending orders and positions wait for the confirmation dialogs.
+                    val marketStop = if (nativeDesktop && draftShown && !busy && draft.kind == OrderKind.MARKET &&
+                        terms.tp == TicketUnit.R && quote != null && reducible == 0L && !brackets.controls(true)) {
+                        // Use the input ticket, not its changing, quote-derived size and R target.
+                        val identity = remember(orderSession, instrument, draft, terms, savedRule) { Any() }
+                        val snapshot = account
+                        MarketStopPreview(identity) { moved ->
+                            val input = moved.copy(takeProfit = null)
+                            val entry = if (input.side == Side.BUY) quote.ask else quote.bid
+                            try {
+                                val estimate = terms.copy(sl = TicketUnit.PRICE, stop = "").price(input, instrument,
+                                    session.account.currency, quote, savedRule, snapshot, hedging, null)
+                                estimate to OrderPreview(entry, marginKnown = false, feesKnown = false)
+                            } catch (e: IllegalArgumentException) {
+                                (if (sizeByRisk) input.copy(lotsHundredths = 0L) else input) to
+                                    OrderPreview(entry, errors = listOf(e.message ?: "无法计算订单预览"))
+                            }
+                        }
+                    } else null
                     val actions = ChartOrderActions(
+                        marketStopPreview = marketStop,
                         estimateDraft = { order ->
                             try {
                                 val estimated = if (nativeDesktop && terms.active && chartDraft != null) {
@@ -3349,7 +3378,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                     },
                     header = {
-                    if (plugin is TradovateBroker) UnknownTradeNotice(plugin.tradeResultUnknown)
                     // Other desktop systems keep their native title bar; the Windows frame supplies its own title slot.
                     if (showDesktopTitle && titleBarSlot == null) {
                         Row(Modifier.fillMaxWidth().height(40.dp).background(colors.Surface)
@@ -3466,6 +3494,23 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                         fun readyForWorkspace(target: String): Boolean {
                             return activeChart == target && restoring == null && chosenSymbol == symbol && accountContextCurrent()
+                        }
+                        // Opening a saved dock at startup is passive. Only an explicit click on
+                        // the order rail may request a preview after switching workspaces.
+                        var ticketTarget by remember(plugin) { mutableStateOf<String?>(null) }
+                        fun revealTicket(target: String) {
+                            if (!nativeDesktop || accountOperationPending()) return
+                            if (readyForWorkspace(target)) showDraft = true
+                            else {
+                                activateChart(target)
+                                ticketTarget = target
+                            }
+                        }
+                        LaunchedEffect(ticketTarget, activeChart, orderSession, restoring) {
+                            val target = ticketTarget ?: return@LaunchedEffect
+                            if (activeChart == target && restoring != null) return@LaunchedEffect
+                            if (readyForWorkspace(target)) showDraft = true
+                            ticketTarget = null
                         }
                         fun workInWorkspace(target: String, action: () -> Unit) {
                             if (accountOperationPending()) { showNotice("请先完成当前交易操作", attention = true); return }
@@ -3620,9 +3665,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             help = workspaceHelp.takeIf { desktopStyle },
                             contextOrderRequest = contextOrderRequest,
                             floatingOrder = fullscreenTicket,
+                            onTicketOpened = { revealTicket(mainTarget) },
                             toggleFloatingOrder = if (floatingMode) ({
                                 fullscreenTicket = !fullscreenTicket
-                                if (fullscreenTicket) {
+                                if (fullscreenTicket && tablet) {
                                     if (activeChart != mainTarget) activateChart(mainTarget) else showDraft = true
                                 }
                             }) else null,
@@ -3776,12 +3822,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         Box(Modifier.weight(1f).fillMaxWidth()) {
                                             DetachedWorkspace(id,
                                                 floatingOrder = detachedFullscreenTicket[id] == true,
+                                                onTicketOpened = { revealTicket(target) },
                                                 toggleFloatingOrder = if (floatingMode) ({
                                                     if (detachedFullscreenTicket[id] == true) detachedFullscreenTicket.remove(id)
-                                                    else {
-                                                        detachedFullscreenTicket[id] = true
-                                                        if (activeChart == target) showDraft = true
-                                                    }
+                                                    else detachedFullscreenTicket[id] = true
                                                 }) else null,
                                                 chart = { m -> workspaceView(id, m, false) },
                                                 market = { m, close -> MarketWatch(plugin, market, childAccount, slot?.symbol ?: symbol,
@@ -3948,6 +3992,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (showCommunity && !nativeDesktop && (!desktop || chartFullscreen)) socialWindow(Modifier.fillMaxSize())
                 if (!showCommunity && immersive && (cleanLandscape || focusedPlot) && !orderActive)
                     LandscapeRestore(landscapeLeft) { cleanLandscape = false; focusedPlot = false }
+                // This warning belongs to the entire TDV login. Keep it independent of the
+                // active account, dock and trade receipt, without remeasuring the workspace.
+                if (plugin is TradovateBroker) {
+                    Box(Modifier.align(Alignment.TopCenter).safeDrawingPadding()
+                        .padding(start = 12.dp, end = 12.dp, top = if (desktop) 60.dp else 8.dp).widthIn(max = 540.dp)) {
+                        UnknownTradeNotice(plugin.tradeResultUnknown)
+                    }
+                }
                 if (noticeWindow.value == null) notices(if (desktop) 72.dp else if (keyboardOpen) 8.dp else 56.dp, observedHeight * .65f, desktop)
                 if (desktop && showOverview) {
                     Dialog(onDismissRequest = { showOverview = false }) {

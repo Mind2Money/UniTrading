@@ -94,6 +94,7 @@ internal fun DesktopWorkspace(
     toggleFloatingOrder: (() -> Unit)? = null,
     ticketOverlay: @Composable () -> Unit = {},
     onCompactOrderOpen: (() -> Unit)? = null,
+    onTicketOpened: () -> Unit = {},
     tablet: Boolean = false,
     tabletSlot: TabletSlot? = null,
     socialVisible: Boolean = false,
@@ -343,6 +344,11 @@ internal fun DesktopWorkspace(
                                     RailToggle(AppIcons.OrderEntry, "下单", "rail-order", if (toggleFloatingOrder != null) floatingOrder else orderSelected || (WorkspacePanel.ORDER in detached && preferred.orderOpen)) {
                                         showSocial(false)
                                         if (showAlerts && tabletSlot != null) onOpenAlerts?.invoke()
+                                        if (desktop && when {
+                                                toggleFloatingOrder != null -> !floatingOrder
+                                                onCompactOrderOpen != null && !wide -> true
+                                                else -> !preferred.orderOpen
+                                            }) onTicketOpened()
                                         if (toggleFloatingOrder != null) {
                                             if (overlay) tabletSlot?.dismiss()
                                             toggleFloatingOrder()

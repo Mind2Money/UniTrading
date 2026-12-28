@@ -64,6 +64,7 @@ internal fun TicketTradePreview(control: TicketChartControl, editor: TicketEdito
     val currentStop by rememberUpdatedState(start)
     val update by rememberUpdatedState(change)
     var moving by remember(editor, spec, draft, terms, ready) { mutableStateOf<Long?>(null) }
+    var dragEntry by remember(editor, spec, draft, terms, ready) { mutableStateOf<Long?>(null) }
     val gesture = if (!ready) Modifier else Modifier.pointerHoverIcon(PointerIcon.Hand)
         .pointerInput(editor, spec, draft, terms, ready) {
             var origin = 0L
@@ -72,6 +73,7 @@ internal fun TicketTradePreview(control: TicketChartControl, editor: TicketEdito
             detectVerticalDragGestures(
                 onDragStart = {
                     origin = currentEntry ?: 0L
+                    if (draft.kind == OrderKind.MARKET && terms.tp == TicketUnit.R) dragEntry = origin
                     stop = currentStop
                     distance = 0f
                 },
@@ -80,10 +82,14 @@ internal fun TicketTradePreview(control: TicketChartControl, editor: TicketEdito
                     distance += amount
                     moving = draggedTicketStop(spec, draft.side, origin, stop, (distance / 4.dp.toPx()).roundToLong())
                 },
-                onDragCancel = { moving = null },
+                onDragCancel = {
+                    moving = null
+                    dragEntry = null
+                },
                 onDragEnd = {
                     val price = moving
                     moving = null
+                    dragEntry = null
                     val now = currentEntry
                     if (price != null && now != null && price != stop &&
                         (if (buy) now - price else price - now) / spec.tickSize >= maxOf(1L, spec.minStopTicks)) {
@@ -93,6 +99,7 @@ internal fun TicketTradePreview(control: TicketChartControl, editor: TicketEdito
                 },
             )
         }
+    val shownEntry = dragEntry ?: entry
     val shown = moving ?: start
     val hint = if (buy) t("向下拖动设置止损", "Drag down to set stop") else t("向上拖动设置止损", "Drag up to set stop")
     val shape = RoundedCornerShape(10.dp)
@@ -115,10 +122,10 @@ internal fun TicketTradePreview(control: TicketChartControl, editor: TicketEdito
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val label = if (buy) t("买入", "Buy") else t("卖出", "Sell")
-            Text("$label  " + (entry?.let(spec::formatPrice) ?: "—"), color = c.Ink, fontSize = (ui.bodySp + 1).sp,
+            Text("$label  " + (shownEntry?.let(spec::formatPrice) ?: "—"), color = c.Ink, fontSize = (ui.bodySp + 1).sp,
                 fontWeight = FontWeight.Medium, modifier = Modifier.testTag("ticket-preview-entry"))
             Spacer(Modifier.weight(1f).height(1.dp).background(c.Border.copy(alpha = .55f)))
-            val target = priced?.takeProfit?.takeIf { moving == null }?.let(spec::formatPrice)
+            val target = priced?.takeProfit?.takeIf { moving == null && dragEntry == null }?.let(spec::formatPrice)
                 ?: if (terms.tp == TicketUnit.R && terms.target.isNotBlank()) "${terms.target}R" else "—"
             Text("TP  $target", Modifier.testTag("ticket-preview-tp"), color = if (target == "—") c.Muted else c.Profit,
                 fontSize = (ui.bodySp + 1).sp, fontWeight = FontWeight.Medium, maxLines = 1)
@@ -134,8 +141,8 @@ internal fun TicketTradePreview(control: TicketChartControl, editor: TicketEdito
             val description = when {
                 !ready -> if (busy) t("处理中", "Busy") else t("等待有效入场价", "Waiting for entry")
                 shown == null -> hint
-                entry == null -> "—"
-                else -> (abs(entry - shown) / spec.tickSize).toString() + t(" 跳 · 上下拖动", " ticks · Drag")
+                shownEntry == null -> "—"
+                else -> (abs(shownEntry - shown) / spec.tickSize).toString() + t(" 跳 · 上下拖动", " ticks · Drag")
             }
             Text(description, Modifier.weight(1f), color = stopColor, fontSize = ui.bodySp.sp,
                 maxLines = 1, textAlign = TextAlign.End, overflow = TextOverflow.Ellipsis)

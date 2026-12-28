@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.unitrading.app.TicketTerms
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -64,8 +65,20 @@ internal enum class MobileOrderPanelState { CLOSED, EDITING, MINIMIZED }
 /** Per-symbol session retained while browsing other charts within the same account. */
 internal class MobileOrderSession(instrument: Instrument) {
     var editor: TicketEditor? = null
-    val draft = mutableStateOf(OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10"))
+    private val initialDraft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
+    val draft = mutableStateOf(initialDraft)
     val panelState = mutableStateOf(MobileOrderPanelState.CLOSED)
+    val previewVisible = mutableStateOf(false)
+
+    // The acknowledgement can arrive after the user has moved to a different chart or
+    // edited this ticket. Only consume the exact revision submitted from this session.
+    fun startNextTicket(submitted: OrderDraft, source: TicketEditor, terms: TicketTerms) {
+        if (editor !== source || draft.value !== submitted || source.terms !== terms) return
+        draft.value = initialDraft
+        source.lastRisk = ""
+        source.terms = source.initialTerms()
+        previewVisible.value = true
+    }
 }
 
 /**
