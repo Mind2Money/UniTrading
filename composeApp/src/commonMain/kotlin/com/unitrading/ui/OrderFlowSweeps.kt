@@ -16,40 +16,74 @@ internal val sweepOrder = compareBy<TapePrint>(
     { it.trade.timeMs }, { it.trade.timeUs ?: 0L }, { it.trade.tradeId }, { it.sequence },
 )
 
+// Both calibration and grouping use exactly the same direction and price constraints.
+private fun adjacentMicros(left: TapePrint, right: TapePrint, tick: Long): Long {
+    val a = left.trade
+    val b = right.trade
+    val side = a.aggressor ?: return -1L
+    if (side != b.aggressor) return -1L
+    val move = if (side == Side.BUY) b.price - a.price else a.price - b.price
+    if (move < 0 || move / tick > 8) return -1L
+    return (b.timeUs ?: b.timeMs * 1_000) - (a.timeUs ?: a.timeMs * 1_000)
+}
+
+/** P75 of positive, sub-50 ms intervals. Timestamp ties carry no information about timing.
+ * The upper edge of the selected bucket matches the strict (gap < width) sweep rule.
+ */
+internal fun estimateGapMs(prints: List<TapePrint>, tick: Long): Long? {
+    val ordered = if ((1 until prints.size).any { sweepOrder.compare(prints[it - 1], prints[it]) > 0 })
+        prints.sortedWith(sweepOrder) else prints
+    val buckets = IntArray(50)
+    var count = 0
+    for (i in 1 until ordered.size) {
+        val us = adjacentMicros(ordered[i - 1], ordered[i], tick)
+        if (us in 1L until 50_000L) {
+            buckets[(us / 1_000).toInt()]++
+            count++
+        }
+    }
+    if (count < 32) return null
+    var rank = count - count / 4
+    for (i in buckets.indices) {
+        rank -= buckets[i]
+        if (rank <= 0) return i + 1L
+    }
+    return null
+}
+
 /**
  * A chronological, non-overlapping estimate of sweeps from prints. A trade ID identifies an
  * execution, not its parent market order. Never jump over an intervening opposite or unknown print.
  * The order-flow collector owns this index. Published bubbles and their parts are immutable.
  */
-internal class SweepBubbles(private val settings: BubbleSettings, private val placement: SweepPrice) {
+internal class SweepBubbles(
+    private val settings: BubbleSettings,
+    private val placement: SweepPrice,
+    adjacentMs: Long = 5L,
+) {
     init { require(settings.window != BubbleWindow.SINGLE) }
 
-    private val width = settings.window.millis
-    // The fitted five-millisecond sweep limits the gap between consecutive prints,
-    // not the lifetime of the whole run. Other windows retain their existing rules.
+    // MS_5 is the fitted sweep preset. Its adjustable width limits each gap,
+    // while the other windows still bound the lifetime of the whole run.
     private val adjacent = settings.window == BubbleWindow.MS_5
+    private val width = if (adjacent) adjacentMs.also { require(it in 1L..1000L) } else settings.window.millis
     private var contract: TradeContract? = null
     private val rows = ArrayDeque<TapePrint>()
     private var visible = emptyList<TradeBubble>()
     private var pending = 0
 
     private fun contiguous(left: TapePrint, right: TapePrint, tick: Long): Boolean {
+        if (adjacent) return adjacentMicros(left, right, tick) in 0L until width * 1_000
         val a = left.trade
         val b = right.trade
         val side = a.aggressor ?: return false
         if (side != b.aggressor) return false
-        if (adjacent) {
-            val leftUs = a.timeUs ?: a.timeMs * 1_000
-            val rightUs = b.timeUs ?: b.timeMs * 1_000
-            if (rightUs - leftUs >= width * 1_000) return false
-        } else {
-            if (b.timeMs - a.timeMs >= width) return false
-            if (!settings.sliding && a.timeMs.floorDiv(width) != b.timeMs.floorDiv(width)) return false
-        }
+        if (b.timeMs - a.timeMs >= width) return false
+        if (!settings.sliding && a.timeMs.floorDiv(width) != b.timeMs.floorDiv(width)) return false
         if (a.price == b.price) return true
         val move = if (side == Side.BUY) b.price - a.price else a.price - b.price
         // TradeWindow has already checked the tick alignment of both positive prices.
-        return if (adjacent) move > 0 && move / tick <= 8 else move == tick
+        return move == tick
     }
 
     private fun makeBubble(source: TradeContract, start: Int, end: Int, volume: Long): TradeBubble {

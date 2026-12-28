@@ -9,13 +9,17 @@ import com.unitrading.broker.marketdata.TradePacket
 import com.unitrading.broker.marketdata.TradeStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.yield
+import kotlin.time.TimeSource
 
 private const val TICK_BAR = 1
 private const val NUM_TRADES = 119204
 private const val BID_VOLUME = 119213
 private const val ASK_VOLUME = 119214
 private const val PAGE_SIZE = 10_000
+private const val MIN_REQUEST_GAP_MS = 350L
+private const val FIRST_SLICE_MS = 180_000L
+private const val BASE_SLICE_MS = 900_000L
+private const val MAX_SLICE_MS = 3_600_000L
 
 /** R | Protocol 206, one trade per bar. Bound both ends, even when the venue has no trades today. */
 internal fun ProtoWriter.tapeRequest(spec: RithmicSpec, from: Long, before: Long) {
@@ -27,26 +31,49 @@ internal fun ProtoWriter.tapeRequest(spec: RithmicSpec, from: Long, before: Long
     string(RangeBarFields.SPECIFIER, "1")
     int32(Rf.START_INDEX, (from / 1_000).toInt())
     int32(Rf.FINISH_INDEX, ((before + 999) / 1_000).toInt())
-    int32(Rf.USER_MAX_COUNT, PAGE_SIZE)
-    // Select the latest N rows but retain exchange order inside each page (including ties).
-    int32(Rf.DIRECTION, RangeBarFields.DIRECTION_LAST)
+    // Same one-trade request as the standalone tick exporter. Walk backwards by
+    // interval, not by reversing the venue's print order or capping the whole day.
+    int32(Rf.DIRECTION, 1)
     int32(Rf.TIME_ORDER, RithmicEnums.TIME_ORDER_FORWARDS)
+    int32(153642, 1)
 }
 
-private fun ProtoMessage.singleStamp(field: Int): Long? {
-    val stamp = long(field) ?: return null
-    return stamp.takeIf { values(field).all { (it as? ProtoValue.Varint)?.value == stamp } }
+/** The final timestamp is the execution. The opening stamp may be the request boundary.
+ * Gateways can encode repeated int32 either as separate varints or packed bytes. */
+private fun ProtoMessage.closeStamp(field: Int): Long? {
+    var result: Long? = null
+    for (value in values(field)) when (value) {
+        is ProtoValue.Varint -> result = value.value
+        is ProtoValue.Bytes -> {
+            var offset = 0
+            while (offset < value.value.size) {
+                var decoded = 0L
+                var shift = 0
+                while (true) {
+                    if (offset >= value.value.size || shift > 28) return null
+                    val b = value.value[offset++].toInt() and 255
+                    decoded = decoded or ((b and 127).toLong() shl shift)
+                    if (b < 128) break
+                    shift += 7
+                }
+                if (decoded > Int.MAX_VALUE) return null
+                result = decoded
+            }
+        }
+        else -> return null
+    }
+    return result
 }
 
 private fun ProtoMessage.replayTrade(spec: RithmicSpec): MarketTrade? {
-    if (str(Rf.SYMBOL)?.trim()?.let { it != spec.instrument.symbol } == true ||
-        str(Rf.EXCHANGE)?.trim()?.let { it != spec.exchange } == true ||
+    if (str(Rf.SYMBOL)?.trim()?.takeIf { it.isNotEmpty() }?.let { it != spec.instrument.symbol } == true ||
+        str(Rf.EXCHANGE)?.trim()?.takeIf { it.isNotEmpty() }?.let { it != spec.exchange } == true ||
         int(Rf.BAR_TYPE)?.let { it != TICK_BAR } == true ||
         int(RangeBarFields.SUBTYPE)?.let { it != RangeBarFields.REGULAR } == true ||
-        str(RangeBarFields.SPECIFIER)?.trim()?.let { it != "1" } == true ||
+        str(RangeBarFields.SPECIFIER)?.trim()?.takeIf { it.isNotEmpty() }?.let { it != "1" } == true ||
         long(NUM_TRADES)?.let { it != 1L } == true) return null
-    val sec = singleStamp(RangeBarFields.BAR_SECONDS)?.takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return null
-    val usecs = if (has(RangeBarFields.BAR_USECS)) singleStamp(RangeBarFields.BAR_USECS) ?: return null else 0L
+    val sec = closeStamp(RangeBarFields.BAR_SECONDS)?.takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return null
+    val usecs = if (has(RangeBarFields.BAR_USECS)) closeStamp(RangeBarFields.BAR_USECS) ?: return null else 0L
     if (usecs !in 0..999_999) return null
     val price = double(Rf.CLOSE_PRICE)?.let(spec.scale::units)
         ?.takeIf { it > 0 && it % spec.instrument.tickSize == 0L } ?: return null
@@ -68,39 +95,33 @@ private fun ProtoMessage.replayTrade(spec: RithmicSpec): MarketTrade? {
         timeUs = if (has(RangeBarFields.BAR_USECS)) sec * 1_000_000 + usecs else null)
 }
 
-internal data class TapePage(val trades: List<MarketTrade>, val next: Long?, val incomplete: Boolean)
+internal data class TapePage(val trades: List<MarketTrade>, val splitAt: Long?, val incomplete: Boolean)
 
-/** Page boundaries are whole seconds. Re-read a split earliest second in full, preserving identical prints. */
+/** Only accept a whole, disjoint half-open interval. Some servers include the finish
+ * second. Others silently truncate at a multiple of 10,000 even with a success code. */
 internal fun tapePage(parts: List<ProtoMessage>, spec: RithmicSpec, from: Long, before: Long,
                       limit: Int = PAGE_SIZE): TapePage {
     val missing = TapePage(emptyList(), null, true)
     if (parts.lastOrNull()?.rpCode()?.firstOrNull() !in listOf("0", "7")) return missing
     val rows = mutableListOf<MarketTrade>()
     var count = 0
-    var more = false
     var invalid = false
-    var earliest = Long.MAX_VALUE
     for (row in parts) {
         if (row.templateId != Rt.RESPONSE_TICK_BAR_REPLAY ||
             row.strings(Rf.RQ_HANDLER_RP_CODE).firstOrNull()?.let { it != "0" && it != "7" } == true) return missing
-        if (!row.str(Rf.REQUEST_KEY).isNullOrBlank()) more = true
         if (!row.has(RangeBarFields.BAR_SECONDS) && !row.has(Rf.CLOSE_PRICE) && !row.has(RangeBarFields.VOLUME)) continue
         count++
         val trade = row.replayTrade(spec)
         if (trade == null) { invalid = true; continue }
-        earliest = minOf(earliest, trade.timeMs)
         if (trade.timeMs in from until before) rows.add(trade)
     }
-    if (count < limit && !more || earliest < from) return TapePage(rows, null, invalid)
-    if (earliest == Long.MAX_VALUE) return missing
-    val boundary = (earliest / 1_000 + 1) * 1_000
-    // A saturated second cannot be paged at a finer granularity. Keep what was
-    // received, mark a gap and still walk back to the opening print.
-    if (boundary >= before) {
-        val prior = minOf(before - 1, earliest).floorDiv(1_000L) * 1_000
-        return TapePage(rows, prior.takeIf { it > from }, true)
+    if (count > 0 && count % limit == 0) {
+        val start = from / 1_000
+        val finish = (before + 999) / 1_000
+        if (finish - start <= 1) return TapePage(rows, null, true)
+        return TapePage(emptyList(), ((start + finish) / 2) * 1_000, false)
     }
-    return TapePage(rows.filter { it.timeMs >= boundary }, boundary, invalid)
+    return TapePage(rows, null, invalid)
 }
 
 /**
@@ -121,17 +142,17 @@ internal class TapeJoin(private val day: CmeElectronicSession) {
     }
 
     fun history(page: TapePage): TradePacket {
-        // The cursor sends disjoint half-open ranges. A successful recent probe can
-        // precede an older range, so lastHistory only guards late live duplicates.
+        // The cursor sends disjoint half-open ranges. Newer windows arrive first,
+        // so lastHistory only guards late live duplicates.
         val trades = page.trades.filter { day.contains(it.timeMs) && it.timeMs < firstLive }
         trades.maxOfOrNull { it.timeMs }?.let { lastHistory = maxOf(lastHistory, it) }
         return TradePacket(trades, incomplete = page.incomplete)
     }
 }
 
-/** One replay per shared stream. Only a validated, published page advances the cursor.
- * A manual retry resumes the failed range with the original live cutoff, without a new ticker.
- */
+/** Keep the ticker active. The first small request paints recent candles quickly.
+ * Every accepted range belongs to one trading date. Retry only the failing slice,
+ * except when an entire fresh session returned no prints and needs another pass. */
 internal suspend fun replayTapeDay(
     plant: RithmicPlant,
     stream: TradeStream,
@@ -140,83 +161,109 @@ internal suspend fun replayTapeDay(
     cutoff: Long,
     current: () -> Boolean,
 ) {
-    stream.historyState(TapeReplayStatus.LOADING)
-    for (interval in stream.historyIntervals.asReversed()) {
-        if (!current()) return
-        val from = maxOf(interval.openMs, stream.historyFromMs)
-        val before = minOf(interval.closeMs, cutoff)
-        if (from < before) replayInterval(plant, stream, join, spec, from, before, current)
+    val fromMs = stream.historyFromMs
+    val ranges = stream.historyIntervals.asReversed().mapNotNull {
+        val from = maxOf(it.openMs, fromMs)
+        val before = minOf(it.closeMs, cutoff)
+        if (from < before) from to before else null
     }
-    if (current()) stream.historyState(TapeReplayStatus.FINISHED)
-}
+    var previousRequest: kotlin.time.TimeMark? = null
+    var accepted = 0L
+    var emptyRetries = 0
 
-private suspend fun replayInterval(
-    plant: RithmicPlant, stream: TradeStream, join: TapeJoin, spec: RithmicSpec,
-    from: Long, cutoff: Long, current: () -> Boolean,
-) {
-    var before = cutoff
-    var failures = 0
-    var probeRecent = false
-    val recentWidth = 15 * 60_000L
-    while (from < before && current()) {
-        // A venue may return an empty success for a long interval. Only try the recent
-        // slice after two empty responses, and keep the earlier interval for backfill.
-        val start = if (probeRecent) before - recentWidth else from
-        var failure: TapeReplayStatus? = null
-        val page = try {
-            val messages = plant.checkedRequest(Rt.REQUEST_TICK_BAR_REPLAY, 45_000, { current() }) {
-                tapeRequest(spec, start, before)
+    suspend fun requestSlice(start: Long, end: Long): TapePage? {
+        var retried = false
+        while (current()) {
+            previousRequest?.let { delay(MIN_REQUEST_GAP_MS - it.elapsedNow().inWholeMilliseconds) }
+            if (!current()) return null
+            previousRequest = TimeSource.Monotonic.markNow()
+            val problem = try {
+                val messages = plant.checkedRequest(Rt.REQUEST_TICK_BAR_REPLAY, 45_000, { current() }) {
+                    tapeRequest(spec, start, end)
+                }
+                if (!current()) return null
+                val page = tapePage(messages, spec, start, end)
+                if (!page.incomplete || page.trades.isNotEmpty()) return page
+                TapeReplayStatus.INVALID
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: RithmicRemoteException) {
+                when (error.code) {
+                    "stale", "closed" -> return null
+                    "timeout" -> TapeReplayStatus.TIMEOUT
+                    "continuation" -> TapeReplayStatus.INVALID
+                    else -> TapeReplayStatus.REJECTED
+                }
+            } catch (_: Exception) {
+                TapeReplayStatus.FAILED
             }
-            if (!current()) return
-            tapePage(messages, spec, start, before)
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: RithmicRemoteException) {
-            // Rejections (including history limits and permission errors) require an
-            // explicit retry. Do not resubmit the request on each incoming ticker event.
-            failure = when (error.code) {
-                "stale", "closed" -> return
-                "timeout" -> TapeReplayStatus.TIMEOUT
-                else -> TapeReplayStatus.REJECTED
+            if (!current()) return null
+            if (!retried && (problem == TapeReplayStatus.TIMEOUT || problem == TapeReplayStatus.FAILED)) {
+                retried = true
+                stream.historyState(TapeReplayStatus.RETRYING)
+                delay(1_000)
+            } else {
+                stream.historyState(problem)
+                if (!stream.awaitReplayRetry() || !current()) return null
+                retried = false
             }
-            null
-        } catch (_: Exception) {
-            failure = TapeReplayStatus.FAILED
-            null
+            stream.expectHistory()
+        }
+        return null
+    }
+
+    stream.expectHistory()
+    while (current()) {
+        var width = FIRST_SLICE_MS
+        for ((from, cutoffMs) in ranges) {
+            var before = cutoffMs
+            while (from < before && current()) {
+                val start = maxOf(from, ((before + 999) / 1_000) * 1_000 - width)
+                val pending = ArrayDeque<Pair<Long, Long>>()
+                pending.addLast(start to before)
+                var count = 0
+                while (pending.isNotEmpty()) {
+                    val (lo, hi) = pending.removeLast()
+                    val page = requestSlice(lo, hi) ?: return
+                    val mid = page.splitAt
+                    if (mid != null) {
+                        pending.addLast(lo to mid)
+                        pending.addLast(mid to hi)
+                        continue
+                    }
+                    if (page.trades.isNotEmpty() || page.incomplete) {
+                        count += page.trades.size
+                        accepted += page.trades.size
+                        stream.sendHistory { join.history(page) }
+                    }
+                    stream.reportHistory(lo, accepted)
+                }
+                // Sparse overnight periods need fewer round trips. During bursts keep
+                // the next interval small enough to avoid a large replay response.
+                width = when {
+                    count >= 8_000 -> maxOf(FIRST_SLICE_MS, width / 2)
+                    width < BASE_SLICE_MS -> BASE_SLICE_MS
+                    count < 2_000 -> minOf(width * 2, MAX_SLICE_MS)
+                    count > 5_000 -> maxOf(FIRST_SLICE_MS, width / 2)
+                    else -> width
+                }
+                before = start
+            }
         }
         if (!current()) return
-        // An entire page may belong to the split second. In that case the cursor
-        // still advances and the next request will read that second in full.
-        // The earlier part of a quiet session, or a small uncached tail, may contain no prints.
-        if (page != null && !page.incomplete && page.trades.isEmpty() && page.next == null &&
-            (before < cutoff || stream.historyFromMs > stream.contract.tradingDay.openMs)) return
-        if (page == null || (page.trades.isEmpty() && page.next == null)) {
-            val reason = failure ?: if (page?.incomplete == true) TapeReplayStatus.INVALID else TapeReplayStatus.EMPTY
-            val transient = reason == TapeReplayStatus.EMPTY || reason == TapeReplayStatus.TIMEOUT ||
-                reason == TapeReplayStatus.FAILED
-            val tryRecent = reason == TapeReplayStatus.EMPTY && failures == 1 &&
-                before == cutoff && before - from > recentWidth
-            if ((transient && failures == 0) || tryRecent) {
-                probeRecent = tryRecent
-                failures++
-                stream.historyState(TapeReplayStatus.RETRYING)
-                delay(1_000L * failures)
-            } else {
-                stream.historyState(reason)
-                if (!stream.awaitReplayRetry() || !current()) return
-                probeRecent = false
-                failures = 0
-            }
-            continue
+        if (accepted > 0 || ranges.isEmpty() || fromMs > stream.contract.tradingDay.openMs) {
+            stream.historyState(TapeReplayStatus.FINISHED)
+            return
         }
-
-        val next = page.next ?: start
-        probeRecent = false
-        if (failures != 0) stream.historyState(TapeReplayStatus.LOADING)
-        failures = 0
-        stream.sendHistory { join.history(page) }
-        check(next in from until before)
-        before = next
-        yield()
+        if (emptyRetries == 0) {
+            emptyRetries++
+            stream.historyState(TapeReplayStatus.RETRYING)
+            delay(1_000)
+        } else {
+            stream.historyState(TapeReplayStatus.EMPTY)
+            if (!stream.awaitReplayRetry() || !current()) return
+            emptyRetries = 0
+        }
+        stream.expectHistory()
     }
 }

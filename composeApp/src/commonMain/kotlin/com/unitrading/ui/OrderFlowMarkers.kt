@@ -1,6 +1,17 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -52,6 +63,31 @@ internal fun DrawScope.drawFlowMarker(shape: BubbleShape, center: Offset, radius
     path.close()
     drawPath(path, fill)
     drawPath(path, tint, style = edge)
+}
+
+private val sizeLabel = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+
+internal fun DrawScope.drawZoneMarker(
+    rule: ZoneRule, center: Offset, radius: Float, tint: Color, lots: Long, meter: TextMeasurer,
+) {
+    drawFlowMarker(rule.shape, center, radius, tint)
+    if (radius <= 0f || !rule.showsSize(lots)) return
+    val label = meter.measure(shortVolume(lots), sizeLabel)
+    val wide = rule.shape == BubbleShape.CIRCLE || rule.shape == BubbleShape.SQUARE
+    val fit = minOf(1f, radius * (if (wide) 1.62f else 1.02f) / label.size.width, 1.45f * radius / label.size.height)
+    val at = center + Offset(0f, rule.shape.labelOffset(radius))
+    scale(fit, fit, at) {
+        drawText(label, contentOn(tint), at - Offset(label.size.width / 2f, label.size.height / 2f))
+    }
+}
+
+/** Only the badge follows label visibility. The execution size remains readable in the list. */
+@Composable
+internal fun BubbleBadge(rule: ZoneRule, tint: Color, lots: Long, modifier: Modifier = Modifier) {
+    val meter = rememberTextMeasurer(cacheSize = 2)
+    Canvas(modifier.size((22.dp * rule.scale).coerceIn(12.dp, 32.dp))) {
+        drawZoneMarker(rule, center, size.minDimension * .45f, tint, lots, meter)
+    }
 }
 
 /** Reserve only the visible part of a centered marker, including markers on plot edges.

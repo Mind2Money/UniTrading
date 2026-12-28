@@ -20,8 +20,28 @@ internal class RithmicPlant(
     private val onClosed: (String) -> Unit,
     private val historyScheduler: HistoryReplayScheduler? = null,
 ) {
-    private class Pending(val key: String? = null, val leases: List<HistoryReplayScheduler.Lease> = emptyList(),
-        val parts: MutableList<ProtoMessage> = mutableListOf(), val waiter: CompletableDeferred<List<ProtoMessage>> = CompletableDeferred())
+    private class Pending(val id: String, val key: String?, val leases: List<HistoryReplayScheduler.Lease>) {
+        val parts = mutableListOf<ProtoMessage>()
+        val waiter = CompletableDeferred<List<ProtoMessage>>()
+        var tick: TickRequest? = null
+    }
+
+    /** 206 also carries range bars. Only a regular, one-trade replay uses the tape protocol. */
+    private class TickRequest(val query: ProtoMessage) {
+        val tape = query.int(Rf.BAR_TYPE) == 1 && query.str(RangeBarFields.SPECIFIER) == "1" &&
+            query.int(RangeBarFields.SUBTYPE) == RangeBarFields.REGULAR
+        var rows = 0
+        var lastResume = -1
+        var resumes = 0
+        val acknowledgements = mutableSetOf<String>()
+
+        fun matches(reply: ProtoMessage): Boolean =
+            (!reply.has(Rf.SYMBOL) || reply.str(Rf.SYMBOL)?.trim() == query.str(Rf.SYMBOL)) &&
+            (!reply.has(Rf.EXCHANGE) || reply.str(Rf.EXCHANGE)?.trim() == query.str(Rf.EXCHANGE)) &&
+            (!reply.has(Rf.BAR_TYPE) || reply.int(Rf.BAR_TYPE) == 1) &&
+            (!reply.has(RangeBarFields.SUBTYPE) || reply.int(RangeBarFields.SUBTYPE) == RangeBarFields.REGULAR) &&
+            (!reply.has(RangeBarFields.SPECIFIER) || reply.str(RangeBarFields.SPECIFIER)?.trim() == "1")
+    }
     private val pending = mutableMapOf<String, Pending>()
     private val replayByKey = mutableMapOf<String, Pending>()
     private val lock = Mutex()
@@ -63,24 +83,95 @@ internal class RithmicPlant(
         }
     }
 
+    private suspend fun remove(entry: Pending) = lock.withLock {
+        if (pending[entry.id] === entry) pending.remove(entry.id)
+        entry.key?.let { if (replayByKey[it] === entry) replayByKey.remove(it) }
+    }
+
+    private suspend fun fail(entry: Pending, code: String, reason: String) {
+        remove(entry)
+        entry.waiter.completeExceptionally(RithmicRemoteException(code, reason))
+        entry.leases.forEach { it.release() }
+    }
+
+    /** A 207 with only a request key pauses the original replay. Keep its scheduler lease.
+     * Do not wait for 211 on the socket reader: the following 207s retain the original ID. */
+    private suspend fun resumeTape(entry: Pending, tick: TickRequest, key: String) {
+        if (tick.rows == tick.lastResume || key.isBlank() || key.length > 512 || tick.resumes >= 512) {
+            fail(entry, "continuation", "Rithmic 逐笔历史续传未前进或续传标识无效")
+            return
+        }
+        tick.lastResume = tick.rows
+        tick.resumes++
+        val id = lock.withLock {
+            if (pending[entry.id] !== entry) return
+            "ut${++sequence}"
+        }
+        tick.acknowledgements.add(id)
+        send(REQUEST_RESUME) { string(Rf.USER_MSG, id); string(Rf.REQUEST_KEY, key) }
+    }
+
     /** Returns true when the server forced a logout and the reader must stop. */
     private suspend fun dispatch(message: ProtoMessage): Boolean {
         when (message.templateId) {
             Rt.RESPONSE_HEARTBEAT, Rt.REQUEST_HEARTBEAT -> return false
             Rt.FORCED_LOGOUT -> { onEvent(message); return true }
         }
-        val id = message.userMsg()
-        val waiting = if (id != null) lock.withLock { pending[id] } else null
+        val id = message.userMsg()?.takeIf { it.isNotBlank() }
+        // Keep unsolicited quotes, account events and order updates off the request lock.
+        if (id == null && message.templateId != Rt.RESPONSE_TICK_BAR_REPLAY &&
+            message.templateId != RESPONSE_RESUME) {
+            onEvent(message)
+            return false
+        }
+        val waiting = lock.withLock {
+            when (message.templateId) {
+                Rt.RESPONSE_TICK_BAR_REPLAY -> if (id != null) pending[id]?.takeIf { it.tick != null }
+                else {
+                    // Some gateways omit user_msg on the data, key, or terminal packet.
+                    // Never guess between two 206 requests or route a range bar into the tape.
+                    pending.values.singleOrNull { it.tick != null }?.takeIf {
+                        val tick = it.tick
+                        tick != null && tick.tape && tick.matches(message)
+                    }
+                }
+                RESPONSE_RESUME -> pending.values.singleOrNull { request ->
+                    val ids = request.tick?.acknowledgements
+                    ids != null && if (id == null) ids.size == 1 else id in ids
+                }
+                Rt.REJECT -> id?.let { pending[it] ?: pending.values.firstOrNull { p ->
+                    p.tick?.acknowledgements?.contains(it) == true
+                } }
+                else -> id?.let { pending[it] }
+            }
+        }
         if (waiting == null) { onEvent(message); return false }
         if (message.templateId == Rt.REJECT) {
-            lock.withLock { pending.remove(id); waiting.key?.let { if (replayByKey[it] === waiting) replayByKey.remove(it) } }
-            waiting.waiter.completeExceptionally(RithmicRemoteException(message.rpCode().firstOrNull() ?: "reject", "Rithmic 拒绝了请求：${message.failureMessage()}"))
-            waiting.leases.forEach { it.release() }
+            fail(waiting, message.rpCode().firstOrNull() ?: "reject", "Rithmic 拒绝了请求：${message.failureMessage()}")
             return false
+        }
+        val tick = waiting.tick
+        if (message.templateId == RESPONSE_RESUME && tick != null) {
+            val code = message.rpCode().firstOrNull()
+            if (code != null && code != "0") fail(waiting, code, "Rithmic 拒绝了逐笔历史续传")
+            else if (code == "0") tick.acknowledgements.remove(id ?: tick.acknowledgements.single())
+            return false
+        }
+        if (message.templateId == Rt.RESPONSE_TICK_BAR_REPLAY && tick?.tape == true) {
+            val data = message.has(RangeBarFields.BAR_SECONDS) || message.has(Rf.CLOSE_PRICE) ||
+                message.has(RangeBarFields.VOLUME)
+            if (data) tick.rows++
+            else if (!message.isTerminal() && message.has(Rf.REQUEST_KEY)) {
+                val code = message.strings(Rf.RQ_HANDLER_RP_CODE).firstOrNull()
+                if (!tick.matches(message) || code != null && code != "0") {
+                    fail(waiting, code ?: "continuation", "Rithmic 逐笔历史续传响应异常")
+                } else resumeTape(waiting, tick, message.str(Rf.REQUEST_KEY).orEmpty())
+                return false
+            }
         }
         waiting.parts.add(message)
         if (message.isTerminal()) {
-            lock.withLock { pending.remove(id); waiting.key?.let { if (replayByKey[it] === waiting) replayByKey.remove(it) } }
+            remove(waiting)
             if (message.succeeded()) waiting.waiter.complete(waiting.parts.toList())
             else waiting.waiter.completeExceptionally(RithmicRemoteException(message.rpCode().first(), message.failureMessage()))
             waiting.leases.forEach { it.release() }
@@ -107,8 +198,8 @@ internal class RithmicPlant(
             val same = key?.let { replayByKey[it] }
             if (same != null) Triple("", same, true)
             else {
-                val next = Pending(key, leases)
                 val id = "ut${++sequence}"
+                val next = Pending(id, key, leases)
                 pending[id] = next
                 if (key != null) replayByKey[key] = next
                 Triple(id, next, false)
@@ -120,6 +211,10 @@ internal class RithmicPlant(
             val payload = ProtoWriter().int32(Rf.TEMPLATE_ID, templateId).string(Rf.USER_MSG, id).apply(build).toByteArray()
             sendLock.withLock {
                 if (beforeSend != null && !beforeSend()) throw RithmicRemoteException("stale","保护单或仓位已变化，未发送")
+                if (templateId == Rt.REQUEST_TICK_BAR_REPLAY) {
+                    val tick = TickRequest(decodeProto(payload))
+                    lock.withLock { entry.tick = tick }
+                }
                 submitted = true
                 wire.send(frameMessage(payload))
             }
@@ -211,6 +306,8 @@ internal class RithmicPlant(
     }
 
     companion object {
+        private const val REQUEST_RESUME = 210
+        private const val RESPONSE_RESUME = 211
         /** Template version used by the R | Protocol API dev kit 0.90.0.0 samples (August 2026). */
         const val TEMPLATE_VERSION = "5.55"
     }

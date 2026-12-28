@@ -44,6 +44,60 @@ class OrderFlowSweepsTest {
         assertEquals(30L, adjacent().apply(batch(listOf(trade(1, 0, 0, 20), trade(2, 4, 1, 10)))).single().size)
     }
 
+    @Test fun markerAppearanceIsIndependentOfEligibilityAndOfOtherZones() {
+        val base = BubbleZones()
+        val changed = base.withRule(BubbleZone.UPPER,
+            base.upper.copy(scale = 1.5f, labels = false, shape = BubbleShape.DIAMOND))
+            .withRule(BubbleZone.BODY, base.body.copy(labelMinimum = 42L, scale = .75f))
+        assertEquals(base.filters(), changed.filters())
+        assertTrue(!changed.upper.showsSize(300))
+        assertTrue(!changed.body.showsSize(41))
+        assertTrue(changed.body.showsSize(42))
+        assertTrue(!changed.lower.showsSize(4))
+        assertTrue(changed.lower.showsSize(5))
+        assertEquals(1f, changed.lower.scale)
+        assertTrue(!changed.styled(BubbleStyle(labels = false)).lower.showsSize(100))
+        assertTrue(changed.copy(body = changed.body.copy(minimum = 40L)).filters() != base.filters())
+        assertTrue(changed.copy(body = changed.body.copy(enabled = false)).filters() != base.filters())
+    }
+
+    @Test fun customGapUsesStrictMicrosecondBoundsAndRebuildsFromLocalTape() {
+        val model = FlowAccumulator()
+        val query = FlowQuery(Timeframe.M1, bubble = BubbleSettings(30, BubbleWindow.MS_5, true),
+            sweep = true, placement = SweepPrice.MID)
+        val prints = listOf(precise(1, 100, 0, 15), precise(2, 17_099, 8, 15), precise(3, 34_099, 9, 30))
+        val first = model.update(query, batch(prints))
+        assertEquals(listOf(30L), first.large.map { it.size })
+        val manual = model.update(query.copy(adjacentMs = 17))
+        assertEquals(listOf(30L, 30L), manual.large.map { it.size })
+        assertEquals(17L, manual.gapMs)
+        assertEquals(first.candles, manual.candles)
+        assertEquals(listOf(60L), model.update(query.copy(adjacentMs = 1000)).large.map { it.size })
+        assertEquals(first.large, model.update(query.copy(adjacentMs = null)).large)
+    }
+
+    @Test fun automaticGapOnlyUsesEligiblePairsAndStaysFixedUntilANewSnapshot() {
+        val model = FlowAccumulator()
+        val query = FlowQuery(Timeframe.M1, bubble = BubbleSettings(30, BubbleWindow.MS_5, true),
+            sweep = true, placement = SweepPrice.MID, adjacentMs = null)
+        fun series(stepUs: Long) = (0..32).map { precise(it + 1L, it * stepUs, it, 1) }
+        val invalid = (0..40).map { precise(it + 1L, it * 100L, -it, 1) }
+        assertEquals(null, estimateGapMs(invalid, 25))
+        assertEquals(null, estimateGapMs(series(0), 25))
+        assertEquals(null, estimateGapMs(series(50_000), 25))
+        assertEquals(1L, estimateGapMs(series(999), 25))
+        assertEquals(50L, estimateGapMs(series(49_999), 25))
+        val measured = series(7_000)
+        val early = model.update(query, batch(measured.dropLast(1)))
+        assertEquals(5L, early.gapMs)
+        val full = model.update(query, batch(measured.takeLast(1)))
+        assertEquals(8L, full.gapMs)
+        assertEquals(33L, full.large.single().size)
+        val live = (33..144).map { precise(it + 1L, 224_000L + (it - 32) * 200, it, 1) }
+        assertEquals(8L, model.update(query, batch(live)).gapMs)
+        assertEquals(1L, model.update(query, batch(live.asReversed()).copy(reset = true)).gapMs)
+    }
+
     @Test fun lateMicrosecondsRestoreTheExchangeOrderWithinOneMillisecond() {
         val later = precise(1, 970, 3, 15)
         val earlier = precise(2, 310, 0, 15)

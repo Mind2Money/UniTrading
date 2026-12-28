@@ -17,8 +17,12 @@ enum class TapeReplayStatus(val canRetry: Boolean = false) {
     LOADING, RETRYING, FINISHED, EMPTY(true), REJECTED(true), TIMEOUT(true), INVALID(true), FAILED(true)
 }
 
+/** Latest confirmed slice. This status never drives chart calculations. */
+data class TapeReplayProgress(val fromMs: Long, val trades: Long)
+
 interface TapeReplay {
     val replayStatus: StateFlow<TapeReplayStatus?>
+    val replayProgress: StateFlow<TapeReplayProgress?>? get() = null
     fun retryReplay()
 }
 
@@ -81,8 +85,13 @@ class SharedTradeFeed(
     fun current(symbol: String): TradeStream? =
         registry.value[symbol]?.takeIf { it.contract.session === session.value }
 
+    override fun trades(symbol: String): Flow<TradeBatch> = observeSymbol(symbol, preview = false)
+
+    /** The chart can display a partial session. Other consumers keep atomic replay semantics. */
+    fun chartTrades(symbol: String): Flow<TradeBatch> = observeSymbol(symbol, preview = true)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    override fun trades(symbol: String): Flow<TradeBatch> {
+    private fun observeSymbol(symbol: String, preview: Boolean): Flow<TradeBatch> {
         require(symbol.isNotBlank())
         return combine(session, catalog) { connection, book ->
             val dated = book.instruments.firstOrNull { it.symbol == symbol }?.executionSymbol
@@ -95,7 +104,7 @@ class SharedTradeFeed(
                 else -> days(instrument).flatMapLatest { intervals ->
                     val day = intervals.dayBounds()
                     if (day == null) flowOf(TradeBatch(null, TapeStatus.CLOSED))
-                    else observe(TradeContract(connection, instrument, day), intervals)
+                    else observe(TradeContract(connection, instrument, day), intervals, preview)
                 }.buffer(0)
             }
         }.buffer(0)
@@ -113,7 +122,7 @@ class SharedTradeFeed(
         }
     }.distinctUntilChanged()
 
-    private fun observe(key: TradeContract, intervals: List<CmeElectronicSession>): Flow<TradeBatch> = flow {
+    private fun observe(key: TradeContract, intervals: List<CmeElectronicSession>, preview: Boolean): Flow<TradeBatch> = flow {
         val name = key.instrument.symbol
         val stream = lock.withLock {
             if (key.session !== session.value) return@flow
@@ -132,7 +141,7 @@ class SharedTradeFeed(
             }
         }
         try {
-            stream.updates().collect { if (current(name) === stream) emit(it) }
+            stream.updates(preview).collect { if (current(name) === stream) emit(it) }
         } finally {
             withContext(NonCancellable) {
                 lock.withLock {
@@ -176,6 +185,13 @@ class TradeStream internal constructor(
         ?: TradeWindow(contract, capacity = null, intervals = historyIntervals)
     private val replay = MutableStateFlow(if (cache != null) TapeReplayStatus.LOADING else null)
     override val replayStatus = replay.asStateFlow()
+    private val progress = MutableStateFlow<TapeReplayProgress?>(null)
+    override val replayProgress = progress.asStateFlow()
+
+    fun reportHistory(fromMs: Long, trades: Long) {
+        progress.value = TapeReplayProgress(fromMs, trades)
+    }
+
     private val retry = Channel<Unit>(1)
     private var historyGap = false
     private val receivedHistory = MutableStateFlow(cache != null)
@@ -207,9 +223,9 @@ class TradeStream internal constructor(
                 complete(first.status)
                 continue
             }
-            // Backfill is already batched by the provider and hidden until the end marker.
-            // Coalesce only live updates so the marker does not add an extra frame of latency.
-            if (!loading()) delay(75)
+            // The first update can paint immediately. Coalesce later preview updates so
+            // a fast ticker does not re-run the chart and indicators on every print.
+            if (!loading() || staged) delay(75)
             val trades = mutableListOf<MarketTrade>()
             var incomplete = overflow.compareAndSet(true, false)
             var state = TapeStatus.LIVE
@@ -236,9 +252,9 @@ class TradeStream internal constructor(
                 val end = offset + minOf(TAPE_CAPACITY, trades.size - offset)
                 lock.withLock {
                     window.accept(trades.subList(offset, end), state, incomplete)?.let {
-                        if (loading()) staged = true
-                        else if (staged) publishSnapshot()
+                        if (staged && !loading()) publishSnapshot()
                         else {
+                            if (loading()) staged = true
                             last = it
                             revision.value++
                         }
@@ -315,15 +331,20 @@ class TradeStream internal constructor(
         if (loading()) finishHistory(TapeReplayStatus.FAILED)
     }
 
-    internal fun updates(): Flow<TradeBatch> = flow {
+    internal fun updates(): Flow<TradeBatch> = updates(preview = false)
+
+    internal fun updates(preview: Boolean): Flow<TradeBatch> = flow {
         var seen = -1L
         revision.collect {
             val update = lock.withLock {
                 val current = revision.value
                 if (current == seen) return@collect
-                // A slow or new consumer must never see an unfinished reverse replay.
+                // An initial reset identifies the contract before history arrives. Outside
+                // the chart no partial session is published. Finish always emits a full reset.
+                if (!preview && staged && seen >= 0) return@collect
                 val batch = when {
-                    staged -> TradeBatch(contract, TapeStatus.SUBSCRIBING)
+                    !preview && staged -> TradeBatch(contract, TapeStatus.SUBSCRIBING)
+                    preview && staged && seen < 0 -> window.snapshot()
                     last.reset || seen >= 0 && current == seen + 1 -> last
                     else -> window.snapshot()
                 }

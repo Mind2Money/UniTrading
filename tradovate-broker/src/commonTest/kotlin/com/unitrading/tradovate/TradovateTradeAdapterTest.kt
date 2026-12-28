@@ -50,7 +50,8 @@ class TradovateTradeAdapterTest {
     }
 
     /** Wire sends real-time and historical packets before the request acknowledgement. */
-    private inner class TapeWire(val mock: MockTradovateWire = MockTradovateWire(), val deny: Boolean = false) :
+    private inner class TapeWire(val mock: MockTradovateWire = MockTradovateWire(), val deny: Boolean = false,
+        val script: (suspend TapeWire.(Int) -> String)? = null) :
         TradovateWire by mock {
         val starts = mutableListOf<JsonObject>()
         val cancels = mutableListOf<String>()
@@ -75,8 +76,12 @@ class TradovateTradeAdapterTest {
                         mock.market.queue.send("""a[{"s":403,"i":$id,"d":{"errorCode":"AccessDenied"}}]""")
                         return
                     }
-                    push(packet(buy, "13.5") + "," + packet("$sell,$buy", "1.25e1") + """,{"id":12.5,"eoh":true}""")
-                    mock.market.queue.send("""a[{"s":200,"i":$id,"d":{"historicalId":12.5,"realtimeId":13.5}}]""")
+                    val response = script?.invoke(this@TapeWire, starts.size) ?: run {
+                        val opening = sell.replace("-2,", "-3800000,")
+                        push(packet(buy, "13.5") + "," + packet("$opening,$buy", "1.25e1") + """,{"id":12.5,"eoh":true}""")
+                        """{"historicalId":12.5,"realtimeId":13.5}"""
+                    }
+                    mock.market.queue.send("""a[{"s":200,"i":$id,"d":$response}]""")
                 }
             }
         }
@@ -84,7 +89,8 @@ class TradovateTradeAdapterTest {
 
     private suspend fun TestScope.broker(wire: TapeWire): TradovateBroker {
         val session = TradovateSession(TradovateEnvironment.DEMO, "test-access-token-1234567890", null, 42, "test", 4_102_444_800_000)
-        return TradovateBroker(session, wire, backgroundScope, now = { clock }).also { it.connect() }
+        return TradovateBroker(session, wire, backgroundScope, now = { clock },
+            budgets = TradovateRequestBudgets(testScheduler.timeSource)).also { it.connect() }
     }
 
     @Test fun oneSubscriptionForMultipleViewsAcceptsEarlyPagesAndReleasesOnlyItsOwnIds() = runTest {
@@ -126,6 +132,133 @@ class TradovateTradeAdapterTest {
         assertEquals(setOf("12.5", "13.5"), wire.cancels.toSet())
         assertTrue(wire.mock.requests.none { it.path.startsWith("order/") })
         assertTrue(broker.market.value.tradingReady)
+    }
+
+    private val opening = """{"t":-3799500,"p":0,"s":17,"b":-1,"a":0}"""
+    private val recent = """{"t":-1000,"p":-1,"s":22,"b":-1,"a":0}"""
+    private val live = """{"t":0,"p":0,"s":33,"b":-1,"a":0}"""
+
+    @Test fun liveOnlyReplyRecoversASeparateBoundedPageWithoutDuplicatingAnonymousTrades() = runTest {
+        val wire = TapeWire { request ->
+            if (request == 1) {
+                push(packet(live, "13"))
+                """{"realtimeId":13}"""
+            } else {
+                push(packet("$opening,$opening,$live", "22") + """,{"id":22,"eoh":true}""")
+                """{"historicalId":22,"realtimeId":23}"""
+            }
+        }
+        val broker = broker(wire)
+        val data = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(data) }
+        advanceTimeBy(6_000)
+        assertEquals(2, wire.starts.size)
+        val range = wire.starts.last().getValue("timeRange").jsonObject
+        assertEquals("2026-12-29T23:00:00Z", range.str("asFarAsTimestamp"))
+        assertNotNull(range.str("closestTimestamp"))
+        assertEquals(67L, data.last().analysis.totalVolume)
+        assertEquals(2, data.last().analysis.bars.size)
+        assertFalse(data.last().gap)
+        assertEquals(setOf("22", "23"), wire.cancels.toSet())
+        wire.push(packet("""{"t":50,"p":0,"s":40}""", "13"))
+        advanceTimeBy(100)
+        assertEquals(107L, data.last().analysis.totalVolume)
+        assertTrue(broker.market.value.tradingReady)
+    }
+
+    @Test fun aRecentOnlyPageWalksBackWithAnExclusiveCursorWhileLiveStaysSubscribed() = runTest {
+        val wire = TapeWire { request ->
+            if (request == 1) {
+                push(packet(recent, "12") + """,{"id":12,"eoh":true}""")
+                """{"historicalId":12,"realtimeId":13}"""
+            } else {
+                push(packet(live, "13") + "," + packet("$opening,$recent", "22") + """,{"id":22,"eoh":true}""")
+                """{"historicalId":22}"""
+            }
+        }
+        val broker = broker(wire)
+        val data = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(data) }
+        advanceTimeBy(6_000)
+        assertEquals(2, wire.starts.size)
+        assertEquals("2026-12-30T00:03:19Z", wire.starts.last().getValue("timeRange").jsonObject.str("closestTimestamp"))
+        assertEquals(72L, data.last().analysis.totalVolume)
+        assertEquals(22L, data.last().analysis.totalSell)
+        assertFalse(data.last().gap)
+        assertEquals(listOf("22"), wire.cancels)
+    }
+
+    @Test fun invalidOrEmptyEohDoesNotCacheLiveAsFullHistoryAndRetryKeepsOnlyOneLiveLeg() = runTest {
+        val wire = TapeWire { request ->
+            when (request) {
+                1 -> {
+                    push(packet(live, "13") + """,{"id":12,"tks":[{}]},{"id":12,"eoh":true}""")
+                    """{"historicalId":12,"realtimeId":13}"""
+                }
+                2 -> {
+                    push("""{"id":22,"eoh":true}""")
+                    """{"historicalId":22}"""
+                }
+                else -> {
+                    push(packet(opening, "32") + """,{"id":32,"eoh":true}""")
+                    """{"historicalId":32}"""
+                }
+            }
+        }
+        val broker = broker(wire)
+        val data = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(data) }
+        advanceTimeBy(10_000)
+        val replay = assertNotNull((broker.marketData as TapeReplaySource).replayFor(data.last().contract!!))
+        assertEquals(TapeReplayStatus.EMPTY, replay.replayStatus.value)
+        assertEquals(33L, data.last().analysis.totalVolume)
+        assertTrue(data.last().gap)
+        assertEquals(2, wire.starts.size)
+        replay.retryReplay()
+        replay.retryReplay()
+        advanceTimeBy(5_000)
+        assertEquals(3, wire.starts.size)
+        assertEquals(TapeReplayStatus.FINISHED, replay.replayStatus.value)
+        assertEquals(50L, data.last().analysis.totalVolume)
+        assertFalse(data.last().gap)
+        assertEquals(setOf("22", "32"), wire.cancels.toSet())
+        assertTrue(wire.mock.requests.none { it.path.startsWith("order/") })
+    }
+
+    @Test fun sharedIdKeepsLivePacketsFollowingEarlyEohInsideTheSameFrame() = runTest {
+        val wire = TapeWire {
+            push(packet(opening, "12") + """,{"id":12,"eoh":true},""" + packet(live, "12"))
+            """{"historicalId":12,"realtimeId":12}"""
+        }
+        val broker = broker(wire)
+        val data = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(data) }
+        advanceTimeBy(3_000)
+        assertEquals(1, wire.starts.size)
+        assertEquals(50L, data.last().analysis.totalVolume)
+        assertFalse(data.last().gap)
+    }
+
+    @Test fun timedOutHistoryCanBeReplacedWithoutKeepingThePartialPageOrLatePackets() = runTest {
+        val wire = TapeWire { request ->
+            if (request == 1) {
+                push(packet(recent, "12") + "," + packet(live, "13"))
+                """{"historicalId":12,"realtimeId":13}"""
+            } else {
+                push(packet("$opening,$recent", "22") + """,{"id":22,"eoh":true}""")
+                """{"historicalId":22}"""
+            }
+        }
+        val broker = broker(wire)
+        val data = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(data) }
+        advanceTimeBy(36_000)
+        assertEquals(2, wire.starts.size)
+        wire.push(packet(recent, "12") + """,{"id":12,"eoh":true}""")
+        advanceTimeBy(150)
+        assertEquals(72L, data.last().analysis.totalVolume)
+        assertFalse(data.last().gap)
+        assertEquals(listOf("22"), wire.cancels)
     }
 
     @Test fun denialLeavesQuotesTradingAndAccountSessionIntact() = runTest {

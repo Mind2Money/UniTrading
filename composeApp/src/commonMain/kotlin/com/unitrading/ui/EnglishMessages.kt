@@ -11,6 +11,9 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 历史数据异常|Invalid history
 历史回补失败|History failed
 重试历史|Retry history
+回补中 · 暂计|Loading · partial totals
+已回补至|Loaded back to
+正在计算订单流…|Calculating order flow…
 首柱|First bar
 对角失衡|Diagonal
 最新|Latest
@@ -44,6 +47,12 @@ K 线轮廓|Candle outline
 下针尖|Lower wick
 实体 Body|Body
 最低张数|Min. lots
+气泡门槛|Min. lots
+数字门槛|Label min.
+显示张数|Show lots
+气泡数字总开关|Show bubble labels
+整体气泡大小|Overall size
+气泡门槛留空时跟随工具栏。显示张数只控制气泡内数字，留空时从 5 张起显示。|Blank bubble minimum uses the toolbar filter. Show lots only controls marker text. Blank label minimum starts at 5 lots.
 成交位置|Location
 清空数值后跟随工具栏门槛。|Clear a value to use the toolbar minimum.
 重叠|Overlaps
@@ -59,6 +68,9 @@ K 线轮廓|Candle outline
 缩放价格轴查看每档|Zoom price axis for individual levels
 首末中价|Midpoint
 相邻间隔|Trade gap
+自动估算|Estimate automatically
+根据当日同向成交估算 1–50 ms，样本不足时使用 5 ms。|Use this session’s same-side trades to estimate 1–50 ms. Defaults to 5 ms with limited data.
+同向成交间隔小于所设毫秒数、单次最多顺向跨 8 跳时合并。点击工具栏的毫秒数可自动估算或手动设置。|Group same-side fills below the selected time gap with moves of up to 8 ticks per step. Tap the milliseconds in the toolbar to estimate or set the gap.
 同向扫单按相邻成交间隔小于 5 毫秒、单次最多跨 8 跳聚合。按末笔确定 K 线及分区，放大可看逐价成交。|Same-side sweeps allow gaps under 5 ms and moves up to 8 ticks per print. The last print sets the candle and zone. Zoom in for volume at each price.
 末笔价|Last price
 加权均价|VWAP

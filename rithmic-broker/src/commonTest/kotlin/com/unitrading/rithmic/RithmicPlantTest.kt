@@ -20,6 +20,105 @@ private class ScriptedSocket : RithmicWireSocket {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicPlantTest {
+    private suspend fun RithmicPlant.singlePrints() = checkedRequest(Rt.REQUEST_TICK_BAR_REPLAY, 45_000, { true }) {
+        string(Rf.SYMBOL, "NQH7"); string(Rf.EXCHANGE, "CME")
+        int32(Rf.BAR_TYPE, 1); int32(RangeBarFields.SUBTYPE, RangeBarFields.REGULAR)
+        string(RangeBarFields.SPECIFIER, "1")
+    }
+
+    private fun ScriptedSocket.page(id: String? = null, fields: ProtoWriter.() -> Unit) = push {
+        int32(Rf.TEMPLATE_ID, Rt.RESPONSE_TICK_BAR_REPLAY)
+        if (id != null) string(Rf.USER_MSG, id)
+        fields()
+    }
+
+    @Test fun resumesKeyOnlyPacketsWithoutCompletingTheOriginalReplayOrConsumingAnotherSlot() = runTest {
+        val socket = ScriptedSocket()
+        val plant = RithmicPlant("history", socket, backgroundScope, { FAKE_TIME }, {}, {},
+            HistoryReplayScheduler()).also { it.start() }
+        val reply = async { plant.singlePrints() }
+        runCurrent()
+        val original = socket.sent.single().userMsg()!!
+        socket.page(original) { int32(RangeBarFields.VOLUME, 6); string(Rf.REQUEST_KEY, "on-data") }
+        socket.page(original) { string(Rf.REQUEST_KEY, "0") }
+        runCurrent()
+        val first = socket.sent.last()
+        assertEquals(210, first.templateId)
+        assertEquals("0", first.str(Rf.REQUEST_KEY))
+        assertNotEquals(original, first.userMsg())
+        socket.push { int32(Rf.TEMPLATE_ID, 211); string(Rf.USER_MSG, first.userMsg()!!); string(Rf.RP_CODE, "0") }
+        socket.page { string(Rf.SYMBOL, "NQH7"); int32(RangeBarFields.VOLUME, 7) }
+        socket.page { string(Rf.REQUEST_KEY, "0") }
+        runCurrent()
+        val second = socket.sent.last()
+        assertNotEquals(first.userMsg(), second.userMsg())
+        socket.push { int32(Rf.TEMPLATE_ID, 211); string(Rf.RP_CODE, "0") }
+        runCurrent()
+        assertFalse(reply.isCompleted)
+        socket.page(original) { int32(RangeBarFields.VOLUME, 8) }
+        socket.page { string(Rf.REQUEST_KEY, "terminal"); string(Rf.RP_CODE, "0") }
+        assertEquals(listOf(6, 7, 8, null), reply.await().map { it.int(RangeBarFields.VOLUME) })
+        assertEquals(listOf(206, 210, 210), socket.sent.map { it.templateId })
+    }
+
+    @Test fun failedOrStalledContinuationsReleaseTheRequestForRetry() = runTest { supervisorScope {
+        val socket = ScriptedSocket()
+        val plant = RithmicPlant("history", socket, backgroundScope, { FAKE_TIME }, {}, {},
+            HistoryReplayScheduler()).also { it.start() }
+        for (failure in listOf(211, Rt.REJECT, 207)) {
+            val reply = async { plant.singlePrints() }
+            runCurrent()
+            val original = socket.sent.last().userMsg()!!
+            socket.page(original) { string(Rf.REQUEST_KEY, "a") }
+            runCurrent()
+            val resume = socket.sent.last()
+            assertEquals(210, resume.templateId)
+            if (failure == 207) socket.page(original) { string(Rf.REQUEST_KEY, "b") }
+            else socket.push {
+                int32(Rf.TEMPLATE_ID, failure); string(Rf.USER_MSG, resume.userMsg()!!); string(Rf.RP_CODE, "7")
+            }
+            val error = assertFailsWith<RithmicRemoteException> { reply.await() }
+            assertEquals(if (failure == 207) "continuation" else "7", error.code)
+        }
+        val retry = async { plant.singlePrints() }
+        runCurrent()
+        socket.page { string(Rf.RP_CODE, "0") }
+        assertEquals(1, retry.await().size)
+        assertEquals(listOf(206, 210, 206, 210, 206, 210, 206), socket.sent.map { it.templateId })
+        assertTrue(plant.connected)
+    } }
+
+    @Test fun untaggedReplayNeverGuessesBetweenRangeAndTapeOrConsumesAnOrderReply() = runTest {
+        val socket = ScriptedSocket()
+        val events = mutableListOf<ProtoMessage>()
+        val plant = plant(socket, events)
+        val tape = async { plant.singlePrints() }
+        val range = async { plant.request(Rt.REQUEST_TICK_BAR_REPLAY) {
+            rangeBarIdentity("NQH7", "CME", "1")
+        } }
+        val orders = async { plant.request(Rt.REQUEST_SHOW_ORDERS) {} }
+        runCurrent()
+        val ids = socket.sent.map { it.userMsg()!! }
+        socket.page { string(Rf.REQUEST_KEY, "ambiguous") }
+        socket.page(ids[1]) { string(Rf.REQUEST_KEY, "range") }
+        socket.page(ids[1]) { string(Rf.RP_CODE, "0") }
+        assertEquals(2, range.await().size)
+        socket.page(ids[2]) { string(Rf.RP_CODE, "0") }
+        socket.page("stale") { string(Rf.REQUEST_KEY, "foreign") }
+        socket.page { string(Rf.SYMBOL, "ESH7"); int32(RangeBarFields.VOLUME, 100) }
+        socket.page { int32(Rf.BAR_TYPE, RangeBarFields.RANGE); int32(RangeBarFields.VOLUME, 200) }
+        socket.page { int32(Rf.BAR_TYPE, 1); int32(RangeBarFields.VOLUME, 8) }
+        socket.page { string(Rf.RP_CODE, "0") }
+        assertEquals(listOf(8, null), tape.await().map { it.int(RangeBarFields.VOLUME) })
+        assertFalse(orders.isCompleted)
+        socket.push {
+            int32(Rf.TEMPLATE_ID, Rt.RESPONSE_SHOW_ORDERS); string(Rf.USER_MSG, ids[2]); string(Rf.RP_CODE, "0")
+        }
+        assertEquals(1, orders.await().size)
+        assertEquals(5, events.size)
+        assertEquals(3, socket.sent.size)
+    }
+
     @Test fun canceledReplayRetainsItsSlotUntilTheServerFinishes() = runTest {
         val socket = ScriptedSocket()
         val scheduler = HistoryReplayScheduler()

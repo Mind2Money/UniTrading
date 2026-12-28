@@ -99,6 +99,34 @@ class TapeTradingDayTest {
         assertEquals(10L, frames.last().analysis.delta)
     }
 
+    @Test fun chartGetsLiveAndNewestHistoryBeforeCompletionThenReplacesThemWithoutDuplicates() = runTest {
+        val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
+        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, catalog, now = { open + 45_000 }) {}
+        feed.connected()
+        val chart = mutableListOf<TradeBatch>()
+        val atomic = mutableListOf<TradeBatch>()
+        backgroundScope.launch { feed.chartTrades(mes.symbol).toList(chart) }
+        backgroundScope.launch { feed.trades(mes.symbol).toList(atomic) }
+        runCurrent()
+        val stream = feed.current(mes.symbol)!!
+        stream.expectHistory()
+        stream.offer { TradePacket(listOf(print(open + 44_000, 3))) }
+        advanceTimeBy(100)
+        assertEquals(3L, chart.last().added.single().trade.tradeId)
+        assertTrue(atomic.last().added.isEmpty())
+        stream.sendHistory { TradePacket(listOf(print(open + 20_000, 2))) }
+        advanceTimeBy(100)
+        assertEquals(2L, chart.last().added.single().trade.tradeId)
+        assertTrue(atomic.last().added.isEmpty())
+        assertEquals(TapeReplayStatus.LOADING, stream.replayStatus.value)
+        stream.sendHistory { TradePacket(listOf(print(open, 1))) }
+        stream.finishHistory()
+        advanceTimeBy(150)
+        assertTrue(chart.last().reset)
+        assertEquals(listOf(1L, 2L, 3L), chart.last().added.map { it.trade.tradeId })
+        assertEquals(atomic.last(), chart.last())
+    }
+
     @Test fun collectsNewestFirstPagesAndLiveThenPublishesOneOrderedResetToAllReaders() = runTest {
         val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
         val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, catalog, now = { open + 45_000 }) {}

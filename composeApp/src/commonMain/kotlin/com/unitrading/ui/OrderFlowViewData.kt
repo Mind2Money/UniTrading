@@ -29,6 +29,7 @@ internal data class FlowQuery(
     val sweep: Boolean = false,
     val placement: SweepPrice = SweepPrice.LAST,
     val zones: BubbleZones = BubbleZones(),
+    val adjacentMs: Long? = 5L, // null requests a session estimate
 )
 
 internal data class FlowPineRequest(val frames: Set<Timeframe> = emptySet(), val footprint: Boolean = false)
@@ -46,6 +47,7 @@ internal data class FlowView(
     val clock: Long? = null,
     val feeds: Map<Timeframe, List<Candle>> = emptyMap(),
     val pineTape: OrderFlowSnapshot? = null,
+    val gapMs: Long = query.adjacentMs ?: 5L,
 ) {
     val analysis get() = frame.analysis
     val last get() = candles.lastOrNull()?.close
@@ -105,6 +107,8 @@ internal class FlowAccumulator {
     private var engine = OrderFlowEngine(OrderFlowSettings(bubbles = null))
     private val bubbles = LocatedBubbles()
     private var previous: FlowQuery? = null
+    private var calibratedMs: Long? = null
+    private var nextSample = 33
     private var recent = emptyList<TapePrint>()
 
     fun update(query: FlowQuery, batch: TradeBatch? = null): FlowView {
@@ -136,7 +140,19 @@ internal class FlowAccumulator {
             else existing.add(delta.added)
         }
         val chart = periods.getValue(query.period)
-        val qualified = bubbles.update(query, replay, batch, chart.candles)
+        // Freeze a successful estimate for the session. A fresh snapshot or contract
+        // invalidates it. On a thin opening tape retry only after the sample doubles.
+        if (rebuild) {
+            calibratedMs = null
+            nextSample = 33
+        }
+        if (query.sweep && query.bubble?.window == BubbleWindow.MS_5 && query.adjacentMs == null &&
+            calibratedMs == null && prints.size >= nextSample) {
+            last.contract?.let { calibratedMs = estimateGapMs(prints, it.instrument.tickSize) }
+            nextSample = prints.size * 2
+        }
+        val gapMs = query.adjacentMs ?: calibratedMs ?: 5L
+        val qualified = bubbles.update(query, replay, batch, chart.candles, gapMs)
         val ordered = if (query.bySize) qualified.sortedByDescending { it.size } else qualified.asReversed()
         val feeds = query.pine.frames.associateWith { periods.getValue(it).candles }
         val previousPrints = sortedPrints
@@ -167,7 +183,7 @@ internal class FlowAccumulator {
         }
         previous = query
         return FlowView(query, frame.copy(bubbles = qualified), chart.candles,
-            prints.size, recent, ordered, buy, sell, unknown, chart.clock, feeds, pineTape)
+            prints.size, recent, ordered, buy, sell, unknown, chart.clock, feeds, pineTape, gapMs)
     }
 }
 
@@ -180,7 +196,8 @@ private sealed interface ViewChange {
 internal fun MarketDataSource.flowViews(symbol: String, initial: FlowQuery, queries: Flow<FlowQuery>): Flow<FlowView> = flow {
     val model = FlowAccumulator()
     var query = initial
-    merge(trades(symbol).map { ViewChange.Trades(it) }, queries.map { ViewChange.Settings(it) })
+    val tape = if (this@flowViews is SharedTradeFeed) chartTrades(symbol) else trades(symbol)
+    merge(tape.map { ViewChange.Trades(it) }, queries.map { ViewChange.Settings(it) })
         .collect { change ->
             when (change) {
                 is ViewChange.Trades -> emit(model.update(query, change.batch))

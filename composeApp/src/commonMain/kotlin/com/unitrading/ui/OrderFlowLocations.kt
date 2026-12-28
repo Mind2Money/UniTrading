@@ -24,8 +24,17 @@ internal data class ZoneRule(
     val minimum: Long? = null,
     val buy: Color? = null,
     val sell: Color? = null,
+    val scale: Float = 1f,
+    val labels: Boolean = true,
+    val labelMinimum: Long? = null,
 ) {
-    init { require(minimum == null || minimum > 0) }
+    init {
+        require(minimum == null || minimum > 0)
+        require(labelMinimum == null || labelMinimum > 0)
+        require(scale.isFinite() && scale > 0)
+    }
+
+    fun showsSize(volume: Long) = labels && volume >= (labelMinimum ?: 5L)
 
     fun color(c: TradingPalette, side: Side?) = when (side) {
         Side.BUY -> buy ?: c.UpText
@@ -43,6 +52,18 @@ internal data class BubbleZones(
         BubbleZone.UPPER -> upper
         BubbleZone.LOWER -> lower
         BubbleZone.BODY -> body
+    }
+
+    // Appearance stays in Compose. Only a change in eligibility needs a new filter query.
+    fun filters(): BubbleZones {
+        fun ZoneRule.filter() = ZoneRule(BubbleShape.CIRCLE, enabled, minimum)
+        return BubbleZones(upper.filter(), lower.filter(), body.filter())
+    }
+
+    fun styled(style: BubbleStyle): BubbleZones {
+        if (style.labels && style.scale == 1f) return this
+        fun ZoneRule.applyStyle() = copy(labels = labels && style.labels, scale = scale * style.scale)
+        return BubbleZones(upper.applyStyle(), lower.applyStyle(), body.applyStyle())
     }
 
     fun withRule(zone: BubbleZone, rule: ZoneRule) = when (zone) {
@@ -84,10 +105,10 @@ internal val TradeBubble.markerMs: Long
 internal val TradeBubble.zonePrice: Long
     get() = if (window == BubbleWindow.MS_5) parts.last().trade.price else price
 
-private data class StreamKey(val settings: BubbleSettings, val price: SweepPrice?)
+private data class StreamKey(val settings: BubbleSettings, val price: SweepPrice?, val gapMs: Long)
 
 private class BubbleStream(key: StreamKey) {
-    private val sweeps = key.price?.let { SweepBubbles(key.settings, it) }
+    private val sweeps = key.price?.let { SweepBubbles(key.settings, it, key.gapMs) }
     private val other = if (sweeps == null) BubbleEngine(key.settings) else null
     var candidates = emptyList<TradeBubble>()
         private set
@@ -104,7 +125,8 @@ private class BubbleStream(key: StreamKey) {
 internal class LocatedBubbles {
     private val streams = mutableMapOf<StreamKey, BubbleStream>()
 
-    fun update(query: FlowQuery, replay: TradeBatch, delta: TradeBatch?, candles: List<Candle>): List<TradeBubble> {
+    fun update(query: FlowQuery, replay: TradeBatch, delta: TradeBatch?, candles: List<Candle>,
+               gapMs: Long = query.adjacentMs ?: 5L): List<TradeBubble> {
         val settings = query.bubble
         val minima = if (settings == null) emptySet() else BubbleZone.entries
             .map { query.zones[it] }.filter { it.enabled }.map { it.minimum ?: settings.minimumSize }.toSet()
@@ -115,7 +137,7 @@ internal class LocatedBubbles {
         val price = query.placement.takeIf { query.sweep && settings.window != BubbleWindow.SINGLE }
         val sliding = settings.sliding && settings.window != BubbleWindow.SINGLE &&
             !(price != null && settings.window == BubbleWindow.MS_5)
-        val keys = (if (sliding) minima else setOf(minima.min())).map { StreamKey(settings.copy(minimumSize = it), price) }
+        val keys = (if (sliding) minima else setOf(minima.min())).map { StreamKey(settings.copy(minimumSize = it), price, gapMs) }
         streams.keys.retainAll(keys)
         val result = ArrayList<TradeBubble>()
         val period = query.period.millis

@@ -83,6 +83,7 @@ private class Controls {
     var placement by mutableStateOf(SweepPrice.MID)
     var zones by mutableStateOf(fittedZones())
     var window by mutableStateOf(BubbleWindow.MS_5)
+    var adjacentMs by mutableStateOf<Long?>(5L)
     var sliding by mutableStateOf(true)
     var minimum by mutableLongStateOf(30L)
     var bubbleSide by mutableStateOf(FlowSide.ALL)
@@ -100,7 +101,8 @@ private class Controls {
         }, threshold.toLongOrNull()?.coerceAtLeast(1L) ?: 1L, bySize,
         sweep = tab == Tool.BUBBLES && merge && sweep,
         placement = if (tab == Tool.BUBBLES && merge && sweep) placement else SweepPrice.LAST,
-        zones = if (tab == Tool.BUBBLES) zones else BubbleZones(),
+        zones = if (tab == Tool.BUBBLES) zones.filters() else BubbleZones(),
+        adjacentMs = if (tab == Tool.BUBBLES && merge && sweep && window == BubbleWindow.MS_5) adjacentMs else 5L,
     )
 }
 
@@ -183,6 +185,7 @@ internal fun OrderFlowPanel(
         LaunchedEffect(contract) { controls.frozen = null }
         val replay = contract?.let { (source as? TapeReplaySource)?.replayFor(it) }
         val progress = if (replay != null) key(replay) { replay.replayStatus.collectAsState().value } else null
+        val detail = replay?.replayProgress?.let { key(it) { it.collectAsState().value } }
         val c = TradingColors
         BoxWithConstraints(modifier.fillMaxSize().background(c.Surface).testTag("order-flow-panel")) {
             val compact = maxHeight < 430.dp
@@ -211,8 +214,10 @@ internal fun OrderFlowPanel(
                     }
                     Box(Modifier.weight(1f).fillMaxWidth().background(c.Chart)) {
                         key(contract, query.period, query.ticks) {
+                            val chart = if (controls.tab == Tool.BUBBLES)
+                                data.copy(query = data.query.copy(zones = controls.zones)) else data
                             when {
-                                data.analysis.bars.isEmpty() -> Waiting(data.frame.status)
+                                data.analysis.bars.isEmpty() -> Waiting(data.frame.status, progress, detail)
                                 data.query.period != query.period || data.query.ticks != query.ticks ||
                                     (data.query.bubble == null) != (query.bubble == null) ->
                                     FlowText("正在更新…", Modifier.align(Alignment.Center), c.Muted)
@@ -220,9 +225,9 @@ internal fun OrderFlowPanel(
                                 controls.tab == Tool.PROFILE -> VolumeProfile(data, spec, controls.net)
                                 controls.tab == Tool.DELTA -> DeltaChart(data, plotted)
                                 controls.tab == Tool.BUBBLES && !controls.grid ->
-                                    BubbleChart(data, spec, controls.bubble, controls.details, data.query.bySize,
+                                    BubbleChart(chart, spec, controls.bubble, controls.details, data.query.bySize,
                                         { controls.bySize = it }, { controls.details = false }, plotted)
-                                else -> Footprint(data, spec, controls.metric, controls.footprint, controls.tab == Tool.BUBBLES, plotted)
+                                else -> Footprint(chart, spec, controls.metric, controls.footprint, controls.tab == Tool.BUBBLES, plotted, controls.bubble)
                             }
                         }
                     }
@@ -231,7 +236,14 @@ internal fun OrderFlowPanel(
                         Row(Modifier.fillMaxWidth().height(26.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             FlowText(if (source.provider == MarketProvider.TRADOVATE) "TDV" else "Rithmic", color = c.Accent, size = 11, strong = true)
-                            if (data.frame.gap || data.frame.truncated) FlowText("数据不完整", color = c.Caution, size = 11)
+                            if (progress?.canRetry == true) {
+                                FlowText(historyLabel(progress).orEmpty(), color = c.Caution, size = 11)
+                            } else if (data.frame.gap || data.frame.truncated) {
+                                FlowText("数据不完整", color = c.Caution, size = 11)
+                            }
+                            if (progress == TapeReplayStatus.LOADING || progress == TapeReplayStatus.RETRYING) {
+                                FlowText("回补中 · 暂计", color = c.Accent, size = 11)
+                            }
                             if (progress != null && data.candles.isNotEmpty()) {
                                 FlowText("首柱 " + quoteTime(data.candles.first().timeMs).take(5), color = c.Muted, size = 11)
                             }
@@ -246,15 +258,39 @@ internal fun OrderFlowPanel(
     }
 }
 
+private fun historyLabel(progress: TapeReplayStatus?) = when (progress) {
+    TapeReplayStatus.LOADING -> "历史回补中"
+    TapeReplayStatus.RETRYING -> "历史重试中"
+    TapeReplayStatus.EMPTY -> "历史无返回"
+    TapeReplayStatus.REJECTED -> "历史请求被拒"
+    TapeReplayStatus.TIMEOUT -> "历史请求超时"
+    TapeReplayStatus.INVALID -> "历史数据异常"
+    TapeReplayStatus.FAILED -> "历史回补失败"
+    else -> null
+}
+
 @Composable
-private fun Waiting(status: TapeStatus) {
+private fun Waiting(status: TapeStatus, progress: TapeReplayStatus?, detail: TapeReplayProgress?) {
+    val history = historyLabel(progress)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        FlowText(when (status) {
-            TapeStatus.CLOSED -> "当前休市，开盘后自动加载"
-            TapeStatus.WAITING_FOR_CONTRACT -> "等待主力合约确认"
-            TapeStatus.UNAVAILABLE -> "逐笔行情不可用，请检查行情权限"
-            else -> "等待实时逐笔成交"
-        }, color = TradingColors.Muted, size = 13)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            FlowText(when {
+                status == TapeStatus.CLOSED -> "当前休市，开盘后自动加载"
+                status == TapeStatus.WAITING_FOR_CONTRACT -> "等待主力合约确认"
+                status == TapeStatus.UNAVAILABLE -> "逐笔行情不可用，请检查行情权限"
+                history != null -> history
+                progress == TapeReplayStatus.FINISHED && detail != null && detail.trades > 0L -> "正在计算订单流…"
+                else -> "等待实时逐笔成交"
+            }, color = TradingColors.Muted, size = 13)
+            if (detail != null && history != null) {
+                Row(Modifier.padding(top = 8.dp).testTag("flow-history-progress"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowText("已回补至", color = TradingColors.Muted, size = 12)
+                    FlowText(quoteTime(detail.fromMs).take(5) + " UTC", color = TradingColors.Ink, size = 12)
+                    FlowText("·  ${detail.trades} 笔", color = TradingColors.Accent, size = 12)
+                }
+            }
+        }
     }
 }
 
@@ -265,17 +301,8 @@ private fun FlowHeader(
 ) {
     val c = TradingColors
     val split = LocalFlowSplit.current
-    val recovering = progress?.canRetry == true && data.frame.contract?.session?.provider == MarketProvider.RITHMIC
-    val history = when (progress) {
-        TapeReplayStatus.LOADING -> "历史回补中"
-        TapeReplayStatus.RETRYING -> "历史重试中"
-        TapeReplayStatus.EMPTY -> "历史无返回"
-        TapeReplayStatus.REJECTED -> "历史请求被拒"
-        TapeReplayStatus.TIMEOUT -> "历史请求超时"
-        TapeReplayStatus.INVALID -> "历史数据异常"
-        TapeReplayStatus.FAILED -> "历史回补失败"
-        else -> null
-    }
+    val recovering = progress?.canRetry == true && data.frame.status != TapeStatus.UNAVAILABLE
+    val history = historyLabel(progress)
     val status = history ?: when (data.frame.status) {
         TapeStatus.LIVE -> "实时"
         TapeStatus.WAITING_FOR_CONTRACT -> "待确认"
@@ -391,7 +418,7 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
         }
         if (bubble) {
             option("显示 K 线", b.candle) { s.bubble = b.copy(candle = it) }
-            option("气泡内显示张数", b.labels) { s.bubble = b.copy(labels = it) }
+            option("气泡数字总开关", b.labels) { s.bubble = b.copy(labels = it) }
         } else {
             field("价档着色") { ComparisonPicker(s, "flow-settings-comparison") }
             f.imbalance?.let { rule ->
@@ -427,7 +454,7 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
             option("底部 CVD 曲线", f.cvd) { s.footprint = f.copy(cvd = it) }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            FlowText(if (bubble) "气泡大小" else "热力强度", Modifier.weight(1f), align = TextAlign.Start)
+            FlowText(if (bubble) "整体气泡大小" else "热力强度", Modifier.weight(1f), align = TextAlign.Start)
             val values = if (bubble) listOf(.72f, 1f, 1.35f) else listOf(.55f, 1f, 1.45f)
             val labels = if (bubble) listOf("小", "标准", "大") else listOf("浅", "标准", "深")
             values.forEachIndexed { i, v ->
@@ -437,7 +464,7 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
             }
         }
         Text(if (bubble && s.sweep && s.merge && s.window == BubbleWindow.MS_5)
-            "同向扫单按相邻成交间隔小于 5 毫秒、单次最多跨 8 跳聚合。按末笔确定 K 线及分区，放大可看逐价成交。"
+            "同向成交间隔小于所设毫秒数、单次最多顺向跨 8 跳时合并。点击工具栏的毫秒数可自动估算或手动设置。"
             else if (bubble) "跨价扫单按时间、方向和相邻价位推断。位置按所选价格及该价最后成交的 K 线判断，收盘前可能变化。"
             else "窄面板自动收起右侧分布，完整数据可在分布页查看。", color = TradingColors.Muted,
             fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(vertical = 8.dp))
@@ -446,6 +473,7 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
                 if (s.tab == Tool.BUBBLES) {
                     s.zones = fittedZones()
                     s.window = BubbleWindow.MS_5
+                    s.adjacentMs = 5L
                     s.minimum = 30L
                     s.merge = true
                     s.sweep = true
@@ -454,7 +482,7 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
                     s.bubble = BubbleStyle()
                 }
                 if (!bubble) s.footprint = FootprintStyle()
-            }) { Text("恢复默认") }
+            }, Modifier.testTag("flow-settings-reset")) { Text("恢复默认") }
             TextButton(close, Modifier.testTag("flow-settings-done")) { Text("完成") }
         }
     }
@@ -530,6 +558,54 @@ private fun FlowSummary(data: FlowView, spec: Instrument, compact: Boolean, tigh
                 FlowText(if (known > 0) "买 $pct%" else "买 —", color = c.UpText, size = 11)
             }
             VolumeTrack(a.totalBuy, a.totalSell, 0L, Modifier.fillMaxWidth().height(5.dp))
+        }
+    }
+}
+
+@Composable
+private fun GapPicker(s: Controls, effective: Long) {
+    var open by remember { mutableStateOf(false) }
+    val c = TradingColors
+    Box {
+        Row(Modifier.height(34.dp).background(c.Raised, RoundedCornerShape(6.dp))
+            .testTag("flow-adjacent").clickable { open = true }.padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (s.adjacentMs == null) FlowText("自动", color = c.Accent, strong = true)
+            FlowText("${s.adjacentMs ?: effective} ms", strong = true)
+            Icon(AppIcons.ExpandMore, null, Modifier.size(17.dp), c.Muted)
+        }
+        DropdownMenu(open, { open = false }) {
+            var input by remember { mutableStateOf((s.adjacentMs ?: effective).toString()) }
+            fun select(ms: Long?) {
+                s.adjacentMs = ms
+                open = false
+            }
+            Column(Modifier.width(268.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowChip("自动估算", s.adjacentMs == null, "flow-gap-auto") { select(null) }
+                Text("根据当日同向成交估算 1–50 ms，样本不足时使用 5 ms。",
+                    color = c.Muted, fontSize = 12.sp, lineHeight = 16.sp)
+                DividerLine()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    for (ms in listOf(1L, 2L, 5L, 10L, 20L, 50L)) {
+                        FlowChip(ms.toString(), s.adjacentMs == ms, "flow-gap-$ms") { select(ms) }
+                    }
+                }
+                val ms = input.toLongOrNull()?.takeIf { it in 1L..1000L }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    BasicTextField(input, { value ->
+                        if (value.length <= 4 && value.all { it in '0'..'9' }) input = value
+                    }, Modifier.weight(1f).testTag("flow-gap-input")
+                        .border(1.dp, if (ms == null) c.Caution else c.Grid, RoundedCornerShape(5.dp))
+                        .padding(8.dp), singleLine = true, textStyle = TextStyle(color = c.Ink, fontSize = 14.sp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), cursorBrush = SolidColor(c.Accent))
+                    FlowText("1–1000 ms", color = c.Muted)
+                    TextButton({ ms?.let { select(it) } }, Modifier.testTag("flow-gap-apply"), enabled = ms != null) {
+                        Text("应用")
+                    }
+                }
+            }
         }
     }
 }
@@ -616,14 +692,22 @@ private fun FlowTools(s: Controls, query: FlowQuery, data: FlowView, tight: Bool
                     FlowChip("聚合", s.merge, "flow-merge") { s.merge = true }
                     if (s.merge) {
                         Pick("flow-sweep", s.sweep, listOf(true, false), { if (it) "跨价扫单" else "同价聚合" }) { s.sweep = it }
-                        if (s.sweep && s.window == BubbleWindow.MS_5) {
-                            FlowText("相邻间隔", Modifier.testTag("flow-adjacent"), TradingColors.Muted)
-                        } else {
-                            Pick("flow-alignment", s.sliding, listOf(true, false),
-                                { if (it) "滑动窗口" else "固定窗口" }) { s.sliding = it }
+                        val adjacent = s.sweep && s.window == BubbleWindow.MS_5
+                        Pick<Boolean?>("flow-alignment", s.sliding.takeUnless { adjacent },
+                            if (s.sweep) listOf(null, true, false) else listOf(true, false),
+                            { when (it) { null -> "相邻间隔"; true -> "滑动窗口"; false -> "固定窗口" } }) {
+                            if (it == null) s.window = BubbleWindow.MS_5
+                            else {
+                                s.sliding = it
+                                if (adjacent) s.window = BubbleWindow.MS_100
+                            }
                         }
-                        Pick("flow-window", s.window, BubbleWindow.entries.drop(1).sortedBy { it.millis },
-                            { if (it == BubbleWindow.SECOND) "1 秒" else "${it.millis} ms" }) { s.window = it }
+                        if (adjacent) GapPicker(s, data.gapMs)
+                        else Pick("flow-window", s.window, BubbleWindow.entries.filter {
+                            it != BubbleWindow.SINGLE && (!s.sweep || it != BubbleWindow.MS_5)
+                        }.sortedBy { it.millis }, { if (it == BubbleWindow.SECOND) "1 秒" else "${it.millis} ms" }) {
+                            s.window = it
+                        }
                     }
                     Pick("flow-bubble-min", s.minimum, listOf(1L, 5L, 6L, 10L, 20L, 30L, 40L, 50L, 60L, 80L, 100L),
                         { "≥ $it 张" }) { s.minimum = it }

@@ -26,6 +26,10 @@ import com.unitrading.broker.*
 import com.unitrading.broker.marketdata.*
 import com.unitrading.broker.orderflow.*
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Test
 import java.io.File
@@ -248,12 +252,33 @@ class OrderFlowUiTest {
         onNodeWithTag("flow-adjacent").performScrollTo().assertIsDisplayed()
         onNodeWithTag("flow-bubble-min").performScrollTo().assertTextContains("≥ 30 张")
         onNodeWithTag("flow-sweep-price").performScrollTo().assertTextContains("首末中价")
+        onNodeWithTag("flow-adjacent").performScrollTo().assertTextContains("5 ms").performClick()
+        loaded("flow-gap-input")
+        onNodeWithTag("flow-gap-input").performTextReplacement("1001")
+        onNodeWithTag("flow-gap-apply").assertIsNotEnabled()
+        onNodeWithTag("flow-gap-input").performTextReplacement("17")
+        onNodeWithTag("flow-gap-apply").performClick()
+        onNodeWithTag("flow-adjacent").assertTextContains("17 ms").performClick()
+        loaded("flow-gap-10")
+        onNodeWithTag("flow-gap-10").performClick()
+        onNodeWithTag("flow-adjacent").assertTextContains("10 ms").performClick()
+        loaded("flow-gap-auto")
+        onNodeWithTag("flow-gap-auto").performClick()
+        onNodeWithTag("flow-adjacent").assertTextContains("自动")
+        waitUntil(timeoutMillis = 5_000L) { onAllNodes(hasTestTag("flow-adjacent") and hasText("5 ms")).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("flow-alignment").performScrollTo().performClick()
+        loaded("flow-alignment-true")
+        onNodeWithTag("flow-alignment-true").performClick()
         onNodeWithTag("flow-window").performScrollTo().performClick()
         loaded("flow-window-MS_100")
         onNodeWithTag("flow-window-MS_100").performClick()
         onNodeWithTag("flow-alignment").performScrollTo().performClick()
         loaded("flow-alignment-false")
         onNodeWithTag("flow-alignment-false").performClick()
+        onNodeWithTag("flow-alignment").performScrollTo().performClick()
+        loaded("flow-alignment-null")
+        onNodeWithTag("flow-alignment-null").performClick()
+        onNodeWithTag("flow-adjacent").performScrollTo().assertTextContains("自动")
         loaded("flow-bubble-plot")
         assertEquals(listOf(mes.symbol), watched.toList())
     }
@@ -861,6 +886,15 @@ class OrderFlowUiTest {
         onNodeWithTag("flow-sweep-price-VWAP").performClick()
         onNodeWithTag("flow-settings").performClick()
         loaded("flow-zone-UPPER-min")
+        onNodeWithTag("flow-zone-UPPER-scale").assertTextContains("100%").performClick()
+        loaded("flow-zone-UPPER-scale-150")
+        onNodeWithTag("flow-zone-UPPER-scale-150").performClick()
+        onNodeWithTag("flow-zone-LOWER-scale").performClick()
+        loaded("flow-zone-LOWER-scale-75")
+        onNodeWithTag("flow-zone-LOWER-scale-75").performClick()
+        onNodeWithTag("flow-zone-UPPER-label-min").performTextReplacement("45")
+        onNodeWithTag("flow-zone-BODY-labels").assertIsSelected().performClick().assertIsNotSelected()
+        onNodeWithTag("flow-zone-BODY-label-min").assertIsNotEnabled()
         onNodeWithTag("flow-zone-UPPER-min").performTextReplacement("10")
         onNodeWithTag("flow-zone-BODY-min").performTextReplacement("5")
         onNodeWithTag("flow-zone-LOWER-enabled").assertIsSelected().performClick().assertIsNotSelected()
@@ -877,15 +911,61 @@ class OrderFlowUiTest {
         capture("sweep-main")
         onNodeWithTag("flow-settings").performClick()
         loaded("flow-zone-UPPER-min")
+        onNodeWithTag("flow-zone-UPPER-scale").assertTextContains("150%")
+        onNodeWithTag("flow-zone-LOWER-scale").assertTextContains("75%")
+        onNodeWithTag("flow-zone-BODY-scale").assertTextContains("100%")
+        onNodeWithTag("flow-zone-BODY-labels").assertIsNotSelected()
+        onNodeWithTag("flow-zone-UPPER-labels").assertIsSelected()
+        onNodeWithTag("flow-zone-UPPER-label-min").assertTextContains("45")
         onNodeWithTag("flow-zone-UPPER-min").assertTextContains("10")
         onNodeWithTag("flow-zone-BODY-min").assertTextContains("5")
         onNodeWithTag("flow-zone-LOWER-enabled").assertIsNotSelected()
         onNodeWithTag("flow-zone-UPPER-shape").performClick()
         loaded("flow-zone-UPPER-shape-DIAMOND")
-        onNodeWithTag("flow-zone-UPPER-shape-DIAMOND").assertIsSelected()
+        onNodeWithTag("flow-zone-UPPER-shape-DIAMOND").assertIsSelected().performClick()
+        onNodeWithTag("flow-settings-reset").performScrollTo().performClick()
+        onNodeWithTag("flow-zone-BODY-labels").performScrollTo().assertIsSelected()
+        onNodeWithTag("flow-zone-UPPER-scale").performScrollTo().assertTextContains("100%")
+        onNodeWithTag("flow-zone-LOWER-enabled").assertIsSelected()
         assertEquals(listOf(mes.symbol), watched.toList())
     }
 
+
+    @Test fun bubblePanelPaintsLiveBeforeHistoryCompletesAndReplacesThePreview() =
+        runDesktopComposeUiTest(width = 1100, height = 720) {
+            val owner = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val feed = SharedTradeFeed(MarketProvider.RITHMIC, owner,
+                MutableStateFlow(BrokerCatalog(listOf(mes), emptyList())), now = { at }) {}
+            val plugin = object : BrokerPlugin by source { override val marketData = feed }
+            try {
+                feed.connected()
+                setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                    TradingTheme { OrderFlowPanel(plugin, mes, Timeframe.M1, onClose = {}) }
+                } }
+                loaded("flow-tab-BUBBLES")
+                onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
+                waitUntil(timeoutMillis = 10_000) { feed.current(mes.symbol) != null }
+                val stream = checkNotNull(feed.current(mes.symbol))
+                stream.expectHistory()
+                stream.reportHistory(at - 180_000, 0)
+                loaded("flow-history-progress")
+                stream.offer { TradePacket(listOf(MarketTrade(at, 550_000, 37, Side.BUY))) }
+                loaded("flow-bubble-plot")
+                onNodeWithTag("orderflow-status").assertTextContains("历史回补中")
+                loaded("flow-large-0")
+                stream.offerHistory { TradePacket(listOf(MarketTrade(at - 120_000, 550_025, 43, Side.SELL))) }
+                loaded("flow-large-1")
+                onNodeWithTag("orderflow-status").assertTextContains("历史回补中")
+                stream.finishHistory()
+                waitUntil(timeoutMillis = 10_000) {
+                    onAllNodes(hasTestTag("orderflow-status") and hasText("实时")).fetchSemanticsNodes().isNotEmpty()
+                }
+                onNodeWithTag("flow-large-1").assertIsDisplayed()
+                onNodeWithTag("flow-large-2").assertDoesNotExist()
+            } finally {
+                owner.cancel()
+            }
+        }
 
     @Test fun livePanelOffersOneHistoryRetryAndKeepsTheLiveSubscription() =
         runDesktopComposeUiTest(width = 768, height = 850) {
