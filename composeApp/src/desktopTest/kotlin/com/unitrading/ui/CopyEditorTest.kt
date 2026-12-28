@@ -169,8 +169,8 @@ class CopyEditorUiTest {
             val view = demo.copy(groups = listOf(group), active = setOf(group.id),
                 routes = mapOf(route to CopyRouteState(CopyRouteMode.STOPPED, "SL"),
                     peer to CopyRouteState(CopyRouteMode.READY)),
-                books = mapOf(child to CopyBook(complete = true), leader to
-                    CopyBook(listOf(position.copy(symbol = "MNQH7")) + listOfNotNull(position.takeIf { held }), true)))
+                books = mapOf(child to CopyBook(listOfNotNull(position.copy(symbol = "NQH27").takeIf { held }), true),
+                    leader to CopyBook(listOf(position.copy(symbol = "MNQH7"), position), true)))
             TradingTheme { CopyRouteRows(view, group, child) { recovered = it } }
         }
         compose.onNodeWithTag("copy-resume-202-MNQH27").assertDoesNotExist()

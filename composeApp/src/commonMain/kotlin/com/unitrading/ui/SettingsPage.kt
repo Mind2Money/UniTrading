@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -36,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -243,7 +245,7 @@ internal fun SettingsPage(
                 feature("settings-spread", "点差 跳数 价格差 spread ticks")
                 feature("settings-floating", "盈亏显示 金额 跳数 ticks floating P&L")
             }
-            if (showRisk) group("子账户风控") {
+            if (showRisk) group("子账户风控", "交易与风控 trading risk") {
                 if (copyLocked) feature("copy-risk-locked", "跟单组 跟随账户 锁定 手数 倍数 跟随合约 copy group follower locked contracts")
                 if (riskUnreadable) feature("reset-account-risk", "重置风控设置 reset risk")
                 if (tradingChild != null) {
@@ -575,11 +577,14 @@ internal fun SettingsPage(
                 }
 
                 // The rules of the selected trading child, kept apart from the preferences that apply to every account.
-                if (showRisk) SettingsSection("子账户风控", GuideTarget.SETTINGS_RISK) {
+                if (showRisk) SettingsSection("子账户风控", GuideTarget.SETTINGS_RISK,
+                    trailing = if (desktopAppearance && tradingChild != null) ({
+                        RiskAccountPicker(plugin, tradingChild, connectedPlugins, busy, onAccount)
+                    }) else null) {
                     // An unreadable rule file pauses every account of every login, so the way out shows whichever account is selected.
                     AccountRiskRecovery(runtime.accountRisk, busy)
                     if (tradingChild != null) {
-                        if (!phone) RiskAccountHeader(names.account(plugin.descriptor.id, tradingChild), tradingChild, loginName)
+                        if (!phone && !desktopAppearance) RiskAccountHeader(names.account(plugin.descriptor.id, tradingChild), tradingChild, loginName)
                         if (copyLocked) {
                             if (desktopAppearance) LocalRiskMembership.current?.invoke(plugin.descriptor.id, accountId)
                             Text(reviewText(COPY_RISK_LOCK, "Remove this follower from its group before editing risk controls. Pausing keeps the lock."),
@@ -1051,8 +1056,12 @@ internal fun PreferenceRow(
     val colors = TradingColors
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
-    Row(modifier.fillMaxWidth().heightIn(min = 58.dp).hoverable(hover)
-        .background(if (hovered) colors.Shell else Color.Transparent).padding(horizontal = 14.dp, vertical = 9.dp),
+    val compact = LocalSettingsPage.current == GuideTarget.SETTINGS_TRADING && desktopReview && !LocalTabletWorkspace.current
+    val divider = if (compact) Modifier.drawBehind {
+        drawLine(colors.Border.copy(alpha = .6f), Offset(14.dp.toPx(), size.height), Offset(size.width - 14.dp.toPx(), size.height))
+    } else Modifier
+    Row(modifier.fillMaxWidth().heightIn(min = if (compact) 50.dp else 58.dp).hoverable(hover).then(divider)
+        .background(if (hovered) colors.Shell else Color.Transparent).padding(horizontal = 14.dp, vertical = if (compact) 5.dp else 9.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(32.dp).background(colors.Shell, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
             Box(Modifier.size(20.dp)) { CompositionLocalProvider(LocalContentColor provides colors.Muted, content = leadingContent) }
@@ -1198,10 +1207,8 @@ private fun SettingsLayout(
         val words = if (search) query.trim() else ""
         val matches = if (words.isEmpty()) null else findFeatures(words)
         val desktopRisk = desktopReview && !tablet && !LocalTabletWorkspace.current && LocalRiskMembership.current != null
-        val choices = steps.filter {
-            it.targets.first() == it.targets.first().settingsPage ||
-                (landscape || desktopRisk) && it.targets.first() == GuideTarget.SETTINGS_RISK
-        }
+        // The guide and search still target the risk section within Trading & risk.
+        val choices = steps.filter { it.targets.first() == it.targets.first().settingsPage }
         val active = if (!paged || matches != null) null else guidePage ?: selected.takeIf { target ->
             choices.any { it.targets.first() == target }
         } ?: GuideTarget.SETTINGS_ACCOUNT
@@ -1219,7 +1226,6 @@ private fun SettingsLayout(
                         val icon = when (target) {
                             GuideTarget.SETTINGS_ACCOUNT -> AppIcons.AccountCircle
                             GuideTarget.SETTINGS_TRADING -> AppIcons.OrderEntry
-                            GuideTarget.SETTINGS_RISK -> AppIcons.Rule
                             GuideTarget.SETTINGS_APPEARANCE -> AppIcons.Palette
                             GuideTarget.SETTINGS_UPDATES -> AppIcons.Info
                             GuideTarget.SETTINGS_NOTIFICATIONS -> AppIcons.Notifications
@@ -1281,17 +1287,71 @@ private fun SettingsLayout(
 }
 
 @Composable
-private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, anchor: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+private fun RiskAccountPicker(plugin: BrokerPlugin, account: AccountInfo, plugins: List<BrokerPlugin>, busy: Boolean, onAccount: (String) -> Unit) {
+    val picker = LocalCopyAccountSelection.current
+    val names = LocalAccountAliases.current
+    val colors = TradingColors
+    val shape = RoundedCornerShape(7.dp)
+    var open by remember(plugin, account.id) { mutableStateOf(false) }
+    val enabled = !busy && picker?.enabled != false
+    Box {
+        Row(Modifier.heightIn(min = 34.dp).clip(shape).border(1.dp, colors.Border, shape).testTag("risk-account-context")
+            .clickable(enabled, role = Role.Button) { open = true }.padding(horizontal = 9.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (plugin.descriptor.environment.live) reviewText("实盘", "LIVE") else reviewText("模拟", "SIM"),
+                color = if (plugin.descriptor.environment.live) colors.Loss else colors.Accent, style = MaterialTheme.typography.labelMedium)
+            Text(listOf(names.account(plugin.descriptor.id, account), names.login(plugin.descriptor), account.id, account.currency)
+                .distinct().joinToString(" · "),
+                Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = colors.Ink,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), colors.Muted)
+        }
+        DropdownMenu(open && enabled, { open = false }, containerColor = colors.Surface) {
+            Text(reviewText("切换当前交易账户", "Switch trading account"), Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                style = MaterialTheme.typography.labelMedium, color = colors.Muted)
+            for (login in if (picker == null) listOf(plugin) else plugins) {
+                val catalog by login.catalog.collectAsState()
+                for (child in catalog.accounts.filterNot { it.readOnly }) {
+                    val id = login.descriptor.id
+                    val active = login === plugin && account.id == child.id
+                    DropdownMenuItem(text = {
+                        Column {
+                            Text(listOf(names.account(id, child), child.id).distinct().joinToString(" · "), style = MaterialTheme.typography.labelLarge)
+                            Text(names.login(login.descriptor) + " · " + login.descriptor.environment.badgeLabel(),
+                                color = if (login.descriptor.environment.live) colors.Loss else colors.Muted, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }, onClick = {
+                        open = false
+                        if (!active && enabled) {
+                            if (login === plugin) onAccount(child.id) else picker?.select?.invoke(id, child.id)
+                        }
+                    }, trailingIcon = { if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), colors.Accent) },
+                        modifier = Modifier.testTag("risk-account-$id-${child.id}"))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSection(title: String, guideTarget: GuideTarget, modifier: Modifier = Modifier, anchor: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     if (LocalFeatureMatches.current?.groups?.contains(title) == false) return
     val page = LocalSettingsPage.current
     val landscape=LocalPhoneWide.current
-    val separateRisk = guideTarget == GuideTarget.SETTINGS_RISK && (landscape || page == GuideTarget.SETTINGS_RISK)
-    if (page != null && page != (if (separateRisk) guideTarget else guideTarget.settingsPage)) return
+    if (page != null && page != guideTarget.settingsPage) return
     val colors = TradingColors
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.padding(start = 2.dp)
-            .then(if (anchor) Modifier.guideAnchor(guideTarget, revealInScroll = true) else Modifier).semantics { heading() },
-            color = colors.Ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (trailing != null) Icon(AppIcons.Rule, null, Modifier.padding(end = 6.dp).size(17.dp), colors.Accent)
+            Text(title, Modifier.padding(start = 2.dp)
+                .then(if (anchor) Modifier.guideAnchor(guideTarget, revealInScroll = true) else Modifier).semantics { heading() },
+                color = colors.Ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+            if (trailing != null) {
+                Spacer(Modifier.width(12.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { trailing() }
+            }
+        }
         if (landscape) {
             HorizontalDivider(color=colors.Border)
             Column(content=content)

@@ -53,8 +53,8 @@ internal fun CopyRouteRows(view: CopyView, group: CopyGroup, key: CopyAccount,
         val current = routes[route]
         if (current != null && current.mode != CopyRouteMode.READY && recover != null) {
             val delivery = copyDelivery(route.symbol)
-            val target = listOf(group.master, key).map { view.books[it] }
-            val flat = target.all { book -> book?.complete == true && book.rows.none { copyDelivery(it.symbol) == delivery } }
+            val book = view.books[key]
+            val flat = book?.complete == true && book.rows.none { copyDelivery(it.symbol) == delivery }
             ActionDialog(t("恢复单个合约", "Resume contract"), AppIcons.PlayArrow,
                 t("确认恢复", "Resume"), { selected = null }, {
                     selected = null
@@ -63,10 +63,10 @@ internal fun CopyRouteRows(view: CopyView, group: CopyGroup, key: CopyAccount,
                 val name = view.accounts.firstOrNull { it.account == key }?.alias?.takeIf { it.isNotBlank() } ?: key.account
                 ReviewSummary("$name · ${route.symbol}", current.note)
                 ReviewNote(t.stopRule(group.requireStop), if (group.requireStop) c.Muted else c.Caution)
-                ReviewNote(t("仅恢复这个账户和合约。确认后从下一笔新成交开始，不补跟历史成交。其他合约保持原状。",
-                    "Only this account and contract will resume. Past fills are skipped. Other contracts stay unchanged."))
-                if (!flat) ReviewNote(t("请先核对并清空主从双方该合约的持仓和挂单。",
-                    "Check both accounts and clear positions and orders for this contract."), c.Caution)
+                ReviewNote(t("仅恢复此跟随合约。若主账户还有持仓，将等主账户平仓后再跟随新的开仓，不补跟旧仓。",
+                    "Resume only this contract. A current leader position must close before a new entry is copied."))
+                if (!flat) ReviewNote(t("请先确认跟随账户该合约空仓，且无挂单、保护单或未决委托。",
+                    "Confirm the follower is flat with no working or unsettled orders for this contract."), c.Caution)
             }
         }
     }

@@ -221,7 +221,7 @@ internal fun CopyView.review(action: CopyAction, group: CopyGroup): CopyReview {
 internal fun DesktopCopyPanel(controller: CopyController, close: () -> Unit) {
     val view = controller.state.collectAsState().value
     var review by remember { mutableStateOf<CopyReview?>(null) }
-    CopyManager(view, close, controller::save, controller::pause, controller::checkGroup,
+    CopyManager(view, close, controller::save, controller::pause, { id -> controller.checkGroup(id, view) },
         { id, account, paused -> controller.setFollowerPaused(id, account, paused, view) },
         CopyCapacityActions(controller::recheck, controller::confirmLimit),
         latestView = { controller.state.value },
@@ -418,7 +418,7 @@ private fun CopyMessage(message: String) {
     val t = copyWords()
     // Keep the text the user opened, even if the next broker event arrives during review.
     var detail by remember { mutableStateOf<String?>(null) }
-    val caution = listOf("未确认", "操作未完成", "失败", "未通过", "人工核对").any { it in message }
+    val caution = listOf("未确认", "未恢复", "不完整", "操作未完成", "失败", "未通过", "人工核对").any { it in message }
     val tint = if (caution) c.Caution else c.Accent
     Row(Modifier.fillMaxWidth().background(c.Raised).testTag("copy-feedback")
         .clickable { detail = message }.padding(12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -544,6 +544,8 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
                     if (alerts > 0) Text(t("$alerts 个合约待核对", "$alerts routes to review"),
                         color = c.Caution, style = MaterialTheme.typography.bodySmall)
                 }
+                DividerLine()
+                CopyOrderDetails(g, view, symbols)
                 if (!g.needsReview) CopyGroupDetails(g, view)
             }
             DividerLine()
@@ -570,7 +572,8 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(check, Modifier.testTag("copy-check-${g.id}").height(34.dp),
                     border = BorderStroke(1.dp, c.Border), shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                    Text(t("核对仓位", "Positions"), color = c.Ink)
+                    val recoverable = active && view.routes.any { (key, route) -> key.account in running && route.mode != CopyRouteMode.READY }
+                    Text(if (recoverable) t("核对并恢复", "Check & resume") else t("核对仓位", "Positions"), color = c.Ink)
                 }
                 Button({ if (active) pendingPause = PauseRequest() else if (preparing) pause() else review(CopyAction.START) },
                     Modifier.testTag("copy-toggle-${g.id}").height(34.dp), enabled = active || !allPaused,

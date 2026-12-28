@@ -47,7 +47,7 @@ internal class CopyController(
     private val actions = Mutex()
     private val warming = mutableSetOf<String>()
     private val quoteSets = mutableMapOf<String, Map<CopyAccount, Set<String>>>()
-    private class RouteControl(val group: String, val quoted: suspend () -> Boolean, val resume: () -> Unit)
+    private class RouteControl(val group: String, val quoted: suspend () -> Boolean, val resume: () -> Boolean)
     private val controls = mutableMapOf<CopyRouteKey, RouteControl>()
 
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -972,28 +972,31 @@ internal class CopyController(
      * during a protection stop, connection problem or a rejected entry. */
     fun resumeRoute(id: String, key: CopyRouteKey, shown: CopyView = state.value) {
         val epoch = pauses[id] ?: 0L
+        reviewed(id) { recoverRoute(group(id), key, shown, epoch) }
+    }
+
+    /** Both review actions validate the exact route again after every suspendable check.
+     * Returns true when an existing leader position must finish before copying new entries. */
+    private suspend fun recoverRoute(g: CopyGroup, key: CopyRouteKey, shown: CopyView, epoch: Long): Boolean {
+        val id = g.id
         val reviewedRoute = shown.routes[key]
-        reviewed(id) {
-            val g = group(id)
-            require(g in shown.groups && id in shown.active && reviewedRoute != null && reviewedRoute.mode != CopyRouteMode.READY) {
-                "合约状态已变化，请重新核对"
-            }
-            val owner = controls[key]
-            require(owner != null && owner.group == id) { "该账户已停止，请重新启动" }
-            reconcile(g.master)
-            reconcile(key.account)
-            tightenRms(g.master, true)
-            tightenRms(key.account, true)
-            require(owner.quoted()) { "请等待主从合约有效报价" }
-            runtime.accountRisk.withCopyBinding {
-                require(epoch == (pauses[id] ?: 0L) && key.account in jobs[id].orEmpty() &&
-                    key.account !in policy.stopped && owner === controls[key] && state.value.routes[key] == reviewedRoute &&
-                    group(id) == g && state.value.trialSetups[id] == shown.trialSetups[id]) { "跟单已变化，请重新核对" }
-                require(g.master !in policy.manageOnly && key.account !in policy.manageOnly &&
-                    g.quotas(capacities(), requireNotNull(setup(g))) != null) { "账户额度待核对，请先暂停整组并确认额度" }
-                require(requireNotNull(setup(g)).bindingCurrent(plugin(g.master)?.instruments.orEmpty(), key.symbol)) { COPY_BINDING_CHANGED }
-                owner.resume()
-            }
+        require(g in shown.groups && id in shown.active && reviewedRoute != null && reviewedRoute.mode != CopyRouteMode.READY &&
+            g.followers.any { it.account == key.account && !it.paused }) { "合约状态已变化，请重新核对" }
+        val owner = controls[key]
+        require(owner != null && owner.group == id) { "该账户已停止，请重新启动" }
+        reconcile(g.master)
+        reconcile(key.account)
+        tightenRms(g.master, true)
+        tightenRms(key.account, true)
+        require(owner.quoted()) { "请等待主从合约有效报价" }
+        return runtime.accountRisk.withCopyBinding {
+            require(epoch == (pauses[id] ?: 0L) && key.account in jobs[id].orEmpty() &&
+                key.account !in policy.stopped && owner === controls[key] && state.value.routes[key] === reviewedRoute &&
+                group(id) == g && state.value.trialSetups[id] == shown.trialSetups[id]) { "跟单已变化，请重新核对" }
+            require(g.master !in policy.manageOnly && key.account !in policy.manageOnly &&
+                g.quotas(capacities(), requireNotNull(setup(g))) != null) { "账户额度待核对，请先暂停整组并确认额度" }
+            require(requireNotNull(setup(g)).bindingCurrent(plugin(g.master)?.instruments.orEmpty(), key.symbol)) { COPY_BINDING_CHANGED }
+            owner.resume()
         }
     }
 
@@ -1087,17 +1090,31 @@ internal class CopyController(
                 child.admit(false)
                 val baseline = src.frame()
                 val initial = dst.frame()
-                require(baseline.clean() && initial.clean()) { "请先确认主从该合约均空仓、无挂单和保护单" }
+                require(initial.clean()) { "跟随合约仍有持仓、挂单或保护单" }
+                val waitForFlat = baseline.position != null
+                require(if (waitForFlat) baseline.orders.none { it.role == OrderRole.UNRESOLVED }
+                    else copyExposure(false, baseline.orders).leaderReady) { "主账户委托归属待核对" }
+                // The binding uses the broker's exact symbol. A second spelling of the
+                // same delivery must not turn a held/working contract into a false flat.
                 for (side in listOf(src, dst)) {
+                    val snapshot = side.session.state.value
+                    fun alias(code: String) = code != side.spec.symbol && copyDelivery(code) == copyDelivery(side.spec.symbol)
+                    require(snapshot.positions.none { alias(it.symbol) } && snapshot.orders.none { alias(it.request.symbol) }) {
+                        "同月合约标识已变化，请重新核对"
+                    }
                     require(!policy.reservations.hasUnsettled(side.key, side.session.state.value, side.spec.symbol)) {
                         "该合约仍有在途委托，请先核对"
                     }
                     require(side.plugin.market.value.quotes[side.spec.symbol] != null) { "请等待 ${side.spec.symbol} 报价" }
                 }
-                record("${g.name} · ${child.key.account} · ${key.symbol} 已单独恢复，仅跟随后续成交", required = true)
+                require(src.frame() == baseline && dst.frame() == initial) { "仓位或委托已变化，请重新核对" }
+                val note = if (waitForFlat) "等待主账户平仓后新开仓" else "等待新成交"
+                record("${g.name} · ${child.key.account} · ${key.symbol} 已单独恢复，$note", required = true)
                 routeState(key, CopyRouteMode.READY)
-                show(symbol, "等待新成交")
+                show(symbol, note)
+                starters.remove(symbol)
                 startWorker(baseline, initial)
+                waitForFlat
             }
             controls[key] = control
             installed[key] = control
@@ -1158,6 +1175,7 @@ internal class CopyController(
             reconciledFlat = { routeState(key, CopyRouteMode.READY) },
             stoppedSnapshot = stoppedSnapshot,
             requireStop = g.requireStop,
+            skipOpenCycle = baseline.position != null,
             confirmedTerminal = { orderId, filled ->
                 dst.plugin.copyTerminal(child.key, dst.spec.symbol, orderId) == filled
             })
@@ -1214,16 +1232,47 @@ internal class CopyController(
     private fun CopyGroup.members(includeMaster: Boolean) =
         followers.map { it.account } + if (includeMaster) listOf(master) else emptyList()
 
-    fun checkGroup(id: String) = runAction(false) {
-        val g = group(id)
-        g.validate(disk.groups)
-        val now = books()
-        val rows = g.members().map { key ->
-            val text = now.getValue(key).details()
-            if (id !in jobs) status(key, text)
-            "${key.account} $text"
+    /** A click can re-arm only the affected contracts of running followers. A paused
+     * account/group, a healthy sibling, and any new failure after the click are left alone. */
+    fun checkGroup(id: String, shown: CopyView = state.value): Job {
+        val epoch = pauses[id] ?: 0L
+        return runAction(false) {
+            val g = group(id)
+            require(g in shown.groups) { "跟单组已变化，请重新核对" }
+            g.validate(disk.groups)
+            val running = shown.runningFollowers[id].orEmpty()
+            val results = mutableListOf<String>()
+            for (follower in g.followers) {
+                val key = follower.account
+                val snapshot = book(key, setup(g))
+                val affected = shown.routes.filter { (route, state) ->
+                    route.account == key && key in running && !follower.paused && state.mode != CopyRouteMode.READY
+                }
+                if (affected.isEmpty() || !snapshot.complete) {
+                    val summary = if (id !in shown.active) snapshot.details() else snapshot.summary()
+                    val paused = if (follower.paused || id !in shown.active) " · 保持暂停" else ""
+                    results += "${key.account} $summary$paused"
+                    continue
+                }
+                for (route in affected.keys) {
+                    val delivery = copyDelivery(route.symbol)
+                    val row = snapshot.rows.firstOrNull { it.symbol == route.symbol || delivery != null && copyDelivery(it.symbol) == delivery }
+                    val result = if (row != null) {
+                        when {
+                            row.unresolved -> "委托或仓位未确认"
+                            row.net != 0L -> "仍有持仓，未恢复"
+                            else -> "空仓，仍有挂单或保护单，未恢复"
+                        }
+                    } else try {
+                        val waiting = recoverRoute(g, route, shown, epoch)
+                        if (waiting) "空仓已恢复，等待主账户下一轮开仓" else "空仓已恢复"
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { "未恢复 · ${e.message ?: "请重新核对"}" }
+                    results += "${key.account} ${route.symbol} $result"
+                }
+            }
+            publish(results.joinToString(" / "))
         }
-        publish(rows.joinToString(" / "))
     }
 
     fun flatten(id: String, includeMaster: Boolean, confirmed: Map<CopyAccount, Set<String>>? = null,

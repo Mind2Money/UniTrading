@@ -167,9 +167,9 @@ internal class CopyPlan(val source: Instrument, val dest: Instrument, val rule: 
 internal class CopyLimitExceeded : IllegalArgumentException("目标仓位超过跟单上限")
 
 /** Ignore the pre-arm snapshot, then demand agreement between incremental fills and net positions. */
-internal class CopyLedger(initial: List<Execution>) {
+internal class CopyLedger(initial: List<Execution>, initialNet: Long = 0L) {
     private val seen = initial.associateByTo(mutableMapOf()) { it.id }
-    var net = 0L
+    var net = initialNet
         private set
     fun observe(fills: List<Execution>, allow: (Execution) -> Boolean) {
         for (e in fills) {

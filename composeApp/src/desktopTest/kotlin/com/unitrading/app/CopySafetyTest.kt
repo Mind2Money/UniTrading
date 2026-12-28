@@ -129,6 +129,116 @@ class CopySafetyTest {
         assertEquals(3, child.sent.size)
     }
 
+    @Test fun checkRecoversFlatFollowerWithoutChasingOldPositionEvenWhenCloseAndReopenCoalesce() = scenario {
+        start()
+        open()
+        child.fill(0, id = "sl")
+        state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
+        controller.checkGroup(group.id).join()
+        assertEquals(CopyRouteMode.READY, state.value.routes[key]?.mode)
+        assertContains(state.value.message, "空仓已恢复")
+        assertFalse("A 已核对" in state.value.message)
+        leader.fill(200)
+        leader.fill(100)
+        state.first { it.status[child.key]?.contains("已恢复 · 等待主账户") == true }
+        controller.checkGroup(group.id).join()
+        assertEquals(0L, child.net)
+        assertEquals(1, child.sent.size)
+        // The second open can come through in the same snapshot as the old close.
+        val prior = leader.state.value
+        val old = prior.executions.first()
+        leader.state.value = prior.copy(executions = prior.executions + listOf(
+            old.copy(id = "close-old", side = Side.SELL), old.copy(id = "fresh", side = Side.BUY)))
+        child.state.first { it.positions.isNotEmpty() }
+        assertEquals(2, child.sent.size)
+        assertEquals(100L, child.net)
+    }
+
+    @Test fun checkRecoversOnlyCleanRoutesAndNeverRestartsAPausedGroup() = scenario {
+        start()
+        open()
+        leader.fill(100, symbol = "MNQH7")
+        child.state.first { it.positions.size == 2 }
+        child.fill(0, id = "sl")
+        state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
+        leader.fill(0)
+        child.state.value = child.state.value.copy(holdingsComplete = false)
+        controller.checkGroup(group.id).join()
+        assertEquals(CopyRouteMode.STOPPED, state.value.routes[key]?.mode)
+        assertContains(state.value.message, "持仓或委托未确认")
+        child.state.value = child.state.value.copy(holdingsComplete = true)
+        controller.checkGroup(group.id).join()
+        assertEquals(CopyRouteMode.READY, state.value.routes[key]?.mode)
+        assertEquals(2, child.sent.size)
+        assertEquals("MNQH27", child.state.value.positions.single().symbol)
+        leader.fill(100)
+        child.state.first { it.positions.size == 2 }
+        assertEquals(3, child.sent.size)
+        controller.pause(group.id)
+        state.first { it.active.isEmpty() }
+        controller.checkGroup(group.id).join()
+        assertTrue(state.value.active.isEmpty())
+        assertEquals(3, child.sent.size)
+    }
+
+    @Test fun flatWithResidualProtectionIsNotEligibleForCheckRecovery() = scenario {
+        start()
+        open()
+        val protection = child.state.value.orders
+        child.fill(0, id = "sl")
+        state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
+        child.state.value = child.state.value.copy(orders = protection)
+        controller.checkGroup(group.id).join()
+        assertContains(state.value.message, "保护单")
+        assertEquals(CopyRouteMode.STOPPED, state.value.routes[key]?.mode)
+        assertEquals(1, child.sent.size)
+        child.state.value = child.state.value.copy(orders = emptyList())
+        leader.fill(0)
+        controller.checkGroup(group.id).join()
+        assertEquals(CopyRouteMode.READY, state.value.routes[key]?.mode)
+        assertEquals(1, child.sent.size)
+    }
+
+    @Test fun checkingOnlyTheDisplayedFailureCannotArmALaterFailure() = scenario {
+        start()
+        open()
+        val healthy = state.value
+        child.fill(0, id = "sl")
+        val failure = state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
+        controller.checkGroup(group.id, healthy).join()
+        assertEquals(CopyRouteMode.STOPPED, state.value.routes[key]?.mode)
+        leader.fill(0)
+        controller.checkGroup(group.id, failure).join()
+        assertEquals(CopyRouteMode.READY, state.value.routes[key]?.mode)
+        open()
+        child.fill(0, id = "sl")
+        state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
+        controller.checkGroup(group.id, failure).join()
+        assertEquals(CopyRouteMode.STOPPED, state.value.routes[key]?.mode)
+        assertEquals(2, child.sent.size)
+    }
+
+    @Test fun oneCheckRecoversBothCleanContractsWhileSkippingTheirOldCycles() = scenario {
+        start()
+        open()
+        val peer = CopyRouteKey(child.key, "MNQH27")
+        leader.fill(100, symbol = "MNQH7")
+        child.state.first { it.positions.size == 2 }
+        state.first { it.status[child.key]?.contains("MNQH7 · 同步") == true }
+        child.fill(0, id = "sl")
+        child.fill(0, id = "sl-MNQH27", symbol = "MNQH27")
+        state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED && it.routes[peer]?.mode == CopyRouteMode.STOPPED }
+        controller.checkGroup(group.id).join()
+        assertEquals(CopyRouteMode.READY, state.value.routes[key]?.mode)
+        assertEquals(CopyRouteMode.READY, state.value.routes[peer]?.mode)
+        assertEquals(2, child.sent.size)
+        leader.fill(0, symbol = "MNQH7")
+        leader.fill(-100, symbol = "MNQH7")
+        child.state.first { it.positions.singleOrNull()?.symbol == "MNQH27" }
+        assertEquals(3, child.sent.size)
+        assertEquals(0L, child.net)
+    }
+
     @Test fun protectiveStopAndReviewedRecoveryAreScopedToOneContract() = scenario {
         start()
         open()
@@ -139,10 +249,12 @@ class CopySafetyTest {
         assertTrue(group.id in stopped.active)
         assertFalse(stopped.groups.single().followers.single().paused)
         controller.resumeRoute(group.id, key)
-        state.first { "主从该合约" in it.message }
-        leader.fill(0)
-        controller.resumeRoute(group.id, key)
         state.first { it.routes[key]?.mode == CopyRouteMode.READY }
+        leader.fill(200)
+        state.first { it.status[child.key]?.contains("等待主账户平仓") == true }
+        assertEquals(0L, child.net)
+        leader.fill(0)
+        state.first { it.status[child.key]?.contains("同步 · 空仓") == true }
         assertEquals(2, child.sent.size)
         assertEquals("MNQH27", child.state.value.positions.single().symbol)
         leader.fill(100)
