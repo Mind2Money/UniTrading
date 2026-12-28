@@ -711,7 +711,8 @@ class OrderFlowUiTest {
         assertEquals(tail.trade.price, data.last)
         assertEquals(79L, data.analysis.totalVolume)
         assertEquals(-9L, data.analysis.delta)
-        assertEquals(listOf(40L, 31L), data.large.map { it.size })
+        assertEquals(listOf(at + 140, at + 40), data.large.map { it.lastMs })
+        assertEquals(listOf(31L, 40L), data.large.map { it.size })
         val buy = model.update(query.copy(side = FlowSide.BUY, ticks = 4, minPrint = 15))
         assertEquals(1, buy.analysis.levels.size)
         assertEquals(listOf(tail), buy.tape)
@@ -738,4 +739,108 @@ class OrderFlowUiTest {
         onNodeWithText("等待实时逐笔成交").assertIsDisplayed()
         capture("split-disconnected")
     }
+
+    @Test fun upperLowerAndBodyRulesReclassifyOnLiveCloseAndRetainTheTape() {
+        val model = FlowAccumulator()
+        val contract = TradeContract(MarketSession(MarketProvider.TRADOVATE), mes, CmeElectronicSession(at, at + 60_000))
+        fun print(i: Long, price: Long, size: Long, side: Side? = Side.BUY) =
+            TapePrint(i, MarketTrade(at + i * 500, price, size, side))
+        val ticks = listOf(print(1, 550_000, 1), print(2, 550_100, 5), print(3, 549_900, 6, Side.SELL),
+            print(4, 550_000, 7), print(5, 550_025, 8, null))
+        val q = FlowQuery(Timeframe.M1, bubble = BubbleSettings(5, BubbleWindow.MS_100, sliding = true), sweep = true)
+        val view = model.update(q, TradeBatch(contract, TapeStatus.LIVE, added = ticks))
+        assertEquals(listOf(5L, 6L, 7L, 8L), view.frame.bubbles.map { it.size })
+        assertEquals(listOf(BubbleZone.UPPER, BubbleZone.LOWER, BubbleZone.BODY, BubbleZone.BODY),
+            view.frame.bubbles.map(view::zoneOf))
+        assertEquals(8L, view.unknown)
+        val rules = BubbleZones(upper = ZoneRule(BubbleShape.DIAMOND, minimum = 5),
+            lower = ZoneRule(BubbleShape.UP, minimum = 7), body = ZoneRule(BubbleShape.CIRCLE, minimum = 7))
+        val local = q.copy(bubble = q.bubble!!.copy(minimumSize = 30), zones = rules)
+        val filtered = model.update(local)
+        assertEquals(listOf(8L, 7L, 5L), filtered.large.map { it.size })
+        assertEquals(view.analysis.totalVolume, filtered.analysis.totalVolume)
+        assertEquals(view.analysis.delta, filtered.analysis.delta)
+        val tips = local.copy(zones = rules.copy(body = rules.body.copy(enabled = false)))
+        assertEquals(5L, model.update(tips).large.single().size)
+        val close = print(6, 550_100, 1)
+        assertTrue(model.update(tips, TradeBatch(contract, TapeStatus.LIVE, reset = false, added = listOf(close))).large.isEmpty())
+        val restored = model.update(tips, TradeBatch(contract, TapeStatus.LIVE, reset = false, removed = listOf(close)))
+        assertEquals(5L, restored.large.single().size)
+        assertEquals(ticks.size, restored.prints)
+        val doji = restored.candles.single().copy(close = 550_000)
+        assertEquals(BubbleZone.BODY, doji.bubbleZone(550_000))
+        assertEquals(BubbleZone.LOWER, doji.bubbleZone(549_975))
+    }
+
+    @Test fun sweepPlacementAndSwitchingModesUseTheSameSession() {
+        val model = FlowAccumulator()
+        val contract = TradeContract(MarketSession(MarketProvider.RITHMIC), mes, CmeElectronicSession(at, at + 60_000))
+        val fills = listOf(12L, 15L, 18L, 1L).mapIndexed { i, n ->
+            TapePrint(i + 1L, MarketTrade(at + i * 20L, 550_000L + listOf(0, 25, 50, 0)[i], n,
+                if (i == 3) Side.SELL else Side.BUY))
+        }
+        val q = FlowQuery(Timeframe.M1, bubble = BubbleSettings(30, BubbleWindow.MS_100, sliding = true), sweep = true)
+        val end = model.update(q, TradeBatch(contract, TapeStatus.LIVE, added = fills))
+        val group = end.large.single()
+        assertEquals(45L, group.size)
+        assertEquals(550_050L, group.price)
+        assertEquals(BubbleZone.UPPER, end.zoneOf(group))
+        assertEquals(at + 40, group.lastMs)
+        assertEquals(fills.take(3), group.parts)
+        val start = model.update(q.copy(placement = SweepPrice.FIRST))
+        assertEquals(BubbleZone.BODY, start.zoneOf(start.large.single()))
+        assertEquals(550_025L, model.update(q.copy(placement = SweepPrice.VWAP)).large.single().price)
+        assertTrue(model.update(q.copy(sweep = false)).large.isEmpty())
+        val single = model.update(q.copy(sweep = false, bubble = BubbleSettings(5, BubbleWindow.SINGLE)))
+        assertEquals(listOf(18L, 15L, 12L), single.large.map { it.size })
+        assertEquals(46L, single.analysis.totalVolume)
+        assertEquals(44L, single.analysis.delta)
+    }
+
+    @Test fun bubbleSettingsCustomizeEachLocationWithoutResubscribing() = runDesktopComposeUiTest(width = 1000, height = 800) {
+        val watched = CopyOnWriteArrayList<String?>()
+        val broker = plugin(MutableStateFlow(snapshot())) { watched += it }
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+            TradingTheme { OrderFlowPanel(broker, mes, Timeframe.M1, onClose = {}) }
+        } }
+        loaded("orderflow-footprint-bars")
+        onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
+        loaded("flow-bubble-plot")
+        onNodeWithTag("flow-sweep").performScrollTo().performClick()
+        loaded("flow-sweep-false")
+        onNodeWithTag("flow-sweep-false").performClick()
+        onNodeWithTag("flow-sweep-price").assertDoesNotExist()
+        onNodeWithTag("flow-sweep").performClick()
+        loaded("flow-sweep-true")
+        onNodeWithTag("flow-sweep-true").performClick()
+        onNodeWithTag("flow-sweep-price").performScrollTo().performClick()
+        loaded("flow-sweep-price-VWAP")
+        onNodeWithTag("flow-sweep-price-VWAP").performClick()
+        onNodeWithTag("flow-settings").performClick()
+        loaded("flow-zone-UPPER-min")
+        onNodeWithTag("flow-zone-UPPER-min").performTextReplacement("10")
+        onNodeWithTag("flow-zone-BODY-min").performTextReplacement("5")
+        onNodeWithTag("flow-zone-LOWER-enabled").assertIsSelected().performClick().assertIsNotSelected()
+        onNodeWithTag("flow-zone-UPPER-shape").performClick()
+        loaded("flow-zone-UPPER-shape-DIAMOND")
+        onNodeWithTag("flow-zone-UPPER-shape-DIAMOND").performClick()
+        onNodeWithTag("flow-zone-UPPER-buy").performClick()
+        loaded("flow-zone-UPPER-buy-apply")
+        capture("sweep-palette")
+        onNodeWithTag("flow-zone-UPPER-buy-apply").performClick()
+        capture("sweep-settings")
+        onNodeWithTag("flow-settings-done").performScrollTo().performClick()
+        loaded("flow-bubble-plot")
+        capture("sweep-main")
+        onNodeWithTag("flow-settings").performClick()
+        loaded("flow-zone-UPPER-min")
+        onNodeWithTag("flow-zone-UPPER-min").assertTextContains("10")
+        onNodeWithTag("flow-zone-BODY-min").assertTextContains("5")
+        onNodeWithTag("flow-zone-LOWER-enabled").assertIsNotSelected()
+        onNodeWithTag("flow-zone-UPPER-shape").performClick()
+        loaded("flow-zone-UPPER-shape-DIAMOND")
+        onNodeWithTag("flow-zone-UPPER-shape-DIAMOND").assertIsSelected()
+        assertEquals(listOf(mes.symbol), watched.toList())
+    }
+
 }

@@ -26,6 +26,9 @@ internal data class FlowQuery(
     val minPrint: Long = 1,
     val bySize: Boolean = false,
     val pine: FlowPineRequest = FlowPineRequest(),
+    val sweep: Boolean = false,
+    val placement: SweepPrice = SweepPrice.LAST,
+    val zones: BubbleZones = BubbleZones(),
 )
 
 internal data class FlowPineRequest(val frames: Set<Timeframe> = emptySet(), val footprint: Boolean = false)
@@ -100,7 +103,7 @@ internal class FlowAccumulator {
     private var sortedPrints: PineSessionPrints? = null
     private var last = TradeBatch(null, TapeStatus.SUBSCRIBING)
     private var engine = OrderFlowEngine(OrderFlowSettings(bubbles = null))
-    private var bubbles: BubbleEngine? = null
+    private val bubbles = LocatedBubbles()
     private var previous: FlowQuery? = null
     private var recent = emptyList<TapePrint>()
 
@@ -124,13 +127,6 @@ internal class FlowAccumulator {
         if (regroup) engine = OrderFlowEngine(OrderFlowSettings(query.period, query.ticks, null))
         val frame = engine.apply(if (regroup) replay else delta)
 
-        // Don't retain per-print bubble groups when another tool is active.
-        val rebubble = rebuild || before?.bubble != query.bubble
-        if (rebubble) bubbles = query.bubble?.let(::BubbleEngine)
-        val qualified = bubbles?.apply(if (rebubble) replay else delta).orEmpty()
-            .filter { query.side.matches(it.side) }
-        val ordered = if (query.bySize) qualified.sortedByDescending { it.size } else qualified.asReversed()
-
         // A Pine request can only read this contract's current session. No external history or quotes.
         val needed = query.pine.frames + query.period
         if (rebuild) periods.clear() else periods.keys.retainAll(needed)
@@ -140,6 +136,8 @@ internal class FlowAccumulator {
             else existing.add(delta.added)
         }
         val chart = periods.getValue(query.period)
+        val qualified = bubbles.update(query, replay, batch, chart.candles)
+        val ordered = if (query.bySize) qualified.sortedByDescending { it.size } else qualified.asReversed()
         val feeds = query.pine.frames.associateWith { periods.getValue(it).candles }
         val previousPrints = sortedPrints
         sortedPrints = when {

@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -45,7 +46,10 @@ internal fun BubbleChart(
 ) {
     val c = TradingColors
     val list = key(data.query.bubble, data.query.side, bySize) { rememberLazyListState() }
-    var selection by remember(data.query.bubble, data.query.side) { mutableStateOf<Long?>(null) }
+    var selection by remember(data.query.bubble, data.query.side, data.query.sweep, data.query.placement) {
+        mutableStateOf<Long?>(null)
+    }
+    var overlaps by remember(data.query.period) { mutableIntStateOf(0) }
     val active = selection?.let { id -> data.large.firstOrNull { it.id == id } }
     var sheet by remember(details) { mutableStateOf(false) }
     val nav = remember(data.query.period) { FlowTime() }
@@ -82,9 +86,9 @@ internal fun BubbleChart(
             selection = null
             win.move(win.start + direction * win.count)
         }
-        LaunchedEffect(active?.id, bySize, inline) {
+        LaunchedEffect(active?.id, active?.markerMs?.floorDiv(period), bySize, inline) {
             if (active != null) {
-                if (active.firstMs !in first until end) win.center(history.indexOfLast { it.timeMs <= active.firstMs })
+                if (active.markerMs !in first until end) win.center(history.indexOfLast { it.timeMs <= active.markerMs })
                 if (inline) list.scrollToItem(rows.indexOf(active).coerceAtLeast(0))
             }
         }
@@ -95,6 +99,12 @@ internal fun BubbleChart(
                 Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     FlowText("  达标 ${rows.size} " + if (data.query.bubble?.window == BubbleWindow.SINGLE) "笔" else "组", color = c.Ink, strong = true)
+                    if (overlaps > 0 && (!sheet || inline)) {
+                        Row(Modifier.testTag("flow-bubble-overlap"), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowText("重叠", color = c.Muted, size = 11)
+                            FlowText("+$overlaps", color = c.Muted, size = 11, strong = true)
+                        }
+                    }
                     FlowText("卖 ${shortVolume(data.sell)}", color = c.DownText)
                     VolumeTrack(data.buy, data.sell, data.unknown, Modifier.width(74.dp).height(5.dp))
                     FlowText("买 ${shortVolume(data.buy)}", color = c.UpText)
@@ -145,11 +155,14 @@ internal fun BubbleChart(
                             },
                             onReset = ::reset,
                         )
-                        BubblePlot(shown, period, visible, spec, style, active, history.last().close, padX, range, gestures, indicators, win.start, ::select)
                         if (indicators != null) FlowOverlays(indicators, indices, range,
                             Modifier.fillMaxSize().padding(end = priceAxisWidth, bottom = timeAxisHeight), inset = padX)
+                        BubblePlot(shown, period, visible, spec, style, data.query.zones, active, history.last().close,
+                            padX, range, gestures, indicators, win.start, ::select) { overlaps = it }
                         if (active != null) {
-                            BubbleDetail(active, spec, Modifier.align(Alignment.BottomStart)) { selection = null }
+                            key(active.id) {
+                                BubbleDetail(active, spec, data, Modifier.align(Alignment.BottomStart)) { selection = null }
+                            }
                         } else if (visible.isEmpty()) {
                             FlowText(if (rows.isEmpty()) "暂无达标成交，可降低门槛" else "此时段暂无达标成交",
                                 Modifier.align(Alignment.TopCenter).padding(6.dp).background(c.Surface.copy(.9f), RoundedCornerShape(5.dp))
@@ -175,7 +188,9 @@ internal fun BubbleChart(
                         LazyColumn(Modifier.fillMaxSize(), state = list) {
                             // Keep the first visible position at the head as new trades arrive.
                             itemsIndexed(rows) { i, item ->
-                                val tint = c.sideColor(item.side)
+                                val zone = data.zoneOf(item)
+                                val rule = data.query.zones[zone]
+                                val tint = rule.color(c, item.side)
                                 val selected = active?.id == item.id
                                 Row(Modifier.fillMaxWidth().height(54.dp).background(if (selected) c.Selection else c.Surface)
                                     .testTag("flow-large-$i").clickable {
@@ -183,17 +198,20 @@ internal fun BubbleChart(
                                         select(item)
                                     }.padding(horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                    Box(Modifier.size(23.dp), contentAlignment = Alignment.Center) {
-                                        Box(Modifier.size((sqrt(item.size.toFloat()) * 1.8f).coerceIn(7f, 22f).dp)
-                                            .background(tint.copy(.30f), RoundedCornerShape(50)).border(1.dp, tint, RoundedCornerShape(50)))
+                                    Canvas(Modifier.size(22.dp).testTag("flow-marker-$zone-$i")) {
+                                        drawFlowMarker(rule.shape, center, size.minDimension * .45f, tint)
                                     }
                                     Column(Modifier.weight(1f)) {
                                         FlowText(spec.formatPrice(item.price), size = 13, strong = true)
-                                        FlowText(printTime(item.firstMs), color = c.Muted, size = 11)
+                                        FlowText(printTime(item.lastMs), color = c.Muted, size = 11)
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
                                         FlowText("${item.size} 张", color = tint, size = 14, strong = true)
-                                        FlowText(sideName(item.side) + if (item.count > 1) " · ${item.count} 笔" else "", color = tint, size = 11)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            FlowText(zone.label, color = c.Muted, size = 11)
+                                            FlowText(sideName(item.side), color = tint, size = 11)
+                                            if (item.count > 1) FlowText("${item.count} 笔", color = c.Muted, size = 11)
+                                        }
                                     }
                                 }
                                 DividerLine()
@@ -211,41 +229,66 @@ internal fun List<TradeBubble>.lowerBound(time: Long): Int {
     var hi = size
     while (lo < hi) {
         val mid = (lo + hi) ushr 1
-        if (this[mid].firstMs < time) lo = mid + 1 else hi = mid
+        if (this[mid].markerMs < time) lo = mid + 1 else hi = mid
     }
     return lo
 }
 
 @Composable
-private fun BubbleDetail(item: TradeBubble, spec: Instrument, modifier: Modifier, dismiss: () -> Unit) {
+private fun BubbleDetail(item: TradeBubble, spec: Instrument, data: FlowView, modifier: Modifier, dismiss: () -> Unit) {
     val c = TradingColors
-    val tint = c.sideColor(item.side)
-    Column(modifier.padding(10.dp).widthIn(max = 270.dp).heightIn(max = 210.dp)
+    val zone = data.zoneOf(item)
+    val rule = data.query.zones[zone]
+    val tint = rule.color(c, item.side)
+    LazyColumn(modifier.padding(10.dp).widthIn(max = 292.dp).heightIn(max = 236.dp)
         .background(c.Surface.copy(.97f), RoundedCornerShape(10.dp)).border(1.dp, tint.copy(.68f), RoundedCornerShape(10.dp))
-        .testTag("flow-bubble-detail").clickable(onClick = dismiss).verticalScroll(rememberScrollState()).padding(12.dp),
+        .testTag("flow-bubble-detail").clickable(onClick = dismiss).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        FlowText("${sideName(item.side)}   ${item.size} 张    ${spec.formatPrice(item.price)}     ×", color = tint, size = 14, strong = true)
-        FlowText("${printTime(item.firstMs)} UTC", color = c.Muted)
-        if (item.window != BubbleWindow.SINGLE) {
-            FlowText("${item.window.millis} ms   ·   ${item.count} 笔   ·   最大 ${item.largestPrint} 张")
-            for (part in item.parts.take(8)) {
-                FlowText("${printTime(part.trade.timeMs)}     ${part.trade.size} 张", color = c.Muted, size = 11)
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Canvas(Modifier.size(18.dp)) { drawFlowMarker(rule.shape, center, size.minDimension * .5f, tint) }
+                FlowText(zone.label, color = c.Muted, size = 11)
+                FlowText(sideName(item.side), color = tint, strong = true)
+                FlowText("${item.size} 张", color = c.Ink, size = 14, strong = true)
+                FlowText(spec.formatPrice(item.price), Modifier.weight(1f), strong = true)
+                FlowText("×", color = c.Muted, size = 15)
             }
-            if (item.count > 8) FlowText("另有 ${item.count - 8} 笔", color = c.Muted, size = 11)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowText("${printTime(item.lastMs)} UTC", color = c.Muted)
+                if (data.query.sweep && item.window != BubbleWindow.SINGLE) {
+                    FlowText(data.query.placement.label(), color = c.Muted)
+                }
+            }
+        }
+        if (item.window != BubbleWindow.SINGLE) {
+            item {
+                FlowText("${item.window.millis} ms   ·   ${item.count} 笔   ·   最大 ${item.largestPrint} 张")
+                DividerLine()
+            }
+            itemsIndexed(item.parts) { _, part ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    FlowText(printTime(part.trade.timeMs), color = c.Muted, size = 11)
+                    FlowText(spec.formatPrice(part.trade.price), size = 11)
+                    FlowText("${part.trade.size} 张", color = tint, size = 11, strong = true)
+                }
+            }
         }
     }
 }
 
-private class Dot(var bubble: TradeBubble, var center: Offset, var radius: Float, val cell: Int) {
-    var crowded = false
-    var labeled = false
+private class Dot(
+    var bubble: TradeBubble, var anchor: Offset, val zone: BubbleZone, val sibling: Dot?,
+) {
+    var center = anchor
+    var radius = 0f
 }
 
 @Composable
 private fun BubblePlot(
     bars: List<Candle>, period: Long, points: List<TradeBubble>, spec: Instrument,
-    style: BubbleStyle, active: TradeBubble?, last: Long, padX: Float, range: FlowRange,
+    style: BubbleStyle, zones: BubbleZones, active: TradeBubble?, last: Long, padX: Float, range: FlowRange,
     modifier: Modifier, indicators: FlowIndicators?, firstBar: Int, select: (TradeBubble?) -> Unit,
+    onOverlap: (Int) -> Unit,
 ) {
     val c = TradingColors
     val measure = rememberTextMeasurer(cacheSize = 96)
@@ -253,6 +296,7 @@ private fun BubblePlot(
     val hits = remember { mutableListOf<Dot>() }
     val text = TextStyle(fontSize = 11.sp)
     val label = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    val number = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 5f)) }
     Canvas(modifier.pointerInput(Unit) {
         detectTapGestures { tap ->
@@ -275,7 +319,10 @@ private fun BubblePlot(
         hits.clear()
         val right = size.width - priceAxisWidth.toPx()
         val bottom = size.height - timeAxisHeight.toPx()
-        if (right < 30.dp.toPx() || bottom < 15.dp.toPx()) return@Canvas
+        if (right < 30.dp.toPx() || bottom < 15.dp.toPx()) {
+            onOverlap(0)
+            return@Canvas
+        }
         val slot = right * (1f - 2 * padX) / bars.size
         fun x(index: Int, part: Float = .5f) = right * padX + (index + part) * slot
         fun y(p: Long) = bottom * range.fraction(p)
@@ -328,72 +375,86 @@ private fun BubblePlot(
                 drawRect(body.copy(alpha = body.alpha * .22f), corner, box)
                 drawRect(border.copy(alpha = border.alpha * .64f), corner, box, style = Stroke(1.dp.toPx()))
             }
-            // A dense cluster gets one label. The list still exposes every qualifying group.
-            if (points.isEmpty()) return@clipRect
-            val labelWidth = 19.dp.toPx()
-            val labelHeight = 13.dp.toPx()
-            // One mutable representative per occupied screen cell, with an empty border
-            // for neighbor lookups. The grid's size is independent of the session's print count.
-            val columns = (right / labelWidth).toInt() + 3
-            val rows = (bottom / labelHeight).toInt() + 3
-            val clusters = arrayOfNulls<Dot>(columns * rows)
-            var selection: Dot? = null
-            // Both lists are time-sorted. Only actual bars own slots, even during backfill.
-            // A group spanning a boundary belongs to the bar of its first trade, as on the footprint.
+            if (points.isEmpty()) {
+                onOverlap(0)
+                return@clipRect
+            }
+            // Preselect only near-coincident events. A buy, a sell and an unknown (and distinct
+            // candle locations) retain separate candidates even when their pixel coordinates match.
+            val pitch = 9.dp.toPx()
+            val columns = (right / pitch).toInt() + 1
+            val clusters = arrayOfNulls<Dot>(columns * ((bottom / pitch).toInt() + 1))
+            val candidates = mutableListOf<Dot>()
             var index = 0
+            var inView = 0
             for (b in points) {
-                while (index < bars.lastIndex && bars[index + 1].timeMs <= b.firstMs) index++
-                val part = (b.firstMs - bars[index].timeMs).toFloat() / period
-                val center = Offset(x(index, part), y(b.price))
-                if (center.y !in 0f..bottom) continue
-                val col = (center.x / labelWidth).toInt().coerceIn(0, columns - 3)
-                val cell = ((center.y / labelHeight).toInt() + 1) * columns + col + 1
-                val previous = clusters[cell]
-                val selected = active != null && b.id == active.id
-                if (previous != null) {
-                    previous.crowded = true
-                    if (!selected && (previous === selection || previous.bubble.size >= b.size)) continue
+                while (index < bars.lastIndex && bars[index + 1].timeMs <= b.markerMs) index++
+                val bar = bars[index]
+                val py = y(b.price)
+                if (py !in 0f..bottom) continue
+                inView++
+                val px = x(index, (b.markerMs - bar.timeMs).toFloat() / period)
+                val cell = (py / pitch).toInt() * columns + (px / pitch).toInt()
+                val zone = bar.bubbleZone(b.price)
+                var previous = clusters[cell]
+                while (previous != null && (previous.zone != zone || previous.bubble.side != b.side)) {
+                    previous = previous.sibling
                 }
-                val radius = (sqrt(b.size.toFloat()) * 2.3f * style.scale).coerceIn(4f, 34f).dp.toPx()
-                val dot = if (previous == null) {
-                    Dot(b, center, radius, cell).also { clusters[cell] = it; hits.add(it) }
-                } else {
+                if (previous == null) {
+                    val dot = Dot(b, Offset(px, py), zone, clusters[cell])
+                    clusters[cell] = dot
+                    candidates.add(dot)
+                } else if (active?.id == b.id || (previous.bubble.id != active?.id && previous.bubble.size < b.size)) {
                     previous.bubble = b
-                    previous.center = center
-                    previous.radius = radius
-                    previous
+                    previous.anchor = Offset(px, py)
                 }
-                if (selected) selection = dot
             }
-            hits.sortWith { a, b -> a.radius.compareTo(b.radius) }
-            val chosen = selection
+            // The selection always owns the first slot, then larger trades take priority. The
+            // overlap count only covers hidden markers in the viewport, never filtered trades.
+            candidates.sortWith(compareByDescending<Dot> { it.bubble.id == active?.id }.thenByDescending { it.bubble.size })
+            val slots = FlowMarkerSlots(right, bottom, density)
+            val maxRadius = minOf(34.dp.toPx(), minOf(right, bottom) * .49f)
+            for (dot in candidates) {
+                val volume = dot.bubble.size
+                val shape = zones[dot.zone].shape
+                val natural = sqrt(volume.toFloat()) * 2.3f * density * style.scale
+                val minimum = if (style.labels) {
+                    val digits = when { volume < 10 -> 1; volume < 100 -> 2; volume < 1000 -> 3; else -> 4 }
+                    val wide = shape == BubbleShape.CIRCLE || shape == BubbleShape.SQUARE
+                    (if (wide) maxOf(9f, 3.2f * digits + 3) else 4f * digits + 6).sp.toPx()
+                } else 4.dp.toPx()
+                dot.radius = minOf(maxRadius, maxOf(natural, minimum))
+                dot.center = slots.place(dot.anchor, dot.radius, dot.zone)
+                if (dot.center != Offset.Unspecified) hits.add(dot)
+            }
+            onOverlap(inView - hits.size)
+            val chosen = hits.firstOrNull()?.takeIf { it.bubble.id == active?.id }
             if (chosen != null) {
-                drawLine(c.Muted, Offset(chosen.center.x, 0f), Offset(chosen.center.x, bottom), pathEffect = dash)
-                drawLine(c.Muted, Offset(0f, chosen.center.y), Offset(right, chosen.center.y), pathEffect = dash)
-                hits.remove(chosen)
-                hits.add(chosen)
+                drawLine(c.Muted, Offset(chosen.anchor.x, 0f), Offset(chosen.anchor.x, bottom), pathEffect = dash)
+                drawLine(c.Muted, Offset(0f, chosen.anchor.y), Offset(right, chosen.anchor.y), pathEffect = dash)
             }
-            hits.forEach { d ->
-                val tint = c.sideColor(d.bubble.side)
-                drawCircle(Brush.radialGradient(listOf(tint.copy(.88f), tint.copy(.34f)), d.center, d.radius), d.radius, d.center)
-                drawCircle(tint, d.radius, d.center, style = Stroke(1.2.dp.toPx()))
-                if (d.crowded) drawCircle(tint, d.radius + 2.5.dp.toPx(), d.center,
-                    style = Stroke(1.dp.toPx(), pathEffect = dash))
-                if (d === chosen) drawCircle(c.Ink, d.radius + 3.dp.toPx(), d.center, style = Stroke(1.5.dp.toPx()))
+            for (d in hits) {
+                if (d.anchor == d.center) continue
+                val color = zones[d.zone].color(c, d.bubble.side)
+                drawLine(color.copy(alpha = .68f), d.anchor, d.center, 1.dp.toPx())
+                drawCircle(color, 1.6.dp.toPx(), d.anchor)
             }
-            if (style.labels) {
-                labels@ for (d in hits.asReversed()) {
-                    if (d.radius < 10.dp.toPx()) continue
-                    val value = shortVolume(d.bubble.size)
-                    if (value.length * 3.5.dp.toPx() > d.radius) continue
-                    // Labels cannot collide farther than one cell away.
-                    for (dy in -1..1) for (dx in -1..1) {
-                        val other = clusters[d.cell + dy * columns + dx] ?: continue
-                        if (other.labeled && abs(other.center.x - d.center.x) < labelWidth &&
-                            abs(other.center.y - d.center.y) < labelHeight) continue@labels
+            for (d in hits) {
+                val rule = zones[d.zone]
+                val tint = rule.color(c, d.bubble.side)
+                if (d === chosen) drawFlowMarker(rule.shape, d.center, d.radius, c.Ink)
+                val r = if (d === chosen) d.radius - 1.5.dp.toPx() else d.radius
+                drawFlowMarker(rule.shape, d.center, r, tint)
+                if (style.labels) {
+                    // A 5-lot trade gets a readable minimum size too. Scale only unusually
+                    // wide text to the interior of the chosen shape instead of dropping it.
+                    val layout = measure.measure(shortVolume(d.bubble.size), number)
+                    val wide = rule.shape == BubbleShape.CIRCLE || rule.shape == BubbleShape.SQUARE
+                    val fit = minOf(1f, r * (if (wide) 1.62f else 1.02f) / layout.size.width, 1.45f * r / layout.size.height)
+                    val at = d.center + Offset(0f, rule.shape.labelOffset(r))
+                    scale(fit, fit, at) {
+                        drawText(layout, contentOn(tint), at - Offset(layout.size.width / 2f, layout.size.height / 2f))
                     }
-                    caption(value, d.center, contentOn(c.sideColor(d.bubble.side)), true)
-                    d.labeled = true
                 }
             }
         }

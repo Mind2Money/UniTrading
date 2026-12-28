@@ -15,6 +15,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.*
@@ -23,7 +28,6 @@ import com.unitrading.ui.LocalizedIcon as Icon
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import kotlin.math.sqrt
 
 private data class Cell(val time: Long, val price: Long)
 
@@ -121,7 +125,7 @@ internal fun Footprint(
         val profile = if (maxWidth >= 890.dp && style.profile && !bubbles) 188.dp else 0.dp
         val priceWidth = if (maxWidth < 520.dp) 92.dp else 102.dp
         val width = (maxWidth - priceWidth - profile).coerceAtLeast(1.dp)
-        val minCell = (if (pair) 90.dp else 68.dp) + (if (auctions) 14.dp else 0.dp) + (if (bubbles) 18.dp else 0.dp)
+        val minCell = (if (pair) 90.dp else 68.dp) + (if (auctions) 14.dp else 0.dp) + (if (bubbles) 32.dp else 0.dp)
         val win = nav.window(a.bars.map { it.timeMs }, (width / minCell).toInt().coerceIn(1, 12), minimum = 1,
             maximum = (width / 45.dp).toInt().coerceIn(1, a.bars.size))
         val displayed = a.bars.subList(win.start, win.end)
@@ -129,7 +133,7 @@ internal fun Footprint(
         val points = data.frame.bubbles
         val dots = remember(points, displayed.first().timeMs, displayed.last().timeMs, period, step) {
             points.subList(points.lowerBound(displayed.first().timeMs), points.lowerBound(displayed.last().timeMs + period))
-                .groupBy { Cell(it.firstMs.floorDiv(period) * period, it.price.floorDiv(step) * step) }
+                .groupBy { Cell(it.markerMs.floorDiv(period) * period, it.price.floorDiv(step) * step) }
         }
         // Indicators run on the full session; the footprint retains only its newest 120 bars.
         // Never shift a stale calculation over newer bars while a backfill is arriving.
@@ -215,7 +219,7 @@ internal fun Footprint(
                 }
                 Box(Modifier.fillMaxSize().padding(start = priceWidth, end = profile).clipToBounds()) {
                     if (compact) {
-                        CompactFootprint(grid, cols, style, mode, dots, selected) { cell ->
+                        CompactFootprint(grid, cols, style, mode, selected) { cell ->
                             selected = if (selected == cell) null else cell
                         }
                     } else grid.visible.forEach { level ->
@@ -227,13 +231,14 @@ internal fun Footprint(
                                 val item = col.levels[price]
                                 if (item == null) Spacer(Modifier.weight(1f).fillMaxHeight().border(.5.dp, c.Grid))
                                 else FootCell(Modifier.weight(1f).fillMaxHeight().testTag("flow-cell-${cell.time}-$price"),
-                                    col, item, mode, style, peak, bubbles, dots[cell]?.maxByOrNull { it.size }, selected == cell) {
+                                    col, item, mode, style, peak, bubbles, selected == cell) {
                                     selected = if (selected == cell) null else cell
                                 }
                             }
                         }
                     }
                     if (active != null) FlowOverlays(active, indices, grid.range, Modifier.fillMaxSize())
+                    if (bubbles && dots.isNotEmpty()) FootprintMarkers(grid, cols, dots, data)
                 }
                 if (profile > 0.dp) {
                     val max = a.levels.maxOf { it.totalVolume }.coerceAtLeast(1L)
@@ -309,7 +314,12 @@ internal fun Footprint(
                     column.auctions[cell.price]?.let { AuctionDetail(it) }
                     if (bubbles) {
                         FlowText("达标 ${group.size} 组    共 ${group.sumOf { it.size }} 张", color = c.Muted)
-                        if (lead != null) FlowText("最大 ${sideName(lead.side)} ${lead.size} 张 · ${printTime(lead.firstMs)}", color = c.sideColor(lead.side))
+                        if (lead != null) {
+                            val zone = data.zoneOf(lead)
+                            FlowText("最大 ${sideName(lead.side)} ${lead.size} 张 · ${printTime(lead.lastMs)}",
+                                color = data.query.zones[zone].color(c, lead.side))
+                            FlowText(zone.label, color = c.Muted, size = 11)
+                        }
                     }
                 }
             }
@@ -385,7 +395,7 @@ private fun Modifier.signalTag(side: Side, hit: Imbalance?, stacked: Boolean) = 
 @Composable
 private fun FootCell(
     modifier: Modifier, col: FootColumn, item: ProfileLevel, mode: FlowMetric, style: FootprintStyle,
-    peak: Long, bubbles: Boolean, dot: TradeBubble?, selected: Boolean, click: () -> Unit,
+    peak: Long, bubbles: Boolean, selected: Boolean, click: () -> Unit,
 ) {
     val c = TradingColors
     val color = c.flowColor(item.delta)
@@ -406,7 +416,7 @@ private fun FootCell(
         .drawBehind {
             // The two sides can qualify independently, each against a different diagonal neighbor.
             if (hit != null) {
-                val inset = (if (candle) 5 else 0) + (if (col.showAuctions) 14 else 0) - (if (bubbles) 18 else 0)
+                val inset = (if (candle) 5 else 0) + (if (col.showAuctions) 14 else 0) - (if (bubbles) 32 else 0)
                 val split = ((size.width + inset.dp.toPx()) / 2).coerceIn(0f, size.width)
                 fun shade(signal: Imbalance?, stacked: Boolean, buy: Boolean) {
                     if (signal == null) return
@@ -460,10 +470,7 @@ private fun FootCell(
             FlowMetric.NET -> FlowText(signedFlow(item.delta), Modifier.weight(1f), color, strong = true)
             FlowMetric.TOTAL -> FlowText(shortVolume(item.totalVolume), Modifier.weight(1f), strong = true)
         }
-        if (dot != null) Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-            Box(Modifier.size((sqrt(dot.size.toFloat()) * 2f).coerceIn(6f, 17f).dp)
-                .background(c.sideColor(dot.side), RoundedCornerShape(50)).testTag("flow-footprint-dot"))
-        } else if (bubbles) Spacer(Modifier.width(18.dp))
+        if (bubbles) Spacer(Modifier.width(32.dp))
     }
 }
 
@@ -472,7 +479,7 @@ private fun FootCell(
 @Composable
 private fun CompactFootprint(
     grid: PriceGrid, cols: List<FootColumn>, style: FootprintStyle, mode: FlowMetric,
-    dots: Map<Cell, List<TradeBubble>>, selected: Cell?, select: (Cell?) -> Unit,
+    selected: Cell?, select: (Cell?) -> Unit,
 ) {
     val c = TradingColors
     Canvas(Modifier.fillMaxSize().testTag("flow-footprint-overview").priceTap(grid) { x, price ->
@@ -527,18 +534,39 @@ private fun CompactFootprint(
             }
         }
     }
-    if (dots.isNotEmpty()) {
-        val byTime = cols.withIndex().associate { it.value.bar.timeMs to it.index }
-        Canvas(Modifier.fillMaxSize().testTag("flow-footprint-dot")) {
-            val width = size.width / cols.size
-            for ((cell, bubbles) in dots) {
-                val i = byTime[cell.time] ?: continue
-                val y = grid.range.fraction(cell.price) * size.height
-                if (y !in 0f..size.height) continue
-                val dot = bubbles.maxBy { it.size }
-                val radius = minOf(sqrt(dot.size.toFloat()).dp.toPx(), grid.row.toPx().coerceIn(3.dp.toPx(), 8.dp.toPx()))
-                drawCircle(c.sideColor(dot.side), radius, Offset((i + .84f) * width, y))
+}
+
+// Preserve the actual Bid × Ask numbers. The overlay only annotates the largest group in
+// each cell. At overview scale, pack nearby rows into a readable vertical slot per column.
+@Composable
+private fun FootprintMarkers(grid: PriceGrid, cols: List<FootColumn>, dots: Map<Cell, List<TradeBubble>>, data: FlowView) {
+    val c = TradingColors
+    val meter = rememberTextMeasurer(cacheSize = 128)
+    val label = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    val byTime = cols.withIndex().associate { it.value.bar.timeMs to it.index }
+    Canvas(Modifier.fillMaxSize().testTag("flow-footprint-dot")) {
+        val width = size.width / cols.size
+        val radius = minOf(14.dp.toPx(), width * .32f, grid.row.toPx().coerceAtLeast(21.dp.toPx()) * .48f)
+        val space = 2 * radius
+        val occupied = Array(cols.size) { mutableListOf<Float>() }
+        val biggest = dots.entries.map { (cell, group) -> cell to group.maxBy { it.size } }.sortedByDescending { it.second.size }
+        for ((cell, dot) in biggest) {
+            val i = byTime[cell.time] ?: continue
+            val y = grid.range.fraction(cell.price) * size.height
+            if (y !in 0f..size.height) continue
+            val centerY = if (size.height >= space) y.coerceIn(radius, size.height - radius) else size.height / 2
+            if (occupied[i].any { abs(it - centerY) < space }) continue
+            occupied[i].add(centerY)
+            val rule = data.query.zones[data.zoneOf(dot)]
+            val tint = rule.color(c, dot.side)
+            val at = Offset(width * (i + 1) - minOf(width * .4f, 16.dp.toPx()), centerY)
+            drawFlowMarker(rule.shape, at, radius, tint)
+            val text = meter.measure(shortVolume(dot.size), label)
+            val origin = Offset(at.x - text.size.width / 2f, at.y + rule.shape.labelOffset(radius) - text.size.height / 2f)
+            if (text.size.width > radius * 1.1f) {
+                drawRect(tint, origin - Offset(1.dp.toPx(), 0f), Size(text.size.width + 2.dp.toPx(), text.size.height.toFloat()))
             }
+            drawText(text, contentOn(tint), origin)
         }
     }
 }

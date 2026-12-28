@@ -2,11 +2,12 @@
 
 ## 简体中文
 
+- 桌面和平板的订单流气泡新增跨价扫单，可按末笔价、首笔价或加权均价定位。默认按 100 毫秒滑动聚合，5 张起显示数字。上针尖、下针尖和实体可分别设置门槛、形状和买卖颜色。扫单按成交序列推断，可在明细中核对逐笔成交。
 - 桌面和平板订单流支持滚轮、双指缩放、拖动和坐标轴自动适配。气泡图移除逐笔价格折线，CVD 在缺失周期处断开。足迹、分布和 Delta 可分别调整坐标轴。
 - 在订单流的「ƒx」中可添加 Pine 和内置指标。足迹与气泡图支持价格叠加和独立副图，Delta 支持独立副图。指标设置与主图分开保存，使用当前合约本交易日的成交计算。
-- 桌面和平板订单流新增对角和同档失衡、连续失衡标记、单柱分价量条与 Delta %。按 1 tick 分档时可查看吸收、衰竭候选及未完成拍卖。大单气泡聚合支持滑动与固定窗口，默认仍显示单笔。
+- 桌面和平板订单流新增对角和同档失衡、连续失衡标记、单柱分价量条与 Delta %。按 1 tick 分档时可查看吸收、衰竭候选及未完成拍卖。大单气泡聚合支持滑动与固定窗口。
 - 订单流沿用当前工作区的主题和图表配色。主动买卖和 Delta 跟随涨跌色，足迹和气泡图的 K 线跟随当前图表。
-- 桌面和平板的「订单流」支持足迹、成交量分布、Delta / CVD、逐笔和大单气泡。气泡可按单笔或同价同向聚合，点击可查看明细。Tradovate 和 Rithmic 按需分批加载本交易日开盘以来的成交，跨交易日自动重置。手机端不显示此入口。
+- 桌面和平板的「订单流」支持足迹、成交量分布、Delta / CVD、逐笔和大单气泡。气泡可查看单笔成交、同价聚合或跨价扫单，点击可查看明细。Tradovate 和 Rithmic 按需分批加载本交易日开盘以来的成交，跨交易日自动重置。手机端不显示此入口。
 
 - 「设置 → 交易与风控 → 子账户风控」增加「亏损后冷静期」，默认关闭。首次设置预填余额降幅 100、冷静 10 分钟。平仓或减仓后，子账户确认余额的降幅达到设定值时，本机暂停开仓、加仓、反手和放宽止损。使用已有余额回报，不额外轮询，不看浮亏或订单盈亏。券商合并回报时按一次余额变化判断。填 0 表示任意降幅。软冻结可调整时长或停用，硬冻结触发后到期前不可更改。可继续平仓、撤单、收紧止损，已有挂单不会自动撤销。
 
@@ -59,11 +60,12 @@
 
 ## English
 
+- On desktops and tablets, trade bubbles can group consecutive fills across price levels and mark the first, last or volume-weighted price. The default sliding window is 100 ms and labels start at five contracts. Set separate thresholds, shapes and buy/sell colors for the upper wick, lower wick and body. Sweeps are inferred from prints. Open a group to inspect its fills.
 - On desktop and tablets, zoom order flow with the wheel or a pinch, drag to pan, and fit the axes to the visible data. The bubble chart no longer draws a trade-price trace. CVD breaks at missing intervals. Footprint, profile and Delta have adjustable axes.
 - Use ƒx in order flow to add Pine or built-in indicators. Footprint and bubbles support overlays and separate panes. Delta supports separate panes. Settings are saved independently of the main chart. Calculations use the current contract’s trades from this trading day.
-- Desktop and tablet order flow now supports diagonal and same-price imbalances, stacked levels, per-bar volume profiles and Delta %. At one tick per row, inspect possible absorption, exhaustion and unfinished auctions. Trade bubbles offer sliding or fixed windows alongside the default single-trade mode.
+- Desktop and tablet order flow now supports diagonal and same-price imbalances, stacked levels, per-bar volume profiles and Delta %. At one tick per row, inspect possible absorption, exhaustion and unfinished auctions. Trade bubbles offer sliding or fixed windows alongside single-trade mode.
 - Order flow inherits the workspace theme. Buy and sell volume and delta use market direction colors. Footprints and bubble charts follow the active chart’s candle colors.
-- Order flow on desktop and tablets now includes footprints, volume profiles, Delta / CVD, time and sales, and interactive trade bubbles. Inspect individual trades or group trades at the same price and side within a time window. Tradovate and Rithmic load prints in batches from the current session open and reset at rollover. The panel stays hidden on phones.
+- Order flow on desktop and tablets now includes footprints, volume profiles, Delta / CVD, time and sales, and interactive trade bubbles. Inspect individual trades, same-price groups or multi-price sweeps. Tradovate and Rithmic load prints in batches from the current session open and reset at rollover. The panel stays hidden on phones.
 
 - Added an optional post-loss cooldown under subaccount risk settings. The initial values are a balance drop of 100 in account currency and a 10-minute cooldown. After a full or partial close, the device compares confirmed balances from existing broker updates. A drop at or above the threshold starts or restarts the timer. Batched updates count as one change. Zero means any decrease. No additional polling is needed. Soft freezes can be adjusted or disabled. Active hard freezes cannot be changed until expiry. New entries, additions, reversals and looser stops are blocked. You can still close positions, cancel orders and tighten stops. Existing working orders remain in place.
 

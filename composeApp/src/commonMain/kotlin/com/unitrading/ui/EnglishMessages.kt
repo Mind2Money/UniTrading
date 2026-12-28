@@ -30,7 +30,25 @@ A 吸收候选 · E 衰竭候选 · U 未完成拍卖。仅在 1 tick 且数据�
 右侧成交量分布|Right volume profile
 底部 CVD 曲线|CVD below footprint
 K 线轮廓|Candle outline
-聚合只合并同价同向成交。滑动窗口从成交时刻开始，固定窗口按时钟分段。每笔成交只统计一次。|Only trades at the same price and on the same side are combined. Sliding windows start at a trade. Fixed windows follow the clock. A trade counts once.
+跨价扫单按时间、方向和相邻价位推断。位置按所选价格及该价最后成交的 K 线判断，收盘前可能变化。|Sweeps are inferred from timing, side and adjacent prices. Location uses the selected price and the candle of its last fill and may change until the candle closes.
+上针尖|Upper wick
+下针尖|Lower wick
+实体 Body|Body
+最低张数|Min. lots
+成交位置|Location
+清空数值后跟随工具栏门槛。|Clear a value to use the toolbar minimum.
+重叠|Overlaps
+圆形|Circle
+上三角|Triangle up
+下三角|Triangle down
+方形|Square
+菱形|Diamond
+跨价扫单|Sweep
+同价聚合|Same price
+首笔价|First price
+末笔价|Last price
+加权均价|VWAP
+跟随主题|Use theme
 窄面板自动收起右侧分布，完整数据可在分布页查看。|On narrow panels, use the Profile tab for the full distribution.
 本档买 ÷ 下档卖|Ask ÷ lower bid
 本档卖 ÷ 上档买|Bid ÷ higher ask

@@ -70,10 +70,13 @@ private class Controls {
     var tapeSide by mutableStateOf(FlowSide.ALL)
     var frozen by mutableStateOf<List<TapePrint>?>(null)
     var grid by mutableStateOf(false)
-    var merge by mutableStateOf(false)
-    var window by mutableStateOf(BubbleWindow.MS_500)
+    var merge by mutableStateOf(true)
+    var sweep by mutableStateOf(true)
+    var placement by mutableStateOf(SweepPrice.LAST)
+    var zones by mutableStateOf(BubbleZones())
+    var window by mutableStateOf(BubbleWindow.MS_100)
     var sliding by mutableStateOf(true)
-    var minimum by mutableLongStateOf(30L)
+    var minimum by mutableLongStateOf(5L)
     var bubbleSide by mutableStateOf(FlowSide.ALL)
     var details by mutableStateOf(true)
     var bySize by mutableStateOf(false)
@@ -86,7 +89,11 @@ private class Controls {
             Tool.BUBBLES -> bubbleSide
             Tool.TAPE -> tapeSide
             else -> FlowSide.ALL
-        }, threshold.toLongOrNull()?.coerceAtLeast(1L) ?: 1L, bySize)
+        }, threshold.toLongOrNull()?.coerceAtLeast(1L) ?: 1L, bySize,
+        sweep = tab == Tool.BUBBLES && merge && sweep,
+        placement = if (tab == Tool.BUBBLES && merge && sweep) placement else SweepPrice.LAST,
+        zones = if (tab == Tool.BUBBLES) zones else BubbleZones(),
+    )
 }
 
 internal fun signedFlow(value: Long) = if (value > 0) "+$value" else value.toString()
@@ -194,7 +201,9 @@ internal fun OrderFlowPanel(
                         key(contract, query.period, query.ticks) {
                             when {
                                 data.analysis.bars.isEmpty() -> Waiting(data.frame.status)
-                                data.query.copy(bySize = query.bySize, pine = query.pine) != query -> FlowText("正在更新…", Modifier.align(Alignment.Center), c.Muted)
+                                data.query.period != query.period || data.query.ticks != query.ticks ||
+                                    (data.query.bubble == null) != (query.bubble == null) ->
+                                    FlowText("正在更新…", Modifier.align(Alignment.Center), c.Muted)
                                 controls.tab == Tool.TAPE -> TapeTable(data, spec, controls.frozen)
                                 controls.tab == Tool.PROFILE -> VolumeProfile(data, spec, controls.net)
                                 controls.tab == Tool.DELTA -> DeltaChart(data, plotted)
@@ -274,7 +283,7 @@ private fun FlowHeader(s: Controls, data: FlowView, narrow: Boolean, short: Bool
         if (settings) Box {
             var show by remember { mutableStateOf(false) }
             ActionIcon(AppIcons.Settings, "显示设置", "flow-settings", iconSize = 19.dp) { show = true }
-            DropdownMenu(show, { show = false }, Modifier.width(if (bubble) 268.dp else 312.dp), containerColor = c.Surface) {
+            DropdownMenu(show, { show = false }, Modifier.width(if (s.tab == Tool.BUBBLES) 350.dp else 312.dp), containerColor = c.Surface) {
                 FlowSettings(s, bubble) { show = false }
             }
         }
@@ -340,6 +349,10 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FlowText(if (bubble) "气泡显示设置" else "足迹显示设置", Modifier.padding(vertical = 8.dp), size = 14, strong = true)
         DividerLine()
+        if (s.tab == Tool.BUBBLES) {
+            BubbleZoneOptions(s.zones, s.minimum) { s.zones = it }
+            DividerLine()
+        }
         if (bubble) {
             option("显示 K 线", b.candle) { s.bubble = b.copy(candle = it) }
             option("气泡内显示张数", b.labels) { s.bubble = b.copy(labels = it) }
@@ -387,11 +400,17 @@ private fun FlowSettings(s: Controls, bubble: Boolean, close: () -> Unit) {
                 }
             }
         }
-        Text(if (bubble) "聚合只合并同价同向成交。滑动窗口从成交时刻开始，固定窗口按时钟分段。每笔成交只统计一次。"
+        Text(if (bubble) "跨价扫单按时间、方向和相邻价位推断。位置按所选价格及该价最后成交的 K 线判断，收盘前可能变化。"
             else "窄面板自动收起右侧分布，完整数据可在分布页查看。", color = TradingColors.Muted,
             fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(vertical = 8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton({ if (bubble) s.bubble = BubbleStyle() else s.footprint = FootprintStyle() }) { Text("恢复默认") }
+            TextButton({
+                if (s.tab == Tool.BUBBLES) {
+                    s.zones = BubbleZones()
+                    s.bubble = BubbleStyle()
+                }
+                if (!bubble) s.footprint = FootprintStyle()
+            }) { Text("恢复默认") }
             TextButton(close, Modifier.testTag("flow-settings-done")) { Text("完成") }
         }
     }
@@ -552,12 +571,15 @@ private fun FlowTools(s: Controls, query: FlowQuery, data: FlowView, tight: Bool
                     FlowChip("单笔", !s.merge, "flow-single") { s.merge = false }
                     FlowChip("聚合", s.merge, "flow-merge") { s.merge = true }
                     if (s.merge) {
+                        Pick("flow-sweep", s.sweep, listOf(true, false), { if (it) "跨价扫单" else "同价聚合" }) { s.sweep = it }
                         Pick("flow-alignment", s.sliding, listOf(true, false), { if (it) "滑动窗口" else "固定窗口" }) { s.sliding = it }
                         Pick("flow-window", s.window, BubbleWindow.entries.drop(1),
                             { if (it == BubbleWindow.SECOND) "1 秒" else "${it.millis} ms" }) { s.window = it }
                     }
-                    Pick("flow-bubble-min", s.minimum, listOf(5L, 10L, 20L, 30L, 40L, 50L, 60L, 80L, 100L),
+                    Pick("flow-bubble-min", s.minimum, listOf(1L, 5L, 6L, 10L, 20L, 30L, 40L, 50L, 60L, 80L, 100L),
                         { "≥ $it 张" }) { s.minimum = it }
+                    if (s.merge && s.sweep) Pick("flow-sweep-price", s.placement, SweepPrice.entries,
+                        { it.label() }) { s.placement = it }
                     if (s.grid) ticks()
                     for (side in listOf(FlowSide.ALL, FlowSide.BUY, FlowSide.SELL)) {
                         FlowChip(side.label, s.bubbleSide == side, "flow-bubble-$side") { s.bubbleSide = side }
