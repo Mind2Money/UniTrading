@@ -860,7 +860,7 @@ internal class AccountRiskController(
 
     private suspend fun applyCopyPolicy(
         broker: BrokerPlugin, raw: AccountSession, check: RiskCheck?, key: Pair<String, String>,
-        dispatch: suspend () -> TradeResult,
+        ready: (() -> Boolean)?, dispatch: suspend () -> TradeResult,
     ): TradeResult {
         val context = currentCoroutineContext()
         if (context[CopyOrderOrigin.Key] != null) {
@@ -868,11 +868,13 @@ internal class AccountRiskController(
                 return TradeResult(false, "跟单已暂停或交易状态已变化", outcome = CommandOutcome.NOT_SENT)
             return dispatch()
         }
-        if (copyPolicy.value == null) return dispatch()
+        if (copyPolicy.value == null && ready == null) return dispatch()
         var follower = false
         var reservation: CopyRiskReservation? = null
         // Keep the policy decision and the pending-write marker atomic with a new binding.
         storageMutex.withLock {
+            if (ready?.invoke() == false)
+                return TradeResult(false, "跟单组或账户已变化，请重新核对", outcome = CommandOutcome.NOT_SENT)
             val policy = copyPolicy.value
             if (policy != null) {
                 follower = policy.isFollower(broker, raw.account.id)
@@ -933,11 +935,26 @@ internal class AccountRiskController(
                 }
             }
             if (reserved(key)) return bulkRefusal
+            // A live balance change may need a capacity request. Never delay a
+            // cancellation or exit by making that request under the command lock.
+            val policy = copyPolicy.value
+            val ready = if (policy is CopyGrowthPreflight && currentCoroutineContext()[CopyOrderOrigin.Key] == null &&
+                (check is RiskCheck.Place || check is RiskCheck.Change)) {
+                try {
+                    policy.beforeGrowth(broker, raw, check)?.let { current ->
+                        { copyPolicy.value === policy && current() }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return TradeResult(false, e.message ?: "无法核对跟单额度", outcome = CommandOutcome.NOT_SENT)
+                }
+            } else null
             return commands(broker, account.id).withLock {
                 if (reserved(key)) return@withLock bulkRefusal
                 if (check != null) refusal(broker, raw, check, evaluate(broker, raw))?.let { return@withLock TradeResult(false, it) }
                 suspend fun dispatch() = if (queued == null) action() else withContext(queued) { action() }
-                applyCopyPolicy(broker, raw, check, key, ::dispatch)
+                applyCopyPolicy(broker, raw, check, key, ready, ::dispatch)
             }
         }
 

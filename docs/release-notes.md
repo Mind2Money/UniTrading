@@ -2,9 +2,11 @@
 
 ## 简体中文
 
+- 桌面跟单分合约显示运行状态，支持核对后单独恢复。整组平仓保留主账户入场挂单，跟单继续运行。主账户平仓后，运行中的跟随账户核对并平掉同合约已确认的跟单残仓，随后继续跟随。
+- 启动前检查两个规格及报价。增仓前只重算余额变化的实盘账户，模拟账户沿用缓存。加强 Rithmic 额度、部分成交和在途委托核对，跟单日志增加六个时间点。
 - 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数或倍数跟单。止盈止损固定跟随主账户价格。使用旧版指定合约、合约转换、固定手数、固定风险、跟随距离或独立保护的组须重新确认并保存。请仅用模拟或测试账户。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
 - 桌面跟单启动和恢复时选择试算合约。运行期间，主账户在本机只能开仓所选合约及同月配对的 Mini 或 Micro。跟随账户原样跟随成交品种和规格。可逐账户填写额度换算比例，也可一键应用到全组。
-- 桌面跟单按账户和试算合约缓存本地开仓额度，仅试算缺少额度的账户。组上限取全部成员的最小值，并考虑放大倍数。可查看持仓、挂单、在途和剩余额度。TDV 试算只代表当时的参考合约与方向。
+- 桌面跟单按账户和试算合约缓存本地开仓额度，启动时仅试算缺少额度的账户。组上限取全部成员的最小值，并考虑放大倍数。可查看持仓、挂单、在途和剩余额度。TDV 试算只代表当时的参考合约与方向。
 - 跟随账户不能同时设置独立交易风控。暂停后仍然禁止手动开仓、加仓和反手，移出组后解除。冻结期间不可加入。手动减仓、平仓及外部交易会暂停受影响的跟随账户。改进部分成交保护、超限后退出和快速平仓重开的核对。
 - 每次打开桌面「跟单」前都会提示 Copy 仍在测试中，请勿使用实盘账户。确认只打开面板。账户权限和正在运行的跟单组均不受影响。
 - 桌面跟单只跟随主账户确认后的成交。原「委托跟单」组自动改为成交跟单。主账户有持仓时不可恢复，空仓时可保留范围内未超限的入场挂单。挂单和改撤单不会复制，恢复后成交才跟，不补跟历史成交。
@@ -86,6 +88,8 @@
 
 ## English
 
+- Desktop Copy tracks and resumes each contract separately. Closing a group keeps copying active and leaves leader entry orders in place. When the leader closes, active followers check and close confirmed residual positions in that contract and continue with new fills.
+- Startup checks both contracts and quotes. Before increasing exposure, only live accounts with changed cash balances need another estimate. Demo accounts keep their cached limits. Copy checks Rithmic limits, partial fills and outstanding orders, and records six timing events.
 - Desktop adds local Copy trading across Tradovate and Rithmic accounts. Use only demo or test accounts. Copy matches only the same product and expiry. Choose the same quantity or a multiplier. Stops and targets always use the leader’s prices. Review and save groups that previously used fixed contracts, contract conversion, fixed quantity, risk sizing, distance tracking or independent protection before starting. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.
 - When starting or resuming Copy, choose a dated contract. While the group runs, the leader can open only that contract and its same-month Mini or Micro counterpart locally. Followers keep the traded size class. Enter the capacity conversion ratio per account or apply one ratio to all accounts.
 - Desktop Copy remembers limits per account and trial contract. Only missing limits are checked at startup. The group uses the smallest member limit after accounting for higher multipliers. View held, working, in-flight and remaining quantities. A TDV estimate is specific to the contract and side checked.

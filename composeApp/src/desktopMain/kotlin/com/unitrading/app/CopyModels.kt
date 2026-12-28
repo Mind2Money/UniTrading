@@ -83,6 +83,9 @@ internal data class CopyChoice(
 internal data class CopyCapacity(
     val max: Int, val source: String, val checkedAt: Long, val valid: Boolean = true,
     val unit: String = "张", val productMax: Int? = null,
+    val rms: CopyRms? = null,
+    // Confirmed cash at the last order check. Never use floating equity as a trigger.
+    val liveBalanceMicros: Long? = null,
 )
 internal data class CopyLimit(
     val max: Int, val held: Int, val working: Int, val pending: Int, val remaining: Int,
@@ -96,6 +99,17 @@ internal data class CopyTrialSetup(
     val symbol: String, val ratios: Map<CopyAccount, Int>,
     val contract: String = copyDelivery(symbol).orEmpty(),
 )
+
+internal data class CopyRouteKey(val account: CopyAccount, val symbol: String)
+internal enum class CopyRouteMode { READY, MANAGE, STOPPED }
+internal data class CopyRouteState(val mode: CopyRouteMode, val note: String = "")
+internal data class CopyExposureRow(
+    val symbol: String, val net: Long, val entries: Int, val protections: Int, val covered: Boolean,
+    val inScope: Boolean, val unresolved: Boolean,
+    val positionId: String? = null, val positionVersion: Long? = null,
+    val orderVersions: Map<String, Long> = emptyMap(),
+)
+internal data class CopyBook(val rows: List<CopyExposureRow> = emptyList(), val complete: Boolean = false)
 
 internal data class CopyView(
     val groups: List<CopyGroup> = emptyList(),
@@ -111,5 +125,8 @@ internal data class CopyView(
     val limits: Map<String, CopyLimit> = emptyMap(),
     val trialContracts: Map<String, List<Instrument>> = emptyMap(),
     val trialSetups: Map<String, CopyTrialSetup> = emptyMap(),
+    val books: Map<CopyAccount, CopyBook> = emptyMap(),
+    val routes: Map<CopyRouteKey, CopyRouteState> = emptyMap(),
+    val preparing: Set<String> = emptySet(),
     val startedGroups: Set<String> = emptySet(), // session only, never auto-resume
 )

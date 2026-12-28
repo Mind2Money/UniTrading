@@ -116,6 +116,8 @@ class RithmicBroker(
     private data class ContinuousRoute(val productCode: String, val exchange: String, val tradeSymbol: String?, val checkedAt: Long?, val status: String?, val candidates: List<String> = listOf(exchange))
     private val continuousRoutes = mutableMapOf<String, ContinuousRoute>()
     private val orders = mutableMapOf<String, RithmicOrder>()
+    // A mapping fallback (previous value or zero) is not terminal fill evidence.
+    private val confirmedCopyTotals = mutableSetOf<String>()
     private val fills = mutableMapOf<String, RithmicFill>()
     private val positions = mutableMapOf<Pair<String, String>, RithmicPosition>()
     private val financials = mutableMapOf<String, RithmicFinancials>()
@@ -248,7 +250,7 @@ class RithmicBroker(
                 loadAccounts(order)
                 onProgress("服务器已返回 ${accountInfos.size} 个账户，正在读取交易路由、订单和成交…")
                 loadTradeRoutes(order)
-                lock.withLock { synchronizing = true; protectionResizer.reset(); copiedBaskets.clear(); orders.clear(); fills.clear(); brackets.clear() }
+                lock.withLock { synchronizing = true; protectionResizer.reset(); copiedBaskets.clear(); orders.clear(); confirmedCopyTotals.clear(); fills.clear(); brackets.clear() }
                 for (account in accountInfos) subscribeAccount(order, account.id)
                 lock.withLock { synchronizing = false }
                 onProgress("正在登录盈亏服务…")
@@ -659,6 +661,10 @@ class RithmicBroker(
                 val next = parseOrderNotification(message, previous, now()) ?: return@withLock
                 if (previous != null && previous.sequence != null && next.sequence != null && next.sequence < previous.sequence && next.timeMs < previous.timeMs) return@withLock
                 orders[basket] = next
+                if (!next.active && !message.str(Rf.STATUS).isNullOrBlank() &&
+                    message.size(Rf.TOTAL_FILL_SIZE_64, Rf.TOTAL_FILL_SIZE) == next.filled)
+                    confirmedCopyTotals.add(basket)
+                else confirmedCopyTotals.remove(basket)
                 val rejected = message.int(Rf.NOTIFY_TYPE) == RithmicEnums.NOTIFY_REJECT && message.templateId == Rt.EXCHANGE_ORDER_NOTIFICATION ||
                     next.status.trim().equals("rejected", ignoreCase = true) && !previous?.status.equals("rejected", ignoreCase = true)
                 if (rejected && !synchronizing && message.bool(Rf.IS_SNAPSHOT) != true) {
@@ -2615,6 +2621,27 @@ class RithmicBroker(
     private fun fresh(quote: Quote?): Boolean = quote != null && now() - quote.timeMs in -5_000..QUOTE_FRESH_MS
 
     // ───────────────────────────── trading ─────────────────────────────
+
+    /** Local observation only. Does not create a second quote subscription. */
+    suspend fun copyQuoteReady(symbol: String): Boolean = lock.withLock {
+        symbol in subscribedQuotes && fresh(quotes[symbol])
+    }
+
+    /** A missing working row alone is not an acknowledgement of cancellation. */
+    suspend fun copyTerminalLots(accountId: String, symbol: String, orderId: String): Long? = lock.withLock {
+        val row = orders[orderId] ?: return@withLock null
+        if (orderId !in confirmedCopyTotals || row.quantity <= 0L ||
+            row.accountId != accountId || row.symbol != symbol || row.active || row.filled !in 0..row.quantity ||
+            row.status.trim().lowercase() !in setOf("cancelled", "canceled", "rejected", "expired", "complete", "completed", "filled"))
+            return@withLock null
+        if (row.filled < row.quantity && listOf(row.status, row.completionReason.orEmpty()).none {
+            it.trim().lowercase() in setOf("cancelled", "canceled", "rejected", "expired", "cancel", "reject")
+        }) return@withLock null
+        val actual = fills.values.filter { it.accountId == accountId && it.symbol == symbol && it.basketId == orderId }
+            .sumOf { it.quantity }
+        if (actual != row.filled || actual > Long.MAX_VALUE / 100) return@withLock null
+        actual * 100L
+    }
 
     override fun openSession(accountId: String): AccountSession {
         val info = accounts.firstOrNull { it.id == accountId } ?: error("当前登录中没有该账户")

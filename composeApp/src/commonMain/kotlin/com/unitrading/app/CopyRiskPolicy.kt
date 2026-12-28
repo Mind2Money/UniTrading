@@ -21,6 +21,12 @@ internal interface CopyRiskPolicy {
     fun reserve(broker: BrokerPlugin, session: AccountSession, action: RiskCheck): CopyRiskReservation?
 }
 
+/** Optional desktop check. Run outside command and storage locks, then recheck
+ * the captured group and broker balances when the order reaches the queue. */
+internal fun interface CopyGrowthPreflight {
+    suspend fun beforeGrowth(broker: BrokerPlugin, session: AccountSession, action: RiskCheck): (() -> Boolean)?
+}
+
 internal fun interface CopyRiskReservation {
     /** A missing response has an unknown outcome. It must not release the reservation as a rejection. */
     fun finish(result: TradeResult?)

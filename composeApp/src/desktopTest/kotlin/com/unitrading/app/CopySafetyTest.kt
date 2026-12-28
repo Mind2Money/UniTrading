@@ -1,0 +1,243 @@
+package com.unitrading.app
+
+import com.unitrading.broker.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import java.nio.file.Files
+import kotlin.test.*
+
+/** End-to-end desktop flows with local broker doubles. No connections or real orders. */
+class CopySafetyTest {
+    private class Team(live: Boolean, liveChild: Boolean) {
+        val leader = Sandbox(CopyAccount("tdv", "A"), tdv,
+            if (live) BrokerEnvironment.LIVE else BrokerEnvironment.REMOTE_DEMO)
+        val child = Sandbox(CopyAccount("rith", "B"), rith,
+            if (liveChild) BrokerEnvironment.RITHMIC_LIVE else BrokerEnvironment.RITHMIC_PAPER)
+        val group = CopyGroup("pair", "pair", leader.key, followers = listOf(CopyFollower(child.key, maxContracts = 100)))
+        val setup = CopyTrialSetup(tdv.symbol, group.members().associateWith { 10 })
+        val store = MemorySnapshotStore()
+        val runtime = TradingRuntime(store, listOf(leader, child))
+        private val lock = Files.createTempFile("pair", ".lock")
+        var controller = CopyController(runtime, store, lock)
+        val state get() = controller.state
+        val key = CopyRouteKey(child.key, rith.symbol)
+        suspend fun start() {
+            controller.start(group.id, setup)
+            state.first { group.id in it.active && it.routes.size == 2 }
+        }
+        suspend fun open() {
+            leader.fill(100)
+            child.state.first { s -> s.positions.any { it.symbol == rith.symbol } }
+            state.first { it.status[child.key]?.contains("同步 · 1 张") == true }
+        }
+        fun addOrder(symbol: String, id: String) {
+            val entry = PendingOrder(id, OrderRequest(symbol, Side.BUY, OrderKind.LIMIT, 100, leader.price), 0)
+            leader.state.value = leader.state.value.let { it.copy(orders = it.orders + entry) }
+        }
+        suspend fun flatten() {
+            val logs = state.value.logs
+            controller.flatten(group.id, true)
+            val done = state.first { it.logs != logs && it.logs.any { msg -> msg !in logs && "整组核对" in msg } }
+            assertTrue(group.id in done.active, done.message)
+            assertFalse("未确认，请人工核对" in done.message, done.message)
+        }
+        fun close() { controller.close(); Files.deleteIfExists(lock) }
+    }
+
+    private fun scenario(live: Boolean = false, liveChild: Boolean = live, run: suspend Team.() -> Unit) = runBlocking {
+        val team = Team(live, liveChild)
+        try {
+            withTimeout(15000) {
+                with(team) {
+                    state.first { it.accounts.size == 2 }
+                    controller.save(group)
+                    state.first { group in it.groups }
+                    run()
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            fail("Timeout. ${team.state.value.status} ${team.state.value.logs.take(6)}")
+        } finally { team.close() }
+    }
+
+    @Test fun flattenKeepsBothLeaderEntriesThenCopiesSubsequentFills() = scenario {
+        start()
+        open()
+        addOrder("NQH7", "next")
+        addOrder("MNQH7", "micro")
+        addOrder("ESH7", "outside")
+        flatten()
+        assertEquals(setOf("next", "micro", "outside"), leader.state.value.orders.map { it.id }.toSet())
+        assertTrue(leader.state.value.positions.isEmpty() && child.state.value.positions.isEmpty())
+        assertTrue(state.value.logs.any { "范围外" in it && "ESH7" in it })
+        assertEquals(1, child.sent.size)
+        leader.fill(100, id = "next")
+        child.state.first { it.positions.size == 1 }
+        leader.fill(100, id = "micro", symbol = "MNQH7")
+        child.state.first { it.positions.size == 2 }
+        assertEquals(listOf("NQH27", "NQH27", "MNQH27"), child.sent.map { it.symbol })
+        assertEquals(1, leader.probes.size)
+        assertEquals(1, child.probes.size)
+    }
+
+    @Test fun flattenWithNoEntriesKeepsFollowingAndDoesNotDuplicateTheExit() = scenario {
+        start()
+        open()
+        flatten()
+        assertEquals(2, child.state.value.executions.size)
+        assertTrue(child.state.value.positions.isEmpty())
+        leader.fill(-100)
+        child.state.first { it.positions.singleOrNull()?.side == Side.SELL }
+        assertEquals(2, child.sent.size)
+    }
+
+    @Test fun retainedEntryCanFillDuringGroupCloseWithoutASecondLiquidation() = scenario {
+        start()
+        open()
+        addOrder("NQH7", "working")
+        leader.afterClose = { leader.fill(100, id = "working") }
+        controller.flatten(group.id, true)
+        state.first { view -> view.logs.any { "整组核对" in it } }
+        child.state.first { it.executions.size >= 3 }
+        assertEquals(listOf(Side.BUY, Side.SELL, Side.BUY), child.state.value.executions.map { it.side })
+        assertEquals(100L, leader.net)
+        assertEquals(100L, child.net)
+        assertTrue(group.id in state.value.active)
+    }
+
+    @Test fun onlyAnUnfilledLeaderOrderSurvivesGroupFlatten() = scenario {
+        start()
+        addOrder("MNQH7", "waiting")
+        flatten()
+        assertEquals("waiting", leader.state.value.orders.single().id)
+        assertTrue(child.sent.isEmpty())
+        leader.fill(100, id = "waiting", symbol = "MNQH7")
+        child.state.first { it.positions.singleOrNull()?.symbol == "MNQH27" }
+    }
+
+    @Test fun leaderClosesOneSpecWhileOtherSpecKeepsRunning() = scenario {
+        start()
+        open()
+        leader.fill(200, symbol = "MNQH7")
+        child.state.first { it.positions.size == 2 }
+        leader.fill(0)
+        child.state.first { it.positions.singleOrNull()?.symbol == "MNQH27" }
+        state.first { v -> v.logs.any { "已核对空仓" in it && "NQH27" in it } }
+        assertEquals(CopyRouteMode.READY, state.value.routes[key]?.mode)
+        leader.fill(100)
+        child.state.first { it.positions.size == 2 }
+        assertEquals(3, child.sent.size)
+    }
+
+    @Test fun protectiveStopAndReviewedRecoveryAreScopedToOneContract() = scenario {
+        start()
+        open()
+        leader.fill(200, symbol = "MNQH7")
+        child.state.first { it.positions.size == 2 }
+        child.fill(0, id = "sl")
+        val stopped = state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
+        assertTrue(group.id in stopped.active)
+        assertFalse(stopped.groups.single().followers.single().paused)
+        controller.resumeRoute(group.id, key)
+        state.first { "主从该合约" in it.message }
+        leader.fill(0)
+        controller.resumeRoute(group.id, key)
+        state.first { it.routes[key]?.mode == CopyRouteMode.READY }
+        assertEquals(2, child.sent.size)
+        assertEquals("MNQH27", child.state.value.positions.single().symbol)
+        leader.fill(100)
+        child.state.first { it.positions.size == 2 }
+        leader.fill(0, symbol = "MNQH7")
+        child.state.first { it.positions.singleOrNull()?.symbol == rith.symbol }
+        assertEquals(3, child.sent.size)
+    }
+
+    @Test fun stoppedContractStillDetectsAnExternalReentry() = scenario {
+        start()
+        open()
+        child.fill(0, id = "sl")
+        state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
+        child.fill(100, id = "external")
+        state.first { it.groups.single().followers.single().paused }
+        assertEquals(100L, child.net)
+    }
+
+    @Test fun missingPeerQuoteIsCancellableAndDoesNotCostATrial() = scenario {
+        val market = child.market.value
+        child.market.value = market.copy(quotes = market.quotes - "MNQH27")
+        controller.start(group.id, setup)
+        state.first { group.id in it.preparing && "等待报价" in it.message }
+        controller.pause(group.id)
+        state.first { it.preparing.isEmpty() && "取消启动" in it.message }
+        assertTrue(child.probes.isEmpty() && leader.probes.isEmpty())
+        child.market.value = market
+        start()
+        assertEquals(listOf("NQH7"), leader.probes)
+        assertEquals(listOf("NQH27"), child.probes)
+    }
+
+    @Test fun reviewAfterEditAndRestartUsesTheActualBrokerBook() = scenario {
+        start()
+        open()
+        controller.pause(group.id)
+        state.first { group.id !in it.active }
+        val edited = group.copy(name = "edited")
+        controller.save(edited)
+        state.first { edited in it.groups && it.bound.isEmpty() }
+        controller.close()
+        controller = CopyController(runtime, store, Files.createTempFile("reopen", ".lock").also { it.toFile().deleteOnExit() })
+        controller.checkGroup(group.id).join()
+        assertTrue(state.value.active.isEmpty())
+        assertContains(state.value.message, "NQH27")
+        assertEquals(setOf("NQH27"), state.value.reviewSymbols(child.key))
+        controller.flatten(group.id, false)
+        child.state.first { it.positions.isEmpty() }
+        assertEquals(100L, leader.net)
+    }
+
+    @Test fun approvedFlattenDoesNotTouchAChangedPosition() = scenario {
+        start()
+        open()
+        controller.checkGroup(group.id).join()
+        val old = state.value.books
+        leader.fill(200)
+        controller.flatten(group.id, true, approved = old)
+        state.first { view -> view.logs.any { "持仓或挂单已变化" in it } }
+        assertEquals(200L, leader.net)
+        assertTrue(group.id in state.value.active)
+    }
+
+    @Test fun changedLiveCashRefreshesOnlyTheAffectedAccountBeforeGrowth() = scenario(live = true) {
+        start()
+        val policy = runtime.accountRisk.copyPolicy.value as CopyGrowthPreflight
+        val action = RiskCheck.Place(OrderRequest(tdv.symbol, Side.BUY, OrderKind.MARKET, 100))
+        suspend fun check() = assertNotNull(policy.beforeGrowth(leader, leader, action)).invoke()
+        assertTrue(check())
+        leader.state.value = leader.state.value.let { it.copy(equityMicros = it.equityMicros - 10L) }
+        assertTrue(check())
+        assertEquals(1, leader.probes.size)
+        child.capacity = 500
+        child.state.value = child.state.value.let { it.copy(balanceMicros = it.balanceMicros - 10L) }
+        child.onCheck = { delay(60) }
+        coroutineScope { List(5) { async { check() } }.awaitAll().forEach { assertTrue(it) } }
+        assertEquals(1, leader.probes.size)
+        assertEquals(2, child.probes.size)
+        assertEquals(5, state.value.limits[group.id]?.max)
+        leader.state.value = leader.state.value.let { it.copy(balanceMicros = it.balanceMicros + 1L) }
+        assertTrue(check())
+        assertTrue(check())
+        assertEquals(2, leader.probes.size)
+        assertEquals(2, child.probes.size)
+        child.state.value = child.state.value.let { it.copy(balanceMicros = it.balanceMicros - 1L) }
+        open() // an external leader fill still checks this follower
+        assertEquals(3, child.probes.size)
+    }
+
+    @Test fun demoBalanceChangeDoesNotRetrialEvenWithALiveLeader() = scenario(live = true, liveChild = false) {
+        start()
+        child.state.value = child.state.value.let { it.copy(balanceMicros = it.balanceMicros + 7) }
+        open()
+        assertEquals(1, child.probes.size)
+        assertEquals(1, leader.probes.size)
+    }
+}

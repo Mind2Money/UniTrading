@@ -34,20 +34,71 @@ internal fun isCopyMicro(symbol: String): Boolean {
     return (restrictedContractRoot(code) ?: code) in copyMicroRoots
 }
 
+/** Preserve both native quantities so every account can apply its own ratio. */
+internal data class CopyLots(val mini: Long = 0L, val micro: Long = 0L) {
+    val total get() = mini + micro
+    fun weighted(ratio: Int) = mini * ratio + micro
+    fun plus(symbol: String, lots: Long) =
+        if (isCopyMicro(symbol)) copy(micro = micro + lots) else copy(mini = mini + lots)
+    operator fun plus(other: CopyLots) = CopyLots(mini + other.mini, micro + other.micro)
+}
+
 /** A budget in hundredths of a Micro contract at this account's conversion rate.
  * A legacy raw cap is a separate count of contracts, independent of their weights. */
 internal data class CopyQuota(
     val miniWeight: Int,
     val capacity: Long,
     val rawCapacity: Long? = null,
+    val rms: CopyRms? = null,
+    val brokerCapacity: Long? = rms?.account?.let { it * 100L * rms.ratio },
 ) {
     fun weight(symbol: String): Long = if (isCopyMicro(symbol)) 1L else miniWeight.toLong()
 
-    /** The order ticket consumes whole native contracts, expressed in hundredths. */
-    fun remaining(symbol: String, used: Long, rawUsed: Long = 0L): Long =
-        remaining(weight(symbol), used, rawUsed)
+    fun single(micro: Boolean) = (if (micro) rms?.microOrder else rms?.miniOrder)?.times(100L) ?: Long.MAX_VALUE
 
-    fun remaining(weight: Long, used: Long, rawUsed: Long = 0L): Long {
+    fun exceeds(used: CopyLots): Boolean {
+        if (used.mini < 0 || used.micro < 0 || used.weighted(miniWeight) > capacity ||
+            (rawCapacity != null && used.total > rawCapacity)) return true
+        val limits = rms ?: return false
+        return (brokerCapacity != null && used.weighted(limits.ratio) > brokerCapacity) ||
+            (limits.miniProduct != null && used.mini > limits.miniProduct * 100L) ||
+            (limits.microProduct != null && used.micro > limits.microProduct * 100L)
+    }
+
+    /** A single ticket has to fit in the remaining total and the native per-order limit. */
+    fun available(micro: Boolean, used: CopyLots, perOrder: Boolean = true): Long {
+        if (exceeds(used)) return 0L
+        var room = localRoom(if (micro) 1L else miniWeight.toLong(), used.weighted(miniWeight), used.total)
+        val limits = rms ?: return room
+        if (brokerCapacity != null) {
+            val remaining = brokerCapacity - used.weighted(limits.ratio)
+            room = minOf(room, if (micro) remaining else remaining / limits.ratio)
+        }
+        val product = if (micro) limits.microProduct else limits.miniProduct
+        if (product != null) room = minOf(room, product * 100L - if (micro) used.micro else used.mini)
+        if (perOrder) room = minOf(room, single(micro))
+        return room.coerceAtLeast(0) / 100L * 100L
+    }
+
+    fun remaining(symbol: String, used: Long, rawUsed: Long = 0L): Long =
+        if (rms == null) localRoom(weight(symbol), used, rawUsed)
+        else available(isCopyMicro(symbol), breakdown(used, rawUsed), perOrder = false)
+
+    fun remaining(weight: Long, used: Long, rawUsed: Long = 0L): Long =
+        if (rms == null) localRoom(weight, used, rawUsed)
+        else if (weight <= 0) 0L else available(weight == 1L, breakdown(used, rawUsed), perOrder = false)
+
+    // Old callers may supply a single weighted total. If the split is ambiguous,
+    // do not grant product-specific room. Live exposure uses the exact native split.
+    private fun breakdown(used: Long, rawUsed: Long): CopyLots {
+        if (used == 0L && rawUsed == 0L) return CopyLots()
+        if (miniWeight <= 1 || rawUsed <= 0 || (used - rawUsed) % (miniWeight - 1) != 0L)
+            return CopyLots(-1)
+        val mini = (used - rawUsed) / (miniWeight - 1)
+        return CopyLots(mini, rawUsed - mini)
+    }
+
+    private fun localRoom(weight: Long, used: Long, rawUsed: Long): Long {
         if (weight <= 0L || used < 0L || rawUsed < 0L || used >= capacity) return 0L
         val room = (capacity - used) / weight
         val native = rawCapacity?.let { (it - rawUsed).coerceAtLeast(0L) } ?: room
@@ -79,7 +130,10 @@ internal fun CopyCapacity.quota(
         it * 100L * selectedWeight
     }
     val raw = maxContracts.takeIf { it < COPY_QTY_CEILING }?.times(100L)
-    return CopyQuota(miniWeight, minOf(pool, product ?: pool), raw)
+    if (rms != null && (rms.ratio !in 1..100 ||
+        listOfNotNull(rms.account, rms.miniProduct, rms.microProduct, rms.miniOrder, rms.microOrder)
+            .any { it !in 0..COPY_QTY_CEILING })) return null
+    return CopyQuota(miniWeight, minOf(pool, product ?: pool), raw, rms)
 }
 
 /** Project each member's budget onto the leader. Different ratios mean the
@@ -102,7 +156,13 @@ internal fun CopyGroup.quotas(
         result[member] = if (multiple <= 1.0) quota else {
             val divisor = BigDecimal.valueOf(multiple)
             fun project(amount: Long) = BigDecimal.valueOf(amount).divide(divisor, 0, RoundingMode.DOWN).longValueExact()
-            quota.copy(capacity = project(quota.capacity), rawCapacity = quota.rawCapacity?.let(::project))
+            fun Int?.scaled() = this?.let { project(it.toLong()).toInt() }
+            quota.copy(capacity = project(quota.capacity), rawCapacity = quota.rawCapacity?.let(::project),
+                brokerCapacity = quota.brokerCapacity?.let(::project),
+                rms = quota.rms?.let { it.copy(
+                    miniProduct = it.miniProduct.scaled(), microProduct = it.microProduct.scaled(),
+                    miniOrder = it.miniOrder.scaled(), microOrder = it.microOrder.scaled(),
+                ) })
         }
     }
     return result

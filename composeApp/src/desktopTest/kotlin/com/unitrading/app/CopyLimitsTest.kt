@@ -116,6 +116,9 @@ class CopyLimitsTest {
         assertFails { ledger.reserve(a.key,received,quotas,RiskCheck.Change("working",a.price,400)) {} }
         assertNull(ledger.reserve(a.key,received,quotas,RiskCheck.Change("working",a.price,200)) {})
         assertNull(ledger.reserve(a.key,received,quotas,RiskCheck.Place(order.copy(side=Side.SELL,kind=OrderKind.MARKET))) {})
+        // A working order disappearing from the next frame is not proof of cancellation.
+        assertFails { ledger.reserve(a.key,snapshot,quotas,first) {} }
+        ledger.settled(a.key, "next")
         ledger.reserve(a.key,snapshot,quotas,first) {}!!.finish(null)
         assertEquals(200L, ledger.outstanding(a.key,snapshot))
     }
@@ -281,10 +284,10 @@ class CopyLimitsTest {
     @Test fun selectedTrialIsNotFirstQuoteAndEachExpiryHasItsOwnCache() = runBlocking {
         val g = group(a, b)
         val store = MemorySnapshotStore()
-        a.instruments += tdv.copy(symbol = "MNQH7")
-        b.instruments += rith.copy(symbol = "MNQH27")
-        a.instruments += tdv.copy(symbol = "NQM7")
-        b.instruments += rith.copy(symbol = "NQM27")
+        a.loadContract("NQM7")
+        b.loadContract("NQM27")
+        a.loadContract("MNQM7")
+        b.loadContract("MNQM27")
         val micro = CopyTrialSetup("MNQH7", mapOf(a.key to 10, b.key to 5))
         val mini = CopyTrialSetup("NQH7", micro.ratios)
         exercise(store = store) {

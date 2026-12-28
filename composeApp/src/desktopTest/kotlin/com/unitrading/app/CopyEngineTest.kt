@@ -40,13 +40,22 @@ internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEn
     val queries = mutableListOf<String>()
     override suspend fun searchInstruments(query: String) {
         queries.add(query)
-        if (spec.symbol.startsWith(query)) instruments = listOf(spec)
+        if (spec.symbol.startsWith(query)) loadContract(spec.symbol)
+        if (spec.symbol.startsWith("NQ") && ("M" + spec.symbol).startsWith(query)) loadContract("M" + spec.symbol)
     }
     override val accounts = listOf(account)
     override val catalog = MutableStateFlow(BrokerCatalog(instruments, accounts))
     val price = spec.tickSize * 40000
     override val market = MutableStateFlow(MarketSnapshot(mapOf(spec.symbol to Quote(price, price, 100))))
     override val state = MutableStateFlow(AccountSnapshot(key.account, 100000000000))
+    fun loadContract(symbol: String) {
+        val value = if (symbol.startsWith("MNQ")) 500000L else spec.tickValueMicrosPerLot
+        if (instruments.none { it.symbol == symbol })
+            instruments += instrument(symbol, spec.priceDecimals, spec.tickSize, value)
+        market.value = market.value.copy(quotes = market.value.quotes + (symbol to Quote(price, price, 100)))
+        catalog.value = BrokerCatalog(instruments, accounts)
+    }
+    init { if (spec.symbol.startsWith("NQ")) loadContract("M" + spec.symbol) }
     val endpoint = CopyEndpoint(this, this, spec, Mutex()) { true }
     val probes = mutableListOf<String>()
     var capacity: Long? = 10000L
@@ -114,8 +123,10 @@ internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEn
         state.value = state.value.copy(orders = listOf(o.copy(request = o.request.copy(stopLoss = stopLoss, takeProfit = takeProfit))))
         return TradeResult(true,"")
     }
+    var afterClose: () -> Unit = {}
     override suspend fun closePosition(requestId: String, positionId: String): TradeResult {
         fill(0, "liquidate", symbol = state.value.positions.single { it.id == positionId }.symbol)
+        afterClose()
         return TradeResult(true, "")
     }
     override suspend fun cancelOrder(requestId: String, orderId: String): TradeResult {
@@ -607,11 +618,13 @@ class CopyEngineTest {
             ctrl.pause(g.id)
             ctrl.state.first { it.active.isEmpty() }
             val other = b.state.value.positions.single().copy(id = "other", symbol = "ESH7")
-            // An unrelated symbol was never included in the review.
+            // Review reports out-of-scope holdings without making them group exit targets.
             b.state.value = b.state.value.copy(positions = b.state.value.positions + other)
             ctrl.checkGroup(g.id)
-            ctrl.state.first { "净仓" in it.message }
-            assertFalse("ESH7" in ctrl.state.value.message)
+            val reviewed = ctrl.state.first { "净仓" in it.message }
+            assertTrue("范围外，未操作 · ESH7" in reviewed.message)
+            assertEquals(setOf(rith.symbol), reviewed.reviewSymbols(to))
+            assertTrue(other in b.state.value.positions)
             assertEquals(-200L, b.net)
         }
     }
@@ -624,11 +637,11 @@ class CopyEngineTest {
             ctrl.state.first { g.id in it.active }
             a.rest(a.price - tdv.tickSize)
             a.cancelOrder("manual", "entry")
-            assertEquals(listOf("NQH"), other.queries)
+            assertEquals(listOf("NQH", "MNQH"), other.queries)
             assertTrue(other.sent.isEmpty())
             a.fill(100)
             other.state.first { it.positions.isNotEmpty() }
-            assertEquals(listOf("NQH"), other.queries)
+            assertEquals(listOf("NQH", "MNQH"), other.queries)
             assertEquals("NQH27", other.sent.single().symbol)
             a.fill(0)
             other.state.first { it.positions.isEmpty() }
@@ -639,8 +652,8 @@ class CopyEngineTest {
     @Test fun automaticFillsKeepSeparateLedgersAcrossContracts() = runBlocking {
         val other = instrument("MNQH7", 6, 250000L, 500000L)
         val secondSpec = instrument("MNQH27", 2, 25L, 500000L)
-        a.instruments += other
-        b.instruments += secondSpec
+        a.loadContract(other.symbol)
+        b.loadContract(secondSpec.symbol)
         b.market.value = b.market.value.copy(quotes = b.market.value.quotes + (secondSpec.symbol to Quote(b.price, b.price, 100)))
         exerciseAuto { ctrl, _, g ->
             ctrl.start(g.id)
@@ -664,7 +677,11 @@ class CopyEngineTest {
         b.market.value = market.copy(quotes = emptyMap())
         exerciseAuto { ctrl, _, g ->
             ctrl.start(g.id)
+            ctrl.state.first { it.message.contains("等待报价") }
+            assertFalse(g.id in ctrl.state.value.active)
+            b.market.value = market
             ctrl.state.first { g.id in it.active }
+            b.market.value = market.copy(quotes = emptyMap())
             a.fill(100)
             ctrl.state.first { it.status[to]?.contains("报价") == true }
             a.fill(0)

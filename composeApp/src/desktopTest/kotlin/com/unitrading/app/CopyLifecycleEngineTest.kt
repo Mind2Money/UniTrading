@@ -15,15 +15,29 @@ class CopyLifecycleEngineTest {
     private var sourceTime: Long? = null
     private var interference = false
 
-    private fun link(max: Int = 10) = CopyLink(
-        a.endpoint, b.endpoint, CopyPlan(tdv, rith, CopyFollower(b.key, symbol = rith.symbol, maxContracts = max)),
-        a.endpoint.frame(), b.endpoint.frame(), { active }, { reports.add(it) }, {},
+    private val audits = mutableListOf<String>()
+    private val protected = mutableListOf<String>()
+    private val limited = mutableListOf<String>()
+    private val stopped = mutableListOf<CopyFrame>()
+    private val terminal = mutableMapOf<String, Long>()
+    private var reconciled = 0
+    private var preflight: suspend (OrderRequest) -> Unit = {}
+
+    private fun link(max: Int = 10, child: CopyEndpoint = b.endpoint) = CopyLink(
+        a.endpoint, child, CopyPlan(tdv, rith, CopyFollower(b.key, symbol = rith.symbol, maxContracts = max)),
+        a.endpoint.frame(), child.frame(), { active }, { reports.add(it) }, { audits.add(it) },
         guardGrowth = { guard },
         submitted = { id, _ -> assertTrue(reservations.add(id)) },
         rejected = { rejections.add(it) },
         firstSeen = { sourceTime },
         settledOrder = { assertTrue(reservations.remove(it)) },
         interference = { interference = true },
+        protectedExit = { protected.add(it) },
+        onlyManage = { limited.add(it) },
+        confirmedTerminal = { id, filled -> terminal[id] == filled },
+        preflightGrowth = { preflight(it) },
+        reconciledFlat = { reconciled++ },
+        stoppedSnapshot = { stopped.add(it) },
     )
 
     @Test fun noRepeatedTrialsAndNoChaseAfterSizeRejection() = runBlocking {
@@ -78,6 +92,7 @@ class CopyLifecycleEngineTest {
         link.step()
         assertTrue(b.endpoint.frame().entries.isEmpty())
         assertEquals(200L, b.net)
+        terminal["copy-2"] = 100L
         repeat(2) { link.step() }
         assertTrue(b.endpoint.frame().clean())
         assertTrue(reservations.isEmpty())
@@ -262,5 +277,306 @@ class CopyLifecycleEngineTest {
         a.fill(100)
         link.step()
         assertTrue(b.sent.isEmpty())
+    }
+
+    private fun partialEntry(resting: Boolean = false) {
+        b.onSend = { order, id ->
+            b.fill(100, id)
+            if (resting) b.state.value = b.state.value.let { book ->
+                book.copy(orders = book.orders + PendingOrder(id, order, 0, filledLotsHundredths = 100))
+            }
+            TradeResult(true, "partial", id)
+        }
+        a.fill(200)
+    }
+
+    @Test fun missingRemainderKeepsReservationUntilTerminalQuantityAgrees() = runBlocking {
+        val link = link()
+        partialEntry()
+        repeat(3) { link.step() }
+        assertEquals(setOf("copy-1"), reservations)
+        assertEquals(1, audits.count { "余单未确认" in it })
+        assertTrue(reports.last().contains("剩余净仓 1 张"))
+        a.fill(0)
+        terminal["copy-1"] = 0L
+        repeat(2) { link.step() }
+        assertEquals(100L, b.net)
+        assertEquals(setOf("copy-1"), reservations)
+        assertEquals(1, b.sent.size)
+        terminal["copy-1"] = 100L
+        repeat(3) { link.step() }
+        assertEquals(0L, b.net)
+        assertTrue(reservations.isEmpty())
+        assertEquals(1, reconciled)
+        assertFalse(interference)
+    }
+
+    @Test fun missingRemainderCannotBeHiddenByDelayedPositionUpdates() = runBlocking {
+        val link = link()
+        partialEntry()
+        link.step()
+        val filled = b.state.value
+        b.state.value = filled.copy(positions = emptyList())
+        terminal["copy-1"] = 100L
+        repeat(2) { link.step() }
+        assertTrue(reports.last().contains("剩余净仓待确认"))
+        assertTrue(reservations.isNotEmpty())
+        a.fill(0)
+        link.step()
+        assertEquals(1, b.sent.size)
+        b.state.value = filled
+        repeat(3) { link.step() }
+        assertTrue(reservations.isEmpty())
+        assertTrue(b.endpoint.frame().clean())
+    }
+
+    @Test fun lateFinalFillAfterLeaderCloseExitsAllOwnedLotsOnlyOnce() = runBlocking {
+        val link = link()
+        partialEntry()
+        repeat(2) { link.step() }
+        a.fill(0)
+        link.step()
+        assertEquals(100L, b.net)
+        b.fill(200, "copy-1")
+        repeat(3) { link.step() }
+        assertEquals(listOf(100L, 100L, 200L), b.state.value.executions.map { it.lotsHundredths })
+        assertEquals(1, b.sent.size)
+        assertTrue(reservations.isEmpty())
+        assertTrue(b.endpoint.frame().clean())
+        assertEquals(1, audits.count { "已核对空仓" in it })
+    }
+
+    @Test fun unknownCancelIsNotRepeatedAndNeverReleasesTheOrderByItself() = runBlocking {
+        var cancels = 0
+        val broker = object : AccountSession by b {
+            override suspend fun cancelOrder(requestId: String, orderId: String): TradeResult {
+                cancels++
+                return TradeResult(false, "unknown", outcome = CommandOutcome.UNKNOWN)
+            }
+        }
+        val link = link(child = CopyEndpoint(b, broker, rith, b.endpoint.queue) { true })
+        partialEntry(resting = true)
+        repeat(2) { link.step() }
+        a.fill(0)
+        repeat(4) { link.step() }
+        assertEquals(1, cancels)
+        assertEquals(setOf("copy-1"), reservations)
+        assertContains(limited.single(), "撤单结果未确认")
+        b.cancelOrder("outside", "copy-1")
+        repeat(2) { link.step() }
+        assertEquals(100L, b.net)
+        terminal["copy-1"] = 100L
+        repeat(2) { link.step() }
+        assertTrue(reservations.isEmpty())
+        assertTrue(b.endpoint.frame().clean())
+        assertEquals(1, cancels)
+        assertEquals(1, reconciled)
+    }
+
+    @Test fun acceptedCancelIsNotTerminalEvidence() = runBlocking {
+        val link = link()
+        partialEntry(resting = true)
+        repeat(2) { link.step() }
+        a.fill(0)
+        repeat(4) { link.step() }
+        assertTrue(b.endpoint.frame().entries.isEmpty())
+        assertEquals(100L, b.net)
+        assertEquals(setOf("copy-1"), reservations)
+        assertTrue(audits.none { "已核对空仓" in it })
+        terminal["copy-1"] = 100L
+        repeat(2) { link.step() }
+        assertTrue(reservations.isEmpty())
+        assertTrue(b.endpoint.frame().clean())
+        assertTrue(limited.isEmpty())
+        assertTrue(audits.any { "余量已撤销并核对" in it })
+    }
+
+    @Test fun reconciledPartialExitCanFollowTheNextLeaderEntryWithoutCatchUp() = runBlocking {
+        val link = link()
+        partialEntry(resting = true)
+        repeat(2) { link.step() }
+        a.fill(0)
+        link.step()
+        a.fill(-100)
+        repeat(3) { link.step() }
+        assertEquals(100L, b.net)
+        assertEquals(1, b.sent.size)
+        b.onSend = null
+        terminal["copy-1"] = 100L
+        repeat(4) { link.step() }
+        assertEquals(-100L, b.net)
+        assertEquals(listOf(Side.BUY, Side.SELL, Side.SELL), b.state.value.executions.map { it.side })
+        assertTrue(reservations.isEmpty())
+        assertFalse(interference)
+    }
+
+    @Test fun partialReductionIsNotRepeatedButAnotherReductionOrFullCloseIsAllowed() = runBlocking {
+        val link = link()
+        a.fill(400)
+        repeat(2) { link.step() }
+        b.onSend = { _, id ->
+            b.fill(300, id)
+            TradeResult(true, "partial", id)
+        }
+        a.fill(200)
+        link.step()
+        terminal["copy-2"] = 100L
+        repeat(3) { link.step() }
+        assertEquals(300L, b.net)
+        assertEquals(2, b.sent.size)
+        assertEquals(1, limited.size)
+        b.onSend = null
+        a.fill(100)
+        repeat(2) { link.step() }
+        assertEquals(100L, b.net)
+        a.fill(0)
+        repeat(2) { link.step() }
+        assertTrue(b.endpoint.frame().clean())
+        assertEquals(1, reconciled)
+    }
+
+    @Test fun knownStopPausesOnlyTheMatchingContractAndNeverReopensIt() = runBlocking {
+        val link = link()
+        a.fill(100)
+        repeat(2) { link.step() }
+        b.fill(0, "sl")
+        link.step()
+        assertFalse(interference)
+        assertContains(protected.single(), "止损")
+        assertTrue(stopped.single().clean())
+        a.fill(200)
+        repeat(2) { link.step() }
+        assertEquals(1, b.sent.size)
+        assertTrue(b.endpoint.frame().clean())
+    }
+
+    @Test fun knownTargetEvenOnAShortPositionIsAnIsolatedProtectionFill() = runBlocking {
+        val link = link()
+        a.fill(-200, tp = a.price - 20 * tdv.tickSize)
+        repeat(2) { link.step() }
+        b.fill(0, "tp")
+        repeat(3) { link.step() }
+        assertFalse(interference)
+        assertTrue(stopped.single().clean())
+        assertContains(protected.single(), "止盈")
+        assertEquals(1, b.sent.size)
+    }
+
+    @Test fun protectionDuringPartialEntryKeepsUncertainReservationAndShowsResidual() = runBlocking {
+        val link = link()
+        partialEntry(resting = true)
+        repeat(2) { link.step() }
+        b.fill(0, "sl")
+        repeat(2) { link.step() }
+        assertContains(protected.single(), "在途委托 copy-1")
+        assertEquals("copy-1", stopped.single().entries.single().id)
+        assertEquals(setOf("copy-1"), reservations)
+        assertFalse(interference)
+        assertEquals(1, b.sent.size)
+    }
+
+    @Test fun anOpeningTradeCannotClaimToBeAnOwnedStop() = runBlocking {
+        val link = link()
+        a.fill(100)
+        repeat(2) { link.step() }
+        b.fill(200, "sl")
+        assertFails { link.step() }
+        assertTrue(interference)
+        assertTrue(protected.isEmpty())
+    }
+
+    @Test fun liveCheckComesBeforeTheGrowthGuardAndRunsOutsideTheWriterQueue() = runBlocking {
+        val link = link()
+        var checks = 0
+        guard = "stale"
+        preflight = {
+            assertFalse(b.endpoint.queue.isLocked)
+            checks++
+            guard = null
+        }
+        a.fill(200)
+        repeat(2) { link.step() }
+        assertEquals(200L, b.net)
+        a.fill(100)
+        repeat(2) { link.step() }
+        a.fill(0)
+        repeat(2) { link.step() }
+        assertEquals(1, checks)
+        assertTrue(b.endpoint.frame().clean())
+    }
+
+    @Test fun failedLiveCheckDoesNotPreventProtectionEditsOrExits() = runBlocking {
+        val link = link()
+        a.fill(100)
+        repeat(2) { link.step() }
+        preflight = { error("stale balance") }
+        a.fill(200)
+        repeat(2) { link.step() }
+        assertContains(limited.single(), "额度核对失败")
+        assertEquals(100L, b.net)
+        a.modifyProtection("edit", "p", 1L, a.price - 4 * tdv.tickSize, null)
+        repeat(2) { link.step() }
+        assertEquals(b.price - 4 * rith.tickSize, b.endpoint.frame().position?.stopLoss)
+        a.fill(0)
+        repeat(2) { link.step() }
+        assertTrue(b.endpoint.frame().clean())
+        assertEquals(1, reconciled)
+    }
+
+    @Test fun receiptLogsAllSixTimestampsOnEntryAndExit() = runBlocking {
+        val link = link()
+        a.fill(100)
+        repeat(2) { link.step() }
+        a.fill(0)
+        repeat(2) { link.step() }
+        val rows = audits.filter { it.startsWith("跟单耗时") }
+        assertEquals(2, rows.size)
+        for (row in rows) {
+            for (label in listOf("主成交", "本机首见", "入队", "提交通道", "受理回报", "跟随成交",
+                "额度核对", "排队及预检", "等待受理", "首见至成交回报")) assertContains(row, label)
+        }
+    }
+
+    @Test fun workingLeaderEntrySurvivesCloseAndCanTriggerTheNextCopy() = runBlocking {
+        var closes = 0
+        val broker = object : AccountSession by b {
+            override suspend fun closePosition(requestId: String, positionId: String): TradeResult {
+                closes++
+                return b.closePosition(requestId, positionId)
+            }
+        }
+        val link = link(child = CopyEndpoint(b, broker, rith, b.endpoint.queue) { true })
+        a.fill(100)
+        repeat(2) { link.step() }
+        a.fill(0)
+        a.rest(a.price - tdv.tickSize)
+        repeat(2) { link.step() }
+        assertEquals("entry", a.state.value.orders.single().id)
+        assertTrue(b.endpoint.frame().clean())
+        a.fill(200, "entry")
+        repeat(5) { link.step() }
+        assertEquals(1, closes)
+        assertEquals(200L, b.net)
+        assertEquals(2, b.sent.size)
+        assertEquals(1, audits.count { "已核对空仓" in it })
+    }
+
+    @Test fun unknownExitCannotBeRetriedAgainstAnUnchangedPosition() = runBlocking {
+        var closes = 0
+        val broker = object : AccountSession by b {
+            override suspend fun closePosition(requestId: String, positionId: String): TradeResult {
+                closes++
+                return TradeResult(false, "unconfirmed", outcome = CommandOutcome.UNKNOWN)
+            }
+        }
+        val link = link(child = CopyEndpoint(b, broker, rith, b.endpoint.queue) { true })
+        a.fill(100)
+        repeat(2) { link.step() }
+        a.fill(0)
+        assertFails { link.step() }
+        assertFails { link.step() }
+        assertEquals(1, closes)
+        assertEquals(100L, b.net)
+        assertTrue(audits.none { "已核对空仓" in it })
     }
 }

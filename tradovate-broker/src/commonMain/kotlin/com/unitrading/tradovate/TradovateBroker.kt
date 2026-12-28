@@ -5255,6 +5255,35 @@ class TradovateBroker(
         }
     }
 
+    /** Local observation only. Does not create a second quote subscription. */
+    suspend fun copyQuoteReady(symbol: String): Boolean = lock.withLock {
+        symbol in subscribedQuotes && fresh(quotes[symbol])
+    }
+
+    /** A missing working row alone is not an acknowledgement of cancellation. */
+    suspend fun copyTerminalLots(accountId: String, symbol: String, orderId: String): Long? = lock.withLock {
+        val id = orderId.toLongOrNull() ?: return@withLock null
+        val row = book.item("order", id) ?: return@withLock null
+        val contract = row.long("contractId") ?: return@withLock null
+        if (row.long("accountId")?.toString() != accountId || contractSpecs[contract]?.symbol != symbol ||
+            row.str("ordStatus") !in setOf("Canceled", "Cancelled", "Rejected", "Expired", "Filled", "Completed"))
+            return@withLock null
+        val qty = book.orderVersion(id)?.long("orderQty")?.takeIf { it > 0L } ?: return@withLock null
+        var actual = 0L
+        for (fill in book.list("fill")) {
+            if (fill.long("orderId") != id || fill.bool("active") == false) continue
+            if (fill.long("contractId") != contract) return@withLock null
+            val lots = fill.long("qty") ?: return@withLock null
+            if (lots <= 0L || lots > qty - actual) return@withLock null
+            actual += lots
+        }
+        // A missing cumulative field on a cancellation can precede a late fill.
+        val reported = row.long("cumQty")
+        if ((reported ?: qty) != actual || actual > Long.MAX_VALUE / 100 ||
+            (actual < qty && row.str("ordStatus") in setOf("Completed", "Filled"))) return@withLock null
+        actual * 100L
+    }
+
     override fun openSession(accountId: String): AccountSession {
         val info = accounts.firstOrNull { it.id == accountId } ?: error("当前授权中没有该账户")
         val flow = accountFlows.getValue(accountId)

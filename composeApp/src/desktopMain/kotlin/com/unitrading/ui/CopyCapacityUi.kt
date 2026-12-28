@@ -28,7 +28,15 @@ internal class CopyCapacityActions(
 internal fun CopyLimitSummary(group: CopyGroup, view: CopyView) {
     val t = copyWords()
     val c = TradingColors
-    val limit = view.limits[group.id]
+    val blocked = view.routes.filter { (key, route) ->
+        key.account in view.runningFollowers[group.id].orEmpty() && route.mode != CopyRouteMode.READY
+    }.keys.map { isCopyMicro(it.symbol) }.toSet()
+    val limit = view.limits[group.id]?.let { cap ->
+        if (blocked.isEmpty()) cap else cap.copy(
+            remaining = 0,
+            miniRemaining = if (false in blocked) 0 else cap.miniRemaining,
+            microRemaining = if (true in blocked) 0 else cap.microRemaining)
+    }
     val setup = view.trialSetups[group.id]
     val peer = setup?.let { copyTrialPeer(it.symbol) }
     Column(Modifier.fillMaxWidth().testTag("copy-limits-${group.id}").padding(12.dp, 8.dp),
@@ -36,6 +44,15 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView) {
         if (setup != null) {
             Text(t("跟单及试算 · ", "Copy & trial · ") + setup.symbol + (peer?.let { t("  同月配对 · ", "  Pair · ") + it } ?: ""),
                 color = c.Ink, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+        }
+        if (setup != null) {
+            val cached = group.members().mapNotNull { key -> view.capacities[key]?.let { key to it } }
+            val stale = cached.count { (_, cap) -> cap.valid && cap.crossedTradingDay(setup.symbol) }
+            if (stale > 0) Text(t("$stale 个账户的额度已跨交易日，建议核对。", "$stale saved limits are from an earlier session. Review recommended."),
+                style = MaterialTheme.typography.bodySmall, color = c.Caution)
+            val tighter = cached.count { (key, cap) -> (cap.rms?.ratio ?: 101) < (setup.ratios[key] ?: 1) }
+            if (tighter > 0) Text(t("$tighter 个账户的通道比例更严，已按较低额度限制。", "$tighter broker ratios are stricter. Lower limits apply."),
+                style = MaterialTheme.typography.bodySmall, color = c.Caution)
         }
         if (setup == null && limit == null) {
             AlertNote(t("启动时请选择试算合约，并填写各账户的 Mini / Micro 换算比例。",
@@ -54,11 +71,11 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView) {
                 if (peer == null) {
                     Row(Modifier.fillMaxWidth()) {
                         LimitMetric("max", t("组上限（张）", "Limit (contracts)"), limit.max, true)
-                        LimitMetric("remaining", t("可开（张）", "Left (contracts)"), limit.remaining, true)
+                        LimitMetric("remaining", t("单次可开（张）", "Per order"), limit.remaining, true)
                     }
                 } else {
                     LimitUnits("max", t("组上限", "Limit"), limit.miniMax, limit.microMax)
-                    LimitUnits("remaining", t("可开", "Left"), limit.miniRemaining, limit.microRemaining)
+                    LimitUnits("remaining", t("单次可开", "Per order"), limit.miniRemaining, limit.microRemaining)
                 }
                 val basis = names.firstOrNull() ?: t("限制账户", "limiting account")
                 val ratio = limit.limiting.firstOrNull()?.let { setup.ratios[it] }
@@ -71,7 +88,7 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView) {
                 LimitMetric("held", t("持仓", "Held"), limit.held)
                 LimitMetric("working", t("挂单", "Orders"), limit.working)
                 LimitMetric("pending", t("在途", "Sent"), limit.pending)
-                if (setup == null) LimitMetric("remaining", t("可开", "Left"), limit.remaining, true)
+                if (setup == null) LimitMetric("remaining", t("单次可开", "Per order"), limit.remaining, true)
             }
             if (names.isNotEmpty()) {
                 Text(t("试算合约限制账户 · ", "Trial contract limited by · ") + names.joinToString(" / "),
@@ -172,10 +189,22 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
         if (cached != null) {
             val source = if (cached.source == "自定义") t("手动确认", "Manual") else cached.source
             val time = Instant.ofEpochMilli(cached.checkedAt).atZone(ZoneId.systemDefault()).format(timeFormat)
-            val status = if (cached.valid) t("缓存有效", "Valid") else t("待核对", "Needs review")
+            val status = when {
+                !cached.valid -> t("待核对", "Needs review")
+                setup != null && cached.crossedTradingDay(setup.symbol) -> t("已跨交易日，建议核对", "Review previous session")
+                else -> t("缓存有效", "Valid")
+            }
             ReviewSummary("${capacityText(cached)} · $status",
                 t("来源  $source\n上次确认  $time", "Source  $source\nLast checked  $time"))
+            cached.rms?.let { rms ->
+                ReviewNote(t("通道换算  1 Mini = ${rms.ratio} Micro，未识别比例时按 1 计算。",
+                    "Broker basis  1 Mini = ${rms.ratio} Micro. Unknown ratios count as 1."))
+                if (rms.miniOrder != null || rms.microOrder != null) ReviewNote(t("通道单笔上限", "Per-order limit") +
+                    "  ${rms.miniOrder ?: "—"} Mini · ${rms.microOrder ?: "—"} Micro")
+            }
             cached.productMax?.let { max -> ReviewNote(t("该品种上限 $max 张", "Product limit · $max contracts")) }
+            if (cached.liveBalanceMicros != null) ReviewNote(t("实盘账户在开仓或加仓前核对余额，仅余额变化时重新试算此账户。",
+                "Before increasing exposure, only live accounts with a changed cash balance are rechecked."))
             if (cached.source.startsWith("TDV")) ReviewNote(t("试算仅反映当时的合约和方向，实际下单仍须通过交易通道检查。",
                 "This estimate only covers the tested contract and side at that time. Broker checks still apply."), c.Caution)
         } else ReviewNote(t("此账户暂无缓存。", "No saved limit for this account."))

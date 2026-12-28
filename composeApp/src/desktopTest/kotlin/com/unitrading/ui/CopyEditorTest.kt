@@ -158,6 +158,29 @@ class CopyEditorTest {
 class CopyEditorUiTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun singleContractRecoveryNeedsReviewAndLeavesPeerAlone() {
+        val group = draft.group(demo, CopyWords(false))
+        val route = CopyRouteKey(child, "NQH27")
+        val peer = CopyRouteKey(child, "MNQH27")
+        val position = CopyExposureRow("NQH7", 100, 0, 1, true, true, false)
+        var held by mutableStateOf(true)
+        var recovered: CopyRouteKey? = null
+        compose.setContent {
+            val view = demo.copy(groups = listOf(group), active = setOf(group.id),
+                routes = mapOf(route to CopyRouteState(CopyRouteMode.STOPPED, "SL"),
+                    peer to CopyRouteState(CopyRouteMode.READY)),
+                books = mapOf(child to CopyBook(complete = true), leader to
+                    CopyBook(listOf(position.copy(symbol = "MNQH7")) + listOfNotNull(position.takeIf { held }), true)))
+            TradingTheme { CopyRouteRows(view, group, child) { recovered = it } }
+        }
+        compose.onNodeWithTag("copy-resume-202-MNQH27").assertDoesNotExist()
+        compose.onNodeWithTag("copy-resume-202-NQH27").performClick()
+        compose.onNodeWithTag("copy-route-resume-confirm").assertIsNotEnabled()
+        compose.runOnIdle { held = false }
+        compose.onNodeWithTag("copy-route-resume-confirm").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(route, recovered) }
+    }
+
     private var saved: CopyGroup? = null
 
     private fun render(initial: CopyDraft, view: CopyView = demo) {
