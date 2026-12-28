@@ -11,9 +11,9 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicTradeAdapterTest {
-    private suspend fun TestScope.connect(server: FakeRithmicServer): RithmicBroker {
+    private suspend fun TestScope.connect(server: FakeRithmicServer, now: Long = FAKE_TIME): RithmicBroker {
         val credentials = RithmicCredentials(RithmicEnvironment.TEST, FAKE_GATEWAY, "Rithmic Test", "u", "p")
-        return RithmicBroker(credentials, server, backgroundScope, { FAKE_TIME }).also { it.connect() }
+        return RithmicBroker(credentials, server, backgroundScope, { now }).also { it.connect() }
     }
 
     private fun FakeRithmicServer.print(side: Int?, offset: Int = 0, size: Int = 32, snapshot: Boolean = false) {
@@ -260,23 +260,24 @@ class RithmicTradeAdapterTest {
 
     @Test fun emptyNewestSegmentDoesNotHidePrintsBeforeAnIntradayRecess() = runTest {
         val old = CmeTradingCalendars.snapshots.value
-        val open = 1_762_297_200_000L
-        val schedule = CmeSchedule(listOf(CmeTradeDate(LocalDate(2025, 11, 5), listOf(
-            CmeElectronicSession(open, open + 1_800_000),
-            CmeElectronicSession(open + 2_700_000, open + 7_200_000)))))
+        val calendar = CmeTradingCalendars.parse("e".repeat(64), rithmicHolidayCalendar())
+        val day = assertNotNull(calendar.schedule("MES")).days.single { it.date == LocalDate(2026, 11, 27) }
+        val (first, second) = day.intervals
+        val open = (first.openMs / 1_000).toInt()
+        val recess = (first.closeMs / 1_000).toInt()
         try {
-            CmeTradingCalendars.install(CmeSnapshot("test", mapOf("MES" to schedule)))
+            CmeTradingCalendars.install(calendar)
             val server = FakeRithmicServer().apply {
-                tapeRows = listOf(tick(1_762_297_205, 40), tick(1_762_299_000, 999))
+                tapeRows = listOf(tick(open + 5, 40), tick(recess, 999))
             }
-            val broker = connect(server)
+            val broker = connect(server, now = second.openMs + 100_000)
             val frames = mutableListOf<OrderFlowFrame>()
             val job = backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(frames) }
-            advanceTimeBy(2_000)
+            advanceTimeBy(15_000)
             val replay = assertNotNull((broker.marketData as TapeReplaySource).replayFor(frames.last().contract!!))
             assertEquals(TapeReplayStatus.FINISHED, replay.replayStatus.value)
             assertEquals(40L, frames.last().analysis.totalVolume)
-            assertEquals(1_762_297_200, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).last().int(Rf.START_INDEX))
+            assertEquals(open, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).last().int(Rf.START_INDEX))
             job.cancelAndJoin()
         } finally {
             CmeTradingCalendars.install(old)

@@ -14,6 +14,23 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
+internal fun rithmicHolidayCalendar(close: Long = Instant.parse("2026-12-24T18:45:00Z").toEpochMilliseconds()): String {
+    val products = """["CME:ES","CME:MES","CME:NQ","CME:MNQ","CME:RTY","CME:M2K","CME:6A","CME:6B","CME:6C","CME:6E","CME:6J","CME:6N","CME:6S","CBOT:YM","CBOT:MYM","CBOT:ZC","CBOT:ZN","NYMEX:CL","NYMEX:QM","NYMEX:MCL","COMEX:GC","COMEX:MGC","COMEX:SI","COMEX:SIL"]"""
+    val monday = Instant.parse("2026-11-02T00:00:00Z").toEpochMilliseconds()
+    val days = (0..140).mapNotNull { i ->
+        val midnight = monday + i * 86_400_000L
+        val date = yyyymmdd(midnight)
+        if (i % 7 >= 5 || date == 20261225 || date == 20261126) return@mapNotNull null
+        if (date == 20261127) {
+            val hour = Timeframe.H1.millis
+            return@mapNotNull "[$date,${midnight - 25 * hour},${midnight - 9 * hour / 2},${midnight - hour},${midnight + 79 * hour / 4}]"
+        }
+        val end = if (date == 20261224) close else midnight + 22 * Timeframe.H1.millis
+        "[$date,${midnight - Timeframe.H1.millis},$end]"
+    }
+    return """{"schema":1,"groups":[{"products":$products,"days":$days}]}"""
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicChartRecoveryTest {
     // Match the application login path, which does not supply a disk candle store.
@@ -30,23 +47,6 @@ class RithmicChartRecoveryTest {
         it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && it.int(Rf.BAR_PERIOD) == 1
     }
 
-    private fun holidayCalendar(close: Long): String {
-        val products = """["CME:ES","CME:MES","CME:NQ","CME:MNQ","CME:RTY","CME:M2K","CME:6A","CME:6B","CME:6C","CME:6E","CME:6J","CME:6N","CME:6S","CBOT:YM","CBOT:MYM","CBOT:ZC","CBOT:ZN","NYMEX:CL","NYMEX:QM","NYMEX:MCL","COMEX:GC","COMEX:MGC","COMEX:SI","COMEX:SIL"]"""
-        val monday = Instant.parse("2026-11-02T00:00:00Z").toEpochMilliseconds()
-        val days = (0..140).mapNotNull { i ->
-            val midnight = monday + i * 86_400_000L
-            val date = yyyymmdd(midnight)
-            if (i % 7 >= 5 || date == 20261225 || date == 20261126) return@mapNotNull null
-            if (date == 20261127) {
-                val hour = Timeframe.H1.millis
-                return@mapNotNull "[$date,${midnight - 25 * hour},${midnight - 9 * hour / 2},${midnight - hour},${midnight + 79 * hour / 4}]"
-            }
-            val end = if (date == 20261224) close else midnight + 22 * Timeframe.H1.millis
-            "[$date,${midnight - Timeframe.H1.millis},$end]"
-        }
-        return """{"schema":1,"groups":[{"products":$products,"days":$days}]}"""
-    }
-
     @Test fun saturdayColdStartReadsThroughTheChristmasEveEarlyCloseOnTheFirstPage() = runTest {
         val original = CmeTradingCalendars.snapshots.value
         val close = Instant.parse("2026-12-24T18:45:00Z").toEpochMilliseconds()
@@ -58,7 +58,7 @@ class RithmicChartRecoveryTest {
             historyNow = { close }
         }
         try {
-            CmeTradingCalendars.install(CmeTradingCalendars.parse("c".repeat(64), holidayCalendar(close)))
+            CmeTradingCalendars.install(CmeTradingCalendars.parse("c".repeat(64), rithmicHolidayCalendar(close)))
             val broker = connect(server, saturday)
             broker.searchInstruments("MCL")
             broker.watch("@MCL", Timeframe.M1)
@@ -89,7 +89,7 @@ class RithmicChartRecoveryTest {
         }
         try {
             val earlyClose = Instant.parse("2026-12-24T18:45:00Z").toEpochMilliseconds()
-            CmeTradingCalendars.install(CmeTradingCalendars.parse("d".repeat(64), holidayCalendar(earlyClose)))
+            CmeTradingCalendars.install(CmeTradingCalendars.parse("d".repeat(64), rithmicHolidayCalendar(earlyClose)))
             val broker = connect(server, firstClose + Timeframe.H1.millis)
             broker.searchInstruments("MCL")
             broker.watch("MCLG7", Timeframe.M1)
