@@ -22,9 +22,13 @@ internal const val MAX_PINE_STRING = 4_096
 internal class PineSignature(
     val required: Int, val fixedParameters: List<String>, val unsupported: Set<String> = emptySet(),
     val positionalVararg: String? = null, val namedVararg: String? = null, val varargLimit: Int = 0,
+    requiredNames: List<String>? = null,
 ) {
     val parameters = if (namedVararg == null) fixedParameters
         else fixedParameters + List(varargLimit) { "$namedVararg$it" }
+    // A required argument can follow an optional one. Positional arguments still
+    // bind in declaration order, so omitting a middle slot needs a named argument.
+    val requiredNames = requiredNames ?: parameters.take(required)
 }
 private fun visual(required: Int, parameters: String, unsupported: String = "") =
     PineSignature(required, parameters.split(' '), unsupported.split(' ').filter(String::isNotEmpty).toSet())
@@ -161,7 +165,7 @@ internal val pineRequestSignatures = mapOf(
 internal val visualSignatures = mapOf(
     "plot" to visual(1, "series title color linewidth style trackprice histbase offset join editable show_last display format precision force_overlay linestyle"),
     "hline" to visual(1, "price title color linestyle linewidth editable display"),
-    "fill" to visual(3, "plot1 plot2 color title editable show_last fillgaps display"),
+    "fill" to visual(2, "plot1 plot2 color title editable show_last fillgaps display"),
     "plotcandle" to visual(4, "open high low close title color wickcolor editable show_last bordercolor display format precision force_overlay"),
     "plotbar" to visual(4, "open high low close title color editable show_last display format precision force_overlay"),
     "plotarrow" to visual(1, "series title colorup colordown offset minheight maxheight editable show_last display format precision force_overlay"),
@@ -190,8 +194,8 @@ internal val pineInputSignatures = mapOf(
 )
 
 internal val numericInputOptionsSignature = pineSignature(1, "defval", "title", "options", "tooltip", "inline", "group", "confirm", "display", "active")
-internal val pineHlineFillSignature = visual(3, "hline1 hline2 color title editable fillgaps display")
-internal val pineGradientFillSignature = visual(6, "plot1 plot2 top_value bottom_value top_color bottom_color title display fillgaps editable")
+internal val pineHlineFillSignature = visual(2, "hline1 hline2 color title editable fillgaps display")
+internal val pineGradientFillSignature = visual(2, "plot1 plot2 top_value bottom_value top_color bottom_color title display fillgaps editable")
 internal val pineFillSignatures = listOf(visualSignatures.getValue("fill"), pineHlineFillSignature, pineGradientFillSignature)
 internal val pineGenericArraySignature = pineSignature(0, "size", "initial_value")
 internal val pineGenericMapSignature = pineSignature(0)
@@ -323,7 +327,7 @@ private class PineCompiler(
         block(program.statements, Scope(null))
         val values = arguments.getValue(first.id).zip(first.arguments.map { constant(it.value) }).toMap()
         val args = PineArgs(first.line, values)
-        val dynamicRequests = args.bool("dynamic_requests", true)
+        val dynamicRequests = args.bool("dynamic_requests", program.version >= 6)
         val typeAnalysis = PineTypeChecker(program, arguments, functionCandidates, userMethods, enumValues, userTypes,
             dynamicRequests, observeCallType).check()
         val title = args.text("title").trim()
@@ -423,7 +427,10 @@ private class PineCompiler(
                     val reference = statement.declaredType?.let { isPineReferenceType(it, userTypes) } == true
                     val constantValue = if (reference) DynamicInput else staticInput(statement.initializer)
                     if (statement.qualifier == "const") scope.readOnly.add(statement.name)
-                    if (scope.parent == null && constantValue !== DynamicInput) globalConstants[statement.name] = constantValue
+                    if (scope.parent == null && constantValue !== DynamicInput) {
+                        globalConstants[statement.name] = constantValue
+                        constants.rememberType(statement)
+                    }
                     if (boolean) scope.booleans.add(statement.name)
                     if (statement.qualifier == "series" || isSeries(statement.initializer, scope)) scope.series.add(statement.name)
                 }
@@ -549,7 +556,7 @@ private class PineCompiler(
         block(statement.elseBranch, Scope(scope))
     }
 
-    private val constants = PineStaticValues(arguments, enumValues, globalConstants)
+    private val constants = PineStaticValues(arguments, enumValues, globalConstants, legacy = program.version == 5)
     private fun staticInput(expr: PineExpr): Any? = constants.staticInput(expr)
 
     private fun registerInputs(variable: String, initializer: PineExpr) {
@@ -904,7 +911,7 @@ internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): L
         if (!seen.add(name)) throw PineException("参数 $name 重复", call.line)
         name
     }
-    for (name in signature.parameters.take(signature.required)) {
+    for (name in signature.requiredNames) {
         if (name !in seen && !(call.name in pineExtremeFunctions && name == "source" && "length" in seen)) {
             throw PineException("${call.name} 缺少参数 $name", call.line)
         }

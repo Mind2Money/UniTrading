@@ -50,6 +50,31 @@ internal class PineTargetCache(
     private var planScript: PineScript? = null
     private val plans = linkedMapOf<Pair<String, Int>, PineTargetPlan>()
 
+    /**
+     * A later call can suspend for data or fail after an earlier target advanced varip.
+     * Keep the previous committed entries until the entire chart update succeeds. The
+     * interpreter forks checkpoints before executing, so this shallow save is sufficient.
+     * Pure numeric requests need no save and can keep their disposable calculations.
+     */
+    fun <T> withTargetRollback(update: () -> T): T {
+        val owner = planScript
+        val previous = if (entries.values.any { it.evaluation.checkpoint != null && !it.disposable })
+            LinkedHashMap(entries) else null
+        try {
+            return update()
+        } catch (failure: Throwable) {
+            if (previous != null && owner === planScript) {
+                entries.clear()
+                entries.putAll(previous)
+                used = entries.values.sumOf { it.cost }
+                checkpointBytes = entries.values.sumOf { it.bytes }
+            } else {
+                entries.filterValues { it.evaluation.checkpoint != null && !it.disposable }.keys.forEach { remove(it) }
+            }
+            throw failure
+        }
+    }
+
     fun plan(script: PineScript, site: Pair<String, Int>, compute: () -> PineTargetPlan): PineTargetPlan {
         if (planScript !== script) {
             clear()
@@ -145,12 +170,13 @@ internal class PineTargetCache(
             misses++
             return compute(null).series
         }
-        val hit = remove(site)
+        val hit = current
         if (hit != null) {
             if (hit.signature == signature && hit.candles.size == candles.size && pineSamePrefix(hit.candles, candles, candles.size) &&
                 (hit.evaluation.checkpoint == null || asOf != null)) {
                 hits++
-                store(site, if (asOf == hit.clock) hit else hit.copy(clock = asOf), checkpointLost)
+                entries.remove(site)
+                entries[site] = if (asOf == hit.clock) hit else hit.copy(clock = asOf)
                 if (hit.lostCheckpoint) checkpointLost()
                 return hit.evaluation.series
             }
@@ -170,6 +196,8 @@ internal class PineTargetCache(
                 else (start until start + checkpoint.nextBar).all { candles[it] == entry.candles[it] }
         }
         val result = compute(prior?.evaluation)
+        // Do not drop the last valid checkpoint when evaluating a correction throws.
+        remove(site)
         val checkpoint = result.checkpoint
         val snapshot = checkpoint?.calculationFeed
         val optional = snapshot != null

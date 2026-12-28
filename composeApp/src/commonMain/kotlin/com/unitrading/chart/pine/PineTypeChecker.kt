@@ -131,6 +131,7 @@ internal class PineTypeChecker(
     private var usesFootprint = false
     private var usesRequestBarLimit = false
     private var drawingLine: Int? = null
+    private val legacy = program.version == 5
     private val activeFunctions = mutableSetOf<Int>()
     private var activeLibraryExports = 0
     private var changed = false
@@ -173,7 +174,8 @@ internal class PineTypeChecker(
 
     private fun report(message: String, line: Int) { if (checking) throw PineException(message, line) }
     private fun accepts(expected: String, actual: ValueType): Boolean = expected == "unknown" || actual.kind == "unknown" || actual.kind == expected ||
-        expected == "float" && actual.kind == "int" || actual.kind == "na" && expected !in setOf("bool", "void")
+        expected == "float" && actual.kind == "int" || actual.kind == "na" && expected !in setOf("bool", "void") ||
+        legacy && expected == "bool" && actual.numericOrNa
     private fun requireType(actual: ValueType, expected: String, line: Int, label: String) {
         if (!accepts(expected, actual)) report("$label 需要 $expected 类型，实际为 ${actual.kind}", line)
     }
@@ -258,8 +260,8 @@ internal class PineTypeChecker(
     private fun merged(a: ValueType, b: ValueType, line: Int): ValueType {
         val q = stronger(a, b)
         if (a.kind == "unknown" || b.kind == "unknown") return ValueType("unknown", q)
-        if (a.kind == "na" && b.kind != "bool") return b.with(q)
-        if (b.kind == "na" && a.kind != "bool") return a.with(q)
+        if (a.kind == "na" && (legacy || b.kind != "bool")) return b.with(q)
+        if (b.kind == "na" && (legacy || a.kind != "bool")) return a.with(q)
         if (a.kind == b.kind && a.kind == "tuple") {
             if (a.items.size != b.items.size) { report("不同分支的元组长度必须一致", line); return ValueType("unknown", q) }
             return ValueType("tuple", q, a.items.zip(b.items) { x, y -> merged(x, y, line) })
@@ -494,6 +496,10 @@ internal class PineTypeChecker(
             val left = expression(expr.left, scope, flow); val right = expression(expr.right, scope, flow)
             if (checking && "/definition:" !in scope.path && expr.operator != "and" && expr.operator != "or") {
                 expr.numericOperands = expr.numericOperands != false && left.numericOrNa && right.numericOrNa
+                if (legacy && expr.operator == "/") {
+                    expr.v5IntegerDivision = expr.v5IntegerDivision != false && left.kind == "int" && right.kind == "int" &&
+                        left.qualifier == Qualifier.CONST && right.qualifier == Qualifier.CONST
+                }
             }
             val q = stronger(left, right)
             if (left.kind == "display" && right.kind == "display" && expr.operator in setOf("+", "-")) type("display", q)
@@ -533,10 +539,10 @@ internal class PineTypeChecker(
             if (checking && it.kind == "bool") booleanConditionals.add("${scope.path}:${expr.line}")
         }
         is PineExpr.History -> {
-            if (expr.value is PineExpr.Literal || expr.value is PineExpr.ColorLiteral)
+            if (!legacy && (expr.value is PineExpr.Literal || expr.value is PineExpr.ColorLiteral))
                 report("Pine v6 不允许直接引用字面量的历史", expr.line)
-            if (expr.value is PineExpr.Field || expr.value is PineExpr.Name && '.' in expr.value.path &&
-                scope.find(expr.value.path.substringBefore('.'))?.type?.kind in userTypes)
+            if (!legacy && (expr.value is PineExpr.Field || expr.value is PineExpr.Name && '.' in expr.value.path &&
+                scope.find(expr.value.path.substringBefore('.'))?.type?.kind in userTypes))
                 report("Pine v6 不允许直接引用自定义对象字段的历史", expr.line)
             val offset = expression(expr.offset, scope, flow); requireType(offset, "int", expr.line, "历史偏移")
             if (checking) {
@@ -1193,13 +1199,21 @@ internal class PineTypeChecker(
             }
             return result
         }
-        if (call.name == "na") { if (arg("x").kind == "bool") report("Pine v6 的 bool 不支持 na()", call.line); return type("bool", q) }
+        if (call.name == "na") { if (!legacy && arg("x").kind == "bool") report("Pine v6 的 bool 不支持 na()", call.line); return type("bool", q) }
         if (call.name == "nz") {
-            if (arg("source").kind == "bool") report("Pine v6 的 bool 不支持 nz()", call.line)
+            if (arg("source").kind == "bool") {
+                if (!legacy) report("Pine v6 的 bool 不支持 nz()", call.line)
+                else {
+                    if (checking) booleanCalls.add("${scope.path}:${call.id}")
+                    if (args["replacement"]?.kind !in setOf(null, "bool", "na", "unknown"))
+                        report("nz() 的布尔替代值需要 bool 类型", call.line)
+                }
+            }
             return arg("source").with(q)
         }
         if (call.name == "fixnan") {
-            if (arg("source").kind !in setOf("int", "float", "color", "na", "unknown")) report("fixnan 需要数值或颜色", call.line)
+            if (arg("source").kind !in setOf("int", "float", "color", "na", "unknown") &&
+                !(legacy && arg("source").kind == "bool")) report("fixnan 需要数值或颜色", call.line)
             return arg("source").with(Qualifier.SERIES)
         }
         if (call.name == "max_bars_back") {
@@ -1234,7 +1248,10 @@ internal class PineTypeChecker(
             integer("seconds")
             return type("string", q)
         }
-        if (call.name == "timeframe.change") { requireType(arg("timeframe"), "string", call.line, "timeframe.change 的 timeframe"); return type("bool", Qualifier.SERIES) }
+        if (call.name == "timeframe.change") {
+            args["timeframe"]?.let { requireType(it, "string", call.line, "timeframe.change 的 timeframe") }
+            return type("bool", Qualifier.SERIES)
+        }
         if (call.name.startsWith("request.")) return type("float", Qualifier.SERIES)
         if (call.name == "runtime.error") { requireType(arg("message"), "string", call.line, "runtime.error 的 message"); return type("void") }
         if (call.name in pineLogLevels) {

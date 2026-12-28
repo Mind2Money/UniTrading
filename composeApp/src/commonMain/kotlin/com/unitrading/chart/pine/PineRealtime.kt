@@ -56,6 +56,7 @@ internal class PineRealtimeSession(
     // Reuse a same-frame prefix only when it was built from historical bars.
     private var historicalPrefix = false
     private val canSkipLowerClock by lazy(LazyThreadSafetyMode.NONE) { script.canSkipLowerClock() }
+    private val strictRequests = script.dynamicRequests && inputs[PINE_STRICT_REQUESTS_INPUT] == "true"
 
     fun update(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext? = null,
         executionWindows: List<PineSecurityWindow>? = null, chart: PineChartContext = PineChartContext.wholeFeed(candles)): PineResult? {
@@ -66,6 +67,18 @@ internal class PineRealtimeSession(
             bars = sample
             return result
         }
+        val data = security ?: if (strictRequests) PineSecurityContext(emptyMap()) else null
+        if (strictRequests) data?.beginRequestHistory(lastSecurity)
+        val cache = data?.targetCache
+        return if (cache == null || script.securityTypes.isEmpty()) {
+            updateBars(candles, realtime, lastConfirmed, data, executionWindows, context)
+        } else cache.withTargetRollback {
+            updateBars(candles, realtime, lastConfirmed, data, executionWindows, context)
+        }
+    }
+
+    private fun updateBars(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?,
+        executionWindows: List<PineSecurityWindow>?, context: PineChartContext): PineResult? {
         budget.restart()
         val sample = if (executionWindows == null || initialHistoryLimit < availableHistoryLimit)
             liveSample(candles, realtime, lastConfirmed, canCarryPrefix = executionWindows == null)
@@ -279,7 +292,11 @@ internal class PineRealtimeSession(
             return lowerUpdate(previous, next, sample, lastRequested.single())
         }
         if (usesLower && clockChanged) return SecurityUpdate.HISTORY
-        var update = SecurityUpdate.UNCHANGED
+        // Even unchanged OHLCV can publish a newly confirmed target. This matters for
+        // gaps_on when the target ends before an unaligned chart interval closes.
+        val boundary = previous.targetClose
+        var update = if (boundary != null && live && open && realtime && !next.replay &&
+            next.asOf != null && next.asOf >= boundary) SecurityUpdate.OPEN_BAR else SecurityUpdate.UNCHANGED
         for (key in lastCrossRequested) {
             if (previous.crossUnavailable[key] != next.crossUnavailable[key]) return SecurityUpdate.HISTORY
             val before = previous.crossFeeds[key]
@@ -313,6 +330,25 @@ internal class PineRealtimeSession(
             val before = previous.feeds[frame]
             val after = next.feeds[frame]
             if (before == after) continue
+            // A single publication can replace the unconfirmed target with its final
+            // price and append the next bar. Close the old chart bar from its saved
+            // rollback state so that the previous varip ticks are not lost to a replay.
+            if (live && open && realtime && !next.replay && executionFrame == null &&
+                !usesFootprint && !script.usesWallClock && !previous.usesNestedRequests &&
+                frame.seconds > timeframe.seconds && !frame.isDaily && !previous.previousBarsCanSeeDeveloping(frame) &&
+                sample.size == bars.size + 1 && sample[bars.lastIndex].timeMs == bars.last().timeMs &&
+                !before.isNullOrEmpty() && after != null && after.size in before.size..before.size + 1 &&
+                before.last().timeMs == after[before.lastIndex].timeMs && pineSamePrefix(before, after, before.lastIndex)) {
+                val target = pineSecurityWindow(before.last(), frame, instrument, next.regular, next.electronic)
+                val closing = next.chartWindow(sample, bars.lastIndex, timeframe, instrument)
+                if (target.end == closing.end && previous.asOf != null && previous.asOf in target.start until target.end &&
+                    next.asOf != null && next.asOf >= target.end && sample.last().timeMs >= target.end &&
+                    (after.size == before.size || after.last().timeMs >= target.end) &&
+                    (bars.size == 1 || next.chartWindow(sample, bars.lastIndex - 1, timeframe, instrument).end <= closing.start)) {
+                    update = SecurityUpdate.OPEN_BAR
+                    continue
+                }
+            }
             if (live && realtime && !next.replay && executionFrame == null &&
                 frame.seconds > timeframe.seconds && !previous.previousBarsCanSeeDeveloping(frame) &&
                 before != null && after != null && after.size > before.size && pineSamePrefix(before, after, before.size)) {
@@ -391,6 +427,7 @@ internal class PineRealtimeSession(
 
     private fun rebuild(sample: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?,
         windows: List<PineSecurityWindow>?, chart: PineChartContext = lastChart): PineResult {
+        if (strictRequests) security?.beginRequestHistory(null)
         val runtime = PineRuntime(script, sample, instrument, timeframe, foreground, background, lastConfirmed, inputs, checkCancelled,
             security, frameResolution = executionFrame, frameWindows = windows, chartContext = chart, budget = budget)
         val isOpen = realtime && !lastConfirmed

@@ -45,6 +45,10 @@ import com.unitrading.chart.pine.PineInputAnchor
 import com.unitrading.chart.pine.PineInputKind
 import com.unitrading.chart.pine.PineInputSpec
 import com.unitrading.chart.pine.pineInputAnchors
+import com.unitrading.chart.pine.offersPineV5Import
+import com.unitrading.chart.pine.preparePineV5Import
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 private enum class IndicatorSection(val label: String, val tag: String) {
@@ -72,6 +76,8 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
     var section by remember { mutableStateOf(if (initialCommunity!=null && pine!=null) IndicatorSection.COMMUNITY else IndicatorSection.FAVORITES) }
     var query by remember { mutableStateOf(initialCommunity.orEmpty()) }
     var source by remember { mutableStateOf("") }
+    var originalV5 by remember { mutableStateOf<String?>(null) }
+    val needsV5Check = remember(source) { offersPineV5Import(source) }
     var librarySource by remember { mutableStateOf("") }
     var libraryPath by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
@@ -95,7 +101,10 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
             feedback = IndicatorFeedback("Pine 源码最多 $MAX_PINE_SOURCE_LENGTH 个字符。", true)
         } else {
             if (editingLibrary) librarySource = value.removePrefix("\uFEFF")
-            else source = value.removePrefix("\uFEFF")
+            else {
+                source = value.removePrefix("\uFEFF")
+                originalV5 = null
+            }
             feedback = null
         }
     }
@@ -116,6 +125,23 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
             } finally {
                 working = false
             }
+        }
+    }
+    fun convertV5() = perform {
+        val original = source
+        try {
+            val draft = withContext(Dispatchers.Default) { preparePineV5Import(original) }
+            library.compileDraft(draft.source, library.settings.value.pineLibraries)
+            if (source == original) {
+                originalV5 = original
+                source = draft.source
+                val message = if (draft.nativeV6) "已转换为 Pine v6 并通过编译。请检查后添加到图表。"
+                    else "已按 Pine v5 兼容模式编译。请复核以下差异后添加到图表。\n" + draft.notes.joinToString("\n")
+                feedback = IndicatorFeedback(message, false)
+            }
+            null
+        } catch (failure: PineException) {
+            failure.message ?: "Pine v5 转换失败，已保留原稿。"
         }
     }
     fun addPine(success: String, source: suspend () -> String,
@@ -220,7 +246,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                             val currentFeedback = feedback ?: if (chartFull && !editingLibrary) IndicatorFeedback(
                                 "当前图表已添加 ${IndicatorSettings.MAX_INDICATORS} 个指标。", false) else null
                             currentFeedback?.let {
-                                val feedbackArea = if (phone) Modifier.heightIn(max = 56.dp).verticalScroll(rememberScrollState()) else Modifier
+                                val feedbackArea = Modifier.heightIn(max = if (phone) 56.dp else 114.dp).verticalScroll(rememberScrollState())
                                 Text(it.text, feedbackArea.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)
                                     .testTag(if (it.isError) "indicator-picker-error" else "indicator-picker-status")
                                     .semantics { liveRegion = LiveRegionMode.Polite },
@@ -300,11 +326,20 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                                                         enabled = !working && libraryPath.isNotBlank() && librarySource.isNotBlank()) {
                                                         Text(if (working) "编译中…" else "编译并保存")
                                                     }
+                                                } else if (needsV5Check) {
+                                                    Button(::convertV5, Modifier.testTag("indicator-pine-convert-v5"),
+                                                        enabled = !working, contentPadding = actionPadding) {
+                                                        Text(if (working) "检查依赖并编译…" else "检查并转换 v5")
+                                                    }
                                                 } else {
+                                                    originalV5?.let { original ->
+                                                        OutlinedButton({ changeSource(original) }, Modifier.testTag("indicator-pine-undo-v5"),
+                                                            enabled = !working, contentPadding = actionPadding) { Text("恢复 v5 原稿") }
+                                                    }
                                                     Button({
                                                         val input = source
                                                         addPine("已添加到图表并保存源码。", { input }) { text, values ->
-                                                            library.addPine(controller, text, values).also { if (it == null) source = "" }
+                                                            library.addPine(controller, text, values).also { if (it == null) { source = ""; originalV5 = null } }
                                                         }
                                                     }, Modifier.testTag("indicator-pine-add"), shape = MaterialTheme.shapes.small, contentPadding = actionPadding, enabled = !working && !chartFull && source.isNotBlank()) {
                                                         Text(if (working) "检查依赖并编译…" else "添加到图表")

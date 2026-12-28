@@ -26,6 +26,7 @@ private fun pineSourceFile(source: String): PineSourceFile {
     val tokens = lexer.lex()
     val version = lexer.version ?: 6
     if (tokens.none { it.isSyntax("import") }) return PineSourceFile(tokens, emptyList(), version)
+    if (version == 5) tokens.first { it.isSyntax("import") }.fail("v5 兼容模式不支持混用不同版本的库，请先转换为 v6")
     val body = mutableListOf<Token>()
     val imports = linkedMapOf<String, PineImport>()
     var depth = 0
@@ -186,6 +187,7 @@ private class PineLibraryLinker(private val libraries: Map<String, String>, sour
         var offset = 0
         try {
             val file = pineSourceFile(source)
+            if (file.version == 5) throw PineException("兼容模式仅用于 v5 指标，库需要使用 v6", 1)
             val imports = resolve(file)
             offset = lastLine
             lastLine += file.tokens.last().line

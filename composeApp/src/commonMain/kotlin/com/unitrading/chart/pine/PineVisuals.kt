@@ -139,19 +139,28 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         val first = (args["plot1"] ?: args["hline1"]) as? VisualRef ?: args.error("fill 需要 plot 或 hline 返回的引用")
         val second = (args["plot2"] ?: args["hline2"]) as? VisualRef ?: args.error("fill 需要 plot 或 hline 返回的引用")
         if (first.level != second.level || first.onPrice != second.onPrice) args.error("fill 的两个引用必须同类型且位于同一窗格")
-        val isGradient = args.has("top_value")
-        val item = fills.getOrPut(id) { PineFill(first.id, second.id, PineColorSamples(candles.size), first.onPrice, id,
-            if (isGradient) PineGradient(candles.size) else null, args.bool("fillgaps")) }
+        val item = fills.getOrPut(id) {
+            // Two plot IDs alone resolve to the ordinary overload. Any gradient-specific
+            // slot selects the gradient, even when the first boundary was omitted.
+            val isGradient = args.has("top_value") || args.has("bottom_value") ||
+                args.has("top_color") || args.has("bottom_color")
+            PineFill(first.id, second.id, PineColorSamples(candles.size), first.onPrice, id,
+                if (isGradient) PineGradient(candles.size) else null, args.bool("fillgaps"))
+        }
         if (args.displayed() && args.showsBar(bar)) {
-            if (isGradient) {
-                val gradient = item.gradient!!
+            val gradient = item.gradient
+            if (gradient != null) {
                 val top = args.number("top_value")
                 val bottom = args.number("bottom_value")
                 val topColor = args.color("top_color")
                 val bottomColor = args.color("bottom_color")
                 gradient.topSamples.write(bar, top, topColor)
                 gradient.bottomSamples.write(bar, bottom, bottomColor)
-                item.samples.write(bar, topColor?.takeIf { it ushr 24 != 0 } ?: bottomColor?.takeIf { it ushr 24 != 0 })
+                // Keep absent channels as na. Match the renderer, which needs both finite
+                // coordinates and both colors. Incomplete gradients must not move the scale.
+                val ink = if (!top.isFinite() || !bottom.isFinite() || topColor == null || bottomColor == null) null
+                    else topColor.takeIf { it ushr 24 != 0 } ?: bottomColor.takeIf { it ushr 24 != 0 }
+                item.samples.write(bar, ink)
             } else item.samples.write(bar, args.color("color"))
         }
     }

@@ -15,6 +15,7 @@ import kotlinx.datetime.toInstant
 
 internal const val MAX_SECURITY_FRAMES = 8
 internal const val MAX_PINE_REQUEST_DEPTH = 8
+internal const val PINE_STRICT_REQUESTS_INPUT = "indicator.strict_dynamic_requests"
 
 internal class PineSecurityPending(val frame: Timeframe, val symbol: String? = null) : RuntimeException()
 
@@ -67,7 +68,7 @@ internal class PineSecurityContext(
     val crossUnavailable: Map<Pair<String, Timeframe>, String> = emptyMap(),
     val crossRequested: MutableSet<Pair<String, Timeframe>> = mutableSetOf(),
     val footprintTape: OrderFlowSnapshot? = null,
-    private val targetCache: PineTargetCache? = null,
+    internal val targetCache: PineTargetCache? = null,
     /** Developing candles reconstructed from revealed replay bars, keyed by broker symbol and source frame. */
     val replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
     private val chartBarCap: Int = Int.MAX_VALUE,
@@ -122,12 +123,41 @@ internal class PineSecurityContext(
     var lowerHistoryLimit = Int.MAX_VALUE
         private set
     private var resultScript: PineScript? = null
+    // The expression is identified by its compiled call and lexical scope. Two calls
+    // reading the same feed may evaluate different expressions and own different state.
+    private data class WarmRequest(val scope: String, val call: Int, val depth: Int, val symbol: String,
+        val frame: PineResolution, val regular: Boolean, val heikin: Boolean)
+    private var warmRequests: MutableSet<WarmRequest>? = null
+    private var realtimeParents: BooleanArray? = null
+
+    /** Copy the last successful update's history. A rejected tick must not prime a later retry. */
+    fun beginRequestHistory(previous: PineSecurityContext?) {
+        warmRequests = previous?.warmRequests?.toMutableSet()
+        realtimeParents = null
+    }
+
+    /** Called before lookup, including same-period shortcuts and nested expressions. */
+    fun checkDynamicRequest(call: PineExpr.Call, scope: String, instrument: Instrument,
+        target: PineResolution, targetRegular: Boolean, heikin: Boolean, state: PineBarState, depth: Int) {
+        if (depth > MAX_PINE_REQUEST_DEPTH) throw PineException("跨周期请求嵌套层数超过限制", call.line)
+        val parents = realtimeParents ?: BooleanArray(MAX_PINE_REQUEST_DEPTH + 1).also { realtimeParents = it }
+        // A nested expression can replay a whole target timeline on a single live tick.
+        // Its historical target rows do not count as historical chart executions.
+        parents[depth] = state.realtime || depth > 0 && parents[depth - 1]
+        val key = WarmRequest(scope, call.id, depth, instrument.symbol, target, targetRegular, heikin)
+        val seen = warmRequests ?: mutableSetOf<WarmRequest>().also { warmRequests = it }
+        if (!parents[depth]) seen.add(key)
+        else if (key !in seen) throw PineException(
+            "严格动态请求检查：请先在历史柱上执行此表达式，读取 ${instrument.symbol} 的 ${target.period} 周期及相同时段和价格类型", call.line)
+    }
     private var chartWindows: PineChartWindows? = null
     var usesNestedRequests = false
         private set
     var nestedRequestsUseChartSource = false
         private set
     var usesMappedRequests = false
+        private set
+    var targetClose: Long? = null
         private set
 
     fun value(script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, chartFrame: Timeframe,
@@ -171,8 +201,16 @@ internal class PineSecurityContext(
             if (!realtimeBar && lookahead == PineBarMerge.LOOKAHEAD_ON && index < 0 && gaps == PineBarMerge.GAPS_OFF)
                 index = result.lastMatching(baseWindow.start)
         } else if (realtimeBar) {
+            if (depth == 0 && !replay && asOf != null && !state.confirmed) {
+                val active = windows.last().takeIf { it.start <= now }
+                    ?: windows.getOrNull(result.lastMatching(now, byStart = true))
+                if (active != null && active.end > now && active.end <= baseWindow.end)
+                    targetClose = minOf(targetClose ?: Long.MAX_VALUE, active.end)
+            }
             if (gaps == PineBarMerge.GAPS_OFF) {
-                val limit = if (replay && asOf != null) minOf(now, asOf - 1) else now
+                // A feed can already include the next target's first tick while the chart
+                // delivers the previous closing tick. Time windows are half open.
+                val limit = minOf(now, baseWindow.end - 1, if (replay && asOf != null) asOf - 1 else Long.MAX_VALUE)
                 index = result.lastMatching(limit, byStart = true)
             } else {
                 // On a realtime bar, lookahead cannot turn an unconfirmed target into a confirmed one.

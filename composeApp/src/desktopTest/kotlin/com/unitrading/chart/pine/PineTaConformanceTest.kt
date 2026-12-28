@@ -12,7 +12,9 @@ import kotlin.test.assertTrue
 
 internal val taTestInstrument = Instrument("TA_PARITY", "TA parity", "Stock", 2, tickValueMicrosPerLot = 1)
 
-internal fun taValueMatches(expected: Double, actual: Double, absoluteTolerance: Double = 1e-8, relativeTolerance: Double = 2e-10): Boolean =
+internal const val TA_RELATIVE_TOLERANCE = 2e-10
+
+internal fun taValueMatches(expected: Double, actual: Double, absoluteTolerance: Double = 1e-8, relativeTolerance: Double = TA_RELATIVE_TOLERANCE): Boolean =
     if (expected.isNaN()) actual.isNaN()
     else actual.isFinite() && abs(expected - actual) <= maxOf(absoluteTolerance, abs(expected) * relativeTolerance)
 

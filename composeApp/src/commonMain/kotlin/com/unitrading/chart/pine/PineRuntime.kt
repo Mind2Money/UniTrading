@@ -1147,7 +1147,8 @@ internal class PineRuntime(
                             val value = if (statement.persistent && initializer is PineExpr.LoopValue)
                                 evaluateLoop(initializer.loop, scope, oneIteration = true) else eval(initializer, scope, temporaryArray = temporaryArray)
                             if (series.intrabar) rememberIntrabarBacking(value, statement.line)
-                            series.set(bar, if (value === NoBranch) null else value, charge)
+                            val initial = if (value === NoBranch) null else value
+                            series.set(bar, legacyBoolean(series.isBoolean, initial), charge)
                         }
                     }
                     if (statement.intrabar && !series.numeric && !hasIntrabarReferenceCollections && needsIntrabarSeeds()) {
@@ -1167,7 +1168,7 @@ internal class PineRuntime(
                         if (returnsValue) boxedNumber(next) else NoBranch
                     } else {
                         val value = eval(statement.value, scope)
-                        val next = if (statement.operator == ":=") value else pineBinary(series.get(bar), statement.operation, value, statement.line, charge)
+                        val next = if (statement.operator == ":=") legacyBoolean(series.isBoolean, value) else pineBinary(series.get(bar), statement.operation, value, statement.line, charge)
                         if (series.intrabar) rememberIntrabarBacking(next, statement.line)
                         series.set(bar, next, charge)
                         next
@@ -1232,6 +1233,11 @@ internal class PineRuntime(
         }
         return result
     }
+
+    private fun legacyBoolean(boolean: Boolean, value: Any?): Any? =
+        if (boolean && script.program.version == 5 && value is Double)
+            if (value.isNaN()) null else value != 0.0
+        else value
 
     private fun condition(value: Any?, line: Int): Boolean {
         if (script.program.version >= 6 && value !is Boolean) throw PineException("需要 bool 条件", line)
@@ -1321,6 +1327,8 @@ internal class PineRuntime(
             catch (_: PineContinue) { /* evaluate the next loop boundary */ }
             if (oneIteration) break
             index += if (ascending) step else -step
+            // v5 captured the inclusive end once, even if the body resized its source array.
+            if (script.program.version == 5) continue
             to = if (arrayBound == null) pineNumber(eval(statement.to, parent), statement.line) else {
                 // Read the variable again because the body can resize or replace the array.
                 activeLine = arrayBound.line
@@ -1416,8 +1424,9 @@ internal class PineRuntime(
                 if (expr.numericOperands == true) {
                     val left = evalNumber(expr.left, scope)
                     val right = evalNumber(expr.right, scope)
-                    return if (expr.arithmetic) numericArithmetic(left, expr.operator, right, expr.line)
-                    else numericComparison(left, expr.operator, right, expr.line)
+                    if (expr.arithmetic) return expr.arithmeticResult(left, right)
+                    if (script.program.version == 5 && (left.isNaN() || right.isNaN())) return null
+                    return numericComparison(left, expr.operator, right, expr.line)
                 }
                 val left = eval(expr.left, scope)
                 when (expr.operator) {
@@ -1464,7 +1473,7 @@ internal class PineRuntime(
         expr is PineExpr.Binary && expr.arithmetic && expr.numericOperands == true -> {
             activeLine = expr.line
             chargeWork(1)
-            numericArithmetic(evalNumber(expr.left, scope), expr.operator, evalNumber(expr.right, scope), expr.line)
+            expr.arithmeticResult(evalNumber(expr.left, scope), evalNumber(expr.right, scope))
         }
         expr is PineExpr.Choose -> {
             activeLine = expr.line
@@ -1502,7 +1511,7 @@ internal class PineRuntime(
     }
 
     private fun unavailableHistory(value: PineExpr, scope: Scope): Any? =
-        if (value is PineExpr.Name &&
+        if (script.program.version >= 6 && value is PineExpr.Name &&
             (scope.variable(value.path)?.isBoolean == true || value.path in pineSeriesBooleanMarkets ||
                 value.path in pineSimpleBooleanMarkets)) false else null
 
@@ -1904,7 +1913,7 @@ internal class PineRuntime(
             }
         }
         return CallBinding(CallPlan(call.id, name, PineArgumentLayout(names), function, if (function == null) "" else "call:${call.id}",
-            script.program.version >= 6 && site in script.booleanCallSites,
+            (script.program.version >= 6 || name == "nz") && site in script.booleanCallSites,
             script.userTypes[name.substringBeforeLast('.', "")], name.endsWith(".copy"),
             script.arrayConstructTypes[site], name in pineArrayReaders, builtin,
             if (site in script.integerPlotOffsets) names.indexOf("offset") else -1, script.taCalls[site],
@@ -1950,6 +1959,7 @@ internal class PineRuntime(
     private fun builtinCall(binding: CallBinding, call: PineExpr.Call, args: PineArgs, temporaryArray: Boolean): Any? {
         val plan = binding.plan
         val name = plan.name
+        if (name == "nz" && plan.booleanResult && !args.has("replacement") && pineNa(args["source"])) return false
         // A random stream advances on every executed update, including speculative realtime bars.
         plan.randomSite?.let { return functions.random(it, args).finiteOrNaN() }
         if (plan.special) when (name) {
@@ -2095,8 +2105,9 @@ internal class PineRuntime(
         val local = childScope(scope, plan.functionScopeKey, this.scope)
         local.enter()
         for (parameter in fn.parameters) {
-            val value = if (args.has(parameter.name)) args[parameter.name]
+            val raw = if (args.has(parameter.name)) args[parameter.name]
                 else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", line), this.scope)
+            val value = legacyBoolean(parameter.type == "bool", raw)
             validateParameter(parameter.name, parameter.type, value, line)
             val variable = local.declare(parameter.name) {
                 newSeries(carry = parameter.name in local.historyVariables, isBoolean = parameter.type == "bool",
@@ -2168,6 +2179,10 @@ internal class PineRuntime(
         // Empty symbol inherits the requesting price context. Raw and synthetic requests
         // may share the same broker subscription, but never the expression result.
         val synthetic = ticker.heikinAshi || (tickerId.isEmpty() && heikin != null)
+        if (script.dynamicRequests && inputOverrides[PINE_STRICT_REQUESTS_INPUT] == "true" &&
+            (!lower || target.nominalFrame.seconds <= timeframe.seconds))
+            (security ?: localSecurity).checkDynamicRequest(call, scope.key, requestedInstrument, target,
+                targetRegular, synthetic, states[bar], requestDepth)
         if (script.dynamicRequests && !lower && same && barsCount == 0 && synthetic == (heikin != null))
             return eval(expression, scope)
         if (requestDepth >= MAX_PINE_REQUEST_DEPTH) throw PineException("跨周期请求嵌套层数超过限制", call.line)
@@ -2260,7 +2275,7 @@ internal class PineRuntime(
 
     private fun validateParameter(name: String, type: String?, value: Any?, line: Int) {
         if (type == null) return
-        val valid = if (pineNa(value)) type != "bool" else when {
+        val valid = if (pineNa(value)) type != "bool" || script.program.version == 5 else when {
             type == "float" -> value is Double
             type == "int" -> value is Double && value.isFinite() && value % 1.0 == 0.0
             type == "bool" -> value is Boolean
@@ -2326,6 +2341,11 @@ private fun numericArithmetic(a: Double, operator: String, b: Double, line: Int)
     "/" -> (a / b).finiteOrNaN()
     "%" -> (a - b * floor(a / b)).finiteOrNaN()
     else -> throw PineException("不支持的运算符 $operator", line)
+}
+
+private fun PineExpr.Binary.arithmeticResult(a: Double, b: Double): Double {
+    val result = numericArithmetic(a, operator, b, line)
+    return if (v5IntegerDivision == true) kotlin.math.truncate(result) else result
 }
 
 private fun numericComparison(a: Double, operator: String, b: Double, line: Int): Boolean = when (operator) {

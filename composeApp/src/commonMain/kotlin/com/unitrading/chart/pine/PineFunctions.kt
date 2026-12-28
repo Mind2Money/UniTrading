@@ -110,7 +110,7 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("timestamp", pineTimestampCalendar)
     put("timeframe.in_seconds", pineSignature(0, "timeframe"))
     put("timeframe.from_seconds", pineSignature(1, "seconds"))
-    put("timeframe.change", pineSignature(1, "timeframe"))
+    put("timeframe.change", pineSignature(0, "timeframe"))
     put("runtime.error", pineSignature(1, "message"))
     for (name in pineLogLevels.keys) put(name, pineSignature(1, "message"))
     put("alert", pineSignature(1, "message", "freq"))
@@ -1603,7 +1603,9 @@ private class FixNanSite : Site() {
     override fun checkpoint(): Site = copied(FixNanSite()).also { it.previous = previous; it.pending = pending }
     override fun commit(charge: (Int) -> Unit) { previous = pending }
     fun evaluate(value: Any?, line: Int): Any? {
-        if (!isMissing(value) && value !is Double && value !is PineColor) throw PineException("fixnan 只支持数值或颜色", line)
+        // The type checker only permits a boolean source in the v5 import dialect.
+        if (!isMissing(value) && value !is Double && value !is PineColor && value !is Boolean)
+            throw PineException("fixnan 不支持此类型", line)
         pending = if (isMissing(value)) previous else value
         return pending
     }

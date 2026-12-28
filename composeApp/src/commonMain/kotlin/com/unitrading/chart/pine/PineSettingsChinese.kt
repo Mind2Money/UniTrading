@@ -76,6 +76,7 @@ private val pineSettingLabels = mapOf(
     "bandmult_2" to "带宽倍数 2",
     "bandmult_3" to "带宽倍数 3",
     "bars to calculate" to "计算历史根数",
+    "strict dynamic requests" to "严格检查动态请求",
     "bands calculation mode" to "通道计算方式",
     "bands multiplier" to "通道带宽倍数",
     "bands settings" to "通道设置",
@@ -297,6 +298,8 @@ private val pineSettingLabels = mapOf(
 internal val pineSettingHelp = mapOf(
     "When the DPO is centered, the DPO line stays offset towards the left. When it is not centered, it shifts back to the right to match current price." to
         "开启居中后，去趋势价格振荡线向左移动。关闭后，振荡线移回右侧，与当前价格对齐。",
+    "Only allow requests already evaluated on historical bars during realtime updates." to
+        "实时更新时仅允许使用已在历史 K 线上执行过的请求上下文和表达式。",
     "The time period to be used in calculating the ADX which has a smoothing component." to
         "设置平均趋向指标的平滑周期。",
     "The time period to be used in calculating the DI (Directional Indicator)." to

@@ -274,6 +274,11 @@ P95 取最近 64 次计算，主图和请求显示本次执行根数。|P95 uses
 运行中|Running
 正在计算历史数据|Calculating history
 搜索参数或分组|Search fields or groups
+检查并转换 v5|Check and convert v5
+恢复 v5 原稿|Restore v5 draft
+已转换为 Pine v6 并通过编译。请检查后添加到图表。|Converted to Pine v6 and compiled. Review the draft before adding it to your chart.
+已按 Pine v5 兼容模式编译。请复核以下差异后添加到图表。|Compiled in Pine v5 compatibility mode. Review the differences before adding it to your chart.
+Pine v5 转换失败，已保留原稿。|Could not convert Pine v5. Your draft has been kept.
 计算历史根数|Bars to calculate
 仅看已修改|Modified only
 本页没有已修改项|No changes on this tab

@@ -55,7 +55,7 @@ internal object PineV6CoverageAudit {
         put("required", (signature.required - if (method) 1 else 0).coerceAtLeast(0))
         val parameters = if (method) signature.fixedParameters.drop(1) else signature.fixedParameters
         put("parameters", strings(parameters))
-        put("required_names", strings(parameters.take((signature.required - if (method) 1 else 0).coerceAtLeast(0))))
+        put("required_names", strings(signature.requiredNames.filter { it in parameters }))
         put("unsupported", strings(signature.unsupported))
         if (method) put("receiver", name.substringBeforeLast('.'))
         (signature.positionalVararg ?: signature.namedVararg)?.let { put("vararg", it) }
