@@ -60,6 +60,7 @@ internal fun CopyRouteRows(view: CopyView, group: CopyGroup, key: CopyAccount,
                 }, tag = "copy-route-resume-confirm", cancelTag = "copy-route-resume-cancel", enabled = flat) {
                 val name = view.accounts.firstOrNull { it.account == key }?.alias?.takeIf { it.isNotBlank() } ?: key.account
                 ReviewSummary("$name · ${route.symbol}", current.note)
+                ReviewNote(t.stopRule(group.requireStop), if (group.requireStop) c.Muted else c.Caution)
                 ReviewNote(t("仅恢复这个账户和合约。确认后从下一笔新成交开始，不补跟历史成交。其他合约保持原状。",
                     "Only this account and contract will resume. Past fills are skipped. Other contracts stay unchanged."))
                 if (!flat) ReviewNote(t("请先核对并清空主从双方该合约的持仓和挂单。",
@@ -80,6 +81,7 @@ internal fun CopyBookSummary(book: CopyBook?, manual: Boolean, reviewing: Boolea
         val label = when {
             !row.inScope -> t("范围外，未操作", "Outside scope")
             row.unresolved -> t("归属待核对", "Review ownership")
+            row.noStop -> t("无止损", "No stop")
             !row.covered -> t("保护待核对", "Check protection")
             (manual || row.symbol in stopped) && !reviewing -> t("需手动管理", "Manual management")
             else -> ""

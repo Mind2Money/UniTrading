@@ -747,7 +747,8 @@ internal class CopyController(
                     checkBudget(g, main)
                     val action = if (id in state.value.startedGroups) "已恢复" else "已启动"
                     val allowed = listOfNotNull(setup.symbol, copyTrialPeer(setup.symbol)).joinToString("、")
-                    record("${g.name} · ${action}成交跟单 · $allowed", required = true)
+                    val stopRule = if (g.requireStop) "必须设置止损" else "允许无止损跟单"
+                    record("${g.name} · ${action}成交跟单 · $allowed · $stopRule", required = true)
                     clearBindings(g)
                     policy.manageOnly.remove(g.master)
                     status(g.master, "$allowed · 等待主账户交易")
@@ -1103,6 +1104,7 @@ internal class CopyController(
             preflightGrowth = { if (dst.live) refreshBeforeEntry(g, child.key) },
             reconciledFlat = { routeState(key, CopyRouteMode.READY) },
             stoppedSnapshot = stoppedSnapshot,
+            requireStop = g.requireStop,
             confirmedTerminal = { orderId, filled ->
                 dst.plugin.copyTerminal(child.key, dst.spec.symbol, orderId) == filled
             })

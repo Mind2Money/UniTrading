@@ -57,6 +57,8 @@ internal data class CopyGroup(
     val symbol: String = COPY_AUTO,
     val followers: List<@Serializable(with = StoredFollower::class) CopyFollower>,
     @SerialName("mode") private val storedMode: StoredCopyMode = StoredCopyMode.FILL,
+    // Old groups have no flag. Starting always requires a fresh, visible review.
+    val requireStop: Boolean = false,
 )
 
 internal val CopyGroup.needsReview: Boolean
@@ -108,6 +110,7 @@ internal data class CopyExposureRow(
     val inScope: Boolean, val unresolved: Boolean,
     val positionId: String? = null, val positionVersion: Long? = null,
     val orderVersions: Map<String, Long> = emptyMap(),
+    val noStop: Boolean = false,
 )
 internal data class CopyBook(val rows: List<CopyExposureRow> = emptyList(), val complete: Boolean = false)
 

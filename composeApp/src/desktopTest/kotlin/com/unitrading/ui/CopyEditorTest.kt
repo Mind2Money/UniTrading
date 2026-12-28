@@ -209,6 +209,18 @@ class CopyEditorUiTest {
         assertEquals(width, compose.onNodeWithTag("$tag-menu").fetchSemanticsNode().size.width)
     }
 
+    @Test fun stopRequirementStartsOffAndSurvivesSaveAndEdit() {
+        render(draft)
+        compose.onNodeWithTag("copy-require-stop").assertIsOff().performClick().assertIsOn()
+        compose.onNodeWithTag("copy-save").performClick()
+        compose.runOnIdle {
+            val group = assertNotNull(saved)
+            assertTrue(group.requireStop)
+            assertTrue(CopyDraft(group).requireStop)
+            assertFalse(CopyDraft(group).copy(requireStop = false).group(demo, CopyWords(false)).requireStop)
+        }
+    }
+
     @Test fun automaticByDefaultAndSearchByAliasOrId() {
         render(CopyDraft(name = "Cross"))
         compose.onNodeWithTag("copy-save").assertIsNotEnabled()

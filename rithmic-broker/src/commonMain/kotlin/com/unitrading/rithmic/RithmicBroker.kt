@@ -2627,6 +2627,17 @@ class RithmicBroker(
         symbol in subscribedQuotes && fresh(quotes[symbol])
     }
 
+    /** Copy only. The caller has already matched this protective leg to the position.
+     * An absent row or a fill is never permission to remove another account's protection. */
+    suspend fun copyProtectionCancelled(accountId: String, symbol: String, orderId: String): Boolean = lock.withLock {
+        val row = orders[orderId] ?: return@withLock false
+        row.accountId == accountId && row.symbol == symbol && row.isProtectionLeg && !row.active &&
+            row.filled == 0L && (row.status.trim().lowercase() in setOf("cancelled", "canceled") ||
+                row.status.trim().lowercase() in setOf("complete", "completed") &&
+                row.completionReason?.trim()?.lowercase() in setOf("cancel", "cancelled", "canceled")) &&
+            fills.values.none { it.accountId == accountId && it.symbol == symbol && it.basketId == orderId }
+    }
+
     /** A missing working row alone is not an acknowledgement of cancellation. */
     suspend fun copyTerminalLots(accountId: String, symbol: String, orderId: String): Long? = lock.withLock {
         val row = orders[orderId] ?: return@withLock null

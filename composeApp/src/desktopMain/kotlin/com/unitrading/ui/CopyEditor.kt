@@ -67,14 +67,16 @@ internal data class CopyDraft(
     val needsReview: Boolean = false,
     val confirmed: Boolean = false,
     val paused: Set<CopyAccount> = emptySet(),
+    val requireStop: Boolean = false,
 ) {
     constructor(g: CopyGroup) : this(g.id, g.name, g.master, g.followers.map(::CopyLegDraft), g.needsReview,
-        paused = g.followers.filter { it.paused }.mapTo(mutableSetOf()) { it.account })
+        paused = g.followers.filter { it.paused }.mapTo(mutableSetOf()) { it.account }, requireStop = g.requireStop)
 
     fun group(view: CopyView, t: CopyWords): CopyGroup {
         require(!needsReview || confirmed) { t("请确认新的跟单规则", "Confirm the new copy rules") }
         val leader = requireNotNull(master) { t("请选择主账户", "Choose a leader") }
-        val group = CopyGroup(id, name.trim(), leader, COPY_AUTO, legs.map { it.follower(t, it.account in paused) })
+        val group = CopyGroup(id, name.trim(), leader, COPY_AUTO, legs.map { it.follower(t, it.account in paused) },
+            requireStop = requireStop)
         group.validate(view.groups)
         require(id !in view.active) { t("请先暂停此组", "Pause the group first") }
         fun ready(key: CopyAccount): CopyChoice {
@@ -116,8 +118,8 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
         contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             if (draft.needsReview) {
-                AlertNote(t("旧规则已停用。启动时选定合约，仅跟随所选合约及同月配对合约的成交。止盈止损跟随主账户价格，请核对手数并在主账户设好止损。",
-                    "Previous rules are disabled. Choose the contract at startup. Only fills in this contract and its same-month counterpart are copied. Stops and targets use the leader’s prices. Check quantities and set a leader stop."),
+                AlertNote(t("旧规则已停用。启动时选定合约，仅跟随所选合约及同月配对合约的成交。止盈止损跟随主账户价格，请核对手数和止损要求。",
+                    "Previous rules are disabled. Choose the contract at startup. Only fills in this contract and its same-month counterpart are copied. Stops and targets use the leader’s prices. Check sizing and the stop requirement."),
                     icon = AppIcons.ErrorOutline, tint = c.Caution)
                 AlertCheck(t("已确认新规则", "I confirm the new rules"), "copy-accept-rules", draft.confirmed) {
                     update(draft.copy(confirmed = it))
@@ -150,8 +152,13 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Text(t("跟随价格", "Same price"), Modifier.testTag("copy-price-protection"),
                     style = MaterialTheme.typography.labelLarge, color = c.Accent)
             }
-            Text(t("主账户须设足额止损。成交延迟超过 2 秒或报价偏离超过 4 跳时不追单。",
-                "The leader needs full stop coverage. No new entry after 2 seconds or over 4 ticks of price drift."),
+            AlertCheck(t("必须设置止损才跟单", "Require a stop to copy entries"), "copy-require-stop", draft.requireStop) {
+                update(draft.copy(requireStop = it))
+            }
+            Text(t.stopRule(draft.requireStop), Modifier.testTag("copy-stop-note"),
+                color = if (draft.requireStop) c.Muted else c.Caution, style = MaterialTheme.typography.bodySmall)
+            Text(t("成交延迟超过 2 秒或报价偏离超过 4 跳时不追单。",
+                "No new entry after 2 seconds or over 4 ticks of price drift."),
                 Modifier.padding(top = 4.dp), color = c.Muted, style = MaterialTheme.typography.bodySmall)
         }
         items(draft.legs, key = { it.key }) { leg ->

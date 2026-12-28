@@ -5260,6 +5260,17 @@ class TradovateBroker(
         symbol in subscribedQuotes && fresh(quotes[symbol])
     }
 
+    /** Copy only. The caller has already matched this protective leg to the position.
+     * An absent row or a fill is never permission to remove another account's protection. */
+    suspend fun copyProtectionCancelled(accountId: String, symbol: String, orderId: String): Boolean = lock.withLock {
+        val id = orderId.toLongOrNull() ?: return@withLock false
+        val row = book.item("order", id) ?: return@withLock false
+        val contract = row.long("contractId") ?: return@withLock false
+        row.long("accountId")?.toString() == accountId && contractSpecs[contract]?.symbol == symbol &&
+            row.str("ordStatus") in setOf("Canceled", "Cancelled") && (row.long("cumQty") ?: 0L) == 0L &&
+            book.list("fill").none { it.long("orderId") == id && it.bool("active") != false }
+    }
+
     /** A missing working row alone is not an acknowledgement of cancellation. */
     suspend fun copyTerminalLots(accountId: String, symbol: String, orderId: String): Long? = lock.withLock {
         val id = orderId.toLongOrNull() ?: return@withLock null

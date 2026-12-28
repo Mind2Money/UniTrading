@@ -12,6 +12,40 @@ private fun credentials(environment: RithmicEnvironment = RithmicEnvironment.TES
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicBrokerTest {
+    @Test fun optionalCopyEntryUsesPlainMarketOrTargetOnlyBracket() = runTest {
+        for (tp in listOf(null, 551000L)) {
+            val server = FakeRithmicServer()
+            val account = ready(server).openSession("ACC1")
+            val result = withContext(CopyOrderOrigin + CopyWriteFence { true }) {
+                account.placeOrder("optional", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100, takeProfit = tp))
+            }
+            assertTrue(result.accepted, result.message)
+            val sent = server.requests(if (tp == null) Rt.REQUEST_NEW_ORDER else Rt.REQUEST_BRACKET_ORDER).single()
+            assertEquals(RithmicEnums.PLACEMENT_AUTO, sent.int(Rf.MANUAL_OR_AUTO))
+            assertEquals(RithmicEnums.PRICE_MARKET, sent.int(Rf.PRICE_TYPE))
+            assertNull(sent.int(Rf.STOP_TICKS))
+            assertEquals(if (tp == null) null else 2, sent.int(Rf.BRACKET_TYPE))
+        }
+    }
+
+    @Test fun copyRemovalNeedsCancelledProtectionOnTheCorrectAccountAndSymbol() = runTest {
+        val server = FakeRithmicServer().apply {
+            positions += positionRow(1, 5500.0)
+            openOrders += taggedStop("S1")
+        }
+        val broker = ready(server)
+        suspend fun cancelled() = broker.copyProtectionCancelled("ACC1", "MESZ6", "S1")
+        assertFalse(cancelled())
+        server.notifyOrder("S1", "cancelled") { string(Rf.COMPLETION_REASON, "Cancelled") }
+        runCurrent()
+        assertTrue(cancelled())
+        assertFalse(broker.copyProtectionCancelled("ACC2", "MESZ6", "S1"))
+        assertFalse(broker.copyProtectionCancelled("ACC1", "MESH7", "S1"))
+        server.fill("S1", "F9", RithmicEnums.SELL, 1, 5490.0, priceType = RithmicEnums.PRICE_STOP_MARKET)
+        runCurrent()
+        assertFalse(cancelled())
+    }
+
     @Test fun copyCanExpandOnlyMatchedFullCoverageAfterBothFillAndPnl() = runTest {
         val server = FakeRithmicServer().apply {
             positions += positionRow(2, 5500.0)

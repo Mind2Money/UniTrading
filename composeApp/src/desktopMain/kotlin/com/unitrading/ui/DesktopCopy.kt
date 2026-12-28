@@ -28,6 +28,11 @@ import kotlinx.coroutines.delay
 internal class CopyWords(private val english: Boolean) {
     operator fun invoke(zh: String, en: String) = if (english) en else zh
     fun mode() = invoke("成交跟单", "On fill")
+    fun stopRule(required: Boolean) = if (required)
+        invoke("主账户须有足额止损才跟随开仓或加仓。缺少止损时保留已有止损。",
+            "Entries and increases require full stop coverage. Existing follower stops are retained if the leader has no stop.")
+    else invoke("允许无止损跟单。主账户未设或撤销止损时，跟随账户也可能没有止损。",
+        "A stop is optional. Followers may have no stop if the leader omits or cancels it.")
     fun size(size: CopySize) = when (size) {
         CopySize.SAME -> invoke("相同手数", "Same quantity")
         CopySize.RATIO -> invoke("倍数跟单", "Multiplier")
@@ -418,6 +423,9 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, capacities: CopyCapacity
                         overflow = TextOverflow.Ellipsis)
                     Text(if (g.needsReview) t.mode() else t.mode() + " · " + t("同品种同月", "Same product & expiry"),
                         style = MaterialTheme.typography.bodySmall, color = c.Muted)
+                    if (!g.needsReview) Text(if (g.requireStop) t("必须设置止损", "Stop required")
+                        else t("允许无止损跟单", "Stop optional"), style = MaterialTheme.typography.bodySmall,
+                        color = if (g.requireStop) c.Muted else c.Caution)
                 }
                 StatusDot(tint, size = 7.dp)
                 Text(status, Modifier.padding(horizontal = 6.dp), color = tint, style = MaterialTheme.typography.labelMedium)
@@ -528,6 +536,7 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, capacities: CopyCapacity
             DividerLine()
             CopyIdentity(f.account, child, follower = true, showRole = true)
             Text(t.detail(f))
+            ReviewNote(t.stopRule(g.requireStop), if (g.requireStop) c.Muted else c.Caution)
             ReviewNote(t("主账户须空仓，可保留跟单范围内且未超额度的入场挂单。此跟随账户须空仓且无挂单。只跟随恢复后的成交，止盈止损跟随主账户价格。",
                 "The leader must be flat but may keep in-scope entry orders within the group limit. This follower must be flat with no orders. Only subsequent fills are copied, using the leader’s stop and target prices."))
             issue?.let { ReviewNote(it.message(t), c.Loss) }
@@ -698,6 +707,9 @@ internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () 
         }
         ReviewNote(warning, if (starting) TradingColors.Muted else TradingColors.Loss)
         if (starting && same) {
+            ReviewNote(t.stopRule(g.requireStop), if (g.requireStop) TradingColors.Muted else TradingColors.Caution)
+            ReviewNote(t("新增第二条保护时，交易通道可能先撤原单再提交止盈止损组合，期间会短暂无保护。请核对回报。",
+                "Adding a second exit may briefly leave the position unprotected while the broker replaces the first order with an OCO pair. Check the reports."))
             CopyTrialContractField(contracts, selected) { picked = it }
             if (picked != null && selected == null)
                 ReviewNote(t("试算合约已变化，请重新选择。", "The trial contract changed. Select it again."), TradingColors.Caution)

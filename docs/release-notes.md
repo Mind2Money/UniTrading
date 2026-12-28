@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 桌面跟单对新组和未设置止损要求的旧组默认允许无止损成交。可在组内开启「必须设置止损才跟单」。TDV 和 Rithmic 支持仅设止盈、仅设止损、双保护及开仓后调整。单条保护改为组合时可能短暂无保护。
+- 修复主账户手动平仓后跟随平仓回执不明便立即暂停的问题。先核对空仓、成交和剩余委托，核对通过后继续跟单，未确认时暂停且不重发平仓单。
 - 桌面跟单分合约显示运行状态，支持核对后单独恢复。整组平仓保留主账户入场挂单，跟单继续运行。主账户平仓后，运行中的跟随账户核对并平掉同合约已确认的跟单残仓，随后继续跟随。
 - 启动前检查两个规格及报价。增仓前只重算余额变化的实盘账户，模拟账户沿用缓存。加强 Rithmic 额度、部分成交和在途委托核对，跟单日志增加六个时间点。
 - 桌面端右侧新增「跟单」，支持 TDV 和 Rithmic 跨账户、跨通道本地跟单。仅自动匹配同品种、同到期月的合约。可选相同手数或倍数跟单。止盈止损固定跟随主账户价格。使用旧版指定合约、合约转换、固定手数、固定风险、跟随距离或独立保护的组须重新确认并保存。请仅用模拟或测试账户。暂停和退出不会自动撤单或平仓。手机和平板无此入口。
@@ -88,6 +90,8 @@
 
 ## English
 
+- Desktop Copy now allows fills without a stop by default for new and existing groups. Enable “Require a stop to copy entries” per group to require full coverage. TDV and Rithmic support either exit, both, or neither, and changes after entry. Replacing one exit with an OCO pair may briefly leave a position unprotected.
+- After a manual leader close, an uncertain follower receipt now triggers a check of fills, the flat position and remaining orders. Copy continues after confirmation and pauses if the outcome remains unclear. It never resends the close.
 - Desktop Copy tracks and resumes each contract separately. Closing a group keeps copying active and leaves leader entry orders in place. When the leader closes, active followers check and close confirmed residual positions in that contract and continue with new fills.
 - Startup checks both contracts and quotes. Before increasing exposure, only live accounts with changed cash balances need another estimate. Demo accounts keep their cached limits. Copy checks Rithmic limits, partial fills and outstanding orders, and records six timing events.
 - Desktop adds local Copy trading across Tradovate and Rithmic accounts. Use only demo or test accounts. Copy matches only the same product and expiry. Choose the same quantity or a multiplier. Stops and targets always use the leader’s prices. Review and save groups that previously used fixed contracts, contract conversion, fixed quantity, risk sizing, distance tracking or independent protection before starting. Pausing or exiting leaves broker orders and positions in place. Phone and tablet layouts are unchanged.

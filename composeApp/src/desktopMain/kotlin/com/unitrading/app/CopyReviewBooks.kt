@@ -25,7 +25,8 @@ internal fun AccountSnapshot.copyBook(setup: CopyTrialSetup?): CopyBook {
         CopyExposureRow(symbol, frame.net, frame.entries.size, frame.orders.count { it.isProtection },
             held.isEmpty() || frame.covered(), setup?.allows(symbol) == true,
             held.size > 1 || frame.orders.any { it.role == OrderRole.UNRESOLVED },
-            frame.position?.id, frame.position?.version, frame.orders.associate { it.id to it.version })
+            frame.position?.id, frame.position?.version, frame.orders.associate { it.id to it.version },
+            noStop = frame.position != null && frame.position.stopLoss == null && frame.protectionIssue() == null)
     }, holdingsComplete)
 }
 
@@ -37,7 +38,11 @@ internal fun CopyView.reviewSymbols(key: CopyAccount): Set<String> =
 internal fun CopyBook.details(): String = buildList {
     if (!complete) add("数据不完整，请到交易通道核对")
     for (row in rows) {
-        val protection = if (!row.covered) "止损待核对" else "保护 ${row.protections}"
+        val protection = when {
+            row.noStop -> "无止损"
+            !row.covered -> "保护待核对"
+            else -> "保护 ${row.protections}"
+        }
         val note = if (!row.inScope) "范围外，未操作 · " else ""
         add("$note${row.symbol} 净仓 ${row.net / 100} 张 · 挂单 ${row.entries} · $protection" +
             if (row.unresolved) " · 归属待核对" else "")

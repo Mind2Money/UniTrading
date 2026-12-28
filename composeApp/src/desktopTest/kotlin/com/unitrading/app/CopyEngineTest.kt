@@ -74,15 +74,15 @@ internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEn
         onCheck()
         return OrderCapacity(capacity)
     }
-    fun fill(netAfter: Long, id: String = "manual", sl: Long? = null, tp: Long? = null, symbol: String = spec.symbol) {
+    fun fill(netAfter: Long, id: String = "manual", sl: Long? = null, tp: Long? = null, symbol: String = spec.symbol, withStop: Boolean = true) {
         val previous = state.value
         val net = previous.positions.singleOrNull { it.symbol == symbol }?.net ?: 0L
         val amount = netAfter - net
         val side = if (netAfter > 0) Side.BUY else Side.SELL
         val suffix = if (symbol == spec.symbol) "" else "-$symbol"
         val pos = Position("p$suffix", symbol, side, abs(netAfter), price, 0,
-            sl ?: price - side.direction * spec.tickSize * 20, takeProfit = tp, marginMicros = 0,
-            stopLossOrderId = "sl$suffix", takeProfitOrderId = tp?.let { "tp$suffix" })
+            if (withStop) sl ?: price - side.direction * spec.tickSize * 20 else null, takeProfit = tp, marginMicros = 0,
+            stopLossOrderId = "sl$suffix".takeIf { withStop }, takeProfitOrderId = tp?.let { "tp$suffix" })
         val leg = PendingOrder("sl$suffix", OrderRequest(symbol, if (side == Side.BUY) Side.SELL else Side.BUY,
             OrderKind.STOP, abs(netAfter), pos.stopLoss), 0, role = OrderRole.STOP_LOSS, positionId = pos.id)
         val target = tp?.let { leg.copy(id = "tp$suffix", role = OrderRole.TAKE_PROFIT,
@@ -93,7 +93,7 @@ internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEn
         state.value = previous.copy(
             positions = previous.positions.filterNot { it.symbol == symbol } + listOfNotNull(pos.takeUnless { netAfter == 0L }),
             executions = previous.executions + fill,
-            orders = otherOrders + if (netAfter == 0L) emptyList() else listOfNotNull(leg, target))
+            orders = otherOrders + if (netAfter == 0L) emptyList() else listOfNotNull(leg.takeIf { withStop }, target))
     }
     fun rest(entry: Long, qty: Long = 100L) {
         val req = OrderRequest(spec.symbol, Side.BUY, OrderKind.LIMIT, qty, entry, entry - 20 * spec.tickSize)
@@ -109,8 +109,10 @@ internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEn
         val id = "copy-${sent.size}"
         assertEquals(OrderKind.MARKET, request.kind)
         onSend?.let { return it(request, id) }
-        val current = state.value.positions.singleOrNull { it.symbol == request.symbol }?.net ?: 0L
-        fill(current + request.side.direction * request.lotsHundredths, id, request.stopLoss, request.takeProfit, request.symbol)
+        val held = state.value.positions.singleOrNull { it.symbol == request.symbol }
+        val stop = held?.stopLoss ?: request.stopLoss
+        fill((held?.net ?: 0L) + request.side.direction * request.lotsHundredths, id, stop,
+            held?.takeProfit ?: request.takeProfit, request.symbol, withStop = stop != null)
         return TradeResult(true, "ok", id)
     }
     override suspend fun modifyOrder(requestId: String, orderId: String, expectedVersion: Long, entryPrice: Long): TradeResult {
@@ -148,9 +150,9 @@ internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEn
 class CopyEngineTest {
     private val a = Sandbox(from, tdv, BrokerEnvironment.REMOTE_DEMO)
     private val b = Sandbox(to, rith, BrokerEnvironment.RITHMIC_PAPER)
-    private fun link(rule: CopyFollower = same, follower: Sandbox = b) =
+    private fun link(rule: CopyFollower = same, follower: Sandbox = b, requireStop: Boolean = false) =
         CopyLink(a.endpoint, follower.endpoint, CopyPlan(tdv, rith, rule), a.endpoint.frame(),
-            follower.endpoint.frame(), { true }, {}, {})
+            follower.endpoint.frame(), { true }, {}, {}, requireStop = requireStop)
 
     @Test fun storedOrderAndFillModesMigrateToFillsOnly() {
         val expected = config.copy(followers = listOf(follower.copy(paused = true)))
@@ -804,8 +806,8 @@ class CopyEngineTest {
         assertEquals(1, b.sent.size)
     }
 
-    @Test fun missingLeaderStopCannotOpenIncreaseOrRemoveAnExistingStop() = runBlocking {
-        val engine = link()
+    @Test fun requiredLeaderStopCannotOpenIncreaseOrRemoveAnExistingStopWhenMissing() = runBlocking {
+        val engine = link(requireStop = true)
         a.fill(100)
         val withStop = a.state.value
         fun removeStop() {

@@ -34,24 +34,7 @@ internal data class CopyFrame(
     val entries get() = orders.filter { it.role == OrderRole.ENTRY }
     fun clean() = position == null && orders.isEmpty()
 
-    fun covered(): Boolean {
-        val p = position ?: return false
-        if (!p.protectionEditable || p.stopLoss == null || p.stopLossOrderId == null) return false
-        val legs = orders.filter { leg ->
-            leg.isProtection && (leg.positionId != null || entries.none { entry ->
-                leg.id == entry.stopLossOrderId || leg.id == entry.takeProfitOrderId
-            })
-        }
-        fun matches(id: String?, role: OrderRole) = legs.singleOrNull { it.role == role }?.let {
-            it.id == id && it.positionId == p.id && it.request.side != p.side &&
-                it.request.kind == (if (role == OrderRole.STOP_LOSS) OrderKind.STOP else OrderKind.LIMIT) &&
-                it.request.entryPrice == (if (role == OrderRole.STOP_LOSS) p.stopLoss else p.takeProfit) &&
-                it.request.lotsHundredths - it.filledLotsHundredths == p.lotsHundredths
-        } == true
-        return legs.size == (if (p.takeProfit != null) 2 else 1) &&
-            matches(p.stopLossOrderId, OrderRole.STOP_LOSS) &&
-            (p.takeProfit == null || matches(p.takeProfitOrderId, OrderRole.TAKE_PROFIT))
-    }
+    fun covered() = protectionIssue(requireStop = true) == null
 }
 
 private class Updating : IllegalStateException("券商正在更新持仓")
@@ -118,6 +101,8 @@ internal class CopyLink(
     private val preflightGrowth: suspend (OrderRequest) -> Unit = {},
     private val reconciledFlat: () -> Unit = {},
     private val stoppedSnapshot: (CopyFrame) -> Unit = {},
+    private val requireStop: Boolean = false,
+    private val cancelledLeg: suspend (CopyEndpoint, String) -> Boolean = { side, id -> side.protectionCancelled(id) },
 ) {
     private class Flight(
         val id: String, val request: OrderRequest, val before: AccountSnapshot,
@@ -137,7 +122,11 @@ internal class CopyLink(
     private var flight: Flight? = null
     private var lastProtection: Pair<Long?, Long?>? = null
     private var lastLegs: Pair<String?, String?>? = null
-    private var expectedProtection: Pair<Long?, Long?>? = null
+    private var expectedProtection: CopyProtectionEdit? = null
+    private var opening: OrderRequest? = null
+    private var leaderLegs: Pair<String?, String?>? = null
+    private var removalSince: Long? = null
+    private var editBlocked: String? = null
     private var waiting: Pair<String, Long>? = null
     private var lastSource: CopyFrame? = null
     private var lastChild: CopyFrame? = null
@@ -176,6 +165,7 @@ internal class CopyLink(
     private fun pending(reason: String, limit: Long = 5000, canExit: Boolean = false) {
         val now = System.nanoTime()
         val start = waiting?.takeIf { it.first == reason }?.second ?: now.also { waiting = reason to it }
+        if (start == now && reason.startsWith("主账户")) audit("等待 · $reason")
         val warning = partialWarning()
         if ((now - start) / 1_000_000 >= limit) {
             if (canExit || closingCycle || flight != null)
@@ -326,16 +316,23 @@ internal class CopyLink(
         val active = flight
         if (destination.net != f.net) return pending("跟随持仓与逐笔成交一致")
         // A protective fill can arrive before the partial entry is fully settled.
-        if (active != null && active.filled > 0L && lastLegs == null && f.covered())
-            lastLegs = f.position?.let { it.stopLossOrderId to it.takeProfitOrderId }
+        if (active != null && active.filled > 0L && opening != null && f.protectionIssue() == null) {
+            val p = requireNotNull(f.position)
+            // A later partial may report the other leg. Never forget a verified ID
+            // or take ownership of a protective order the entry did not request.
+            val order = active.request
+            lastLegs = (lastLegs?.first ?: p.stopLossOrderId?.takeIf { order.stopLoss != null }) to
+                (lastLegs?.second ?: p.takeProfitOrderId?.takeIf { order.takeProfit != null })
+        }
         if (active != null && active.growing && active.startNet != 0L &&
-            active.filled > active.resized && child.plugin is RithmicBroker && enabled()) {
+            active.filled > active.resized && child.plugin is RithmicBroker && enabled() &&
+            active.before.positions.any { it.symbol == plan.dest.symbol && (it.stopLossOrderId != null || it.takeProfitOrderId != null) }) {
             // Confirm every actual partial fill. Do not wait for the full add-on before
             // scheduling the broker's stop-first resize for the newly exposed quantity.
             val ok = child.plugin.confirmCopiedGrowth(child.key.account, active.before, plan.dest.symbol, active.id,
                 CopyWriteFence { enabled() })
             if (ok) active.resized = active.filled
-            else if (!f.covered() && child.frame() == f) manageOnly("加仓保护数量未确认，请立即核对")
+            else if (f.protectionIssue() != null && child.frame() == f) manageOnly("加仓保护数量未确认，请立即核对")
         }
         if (!master.ready || !child.ready) return pending("交易通道就绪", 15000)
         if (source.net != m.net) return pending("主仓与逐笔成交一致")
@@ -367,7 +364,10 @@ internal class CopyLink(
         }
         finishClose(f)
         val p = m.position ?: return synced("同步 · 空仓")
-        if (target == 0L) return synced("同步 · 目标不足一张")
+        if (target == 0L) {
+            if (growthTrigger != null && growthBlocked == null) audit("未跟单 · 按跟单倍数换算后不足一张")
+            return synced("未跟单 · 按跟单倍数换算后不足一张")
+        }
         val increasing = abs(target) > abs(f.net)
         // Never retry a failed reduction against an unchanged target. Continue
         // managing linked protection and permit further reductions or a full exit.
@@ -376,41 +376,72 @@ internal class CopyLink(
             submitDelta(m, f, target, false)
             return
         }
+        editBlocked?.let { return manageOnly(it) }
         if (actual != null) {
-            if (expectedProtection != null) {
-                if (levels != expectedProtection)
-                    return pending("持仓保护未确认", canExit = true)
-                lastProtection = levels
-                expectedProtection = null
+            f.protectionIssue()?.let { return pending("跟随账户$it，请核对", 12000, canExit = true) }
+            // Brackets may arrive after the position. Never submit a second set
+            // because the first snapshot did not contain all requested legs.
+            opening?.let { order ->
+                if (order.stopLoss == null && actual.stopLoss != null || order.takeProfit == null && actual.takeProfit != null)
+                    external("跟随账户出现非跟单保护单，请核对")
+                if (order.stopLoss != null && actual.stopLoss == null || order.takeProfit != null && actual.takeProfit == null)
+                    return pending("跟随开仓保护单回报未齐，未重复提交", 12000, canExit = true)
+                opening = null
             }
-            if (!f.covered()) return pending("保护单归属或数量与仓位不符，请立即核对", 12000, canExit = true)
+            expectedProtection?.let { edit ->
+                if (!edit.confirmed(actual) { cancelledLeg(child, it) })
+                    return pending("${edit.label}回报未确认，未重发", canExit = true)
+                expectedProtection = null
+                audit("${edit.label}已确认")
+            }
             lastProtection = levels
-            lastLegs = actual.stopLossOrderId to actual.takeProfitOrderId
+            lastLegs = actual.copyLegs
         }
-        if (m.orders.any { it.role == OrderRole.UNRESOLVED } || !m.covered())
-            return pending("主仓止损或保护数量未确认，保留已有保护", canExit = true)
+        m.protectionIssue(requireStop)?.let {
+            removalSince = null
+            return pending("主账户$it，暂不跟随开仓或加仓", canExit = true)
+        }
+        // Confirm the prior leader leg was actually cancelled. During a native
+        // cancel/replace the app can briefly show neither stop nor target.
+        val removed = listOfNotNull(leaderLegs?.first?.takeIf { p.stopLoss == null },
+            leaderLegs?.second?.takeIf { p.takeProfit == null })
+        if (removed.isNotEmpty() && actual != null) {
+            if (removed.any { !cancelledLeg(master, it) })
+                return pending("主账户保护单撤销未确认，保留跟随保护", canExit = true)
+            if (master.plugin.capabilities.ocoProtection) {
+                val since = removalSince ?: System.nanoTime().also { removalSince = it }
+                if (System.nanoTime() - since < 500_000_000L)
+                    return pending("核对主账户是否正在重建保护单", canExit = true)
+            }
+            if (!unchanged(m, f)) return
+        }
+        removalSince = null
+        leaderLegs = p.copyLegs
         val desired = plan.protection(p.stopLoss, p.takeProfit)
         if (actual != null && levels != desired) {
-            // Move an existing stop first. Never cancel a protective stop to recreate
-            // an OCO just to add a target, or cancel an OCO sibling on its own.
-            val stopChange = actual.stopLoss != desired.first
-            val take = if (stopChange) actual.takeProfit else desired.second
-            val caps = child.plugin.capabilities
-            if (!stopChange && (take == null && !caps.removeProtection ||
-                    actual.takeProfit == null && (!caps.addProtection || !caps.atomicProtectionEdit)))
-                return manageOnly("该通道无法安全增删止盈，已保留止损，请核对")
-            val result = mutate(m, f, "调整持仓保护") { id ->
-                modifyProtection(id, actual.id, actual.version, desired.first, take)
+            val edit = f.nextProtectionEdit(desired, child.plugin.capabilities)
+                ?: return manageOnly(if (actual.stopLoss != null) "该通道无法安全修改保护，已保留止损，请核对"
+                    else "保护单暂不可安全调整，请核对")
+            val result = mutate(m, f, edit.label, replacement = edit.takeIf { it.replaceSingle }) { id ->
+                val leg = edit.cancel
+                if (leg == null) modifyProtection(id, actual.id, actual.version, edit.levels.first, edit.levels.second)
+                else if (this is GuardedAccountSession) cancelReviewedOrder(id, leg)
+                else cancelOrder(id, leg.id)
             } ?: return
             if (!result.accepted || result.outcome != CommandOutcome.ACCEPTED) {
-                expectedProtection = desired.first to take
-                return manageOnly("保护修改未确认，请立即核对 · ${result.message.take(100)}")
+                // A replacement can already have cancelled its old leg. Do not
+                // retry against a changed book or abandon a verified exit.
+                val reason = "${edit.label}未确认，已停止调整，请立即核对 · ${result.message.take(100)}"
+                editBlocked = reason
+                expectedProtection = edit
+                return manageOnly(reason)
             }
-            expectedProtection = desired.first to take
+            expectedProtection = edit
+            waiting = null
             return
         }
         if (increasing && growthBlocked == null) submitDelta(m, f, target, true)
-        else synced("同步 · ${target / 100} 张")
+        else synced("同步 · ${target / 100} 张" + if (p.stopLoss == null) " · 无止损" else "")
     }
 
     /** True only when this order has no working remainder and its accounted fills are final. */
@@ -518,7 +549,8 @@ internal class CopyLink(
             val fence = CopyWriteFence {
                 job.isActive && unchanged(m, f) && (!growing || growthProblem(order) == null)
             }
-            audit("提交 ${order.kind} ${order.side} ${order.lotsHundredths / 100} 张 · $id")
+            val protectionNote = if (growing && f.position == null && order.stopLoss == null) " · 无止损" else ""
+            audit("提交 ${order.kind} ${order.side} ${order.lotsHundredths / 100} 张$protectionNote · $id")
             if (!fence.allowsSend()) {
                 if (growing && unchanged(m, f)) manageOnly("发送前额度或报价变化，未追单")
                 return
@@ -546,6 +578,7 @@ internal class CopyLink(
                 external("券商未返回订单编号，暂停核对")
             }
             flight = Flight(orderId, order, before, f.net, growing, timing)
+            if (growing && f.position == null) opening = order
             if (growing) {
                 growthTrigger = null
                 submitted(orderId, order)
@@ -555,20 +588,28 @@ internal class CopyLink(
     }
 
     private suspend fun mutate(m: CopyFrame, f: CopyFrame, note: String, closing: Boolean = false,
+                               replacement: CopyProtectionEdit? = null,
                                write: suspend AccountSession.(String) -> TradeResult): TradeResult? = child.queue.withLock {
         child.awaitReady()
         if (!unchanged(m, f)) return@withLock null
         val id = requestId()
         val job = currentCoroutineContext().job
         val valid = { job.isActive && unchanged(m, f) }
-        val fence = if (!closing) CopyWriteFence(valid)
-            else CopyWriteFence(valid) { job.isActive && enabled() && child.frame().position == null }
+        val fence = when {
+            closing -> CopyWriteFence(valid) { job.isActive && enabled() && child.frame().position == null }
+            replacement != null -> CopyWriteFence(valid = {
+                job.isActive && enabled() && master.frame() == m && child.frame().let {
+                    it == f || replacement.afterReplacementCancel(f, it)
+                }
+            }, cleanup = valid) // cancellation itself must match the original leg exactly
+            else -> CopyWriteFence(valid)
+        }
         audit("$note · $id")
         if (!unchanged(m, f)) return@withLock null
         val result = withContext(CopyOrderOrigin + fence) { child.session.write(id) }
         // A newer net while queued requires a fresh decision. Only NOT_SENT is
         // proof that nothing went to the wire. Never replay uncertain requests.
-        result.takeUnless { it.outcome == CommandOutcome.NOT_SENT && !valid() }
+        result.takeUnless { replacement == null && it.outcome == CommandOutcome.NOT_SENT && !valid() }
     }
 
     private suspend fun close(m: CopyFrame, f: CopyFrame) {
@@ -583,10 +624,17 @@ internal class CopyLink(
             if (receipt.outcome == CommandOutcome.NOT_SENT) closingSent = false
             receipt
         } ?: return
-        result.requireCopyAccepted()
+        // A close may have filled even when its response (or a subsequent
+        // protection cleanup) is unknown. Observe only, never send another exit.
+        val uncertain = result.outcome == CommandOutcome.UNKNOWN
+        if (uncertain) {
+            val note = "平仓回执待核对，等待成交、空仓和挂单清理，不重复平仓 · ${result.message.take(100)}"
+            report(note)
+            audit(note)
+        } else result.requireCopyAccepted()
         val old = f.fills.mapTo(hashSetOf()) { it.id }
         var warned = false
-        waitForCopy("平仓尚未确认") {
+        waitForCopy("平仓尚未确认，已停止该合约，禁止重发") {
             val frame = child.frame()
             if (!frame.clean() && !warned) {
                 warned = true
@@ -594,7 +642,10 @@ internal class CopyLink(
                 report(note)
                 audit(note)
             }
-            frame.clean() && frame.fills.filterNot { it.id in old }.sumOf { it.side.direction * it.lotsHundredths } == -f.net
+            val exits = frame.fills.filterNot { it.id in old }
+            frame.clean() && child.ready && exits.isNotEmpty() &&
+                exits.all { it.sideKnown && it.side != position.side && it.lotsHundredths > 0L } &&
+                exits.sumOf { it.lotsHundredths } == position.lotsHundredths
         }
         val after = try { child.frame() } catch (_: Updating) { error("平仓后账户正在更新，需核对") }
         var closed = 0L
@@ -610,7 +661,12 @@ internal class CopyLink(
         check(destination.net == 0L) { "平仓成交与仓位不一致" }
         if (!after.clean()) external("平仓后跟随账户又有交易，请核对 · ${residual(after)}")
         closingSent = false
+        if (uncertain) audit("平仓已复核 · 成交数量一致，跟随空仓且无剩余委托")
         if (hit == null) finishClose(after) else pauseAfterProtection(requireNotNull(hit), after)
+        leaderLegs = null
+        opening = null
+        editBlocked = null
+        removalSince = null
         rejectedReduction = null
         lastProtection = null
         lastLegs = null
