@@ -144,10 +144,15 @@ internal fun Footprint(
             FlowPanes(active, indices, Modifier.fillMaxSize(), priceWidth, axisLeft = true, window = win, cursor = cursor)
             return@BoxWithConstraints
         }
-        val paneHeight = studies.height(active, minOf(maxHeight * .36f, (maxHeight - header - 48.dp).coerceAtLeast(0.dp)), studyBarHeight())
+        val priceSolo = studies.solo == FlowPane.PRICE
+        fun togglePrice() {
+            studies.solo = if (studies.solo == FlowPane.PRICE) null else FlowPane.PRICE
+            cursor.point = null
+        }
+        val paneHeight = if (priceSolo) 0.dp else studies.height(active, minOf(maxHeight * .36f, (maxHeight - header - 48.dp).coerceAtLeast(0.dp)), studyBarHeight())
         val plotHeight = maxHeight - paneHeight
         val short = plotHeight < 220.dp
-        val cvd = style.cvd && studies.cvd && plotHeight > 285.dp
+        val cvd = !priceSolo && style.cvd && studies.cvd && plotHeight > 285.dp
         val maximized = studies.solo == FlowPane.CVD && style.cvd && studies.cvd
         val folded = !maximized && studies.isFolded(FlowPane.CVD)
         val cvdHeight = if (folded) studyBarHeight() else 48.dp
@@ -207,6 +212,7 @@ internal fun Footprint(
                     xLabel = { i, _ -> timeZone.flowClock(displayed[i].timeMs, period < 60_000) },
                     yLabel = { spec.formatPrice(grid.range.valueAt(it, step)) })
                 .flowGestures(left = priceWidth, right = profile, top = header, bottom = footer,
+                    onPaneToggle = if (priceSolo || paneHeight > 0.dp || cvd) ({ togglePrice() }) else null,
                     onZoom = { factor, x, _ -> selected = null; win.zoom(factor, x) },
                     onValueZoom = { factor, y -> selected = null; grid.range.zoom(factor, y) },
                     onPan = { dx, dy, _ ->
@@ -320,6 +326,8 @@ internal fun Footprint(
                 }
             }
         }
+        if (priceSolo) RestoreFlowPane(Modifier.align(Alignment.BottomStart)
+            .padding(start = priceWidth, bottom = footer), ::togglePrice)
         if (active != null && paneHeight > 0.dp) {
             val selectedColumn = displayed.indexOfFirst { it.timeMs == selected?.time }
             FlowPanes(active, indices, Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(end = profile)

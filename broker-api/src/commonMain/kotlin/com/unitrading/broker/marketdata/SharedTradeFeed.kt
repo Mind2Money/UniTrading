@@ -135,11 +135,20 @@ class SharedTradeFeed(
     }.distinctUntilChanged()
 
     private fun observe(key: TradeContract, intervals: List<CmeElectronicSession>, preview: Boolean): Flow<TradeBatch> = flow {
+        var restart = false
+        do {
+            restart = readContract(key, intervals, preview, restart)
+        } while (restart && currentCoroutineContext().isActive)
+    }
+
+    private suspend fun FlowCollector<TradeBatch>.readContract(
+        key: TradeContract, intervals: List<CmeElectronicSession>, preview: Boolean, restart: Boolean,
+    ): Boolean {
         val name = key.instrument.symbol
         val disk = try { diskRoute?.let { platformTapeArchive(it) } } catch (_: Exception) { null }
         // Disk is a cold-start fallback. Re-check the registry after I/O in case another
         // observer opened this contract or the session was replaced in the meantime.
-        val needsRead = disk != null && lock.withLock {
+        val needsRead = !restart && disk != null && lock.withLock {
             key.session === session.value && registry.value[name]?.contract != key && idle[name] == null
         }
         val restored = if (!needsRead) null else try {
@@ -147,16 +156,16 @@ class SharedTradeFeed(
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
         val stream = lock.withLock {
-            if (key.session !== session.value) return@flow
+            if (key.session !== session.value) return false
             val existing = registry.value[name]
-            if (existing?.contract == key && existing.historyIntervals == intervals) {
+            if (existing?.contract == key && existing.historyIntervals == intervals && !existing.invalidated) {
                 existing.readers++
                 existing
             } else {
                 val cached = idle.remove(name)?.takeIf {
                     it.contract.instrument == key.instrument && it.intervals == intervals && it.throughMs <= now()
                 }
-                val prior = cached ?: restored?.takeIf { it.throughMs <= now() && key.tradingDay.contains(now()) }
+                val prior = if (restart || existing?.invalidated == true) null else cached ?: restored?.takeIf { it.throughMs <= now() && key.tradingDay.contains(now()) }
                 val fresh = TradeStream(key, scope, intervals, prior)
                 if (disk != null) fresh.recordTo(disk)
                 registry.value = registry.value + (name to fresh)
@@ -172,7 +181,7 @@ class SharedTradeFeed(
                     if (--stream.readers == 0) {
                         val cache = stream.closeAndDetach()
                         if (registry.value[name] === stream) {
-                            if (cache != null) retain(cache)
+                            if (!stream.invalidated && cache != null) retain(cache)
                             registry.value = registry.value - name
                             onDemandChanged()
                         }
@@ -180,6 +189,7 @@ class SharedTradeFeed(
                 }
             }
         }
+        return stream.invalidated
     }
 }
 
@@ -225,6 +235,13 @@ class TradeStream internal constructor(
     private val overflow = MutableStateFlow(false)
     private val lock = Mutex()
     private val revision = MutableStateFlow(0L)
+    private val invalidate = MutableStateFlow(false)
+    internal val invalidated get() = invalidate.value
+
+    /** Only the current contract's readers restart. No reconnect or account operation. */
+    fun reloadFromOpen() {
+        if (invalidate.compareAndSet(false, true)) revision.update { it + 1 }
+    }
     private var last = TradeBatch(contract, TapeStatus.SUBSCRIBING)
     private var staged = cache != null
     private var recorder: TapeRecorder? = null
@@ -370,7 +387,7 @@ class TradeStream internal constructor(
 
     internal fun updates(preview: Boolean): Flow<TradeBatch> = flow {
         var seen = -1L
-        revision.collect {
+        revision.takeWhile { !invalidated }.collect {
             val update = lock.withLock {
                 val current = revision.value
                 if (current == seen) return@collect

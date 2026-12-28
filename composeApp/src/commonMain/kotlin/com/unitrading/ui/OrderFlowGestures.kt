@@ -27,7 +27,7 @@ internal fun Modifier.flowGestures(
     onZoom: (factor: Float, x: Float, y: Float) -> Unit,
     onValueZoom: (factor: Float, y: Float) -> Unit,
     onPan: (dx: Float, dy: Float, y: Float) -> Unit,
-    onPaneToggle: (() -> Unit)? = LocalFlowFocus.current,
+    onPaneToggle: (() -> Unit)? = null,
     onReset: () -> Unit,
 ): Modifier {
     val focus by rememberUpdatedState(onPaneToggle)
@@ -125,7 +125,9 @@ internal fun Modifier.flowGestures(
                     val previous = lastTap
                     if (previous != null && (mode != FlowRegion.TIME || first.position.x in x0..(size.width - end)) &&
                         first.uptimeMillis - previous.uptimeMillis <= viewConfiguration.doubleTapTimeoutMillis &&
-                        (previous.position - first.position).getDistance() <= 16.dp.toPx() && region(previous.position) == mode) {
+                        previous.type == first.type && region(previous.position) == mode &&
+                        (previous.position - first.position).getDistance() <=
+                            (if (first.type == PointerType.Mouse) 8.dp else 18.dp).toPx()) {
                         if (mode == FlowRegion.PLOT) focus?.invoke() else reset()
                         lastTap = null
                         first.consume()

@@ -200,7 +200,8 @@ internal fun FlowPriceSurface(
         if (left > 0.dp && displayed.isNotEmpty()) Canvas(Modifier.padding(top = top, bottom = bottom)
             .width(left).fillMaxHeight().clipToBounds().testTag("flow-footprint-order-prices")) {
             val prices = PriceScale(range.low, range.high, 0f, size.height)
-            val row = minOf(20.dp.toPx(), size.height)
+            val row = minOf(measurer.measure("0", androidx.compose.ui.text.TextStyle(fontSize = 11.sp,
+                fontFeatureSettings = "tnum")).size.height + 6.dp.toPx(), size.height)
             val tags = flowAxisTags(displayed, prices, size.height, row, 2.dp.toPx())
             drawOrderAxisLabels(tags, prices, spec, palette, measurer, 0f, size.width - 4.dp.toPx(), row, left = true)
         }

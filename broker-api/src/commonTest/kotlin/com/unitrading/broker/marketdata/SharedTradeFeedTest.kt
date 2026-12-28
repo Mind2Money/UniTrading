@@ -40,6 +40,57 @@ class SharedTradeFeedTest {
         assertEquals(2, changes)
     }
 
+    @Test fun legacyLiveOnlyRithmicFilesCannotSkipTheSessionPrefix() {
+        fun restore(provider: MarketProvider, start: Long): TradeWindow? {
+            val day = CmeElectronicSession(1_000, 5_000_000)
+            val window = TradeWindow(TradeContract(MarketSession(provider), front, day), null)
+            window.accept(listOf(MarketTrade(start, 500, 1, Side.BUY), MarketTrade(2_000_000, 500, 2, Side.SELL)),
+                TapeStatus.SUBSCRIBING)
+            return window.reopenDiskTail()
+        }
+        assertNull(restore(MarketProvider.RITHMIC, 1_999_900))
+        assertEquals(1_100, restore(MarketProvider.RITHMIC, 1_100)?.throughMs)
+        assertEquals(1_999_900, restore(MarketProvider.TRADOVATE, 1_999_900)?.throughMs)
+    }
+
+    @Test fun reloadFromOpenBypassesTheCacheForAllReadersWithoutTouchingOtherContracts() = runTest {
+        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, MutableStateFlow(catalog()), now = { 1000L }) {}
+        feed.connected()
+        val warm = backgroundScope.launch { feed.chartTrades("@MES").collect() }
+        runCurrent()
+        val initial = feed.current(front.symbol)!!
+        initial.offerHistory { TradePacket(listOf(MarketTrade(900, 500, 31, Side.BUY))) }
+        initial.finishHistory()
+        advanceTimeBy(200)
+        warm.cancelAndJoin()
+        val first = mutableListOf<TradeBatch>()
+        val second = mutableListOf<TradeBatch>()
+        backgroundScope.launch { feed.chartTrades("@MES").toList(first) }
+        backgroundScope.launch { feed.trades(front.symbol).toList(second) }
+        backgroundScope.launch { feed.chartTrades(next.symbol).collect() }
+        runCurrent()
+        val before = feed.current(front.symbol)!!
+        val other = feed.current(next.symbol)
+        assertEquals(901, before.historyFromMs)
+        before.reloadFromOpen()
+        before.reloadFromOpen()
+        runCurrent()
+        val after = feed.current(front.symbol)!!
+        assertNotSame(before, after)
+        assertSame(other, feed.current(next.symbol))
+        assertEquals(after.contract.tradingDay.openMs, after.historyFromMs)
+        assertEquals(2, after.readers)
+        before.offer { TradePacket(listOf(MarketTrade(950, 500, 999, Side.SELL))) }
+        after.expectHistory()
+        after.offerHistory { TradePacket(listOf(MarketTrade(100, 500, 10, Side.SELL), MarketTrade(900, 500, 31, Side.BUY))) }
+        after.finishHistory()
+        advanceTimeBy(200)
+        for (frames in listOf(first, second)) {
+            assertTrue(frames.last().reset)
+            assertEquals(listOf(10L, 31L), frames.last().added.map { it.trade.size })
+        }
+    }
+
     @Test fun unknownMonthSwitchAndReconnectDiscardStaleCallbacks() = runTest {
         val catalog = MutableStateFlow(catalog(alias.copy(tradeSymbol = null, quoteSymbol = front.symbol)))
         val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { 1000L }) {}

@@ -51,6 +51,13 @@ internal class TradeWindow(
     fun reopenDiskTail(): TradeWindow? {
         if (!cacheable || truncated) return null
         if (needsSort) { rows.sortWith(printOrder); needsSort = false }
+        // Older clients could mark a newly subscribed live tail as a complete day.
+        // Rebuild only this suspect Rithmic file. Keep valid prefixes and TDV caches.
+        if (contract.session.provider == MarketProvider.RITHMIC) {
+            val first = rows.first().trade.timeMs
+            val elapsed = intervals.sumOf { (minOf(it.closeMs, throughMs) - it.openMs).coerceAtLeast(0L) }
+            if (elapsed >= 900_000L && throughMs - first <= 180_000L) return null
+        }
         while (rows.lastOrNull()?.trade?.timeMs == throughMs) {
             val t = rows.removeLast().trade
             dayVolume -= t.size

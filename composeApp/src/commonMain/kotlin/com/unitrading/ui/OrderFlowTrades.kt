@@ -11,11 +11,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -46,7 +44,8 @@ internal fun flowTradeLines(
         actions?.draftStopManaged != false, actions?.draftTargetManaged != false,
         directDraftSubmit = actions?.directDraftSubmit == true, inlineDraftQuantity = actions?.inlineDraftQuantity == true)
     return orderLines(spec, positions, selected, orders, request, preview.takeIf { request != null }, entry, drag,
-        options, quote, floatingUnit = unit).map { line ->
+        options, quote, actions?.positionPnlOverride, actions?.positionExitPnlOverride, unit,
+        actions?.positionGrossAtExit).map { line ->
         if (actions == null || !allowProtection && line.edit is EditableLine.Protection) line.copy(edit = null) else line
     }
 }
@@ -95,10 +94,10 @@ internal fun FlowTradeOverlay(spec: Instrument, range: FlowRange, modifier: Modi
     val palette = TradingColors
     val language = LocalLanguage.current
     val text = rememberTextMeasurer(cacheSize = 64)
-    val label = TextStyle(fontSize = 11.sp, color = palette.Muted)
+    val label = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum", color = palette.Muted)
     val close = rememberVectorPainter(AppIcons.Close)
     val density = LocalDensity.current
-    val dash = remember { PathEffect.dashPathEffect(floatArrayOf(7f, 5f)) }
+    val tablet = LocalTabletWorkspace.current
     BoxWithConstraints(modifier.clipToBounds().testTag("flow-trades").semantics {
         contentDescription = lines.joinToString(" · ") { line ->
             listOf(spec.executionSymbol, if (line.preview) "预览" else if (line.dashed) "委托" else "持仓",
@@ -111,8 +110,7 @@ internal fun FlowTradeOverlay(spec: Instrument, range: FlowRange, modifier: Modi
         val scale = PriceScale(range.low, range.high, 0f, height)
         val drawText = { value: String -> text.measure(language.render(value), label) }
         val metrics = with(density) {
-            OrderTagMetrics(maxOf(20.dp.toPx(), drawText("0").size.height + 4.dp.toPx()),
-                6.dp.toPx(), 22.dp.toPx(), 4.dp.toPx(), 3.dp.toPx())
+            orderTagMetrics(tablet, drawText("0").size.height)
         }
         val plot = with(density) { Rect(3.dp.toPx(), 0f, width - 8.dp.toPx(), height) }
         val display = if (layer.onAction != null) lines else lines.map { line ->
@@ -132,8 +130,7 @@ internal fun FlowTradeOverlay(spec: Instrument, range: FlowRange, modifier: Modi
             for (line in lines) {
                 val y = scale.y(line.price)
                 if (y !in 0f..height) continue
-                drawPixelRule(palette.lineColor(line.tone).copy(alpha = line.alpha), Offset(0f, y), Offset(width, y),
-                    strokeWidth = if (line.moving) 2f else 1f, pathEffect = if (line.dashed) dash else null)
+                drawTradingRule(line, palette.lineColor(line.tone), 0f, width, y)
             }
             val style = OrderTagStyle(palette, 3.dp.toPx(), 13.dp.toPx(), close, drawText)
             tags.forEach { drawOrderTag(it, style, width, null) }
@@ -204,13 +201,13 @@ internal fun DrawScope.drawOrderAxisLabels(
     for (tag in tags) {
         val fill = palette.lineColor(tag.tone ?: continue)
         val from = if (left) start + width + 4.dp.toPx() else start - 4.dp.toPx()
-        drawLine(palette.Muted, Offset(from, scale.y(tag.price)), Offset(if (left) start + width else start, tag.center), 1f)
-        drawRoundRect(fill, Offset(start, tag.center - row / 2), Size(width, row), CornerRadius(2.dp.toPx()))
+        drawTradingBadge(fill, palette.Muted, start, width, tag.center, row, from, scale.y(tag.price), left)
         val label = spec.formatPrice(tag.price)
-        val value = meter.measure(label, TextStyle(fontSize = 11.sp))
+        val style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
+        val value = meter.measure(label, style)
         val fit = minOf(1f, (width - 2 * pad) / value.size.width.coerceAtLeast(1),
             (row - 1f) / value.size.height.coerceAtLeast(1)).coerceAtLeast(.01f)
-        val layout = if (fit == 1f) value else meter.measure(label, TextStyle(fontSize = (11 * fit).sp))
+        val layout = if (fit == 1f) value else meter.measure(label, style.copy(fontSize = (11 * fit).sp))
         drawText(layout, contentOn(fill), Offset(start + pad, tag.center - layout.size.height / 2f))
     }
 }

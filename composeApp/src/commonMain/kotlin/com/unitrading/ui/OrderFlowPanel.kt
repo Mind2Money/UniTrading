@@ -63,12 +63,9 @@ internal class OrderFlowWorkspace(val chart: String, initial: Instrument, period
         details = false
         preferences?.restore(this)
     }
-    var priceOnly by mutableStateOf(false)
-    fun toggleFocus() { priceOnly = false; focused = !focused }
-    fun togglePrice() { priceOnly = !focused; focused = !focused }
+    fun toggleFocus() { focused = !focused }
 }
-internal val LocalFlowFocused = compositionLocalOf { false }
-internal val LocalFlowFocus = compositionLocalOf<(() -> Unit)?> { null }
+
 
 // Display preference only. The tape, bar boundaries and selection keys stay in epoch milliseconds.
 internal val LocalOrderFlowTimeZone = compositionLocalOf { ChartTimeZone.SHANGHAI }
@@ -276,8 +273,7 @@ internal fun OrderFlowPanel(
                     collapsed.syncStudyVisibility(configs, setOf("CVD", "DELTA"))
                 }
             }
-            CompositionLocalProvider(LocalFlowFocused provides (focused && workspace.priceOnly),
-                LocalFlowFocus provides workspace?.let { it::togglePrice }, LocalContentColor provides c.Ink,
+            CompositionLocalProvider(LocalContentColor provides c.Ink,
                 LocalFlowNavigation provides nav, LocalStudyLayout provides studies, LocalStudyMenu provides menu,
                 LocalFlowTicker provides instrument.symbol,
                 com.unitrading.chart.LocalChartPineState provides null) {
@@ -290,7 +286,8 @@ internal fun OrderFlowPanel(
                 Column(Modifier.fillMaxSize()) {
                     if (!focused) {
                         FlowHeader(controls, data, spec, narrow, veryShort, inlineSummary, onClose, workspace,
-                            menu.takeIf { timed && workspace == null }, progress, onNewTab) { replay?.retryReplay() }
+                            menu.takeIf { timed && workspace == null }, progress, onNewTab,
+                            (replay as? TradeStream)?.let { stream -> { stream.reloadFromOpen() } }) { replay?.retryReplay() }
                         DividerLine()
                     }
                     if (controls.tab != FlowTool.BUBBLES) {
@@ -423,7 +420,7 @@ private fun Waiting(status: TapeStatus, progress: TapeReplayStatus?, detail: Tap
 private fun FlowHeader(
     s: FlowControls, data: FlowView, spec: Instrument, narrow: Boolean, short: Boolean, inlineSummary: Boolean,
     close: () -> Unit, workspace: OrderFlowWorkspace?, menu: FlowIndicatorMenu?,
-    progress: TapeReplayStatus?, onNewTab: (() -> Unit)?, retry: () -> Unit,
+    progress: TapeReplayStatus?, onNewTab: (() -> Unit)?, reload: (() -> Unit)?, retry: () -> Unit,
 ) {
     val c = TradingColors
     val recovering = progress?.canRetry == true && data.frame.status != TapeStatus.UNAVAILABLE
@@ -474,14 +471,28 @@ private fun FlowHeader(
                     color = c.Accent, size = 12, strong = true)
             }
         }
-        if (settings) Box {
+        val shelf = workspace?.preferences?.templates
+        if (settings || shelf != null || reload != null) Box {
             var show by remember { mutableStateOf(false) }
+            var templates by remember { mutableStateOf(false) }
+            if (templates && shelf != null) FlowTemplateDialog(shelf, s) { templates = false }
             ActionIcon(AppIcons.Settings, "显示设置", "flow-settings", iconSize = 19.dp) { show = true }
             FlowDropdown(show, { show = false }, Modifier.width(if (s.tab == FlowTool.BUBBLES) 384.dp else 312.dp)) {
-                if (s.tab == FlowTool.DELTA) {
+                if (shelf != null || reload != null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        if (shelf != null) TextButton({ show = false; templates = true },
+                            Modifier.testTag("flow-templates")) { Text("本地模板") }
+                        if (reload != null) TextButton({ show = false; s.frozen = null; reload() },
+                            Modifier.testTag("flow-reload-open")) { Text("从开盘重新回补") }
+                    }
+                    DividerLine()
+                }
+                if (s.tab == FlowTool.DELTA || !settings) {
                     Column(Modifier.padding(horizontal = 12.dp)) {
-                        StudyVisibility(s)
-                        CvdMode(s)
+                        if (s.tab == FlowTool.DELTA) {
+                            StudyVisibility(s)
+                            CvdMode(s)
+                        }
                         TextButton({ show = false }, Modifier.align(Alignment.End).testTag("flow-settings-done")) { Text("完成") }
                     }
                 } else FlowSettings(s, data.gapMs) { show = false }
@@ -574,8 +585,9 @@ private fun BubbleFilters(s: FlowControls, gapMs: Long) {
     }
     DividerLine()
     row("气泡门槛") {
-        Pick("flow-bubble-min", s.minimum, listOf(1L, 5L, 6L, 10L, 20L, 30L, 40L, 50L, 60L, 80L, 100L),
-            { "≥ $it 张" }) { s.minimum = it }
+        FlowLotsPicker("flow-bubble-min", s.minimum, listOf(1L, 5L, 6L, 10L, 20L, 30L, 40L, 50L, 60L, 80L, 100L)) {
+            s.minimum = it
+        }
     }
     row("成交方向") {
         SegmentedChoice(listOf(FlowSide.ALL, FlowSide.BUY, FlowSide.SELL), s.bubbleSide, { it.label },
@@ -687,7 +699,7 @@ private fun FlowSettings(s: FlowControls, gapMs: Long, close: () -> Unit) {
                     }
                 }
                 field("强侧最低量") {
-                    Pick("flow-signal-min", rule.minVolume, listOf(1L, 5L, 10L, 20L, 30L, 50L, 100L), { "$it 张" }) {
+                    FlowLotsPicker("flow-signal-min", rule.minVolume, listOf(1L, 5L, 10L, 20L, 30L, 50L, 100L)) {
                         change(rule.copy(minVolume = it))
                     }
                 }

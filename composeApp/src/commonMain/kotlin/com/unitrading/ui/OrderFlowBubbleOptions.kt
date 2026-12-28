@@ -99,6 +99,52 @@ private fun ZoneScale(tag: String, name: String, scale: Float, change: (Float) -
     }
 }
 
+/** Keep a blank edit local while typing. An empty or invalid field never disables filtering. */
+@Composable
+internal fun FlowLotsPicker(tag: String, value: Long, presets: List<Long>, change: (Long) -> Unit) {
+    val c = TradingColors
+    var focused by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
+    var draft by remember(value) { mutableStateOf(value.toString()) }
+    val label = LocalLanguage.current.render("自定义过滤手数")
+    Box {
+        Row(Modifier.height(34.dp).clip(zoneCorner).background(c.Chart)
+            .border(1.dp, if (focused || open) c.Accent else c.Border, zoneCorner)
+            .padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowText("≥", color = c.Muted)
+            BasicTextField(draft, { next ->
+                if (next.isEmpty()) draft = ""
+                else if (next.all { it in '0'..'9' }) next.toLongOrNull()?.takeIf { it > 0L }?.let {
+                    draft = it.toString()
+                    change(it)
+                }
+            }, Modifier.size(74.dp, 32.dp).testTag("$tag-custom").semantics { contentDescription = label }
+                .onFocusChanged { focused = it.isFocused; if (!focused) draft = value.toString() },
+                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                cursorBrush = SolidColor(c.Accent),
+                textStyle = TextStyle(color = c.Ink, fontSize = 13.sp, textAlign = TextAlign.Center),
+                decorationBox = { field ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (draft.isEmpty()) FlowText(value.toString(), color = c.Muted)
+                        field()
+                    }
+                })
+            FlowText("张", color = c.Muted, size = 11)
+            Box(Modifier.padding(start = 5.dp).size(32.dp).background(c.Shell).testTag(tag)
+                .clickable { open = true }, contentAlignment = Alignment.Center) {
+                Icon(AppIcons.ExpandMore, "常用手数", Modifier.size(17.dp), c.Muted)
+            }
+        }
+        FlowDropdown(open, { open = false }) {
+            for (item in presets) FlowMenuOption("$tag-$item", "≥ $item 张", value == item, {
+                open = false
+                draft = item.toString()
+                change(item)
+            })
+        }
+    }
+}
+
 @Composable
 private fun ZoneMinimum(tag: String, name: String, title: String, minimum: Long?, fallback: Long,
                         enabled: Boolean = true, change: (Long?) -> Unit) {

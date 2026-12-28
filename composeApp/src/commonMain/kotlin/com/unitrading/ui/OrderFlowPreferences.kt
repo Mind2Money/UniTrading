@@ -147,6 +147,7 @@ internal fun FlowControls.restoreSettings(data: JsonObject) {
 }
 
 internal class FlowViewStore(private val store: SnapshotStore, id: String) {
+    val templates = FlowTemplates(store)
     private val key = "view-v1-$id"
     private var last: String? = null
     fun restore(controls: FlowControls) {

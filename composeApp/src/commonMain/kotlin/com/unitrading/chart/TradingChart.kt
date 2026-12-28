@@ -781,7 +781,7 @@ fun TradingChart(
     val tagTexts = HashMap<String, TextLayoutResult>()
     fun tagText(value: String) = tagTexts.getOrPut(value) { textMeasurer.measure(language.render(value), labelStyle) }
     val tagMetrics = with(density) {
-        OrderTagMetrics(maxOf((if (compact) 24.dp else 20.dp).toPx(), tagText("0").size.height + 4.dp.toPx()), 6.dp.toPx(), (if (compact) 28.dp else 22.dp).toPx(), 4.dp.toPx(), 3.dp.toPx())
+        orderTagMetrics(compact, tagText("0").size.height)
     }
     val labelPlot = Rect(left + with(density) { 3.dp.toPx() }, top, right - with(density) { 8.dp.toPx() }, plotBottom)
     val reserved = listOfNotNull(legendArea?.takeIf { legendShown || configuredIndicators.isNotEmpty() })
@@ -1681,8 +1681,7 @@ fun TradingChart(
                 val y = scale.y(line.price)
                 if (y !in top..plotBottom) return@forEach
                 val color = colors.lineColor(line.tone)
-                drawPixelRule(color.copy(alpha = line.alpha), Offset(left, y), Offset(right, y), strokeWidth = if (line.moving) 2f else 1f,
-                    pathEffect = if (line.dashed) PathEffect.dashPathEffect(floatArrayOf(7f, 5f)) else null)
+                drawTradingRule(line, color, left, right, y)
                 priceTags.add(PriceTag(line.price, contentOn(color), color))
             }
             val tagStyle = OrderTagStyle(colors, 3.dp.toPx(), 13.dp.toPx(), closeIcon) { tagText(it) }
@@ -1724,8 +1723,8 @@ fun TradingChart(
             val tagLeft = if (axis.left) 0f else right + 4.dp.toPx()
             val tagWidth = (if (axis.left) left - 4.dp.toPx() else size.width - tagLeft).coerceAtLeast(1f)
             tags.zip(centers).forEachIndexed { index, (tag, center) ->
-                drawLine(colors.Muted, Offset(if (axis.left) left else right, scale.y(tag.price)), Offset(if (axis.left) tagLeft + tagWidth else tagLeft, center), 1f)
-                drawRoundRect(tag.background, Offset(tagLeft, center - lineHeight / 2), Size(tagWidth, lineHeight), CornerRadius(2.dp.toPx(), 2.dp.toPx()))
+                drawTradingBadge(tag.background, colors.Muted, tagLeft, tagWidth, center, lineHeight,
+                    if (axis.left) left else right, scale.y(tag.price), axis.left)
                 text((tag.side?.let { "$it " } ?: "") + axisPrice(tag.price), tagLeft + labelPadding, center - labelHeight / 2, tag.ink)
                 if (tag.priority == 2) {
                     // The live price tag also names the contract above and counts the bar down below, unless a neighbour needs the room.

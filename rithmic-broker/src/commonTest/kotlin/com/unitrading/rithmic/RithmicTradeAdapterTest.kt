@@ -16,10 +16,10 @@ class RithmicTradeAdapterTest {
         return RithmicBroker(credentials, server, backgroundScope, { now }).also { it.connect() }
     }
 
-    private fun FakeRithmicServer.print(side: Int?, offset: Int = 0, size: Int = 32, snapshot: Boolean = false) {
+    private fun FakeRithmicServer.print(side: Int?, offset: Int = 0, size: Int = 32, snapshot: Boolean = false, symbol: String = "MESZ6") {
         plant(RithmicEnums.INFRA_TICKER).push {
             int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE)
-            string(Rf.SYMBOL, "MESZ6")
+            string(Rf.SYMBOL, symbol)
             double(Rf.TRADE_PRICE, 5500.25)
             int32(Rf.TRADE_SIZE, size)
             int32(Rf.SSBOE, (FAKE_TIME / 1000).toInt() + offset)
@@ -28,8 +28,8 @@ class RithmicTradeAdapterTest {
         }
     }
 
-    private fun tick(second: Int, size: Int = 12, sell: Boolean = false, micros: Int = 0): ProtoWriter.() -> Unit = {
-        string(Rf.SYMBOL, "MESZ6")
+    private fun tick(second: Int, size: Int = 12, sell: Boolean = false, micros: Int = 0, symbol: String = "MESZ6"): ProtoWriter.() -> Unit = {
+        string(Rf.SYMBOL, symbol)
         string(Rf.EXCHANGE, "CME")
         int32(Rf.BAR_TYPE, 1)
         string(RangeBarFields.SPECIFIER, "1")
@@ -39,6 +39,45 @@ class RithmicTradeAdapterTest {
         int32(RangeBarFields.VOLUME, size)
         int32(119204, 1)
         int32(if (sell) 119214 else 119213, size)
+    }
+
+    @Test fun addingEsAfterLoginRecoversAnEmptyOlderPrefixWhileShowingTheLiveTail() = runTest {
+        val server = FakeRithmicServer()
+        val broker = connect(server)
+        runCurrent()
+        val source = broker.marketData as SharedTradeFeed
+        val engine = OrderFlowEngine()
+        val frames = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { source.chartTrades("@ES").collect { frames.add(engine.apply(it)) } }
+        runCurrent()
+        assertEquals(TapeStatus.WAITING_FOR_CONTRACT, frames.last().status)
+        val open = 1_762_297_200
+        val now = (FAKE_TIME / 1000).toInt()
+        server.knownSymbols["ESZ6"] = "CME"
+        server.tapeRows = listOf(tick(now - 3, 7, symbol = "ESZ6"))
+        broker.searchInstruments("@ES")
+        broker.watchQuotes(setOf("@ES"))
+        runCurrent()
+        server.print(RithmicEnums.BUY, size = 5, symbol = "ESZ6")
+        advanceTimeBy(1_000)
+        val replay = assertNotNull(source.replayFor(frames.last().contract!!))
+        assertEquals("ESZ6", frames.last().contract!!.instrument.symbol)
+        assertEquals(12L, frames.last().analysis.totalVolume)
+        assertEquals(TapeReplayStatus.RETRYING, replay.replayStatus.value)
+        server.tapeRows = listOf(tick(open - 1, 999, symbol = "ESZ6"), tick(open, 3, symbol = "ESZ6"),
+            tick(now - 181, 11, symbol = "ESZ6"), tick(now - 3, 7, symbol = "ESZ6"))
+        advanceTimeBy(3_500)
+        assertEquals(26L, frames.last().analysis.totalVolume)
+        assertEquals(TapeReplayStatus.FINISHED, replay.replayStatus.value)
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).count { it.int(Rf.FINISH_INDEX) == now })
+        val subscriptions = server.requests(Rt.REQUEST_MARKET_DATA_UPDATE).size
+        server.tapeRows = server.tapeRows + tick(now - 1, 5, symbol = "ESZ6")
+        source.current("ESZ6")!!.reloadFromOpen()
+        advanceTimeBy(1_300)
+        assertEquals(26L, frames.last().analysis.totalVolume)
+        assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).count { it.int(Rf.FINISH_INDEX) == now })
+        assertEquals(subscriptions, server.requests(Rt.REQUEST_MARKET_DATA_UPDATE).size)
+        assertTrue(broker.market.value.tradingReady)
     }
 
     @Test fun readsOnlyTheCurrentSessionOnceAndJoinsTheTickerAtAnExclusiveCut() = runTest {

@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 登录后新增 Rithmic 品种时，若只收到最近的成交，订单流会自动重查早段。设置里可从开盘重新回补、管理本地模板和输入自定义手数。主图双击只切换窗格，持仓、止盈和止损价格跟随普通图表显示在价格轴上。
 - 桌面和平板可从侧栏打开独立订单流标签，在订单流工具栏新建更多标签。支持足迹、成交量分布、Delta / CVD、逐笔成交和大单气泡。每个标签在本机记住周期、聚合间隔、各区气泡规则、透明度和副图布局。
 - Tradovate 和 Rithmic 先显示实时与最近成交，再回补当前交易日的逐笔数据。桌面按合约、行情源和交易日复用缓存。
 - 气泡支持跨价扫单和上针尖、下针尖、实体独立设置。悬停查看最高价、最低价、两端的末笔和同价合计张数、幅度、总量和笔数。气泡图可叠加左侧分布、价格标记和联动的 CVD 与 Delta 副图。
@@ -10,6 +11,7 @@
 
 ## English
 
+- Order flow rechecks missing early trades when a newly added Rithmic symbol returns only recent prints. Reload from the open, save local templates and enter custom volume thresholds in settings. Double-clicking the price pane keeps the workspace visible. Positions and exits use the regular chart’s axis labels.
 - Open dedicated order flow tabs on desktop and tablet. Each tab remembers its interval, aggregation, marker rules, transparency and pane layout locally. Footprints, volume profile, Delta / CVD, time and sales, and large trades share one workspace.
 - Tradovate and Rithmic show live and recent prints while earlier trades in the current session load. Desktop caches are separated by feed, contract and trading day.
 - Configure cross-price sweeps and wick and body markers. Hover to inspect traded highs and lows, last and total size at each extreme, range in ticks, volume and print count. Overlay a volume profile and view synchronized CVD and Delta panes below the candles.

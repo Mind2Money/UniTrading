@@ -256,7 +256,7 @@ class OrderFlowUiTest {
         onNodeWithTag("flow-settings").performClick()
         onNodeWithTag("flow-merge").performScrollTo().performClick()
         onNodeWithTag("flow-adjacent").performScrollTo().assertIsDisplayed()
-        onNodeWithTag("flow-bubble-min").performScrollTo().assertTextContains("≥ 30 张")
+        onNodeWithTag("flow-bubble-min-custom").performScrollTo().assertTextContains("30")
         onNodeWithTag("flow-sweep-price").performScrollTo().assertTextContains("首末中价")
         onNodeWithTag("flow-adjacent").performScrollTo().assertTextContains("5 ms").performClick()
         loaded("flow-gap-input")
@@ -1144,6 +1144,19 @@ class OrderFlowUiTest {
             flowTradeLines(spec, state, Quote(2_805_550, 2_805_575, at), null, draft, null, com.unitrading.app.FloatingUnit.MONEY)
         assertEquals(setOf(2_805_500L, 2_805_000L, 2_806_000L, 2_805_250L), read(nqh7).map { it.price }.toSet())
         assertEquals(read(nqh7), read(nq))
+        val active = read(nqh7, book.copy(orders = emptyList()))
+        assertEquals(3, active.size)
+        for (line in active) {
+            assertTrue(line.cells.none { it.text == nqh7.formatPrice(line.price) })
+            assertEquals(listOf("1"), line.cells.filter { it.kind == com.unitrading.chart.CellKind.VALUE }.map { it.text })
+            assertTrue(line.cells.any { it.kind == com.unitrading.chart.CellKind.RESULT })
+            // This fixture is read-only for protection changes. Only the position has a close action.
+            assertEquals(line.price == opening.entryPrice, line.cells.any { it.kind == com.unitrading.chart.CellKind.CLOSE })
+        }
+        val tags = flowAxisTags(active, com.unitrading.chart.PriceScale(2_804_000.0, 2_807_000.0, 0f, 600f),
+            600f, 20f, 2f, 2_805_525L, countdown = true)
+        assertEquals(active.associate { it.price to it.tone }, tags.filter { it.tone != null }.associate { it.price to it.tone })
+        assertTrue(tags.zipWithNext().all { (a, b) -> b.center - a.center >= 22f })
         assertTrue(read(nq.copy(tradeSymbol = "NQM7"), draft = limit).isEmpty())
         assertTrue(read(nq.copy(tradeSymbol = null, quoteSymbol = "NQH7")).isEmpty())
         assertTrue(read(nqh7.copy(symbol = "MNQH7"), draft = limit).isEmpty())
@@ -1261,6 +1274,51 @@ class OrderFlowUiTest {
     private fun workspaceWithOrders() = TradingRuntime(MemorySnapshotStore(),
         listOf(plugin(MutableStateFlow(snapshot(source.instruments.first()))))).apply { paused.value = true }
 
+    @Test fun customVolumeAndLocalTemplateCanBeAppliedOnAnotherOrderFlowTab() =
+        runDesktopComposeUiTest(width = 1540, height = 970) {
+            val runtime = workspaceWithOrders()
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(1540.dp, 970.dp)) { TradingScreen(runtime) }
+            } }
+            onNodeWithTag("rail-order-flow").performClick()
+            loaded("flow-bubble-plot")
+            fun openSettings() {
+                onNodeWithTag("flow-settings").performClick()
+                loaded("flow-bubble-min-custom")
+            }
+            fun openTemplates() {
+                onNodeWithTag("flow-templates").performScrollTo().performClick()
+                loaded("flow-template-name")
+            }
+            openSettings()
+            val custom = onNodeWithTag("flow-bubble-min-custom")
+            custom.performTextReplacement("37")
+            custom.performTextReplacement("0")
+            custom.performTextReplacement("-2")
+            custom.assertTextContains("37")
+            capture("flow-custom-lots")
+            openTemplates()
+            onNodeWithTag("flow-template-name").performTextReplacement("ES 37")
+            onNodeWithTag("flow-template-save").performClick()
+            loaded("flow-template-apply-ES 37")
+            capture("flow-local-templates")
+            onNodeWithTag("flow-template-close").performClick()
+            onNodeWithTag("new-order-flow").performClick()
+            loaded("flow-bubble-plot")
+            openSettings()
+            onNodeWithTag("flow-bubble-min").performClick()
+            onNodeWithTag("flow-bubble-min-40").performScrollTo().performClick()
+            custom.assertTextContains("40")
+            openTemplates()
+            onNodeWithTag("flow-template-apply-ES 37").performClick()
+            openSettings()
+            custom.assertTextContains("37")
+            openTemplates()
+            onNodeWithTag("flow-template-delete-ES 37").performClick()
+            onNodeWithTag("flow-template-confirm").performClick()
+            onNodeWithTag("flow-template-apply-ES 37").assertDoesNotExist()
+        }
+
     @Test fun orderFlowStudyMaximizesRestoresAndResizesIndependently() = runDesktopComposeUiTest(width = 1540, height = 970) {
         val runtime = workspaceWithOrders()
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
@@ -1293,10 +1351,27 @@ class OrderFlowUiTest {
         onNodeWithTag("flow-restore-pane").performClick()
         loaded(price)
         onNodeWithTag(price).performMouseInput { doubleClick(center) }
-        onNodeWithTag("desktop-panel-rail").assertDoesNotExist()
+        onNodeWithTag("desktop-panel-rail").assertExists()
+        onNodeWithTag("flow-settings").assertExists()
+        onNodeWithTag("flow-restore-pane").assertExists()
+        assertTrue(bounds(price).height > before)
         onNodeWithTag(cvd).assertDoesNotExist()
         onNodeWithTag(price).performMouseInput { doubleClick(center) }
         loaded(cvd)
+        assertTrue(abs(before - bounds(price).height) < 2f)
+        onNodeWithTag("flow-tab-FOOTPRINT").performClick()
+        loaded("flow-footprint-cvd-maximize")
+        val grid = "orderflow-footprint-bars"
+        onNodeWithTag(grid).performMouseInput { doubleClick(Offset(width * .4f, height * .32f)) }
+        loaded("flow-restore-pane")
+        onNodeWithTag("desktop-panel-rail").assertExists()
+        onNodeWithTag("flow-footprint-cvd-maximize").assertDoesNotExist()
+        onNodeWithTag(grid).performMouseInput { doubleClick(Offset(width * .4f, height * .32f)) }
+        loaded("flow-footprint-cvd-maximize")
+        onNodeWithTag("flow-footprint-cvd-delete").performClick()
+        onNodeWithTag(grid).performMouseInput { doubleClick(Offset(width * .4f, height * .32f)) }
+        onNodeWithTag("flow-restore-pane").assertDoesNotExist()
+        onNodeWithTag("desktop-panel-rail").assertExists()
         onNodeWithTag("flow-tab-DELTA").performClick()
         loaded("flow-cvd-plot")
         val main = bounds("flow-cvd-plot")

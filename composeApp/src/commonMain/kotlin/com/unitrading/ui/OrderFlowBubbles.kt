@@ -73,13 +73,10 @@ internal fun BubbleChart(
     var overlaps by remember(data.query.period) { mutableIntStateOf(0) }
     val active = selection?.let { id -> data.large.firstOrNull { it.id == id } }
     var sheet by remember(details) { mutableStateOf(false) }
-    val fullPrice = LocalFlowFocused.current
-    val togglePrice = LocalFlowFocus.current
     val studies = flowStudies()
-    val maximized = if (fullPrice) FlowPane.PRICE else studies.solo?.takeIf { style.delta || it == FlowPane.PRICE }
+    val maximized = studies.solo?.takeIf { style.delta || it == FlowPane.PRICE }
     fun togglePane(pane: FlowPane) {
-        if (pane == FlowPane.PRICE && togglePrice != null) togglePrice()
-        else studies.solo = if (studies.solo == pane) null else pane
+        studies.solo = if (studies.solo == pane) null else pane
         cursor.point = null
     }
     val nav = LocalFlowNavigation.current?.bubble ?: remember(data.query.period) { FlowTime(continuous = true).apply { show(FlowPreset.SESSION) } }
@@ -181,8 +178,8 @@ internal fun BubbleChart(
                             yLabel = { spec.formatPrice(range.valueAt(it, spec.tickSize)) })
                         .flowGestures(
                         right = priceAxisWidth, bottom = timeAxisHeight,
-                        onPaneToggle = if (showDelta || maximized == FlowPane.PRICE) ({ togglePane(FlowPane.PRICE) })
-                            else LocalFlowFocus.current,
+                        onPaneToggle = if (showDelta || paneHeight > 0.dp || maximized == FlowPane.PRICE)
+                            ({ togglePane(FlowPane.PRICE) }) else null,
                         onZoom = { factor, x, y ->
                             selection = null
                             // Once horizontal spacing is full, wheel/pinch into individual prices.
@@ -209,8 +206,9 @@ internal fun BubbleChart(
                         BubblePlot(shown, period, levels, step, visible, spec, style, zones, active, history.last(), data.frame,
                             axis, range, gestures, indicators, win.start, markers, data.analysis.poc, inspector, ::select) { overlaps = it }
                     }
-                    if (maximized == FlowPane.PRICE && !fullPrice) RestoreFlowPane(Modifier.align(Alignment.TopStart)) { togglePane(FlowPane.PRICE) }
-                    if (legend != null && (fullPrice || maximized != FlowPane.PRICE)) {
+                    if (maximized == FlowPane.PRICE) RestoreFlowPane(Modifier.align(Alignment.BottomStart)
+                        .padding(start = 4.dp, bottom = 28.dp)) { togglePane(FlowPane.PRICE) }
+                    if (legend != null) {
                         Box(Modifier.align(Alignment.TopStart).padding(8.dp).widthIn(max = bubbleLegendWidth(chartWidth))) {
                             legend()
                         }
@@ -385,7 +383,7 @@ private fun BubblePlot(
     val measure = rememberTextMeasurer(cacheSize = 96)
     val selectNow by rememberUpdatedState(select)
     val hits = inspector.dots
-    val text = TextStyle(fontSize = 11.sp)
+    val text = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
     val label = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold)
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 5f)) }
     val axisStyle = LocalFlowAxisSettings.current
@@ -459,7 +457,7 @@ private fun BubblePlot(
         val lastY = y(last)
         val markLast = lastY in 0f..bottom && rows.isNotEmpty()
         val half = minOf(10.dp.toPx(), bottom / 2)
-        val line = minOf(maxOf(20.dp.toPx(), 15.sp.toPx() + 4.dp.toPx()), bottom / rows.size.coerceAtLeast(1))
+        val line = minOf(measure.measure("0", text).size.height + 6.dp.toPx(), bottom / rows.size.coerceAtLeast(1))
         val axisScale = PriceScale(range.low, range.high, 0f, bottom)
         val tags = flowAxisTags(tradeLayer.displayed, axisScale, bottom, line, 2.dp.toPx(),
             last.takeIf { markLast }, rows.size == 3)

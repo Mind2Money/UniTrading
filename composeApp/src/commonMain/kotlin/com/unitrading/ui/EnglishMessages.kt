@@ -4,6 +4,17 @@ package com.unitrading.ui
 internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     addLabels("""
 新建订单流|New order flow
+本地模板|Local templates
+本地订单流模板|Local order flow templates
+从开盘重新回补|Reload from open
+自定义过滤手数|Custom minimum volume
+常用手数|Volume presets
+无法读写模板，请重新打开并检查本地存储。|Cannot access templates. Reopen this dialog and check local storage.
+确认用当前设置覆盖模板？|Replace the template with your current settings?
+确认删除本地模板？|Delete this local template?
+保存气泡、足迹、过滤和副图设置。应用时保留当前品种和周期。|Save bubbles, footprints, filters and panes. Applying keeps your current symbol and timeframe.
+模板名称|Template name
+覆盖|Replace
 订单流设置未能保存，请检查本地存储空间。|Could not save order flow settings. Check local storage.
 左侧成交量分布|Volume profile on left
 下方 Delta 副图|Delta pane below

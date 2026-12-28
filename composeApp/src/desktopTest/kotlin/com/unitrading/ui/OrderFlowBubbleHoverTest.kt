@@ -162,6 +162,47 @@ class OrderFlowBubbleHoverTest {
         assertTrue(files.keys().none { files.read(it)?.contains("MESZ6") == true })
     }
 
+    @Test fun localTemplatesShareStyleAndVolumeButPreserveTabIdentityAndStudies() {
+        val files = MemorySnapshotStore()
+        fun shelf(id: String) = FlowViewStore(TradingRuntime(files).orderFlowStore(), id).templates
+        val saved = FlowControls().apply {
+            tab = FlowTool.BUBBLES
+            period = Timeframe.M5
+            minimum = 37
+            adjacentMs = null
+            bubble = bubble.copy(transparency = 67, profileWidth = 31, cvdCandles = true)
+            zones = zones.copy(upper = ZoneRule(BubbleShape.DIAMOND, minimum = 91, labelMinimum = 17))
+            footprint = footprint.copy(comparison = footprint.comparison.copy(minVolume = 43))
+            studies.toggle("CVD")
+            studies.toggle("pine-user-1")
+            frozen = sample().parts
+        }
+        shelf("a").update("ES 37", null, saved)
+        val shelf = shelf("b")
+        val template = shelf.read().getValue("ES 37")
+        assertTrue("seconds" !in template && "tab" !in template && "pine-user-1" !in template.toString())
+        val other = FlowControls().apply {
+            period = Timeframe.M1
+            studiesFor(FlowTool.BUBBLES).toggle("pine-user-2")
+            studies.solo = FlowPane.PRICE
+        }
+        shelf.applyTo(other, template)
+        assertEquals(Timeframe.M1, other.period)
+        assertEquals(FlowTool.FOOTPRINT, other.tab)
+        assertEquals(37L, other.minimum)
+        assertEquals(43L, other.footprint.comparison.minVolume)
+        assertNull(other.adjacentMs)
+        assertNull(other.studies.solo)
+        assertEquals(saved.bubble, other.bubble)
+        assertEquals(saved.zones, other.zones)
+        assertEquals(setOf("CVD", "pine-user-2"), other.studiesFor(FlowTool.BUBBLES).collapsed.keys.toSet())
+        other.minimum = 112L
+        val updated = shelf.update("ES 37", template, other).getValue("ES 37")
+        assertTrue(runCatching { shelf.update("ES 37", template, null) }.isFailure)
+        shelf.update("ES 37", updated, null)
+        assertTrue(shelf.read().isEmpty())
+    }
+
     @Test fun disposalFlushesTheLastEditBeforeDebounce() = runDesktopComposeUiTest {
         val files = MemorySnapshotStore()
         val a = TradingRuntime(files)

@@ -9,6 +9,7 @@ import com.unitrading.broker.marketdata.TradePacket
 import com.unitrading.broker.marketdata.TradeStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.time.TimeSource
 
 private const val TICK_BAR = 1
@@ -131,12 +132,15 @@ internal fun tapePage(parts: List<ProtoMessage>, spec: RithmicSpec, from: Long, 
  */
 internal class TapeJoin(private val day: CmeElectronicSession) {
     var started = false // Accessed only under the broker lock.
+    private val liveSeen = MutableStateFlow(false)
+    val hasLive get() = liveSeen.value
     private var firstLive = day.closeMs
     private var lastHistory = day.openMs - 1
 
     fun live(packet: TradePacket): TradePacket {
         val trade = packet.trades.firstOrNull() ?: return packet
         if (!day.contains(trade.timeMs) || trade.timeMs <= lastHistory) return TradePacket()
+        if (!liveSeen.value) liveSeen.value = true
         firstLive = minOf(firstLive, trade.timeMs)
         return packet
     }
@@ -169,7 +173,11 @@ internal suspend fun replayTapeDay(
     }
     var previousRequest: kotlin.time.TimeMark? = null
     var accepted = 0L
+    var earliest = cutoff
     var emptyRetries = 0
+    // A newly added contract can return a live tail while the earlier history is still
+    // warming up. Count trading time only, so a recess never looks like a missing hour.
+    val longSession = ranges.sumOf { (from, end) -> end - from } >= BASE_SLICE_MS
 
     suspend fun requestSlice(start: Long, end: Long): TapePage? {
         var retried = false
@@ -214,9 +222,12 @@ internal suspend fun replayTapeDay(
 
     stream.expectHistory()
     while (current()) {
-        var width = FIRST_SLICE_MS
+        // A retry is strictly older than the first accepted print. Never re-add a
+        // millisecond, even when the server includes the requested finish second.
+        val resumeBefore = earliest
+        var width = if (accepted == 0L) FIRST_SLICE_MS else BASE_SLICE_MS
         for ((from, cutoffMs) in ranges) {
-            var before = cutoffMs
+            var before = minOf(cutoffMs, resumeBefore)
             while (from < before && current()) {
                 val start = maxOf(from, ((before + 999) / 1_000) * 1_000 - width)
                 val pending = ArrayDeque<Pair<Long, Long>>()
@@ -233,6 +244,7 @@ internal suspend fun replayTapeDay(
                     }
                     if (page.trades.isNotEmpty() || page.incomplete) {
                         count += page.trades.size
+                        page.trades.minOfOrNull { it.timeMs }?.let { earliest = minOf(earliest, it) }
                         accepted += page.trades.size
                         stream.sendHistory { join.history(page) }
                     }
@@ -251,7 +263,8 @@ internal suspend fun replayTapeDay(
             }
         }
         if (!current()) return
-        if (accepted > 0 || ranges.isEmpty() || fromMs > stream.contract.tradingDay.openMs) {
+        val recentOnly = longSession && join.hasLive && earliest >= cutoff - FIRST_SLICE_MS
+        if ((accepted > 0 && !recentOnly) || ranges.isEmpty() || fromMs > stream.contract.tradingDay.openMs) {
             stream.historyState(TapeReplayStatus.FINISHED)
             return
         }
