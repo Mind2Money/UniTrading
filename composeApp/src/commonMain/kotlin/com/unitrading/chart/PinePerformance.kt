@@ -100,6 +100,7 @@ internal fun PinePerformanceDialog(configs: List<IndicatorConfig>, active: Set<S
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item {
                     Text("当前图表的计算耗时，不含行情等待和绘制。", style = type.bodySmall, color = colors.Muted)
+                    Text("P95 取最近 64 次计算，主图和请求显示本次执行根数。", style = type.bodySmall, color = colors.Muted)
                 }
                 items(configs, key = { it.id }) { config ->
                     val run = runs[config.id]
@@ -142,6 +143,20 @@ internal fun PinePerformanceDialog(configs: List<IndicatorConfig>, active: Set<S
                                 Metric("首次计算", durationText(run?.firstNanos))
                                 Metric("最近计算", durationText(run?.latestNanos))
                                 Metric("历史根数", run?.candles?.size?.toString() ?: "—")
+                            }
+                            run?.statistics?.let { stats ->
+                                val attempts = stats.hits + stats.misses
+                                val hitRate = if (attempts == 0L) "—" else "${stats.hits * 100 / attempts}%"
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                                    Metric("计算 P95", durationText(stats.p95Nanos))
+                                    Metric("调度与准备", durationText(stats.waitNanos))
+                                    Metric("主图 / 请求", "${stats.chartBars} / ${stats.targetBars}")
+                                }
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                                    Metric("目标缓存命中率", hitRate)
+                                    Metric("累计淘汰", stats.evictions.toString())
+                                    Metric("本次分配", stats.allocatedBytes?.let { "${(it + 512) / 1024} KiB" } ?: "—")
+                                }
                             }
                             val labels = remember(run?.requests, run?.crossRequests, language) { run?.feedLabels(language).orEmpty() }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

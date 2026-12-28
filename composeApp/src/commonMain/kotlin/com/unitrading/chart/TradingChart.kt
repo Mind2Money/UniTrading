@@ -437,7 +437,7 @@ fun TradingChart(
         is ChartPaneTarget.Indicator -> splitPanes.filter { it.config.id == focusedPane.id }
     }
     val pineOverlays = remember(computedIndicators) { overlays.mapNotNull { it.pine } }
-    val pineCandleTints = remember(pineOverlays) { pineOverlays.asReversed().filter { pane -> pane.result.barColors.any { it != null } } }
+    val pineCandleTints = remember(pineOverlays) { pineOverlays.asReversed().filter { pane -> pane.result.barColorSamples.hasColor } }
     val pineGeometryLimit = 16_000 / ((if (showPricePane) pineOverlays.size else 0) + panes.count { it.pine != null }).coerceAtLeast(1)
     val pineConfigs = remember(configuredIndicators) { configuredIndicators.filter { it.kind == IndicatorKind.PINE } }
     var showPinePerformance by remember(accountKey, viewKey, pineConfigs.isEmpty(), rangeBars != null) { mutableStateOf(false) }

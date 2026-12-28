@@ -260,6 +260,13 @@ Pine 性能|Pine performance
 首次计算|First run
 最近计算|Latest run
 历史根数|History bars
+计算 P95|P95 time
+调度与准备|Queue & prep
+主图 / 请求|Chart / target
+目标缓存命中率|Target hit rate
+累计淘汰|Evictions
+本次分配|Allocated
+P95 取最近 64 次计算，主图和请求显示本次执行根数。|P95 uses up to 64 runs. Chart / target shows bars evaluated in the latest run.
 跨周期请求|Timeframe requests
 运行出错|Error
 后台运行|Hidden · running

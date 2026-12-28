@@ -67,6 +67,7 @@ import com.unitrading.chart.ChartStyleMenu
 import com.unitrading.chart.ChartChrome
 import com.unitrading.chart.ChartAlertActions
 import com.unitrading.chart.ChartPineState
+import com.unitrading.chart.PineMarketSnapshots
 import com.unitrading.chart.LocalChartPineState
 import com.unitrading.chart.ChartPaneSynchronization
 import com.unitrading.chart.ChartSyncWorkspace
@@ -115,11 +116,9 @@ private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, v
 
 private class OpenChartData(val pine: ChartPineState) {
     var history: Pair<TabHistoryKey, DesktopOlderHistory>? = null
-    val warmup = PineWarmupCache()
 
     fun release() {
         pine.clear()
-        warmup.clear()
         history?.second?.dispose()
         history = null
     }
@@ -798,6 +797,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val pineCrossRequests = remember(chartFeed) { mutableStateMapOf<String, Set<Pair<String, Timeframe>>>() }
         val pineWarmupLimits = remember(chartFeed) { mutableStateMapOf<String, Int>() }
         val pineFootprintCharts = remember(chartFeed) { mutableStateMapOf<String, Boolean>() }
+        val pineSnapshots = remember(chartFeed) { PineMarketSnapshots() }
+        val pineWarmups = remember(chartFeed) { PineWarmupCache() }
         val openChartData = remember(chartFeed) { mutableMapOf<String, OpenChartData>() }
         val openChartIds = workspaceOrder.flatMap(::splitIds).toSet()
         LaunchedEffect(chartFeed, openChartIds) {
@@ -810,7 +811,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 pineFootprintCharts.remove(id)
             }
         }
-        DisposableEffect(chartFeed) { onDispose { openChartData.values.forEach(OpenChartData::release) } }
+        DisposableEffect(chartFeed) {
+            onDispose {
+                openChartData.values.forEach(OpenChartData::release)
+                pineWarmups.clear()
+            }
+        }
         val timeCharts = watchedCharts.filter { rangeTicksFor(it.id) == null }
         val securityCharts = timeCharts.flatMap { slot ->
             pineSecurityRequests[slot.id].orEmpty().map { frame -> slot.copy(timeframe = frame) } +
@@ -1977,7 +1983,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 val narrowPhoneCloud = phoneScreen && maxWidth < 400.dp && LocalCommunity.current?.mobile == true
                 val chartView: @Composable (String, Modifier, Boolean) -> Unit = { chartId, m, shared ->
-                    val chartData = remember(openChartData, chartId) { openChartData.getOrPut(chartId) { OpenChartData(ChartPineState(scope)) } }
+                    val chartData = remember(openChartData, chartId) { openChartData.getOrPut(chartId) { OpenChartData(ChartPineState(scope, pineSnapshots)) } }
                     val active = chartId == workingChart
                     val chartWorkspace = workspaceOf(chartId)
                     val appearance = chartPreferences.displayFor(chartWorkspace)
@@ -2085,7 +2091,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
                     }
                     val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected }?.let { it to resetRevision },
-                        shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles, chartData.warmup) { frame, from, until ->
+                        shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles, pineWarmups) { frame, from, until ->
                         if (chartFeed is TradovateBroker) chartFeed.pineHistory(shownInstrument.symbol, frame, from, until)
                         else chartFeed.observedHistory(shownInstrument.symbol, frame, from, until, ApiSource.INDICATOR)
                     }

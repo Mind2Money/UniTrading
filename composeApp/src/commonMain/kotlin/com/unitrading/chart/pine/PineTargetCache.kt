@@ -6,7 +6,7 @@ import com.unitrading.broker.Instrument
 internal typealias PineTargetSeries = Pair<List<PineSecurityWindow>, List<Any?>>
 
 internal data class PineTargetPlan(val script: PineScript, val nested: Boolean, val intrabar: Boolean,
-    val incremental: Boolean = false, val peerIncremental: Boolean = false)
+    val incremental: Boolean = false, val peerIncremental: Boolean = false, val lowerColumns: Int = 0)
 
 internal data class PineTargetCheckpoint(val runtime: PineRuntime, val nextBar: Int, val seeds: PineIntrabarState,
     val estimatedBytes: Long,
@@ -33,7 +33,10 @@ internal class PineTargetCache(
     private val peerBudgetBytes: Long = checkpointBudgetBytes,
 ) {
     private data class Entry(val signature: PineTargetSignature, val candles: List<Candle>, val evaluation: PineTargetEvaluation,
-        val cost: Long, val clock: Long?, val lostCheckpoint: Boolean, val peer: Boolean)
+        val cost: Long, val clock: Long?, val lostCheckpoint: Boolean, val peer: Boolean, val pageBytes: Long = 0L) {
+        val bytes get() = evaluation.checkpoint?.estimatedBytes ?: pageBytes
+        val disposable get() = pageBytes > 0 || evaluation.checkpoint?.calculationFeed != null
+    }
     private val entries = linkedMapOf<PineTargetSite, Entry>()
     private var used = 0L
     var checkpointBytes = 0L
@@ -66,6 +69,71 @@ internal class PineTargetCache(
         checkpointBytes = 0L
     }
 
+    private fun remove(site: PineTargetSite): Entry? = entries.remove(site)?.also {
+        used -= it.cost
+        checkpointBytes -= it.bytes
+    }
+
+    private fun store(site: PineTargetSite, entry: Entry, checkpointLost: () -> Unit) {
+        entries[site] = entry
+        used += entry.cost
+        checkpointBytes += entry.bytes
+        while (entries.size > 8 || exceedsBudget()) {
+            // Disposable calculations must never displace a varip snapshot.
+            val discard = entries.entries.firstOrNull { it.value.disposable }
+            val evicted = remove(discard?.key ?: entries.keys.first()) ?: error("Missing cache entry")
+            evictions++
+            if (!evicted.disposable && evicted.evaluation.checkpoint != null) checkpointLost()
+        }
+    }
+
+    /**
+     * Plain lower-timeframe numbers need no interpreter checkpoint. Charge the immutable pages
+     * to the existing byte budget instead of counting boxed tuple cells against CELL_LIMIT.
+     * A new page can be built from a suffix only with an unchanged, non-shifting history.
+     */
+    fun lowerSeries(site: PineTargetSite, signature: PineTargetSignature, candles: List<Candle>,
+        asOf: Long, columns: Int, compute: (Int) -> PineTargetSeries): PineTargetSeries {
+        val old = entries[site]
+        if (old?.clock != null && asOf < old.clock && old.signature.copy(confirmed = signature.confirmed) == signature) {
+            misses++
+            return compute(0)
+        }
+        var retained = 0
+        if (old != null && old.pageBytes > 0 && old.signature == signature && candles.size >= old.candles.size) {
+            val last = old.candles.lastIndex
+            val window = old.evaluation.series.first.last()
+            val sameSize = candles.size == old.candles.size
+            if (sameSize && candles.last() == old.candles.last() && pineSamePrefix(old.candles, candles, last)) {
+                hits++
+                entries.remove(site)
+                entries[site] = old.copy(clock = asOf)
+                return old.evaluation.series
+            }
+            if (!signature.confirmed && old.clock != null && old.clock >= window.start) {
+                if (sameSize && candles.last().timeMs == window.start && asOf < window.end &&
+                    pineSamePrefix(old.candles, candles, last)) retained = last
+                else if (!sameSize && candles[last + 1].timeMs >= window.end &&
+                    pineSamePrefix(old.candles, candles, last + 1)) retained = last + 1
+            }
+        }
+        // Includes the source Candle, window, row wrappers, references and boxed numbers.
+        val bytes = 1024L + candles.size * (192L + columns * 32L)
+        misses++
+        if (bytes > checkpointBudgetBytes) retained = 0
+        val suffix = compute(retained)
+        remove(site)
+        if (bytes > checkpointBudgetBytes) return suffix
+        val prior = old?.evaluation?.series
+        val windows = PineLowerPages.append(prior?.first, retained, suffix.first)
+        val values = PineLowerPages.append(prior?.second, retained, suffix.second)
+        val source = if (candles is PineBarSnapshot && candles.cacheable) candles
+            else PineLowerPages.append(old?.candles, retained, candles.subList(retained, candles.size))
+        val saved = PineTargetEvaluation(windows to values)
+        store(site, Entry(signature, source, saved, 0L, asOf, false, false, bytes)) {}
+        return saved.series
+    }
+
     fun series(site: PineTargetSite, signature: PineTargetSignature, candles: List<Candle>, asOf: Long?,
         peer: Boolean = false, checkpointLost: () -> Unit,
         compute: (PineTargetEvaluation?) -> PineTargetEvaluation): PineTargetSeries {
@@ -77,16 +145,15 @@ internal class PineTargetCache(
             misses++
             return compute(null).series
         }
-        val hit = entries.remove(site)
+        val hit = remove(site)
         if (hit != null) {
-            if (hit.signature == signature && hit.candles == candles && (hit.evaluation.checkpoint == null || asOf != null)) {
+            if (hit.signature == signature && hit.candles.size == candles.size && pineSamePrefix(hit.candles, candles, candles.size) &&
+                (hit.evaluation.checkpoint == null || asOf != null)) {
                 hits++
-                entries[site] = if (asOf == hit.clock) hit else hit.copy(clock = asOf)
+                store(site, if (asOf == hit.clock) hit else hit.copy(clock = asOf), checkpointLost)
                 if (hit.lostCheckpoint) checkpointLost()
                 return hit.evaluation.series
             }
-            used -= hit.cost
-            checkpointBytes -= hit.evaluation.checkpoint?.estimatedBytes ?: 0L
         }
         misses++
         // Only this call, symbol and resolution own the checkpoint. A history repair or
@@ -99,7 +166,8 @@ internal class PineTargetCache(
                 return@takeIf false
             fun offset(size: Int) = if (site.barsCount == 0) 0 else maxOf(0, size - site.barsCount)
             val start = offset(candles.size)
-            start == offset(entry.candles.size) && (start until start + checkpoint.nextBar).all { candles[it] == entry.candles[it] }
+            start == offset(entry.candles.size) && if (start == 0) pineSamePrefix(entry.candles, candles, checkpoint.nextBar)
+                else (start until start + checkpoint.nextBar).all { candles[it] == entry.candles[it] }
         }
         val result = compute(prior?.evaluation)
         val checkpoint = result.checkpoint
@@ -116,19 +184,8 @@ internal class PineTargetCache(
         if (lost) checkpointLost()
         if (cost <= cellLimit) {
             val saved = if (oversized) result.copy(checkpoint = null) else result
-            entries[site] = Entry(signature, shared ?: candles.toList(), saved, cost, asOf, lost, peerState)
-            used += cost
-            checkpointBytes += saved.checkpoint?.estimatedBytes ?: 0L
-            while (entries.size > 8 || exceedsBudget()) {
-                val discard = entries.entries.firstOrNull { it.value.evaluation.checkpoint?.calculationFeed != null }
-                val evicted = entries.remove(discard?.key ?: entries.keys.first()) ?: error("Missing cache entry")
-                used -= evicted.cost
-                evictions++
-                evicted.evaluation.checkpoint?.let {
-                    checkpointBytes -= it.estimatedBytes
-                    if (it.calculationFeed == null) checkpointLost()
-                }
-            }
+            val stored = shared ?: if (candles is PineBarSnapshot && candles.cacheable) candles else candles.toList()
+            store(site, Entry(signature, stored, saved, cost, asOf, lost, peerState), checkpointLost)
         }
         return result.series
     }
@@ -140,7 +197,7 @@ internal class PineTargetCache(
             return true
         if (checkpointBytes <= checkpointBudgetBytes) return false
         if (checkpointBytes > peerBudgetBytes) return true
-        return entries.values.sumOf { if (it.peer) 0L else it.evaluation.checkpoint?.estimatedBytes ?: 0L } > checkpointBudgetBytes
+        return entries.values.sumOf { if (it.peer) 0L else it.bytes } > checkpointBudgetBytes
     }
 
     companion object {

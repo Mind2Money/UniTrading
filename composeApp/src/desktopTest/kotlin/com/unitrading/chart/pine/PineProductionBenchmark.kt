@@ -126,6 +126,41 @@ internal object PineProductionBenchmark {
         return (after - before) / readers.size
     }
 
+    /** Measure single-row updates separately from the chart renderer and explicit flat-array exports. */
+    private fun realtimeCase(name: String, data: Market, lower: Boolean, clockOnly: Boolean, body: String) = buildJsonObject {
+        val chart = if (lower) data.feed else data.bars
+        val resolution = if (lower) target else minute
+        val compiled = compilePine("//@version=6\nindicator(\"Realtime\", overlay=true, calc_bars_count=${chart.size})\n$body")
+        val live = PineRealtimeSession(compiled, instrument, resolution, 0, 0, emptyMap())
+        val cache = PineTargetCache.forChart(false)
+        val metrics = PineExecutionMetrics()
+        val feeds = if (lower) mapOf(minute to data.bars) else emptyMap()
+        val opened = data.bars.last().timeMs + 1_000L
+        fun tick(i: Int) {
+            val bars = if (clockOnly) chart else revise(chart, i + 1L)
+            val sources = if (lower && !clockOnly) mapOf(minute to revise(data.bars, i + 1L)) else feeds
+            val now = opened + if (clockOnly) i * 1_000L else i.toLong()
+            val context = PineSecurityContext(sources, asOf = now, targetCache = cache).also { it.executionMetrics = metrics }
+            val result = checkNotNull(live.update(bars, true, false, context))
+            val values = result.plots.first().samples
+            check(values[values.lastIndex].isFinite())
+        }
+        repeat(12, ::tick)
+        val beforeChart = metrics.chartBars
+        val beforeTarget = metrics.targetBars
+        val beforeHits = cache.hits
+        val beforeMisses = cache.misses
+        put("case", name)
+        put("chart_bars", chart.size)
+        put("source_bars", if (lower) data.bars.size else 0)
+        // 52 seconds including warm-up, without crossing the next 1-minute boundary.
+        put("updates", sample(if (lower) 40 else samples) { tick(it + 12) })
+        put("chart_bars_evaluated", metrics.chartBars - beforeChart)
+        put("target_bars_evaluated", metrics.targetBars - beforeTarget)
+        put("target_cache_hits", cache.hits - beforeHits)
+        put("target_cache_misses", cache.misses - beforeMisses)
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         require(args.size == 2) { "pineProductionBenchmark <tested revision> <output JSON>" }
@@ -141,6 +176,7 @@ internal object PineProductionBenchmark {
                 put("max_heap_bytes", Runtime.getRuntime().maxMemory())
                 put("arguments", JsonArray(ManagementFactory.getRuntimeMXBean().inputArguments.map(::JsonPrimitive)))
             })
+            put("tick_read", "paged_last_sample")
             put("workloads", buildJsonArray {
                 for (count in listOf(5000, 10_000, 20_000)) {
                     val data = market(count)
@@ -174,7 +210,8 @@ internal object PineProductionBenchmark {
                         val feed = revise(data.feed, (i + 1) * 25L)
                         val context = data.context(cache, feed, meter, i + 1L)
                         val result = checkNotNull(live.update(revise(data.bars, (i + 1) * 25L), true, false, context))
-                        check(result.plots.single().values.last().isFinite())
+                        val plot = result.plots.single().samples
+                        check(plot[plot.lastIndex].isFinite())
                         drawings = result.drawings.size
                         subscriptions += context.crossRequested.size + context.requested.size
                     }
@@ -202,6 +239,19 @@ internal object PineProductionBenchmark {
                     })
                     println("Production benchmark $count bars, $samples ticks")
                 }
+            })
+            put("realtime_cases", buildJsonArray {
+                val minutes = market(5_000)
+                val body = """
+                    [o,h,l,c,v] = request.security_lower_tf("", "1", [open,high,low,close,volume])
+                    plot(o.first() + h.max() + l.min() + c.last() + v.sum())
+                """.trimIndent()
+                add(realtimeCase("lower_ohlcv", minutes, true, false, body))
+                add(realtimeCase("lower_ohlcv_clock", minutes, true, true, body))
+                val candles = market(20_000)
+                val visual = "plot(close)\nplotcandle(open,high,low,close"
+                add(realtimeCase("candles", candles, false, false, "$visual)"))
+                add(realtimeCase("candles_show_last", candles, false, false, "$visual,show_last=100)"))
             })
         }
         File(args[1]).apply { parentFile?.mkdirs(); writeText("$report\n") }
