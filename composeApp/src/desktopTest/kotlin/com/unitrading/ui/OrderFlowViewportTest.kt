@@ -48,6 +48,26 @@ class OrderFlowViewportTest {
         assertEquals(40, nav.window(loaded, 40).count)
     }
 
+    @Test fun wheelOnLiveBarKeepsTheIntendedWidthWhenHistoryArrives() {
+        val times = (1L..100L).toList()
+        for ((initial, minimum) in listOf(6 to 1, 42 to 3)) {
+            val nav = FlowTime()
+            val live = nav.window(times.takeLast(1), initial, minimum)
+            assertEquals(1, live.count)
+            live.zoom(.8f, .75f)
+            live.zoom(1.2f, .25f)
+            val filled = nav.window(times, initial, minimum)
+            assertEquals(initial, filled.count)
+            assertEquals(times.size, filled.end)
+            assertTrue(filled.following)
+
+            // Also preserve a prior user zoom if a temporary one-bar snapshot replaces the tape.
+            filled.zoom(2f, .5f)
+            nav.window(times.takeLast(1), initial, minimum).zoom(.8f, .5f)
+            assertEquals(initial / 2, nav.window(times, initial, minimum).count)
+        }
+    }
+
     @Test fun partialWheelAndSmallDragsAccumulateWithinOneFrame() {
         val nav = FlowTime()
         val times = (1L..50L).toList()

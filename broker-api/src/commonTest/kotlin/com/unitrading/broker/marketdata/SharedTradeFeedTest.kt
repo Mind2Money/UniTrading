@@ -99,6 +99,52 @@ class SharedTradeFeedTest {
         assertTrue(frames.size < 10)
     }
 
+    @Test fun historyAtTheDecodeBoundaryAndTheNextSuspendedPageBothReachTheChart() = runTest {
+        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, MutableStateFlow(catalog()), now = { 121_000L }) {}
+        feed.connected()
+        val frames = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { feed.orderFlow(front.symbol, OrderFlowSettings(bubbles = null)).toList(frames) }
+        runCurrent()
+        val stream = feed.requested().values.single()
+        val live = TradePacket(listOf(MarketTrade(121_000L, 100, 1, Side.BUY)))
+        stream.offer { live }
+        runCurrent() // The worker holds packet 1 and is waiting for its first publication.
+        repeat(4095) { stream.offer { live } }
+        // Packet 4097 fills the final queue slot. It must not be consumed by a lookahead
+        // after the worker has already decoded its 4096th packet.
+        stream.sendHistory { TradePacket(listOf(MarketTrade(1_000L, 100, 7, Side.SELL))) }
+        val nextPage = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            stream.sendHistory { TradePacket(listOf(MarketTrade(61_000L, 100, 9, Side.SELL))) }
+        }
+        assertTrue(nextPage.isActive)
+        advanceTimeBy(301)
+        assertTrue(nextPage.isCompleted && !nextPage.isCancelled)
+        val frame = frames.last()
+        assertFalse(frame.gap)
+        assertEquals(listOf(7L, 9L, 4096L), frame.analysis.bars.map { it.totalVolume })
+    }
+
+    @Test fun closingTheLastReaderCancelsASuspendedHistoryPage() = runTest {
+        val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, MutableStateFlow(catalog()), now = { 1000L }) {}
+        feed.connected()
+        val reader = backgroundScope.launch { feed.trades(front.symbol).collect() }
+        runCurrent()
+        val stream = feed.requested().values.single()
+        stream.offer { TradePacket() }
+        runCurrent()
+        repeat(4096) { stream.offer { TradePacket() } }
+        var decoded = false
+        val pending = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            stream.sendHistory { decoded = true; TradePacket() }
+        }
+        assertTrue(pending.isActive)
+        reader.cancelAndJoin()
+        runCurrent()
+        assertTrue(pending.isCancelled)
+        assertFalse(decoded)
+        assertTrue(feed.requested().isEmpty())
+    }
+
     @Test fun concurrentSourcesAndContractsNeverShareState() = runTest {
         val catalog = MutableStateFlow(catalog())
         val a = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { 1000L }) {}

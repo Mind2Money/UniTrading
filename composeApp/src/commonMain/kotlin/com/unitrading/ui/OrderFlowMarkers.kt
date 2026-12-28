@@ -54,39 +54,25 @@ internal fun DrawScope.drawFlowMarker(shape: BubbleShape, center: Offset, radius
     drawPath(path, tint, style = edge)
 }
 
-/**
- * Allow a marker to move only within a small neighbourhood. Reserve its entire bounding box so
- * subsequent shapes and labels cannot paint over it. A displaced marker keeps a leader to the print.
+/** Reserve only the visible part of a centered marker, including markers on plot edges.
+ * The caller visits the selection first, then larger groups. A collision hides a lower
+ * priority group on the chart without changing its execution price or candle.
  */
-internal class FlowMarkerSlots(private val width: Float, private val height: Float, private val density: Float) {
+internal class FlowMarkerSlots(width: Float, height: Float, density: Float) {
     private val step = 3f * density
     private val columns = (width / step).toInt() + 1
-    private val occupied = BooleanArray(columns * ((height / step).toInt() + 1))
+    private val rows = (height / step).toInt() + 1
+    private val occupied = BooleanArray(columns * rows)
 
-    private fun claim(x: Float, y: Float, r: Float): Boolean {
-        if (x < r || y < r || x > width - r || y > height - r) return false
-        val left = ((x - r) / step).toInt()
-        val right = ((x + r) / step).toInt().coerceAtMost(columns - 1)
-        val top = ((y - r) / step).toInt()
-        val bottom = ((y + r) / step).toInt().coerceAtMost(occupied.size / columns - 1)
+    fun claim(center: Offset, radius: Float): Boolean {
+        val left = ((center.x - radius) / step).toInt().coerceAtLeast(0)
+        val right = ((center.x + radius) / step).toInt().coerceAtMost(columns - 1)
+        val top = ((center.y - radius) / step).toInt().coerceAtLeast(0)
+        val bottom = ((center.y + radius) / step).toInt().coerceAtMost(rows - 1)
         for (row in top..bottom) {
             for (i in row * columns + left..row * columns + right) if (occupied[i]) return false
         }
         for (row in top..bottom) occupied.fill(true, row * columns + left, row * columns + right + 1)
         return true
-    }
-
-    fun place(anchor: Offset, radius: Float, zone: BubbleZone): Offset {
-        val x = anchor.x.coerceIn(radius, width - radius)
-        val y = anchor.y.coerceIn(radius, height - radius)
-        if (claim(x, y, radius)) return Offset(x, y)
-        val reach = minOf(40f * density, radius + maxOf(radius, 14f * density) + step)
-        val dy = if (zone == BubbleZone.LOWER) reach else -reach
-        for (i in 0..7) {
-            val px = when (i) { 0, 1 -> x; 2, 4, 6 -> x + reach; else -> x - reach }
-            val py = when (i) { 2, 3 -> y; 0, 4, 5 -> y + dy; else -> y - dy }
-            if (claim(px, py, radius)) return Offset(px, py)
-        }
-        return Offset.Unspecified
     }
 }

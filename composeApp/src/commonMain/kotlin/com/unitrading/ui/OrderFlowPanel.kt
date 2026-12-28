@@ -173,6 +173,8 @@ internal fun OrderFlowPanel(
         // A paused display must not carry any rows across a reconnect, contract change or session boundary.
         val contract = data.frame.contract
         LaunchedEffect(contract) { controls.frozen = null }
+        val replay = contract?.let { (source as? TapeReplaySource)?.replayFor(it) }
+        val progress = if (replay != null) key(replay) { replay.replayStatus.collectAsState().value } else null
         val c = TradingColors
         BoxWithConstraints(modifier.fillMaxSize().background(c.Surface).testTag("order-flow-panel")) {
             val compact = maxHeight < 430.dp
@@ -186,7 +188,9 @@ internal fun OrderFlowPanel(
                 val plotted = if (menu != null && timed && configs.isNotEmpty() && data.candles.isNotEmpty())
                     key(menu, contract, data.query.period) { rememberFlowIndicators(menu, configs, data, spec) } else null
                 Column(Modifier.fillMaxSize()) {
-                    FlowHeader(controls, data, narrow, veryShort, onClose, menu.takeIf { timed })
+                    FlowHeader(controls, data, narrow, veryShort, onClose, menu.takeIf { timed }, progress) {
+                        replay?.retryReplay()
+                    }
                     DividerLine()
                     if (!veryShort) {
                         FlowSummary(data, spec, compact, tight, tiny)
@@ -220,6 +224,9 @@ internal fun OrderFlowPanel(
                             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             FlowText(if (source.provider == MarketProvider.TRADOVATE) "TDV" else "Rithmic", color = c.Accent, size = 11, strong = true)
                             if (data.frame.gap || data.frame.truncated) FlowText("数据不完整", color = c.Caution, size = 11)
+                            if (progress != null && data.candles.isNotEmpty()) {
+                                FlowText("首柱 " + quoteTime(data.candles.first().timeMs).take(5), color = c.Muted, size = 11)
+                            }
                             contract?.let { FlowText("交易日开盘 ${dateTime(it.tradingDay.openMs)} UTC", color = c.Muted, size = 11) }
                             FlowText("${data.prints} 笔", color = c.Muted, size = 11)
                             if (!tight) FlowText("数量为张 · 未知方向不计入 Delta", color = c.Muted, size = 11)
@@ -244,16 +251,41 @@ private fun Waiting(status: TapeStatus) {
 }
 
 @Composable
-private fun FlowHeader(s: Controls, data: FlowView, narrow: Boolean, short: Boolean, close: () -> Unit, menu: FlowIndicatorMenu?) {
+private fun FlowHeader(
+    s: Controls, data: FlowView, narrow: Boolean, short: Boolean, close: () -> Unit, menu: FlowIndicatorMenu?,
+    progress: TapeReplayStatus?, retry: () -> Unit,
+) {
     val c = TradingColors
     val split = LocalFlowSplit.current
-    val status = when (data.frame.status) {
+    val recovering = progress?.canRetry == true
+    val history = when (progress) {
+        TapeReplayStatus.LOADING -> "历史回补中"
+        TapeReplayStatus.RETRYING -> "历史重试中"
+        TapeReplayStatus.EMPTY -> "历史无返回"
+        TapeReplayStatus.REJECTED -> "历史请求被拒"
+        TapeReplayStatus.TIMEOUT -> "历史请求超时"
+        TapeReplayStatus.INVALID -> "历史数据异常"
+        TapeReplayStatus.FAILED -> "历史回补失败"
+        else -> null
+    }
+    val status = history ?: when (data.frame.status) {
         TapeStatus.LIVE -> "实时"
         TapeStatus.WAITING_FOR_CONTRACT -> "待确认"
         TapeStatus.DISCONNECTED -> "连接中断"
         TapeStatus.CLOSED -> "休市"
         TapeStatus.SUBSCRIBING -> "加载中"
         TapeStatus.UNAVAILABLE -> "不可用"
+    }
+    @Composable fun statusLabel() {
+        val tint = when {
+            recovering -> c.Caution
+            history != null -> c.Accent
+            data.frame.status == TapeStatus.LIVE -> c.Profit
+            else -> c.Muted
+        }
+        Box(Modifier.size(6.dp).background(tint, RoundedCornerShape(50)))
+        FlowText(status, Modifier.testTag("orderflow-status").padding(horizontal = 6.dp), tint, 11)
+        if (recovering) FlowChip("重试历史", true, "flow-retry-history", retry)
     }
     val bubble = s.tab == Tool.BUBBLES && !s.grid
     val settings = s.tab == Tool.FOOTPRINT || s.tab == Tool.BUBBLES
@@ -264,10 +296,7 @@ private fun FlowHeader(s: Controls, data: FlowView, narrow: Boolean, short: Bool
         }
         if (!narrow || short) FlowTabs(s, Modifier.weight(1f), !short)
         else Spacer(Modifier.weight(1f))
-        if (!short && !narrow) {
-            Box(Modifier.size(6.dp).background(if (data.frame.status == TapeStatus.LIVE) c.Profit else c.Muted, RoundedCornerShape(50)))
-            FlowText(status, Modifier.testTag("orderflow-status").padding(horizontal = 6.dp), c.Muted, 11)
-        }
+        if ((!short && !narrow) || (short && history != null)) statusLabel()
         split?.let {
             val icon = if (it.expanded) AppIcons.FullscreenExit else AppIcons.Fullscreen
             val label = if (it.expanded) "主图并排" else "独立查看"
@@ -291,8 +320,7 @@ private fun FlowHeader(s: Controls, data: FlowView, narrow: Boolean, short: Bool
     }
     if (narrow && !short) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         FlowTabs(s, Modifier.weight(1f), false)
-        FlowText(status, Modifier.testTag("orderflow-status").padding(horizontal = 6.dp),
-            if (data.frame.status == TapeStatus.LIVE) c.Profit else c.Muted, 11)
+        statusLabel()
     }
 }
 

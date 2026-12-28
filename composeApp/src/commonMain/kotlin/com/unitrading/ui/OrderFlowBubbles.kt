@@ -161,7 +161,16 @@ internal fun BubbleChart(
                             padX, range, gestures, indicators, win.start, ::select) { overlaps = it }
                         if (active != null) {
                             key(active.id) {
-                                BubbleDetail(active, spec, data, Modifier.align(Alignment.BottomStart)) { selection = null }
+                                // Keep the selected trade visible when it is near a corner.
+                                val left = active.markerMs < shown[shown.size / 2].timeMs
+                                val top = range.fraction(active.price) < .5f
+                                val corner = when {
+                                    left && top -> Alignment.BottomEnd
+                                    left -> Alignment.TopEnd
+                                    top -> Alignment.BottomStart
+                                    else -> Alignment.TopStart
+                                }
+                                BubbleDetail(active, spec, data, Modifier.align(corner)) { selection = null }
                             }
                         } else if (visible.isEmpty()) {
                             FlowText(if (rows.isEmpty()) "暂无达标成交，可降低门槛" else "此时段暂无达标成交",
@@ -277,9 +286,8 @@ private fun BubbleDetail(item: TradeBubble, spec: Instrument, data: FlowView, mo
 }
 
 private class Dot(
-    var bubble: TradeBubble, var anchor: Offset, val zone: BubbleZone, val sibling: Dot?,
+    var bubble: TradeBubble, var center: Offset, var zone: BubbleZone,
 ) {
-    var center = anchor
     var radius = 0f
 }
 
@@ -324,7 +332,7 @@ private fun BubblePlot(
             return@Canvas
         }
         val slot = right * (1f - 2 * padX) / bars.size
-        fun x(index: Int, part: Float = .5f) = right * padX + (index + part) * slot
+        fun x(index: Int) = right * padX + (index + .5f) * slot
         fun y(p: Long) = bottom * range.fraction(p)
         fun DrawScope.caption(value: String, at: Offset, color: Color, bold: Boolean = false) {
             val layout = measure.measure(value, if (bold) label else text)
@@ -379,34 +387,33 @@ private fun BubblePlot(
                 onOverlap(0)
                 return@clipRect
             }
-            // Preselect only near-coincident events. A buy, a sell and an unknown (and distinct
-            // candle locations) retain separate candidates even when their pixel coordinates match.
-            val pitch = 9.dp.toPx()
+            // Time chooses a candle, never a fractional x within it. The wick, marker
+            // and hit target use one x coordinate. The marker y is the execution price.
+            val pitch = 6.dp.toPx()
             val columns = (right / pitch).toInt() + 1
             val clusters = arrayOfNulls<Dot>(columns * ((bottom / pitch).toInt() + 1))
             val candidates = mutableListOf<Dot>()
             var index = 0
             var inView = 0
             for (b in points) {
-                while (index < bars.lastIndex && bars[index + 1].timeMs <= b.markerMs) index++
+                val candleTime = b.markerMs.floorDiv(period) * period
+                while (index < bars.lastIndex && bars[index].timeMs < candleTime) index++
                 val bar = bars[index]
+                if (bar.timeMs != candleTime) continue
                 val py = y(b.price)
                 if (py !in 0f..bottom) continue
                 inView++
-                val px = x(index, (b.markerMs - bar.timeMs).toFloat() / period)
+                val px = x(index)
                 val cell = (py / pitch).toInt() * columns + (px / pitch).toInt()
-                val zone = bar.bubbleZone(b.price)
-                var previous = clusters[cell]
-                while (previous != null && (previous.zone != zone || previous.bubble.side != b.side)) {
-                    previous = previous.sibling
-                }
+                val previous = clusters[cell]
                 if (previous == null) {
-                    val dot = Dot(b, Offset(px, py), zone, clusters[cell])
+                    val dot = Dot(b, Offset(px, py), bar.bubbleZone(b.price))
                     clusters[cell] = dot
                     candidates.add(dot)
                 } else if (active?.id == b.id || (previous.bubble.id != active?.id && previous.bubble.size < b.size)) {
                     previous.bubble = b
-                    previous.anchor = Offset(px, py)
+                    previous.center = Offset(px, py)
+                    previous.zone = bar.bubbleZone(b.price)
                 }
             }
             // The selection always owns the first slot, then larger trades take priority. The
@@ -424,20 +431,13 @@ private fun BubblePlot(
                     (if (wide) maxOf(9f, 3.2f * digits + 3) else 4f * digits + 6).sp.toPx()
                 } else 4.dp.toPx()
                 dot.radius = minOf(maxRadius, maxOf(natural, minimum))
-                dot.center = slots.place(dot.anchor, dot.radius, dot.zone)
-                if (dot.center != Offset.Unspecified) hits.add(dot)
+                if (slots.claim(dot.center, dot.radius)) hits.add(dot)
             }
             onOverlap(inView - hits.size)
             val chosen = hits.firstOrNull()?.takeIf { it.bubble.id == active?.id }
             if (chosen != null) {
-                drawLine(c.Muted, Offset(chosen.anchor.x, 0f), Offset(chosen.anchor.x, bottom), pathEffect = dash)
-                drawLine(c.Muted, Offset(0f, chosen.anchor.y), Offset(right, chosen.anchor.y), pathEffect = dash)
-            }
-            for (d in hits) {
-                if (d.anchor == d.center) continue
-                val color = zones[d.zone].color(c, d.bubble.side)
-                drawLine(color.copy(alpha = .68f), d.anchor, d.center, 1.dp.toPx())
-                drawCircle(color, 1.6.dp.toPx(), d.anchor)
+                drawLine(c.Muted, Offset(chosen.center.x, 0f), Offset(chosen.center.x, bottom), pathEffect = dash)
+                drawLine(c.Muted, Offset(0f, chosen.center.y), Offset(right, chosen.center.y), pathEffect = dash)
             }
             for (d in hits) {
                 val rule = zones[d.zone]

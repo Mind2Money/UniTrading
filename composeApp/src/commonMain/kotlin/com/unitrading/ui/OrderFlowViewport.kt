@@ -55,9 +55,13 @@ internal class FlowTime {
                     val old = current.roundToInt()
                     val left = first(old)
                     val next = (current / factor).coerceIn(bounds)
-                    requested = next
-                    if (left + old == times.size) latest()
-                    else place(left + remainder + (old - next.roundToInt()) * x.coerceIn(0f, 1f), next.roundToInt())
+                    // A wheel event while only the live bar exists must not lock the
+                    // viewport to its temporary width when historical pages arrive.
+                    if (next != current) {
+                        requested = next
+                        if (left + old == times.size) latest()
+                        else place(left + remainder + (old - next.roundToInt()) * x.coerceIn(0f, 1f), next.roundToInt())
+                    }
                 }
             },
             applyPan = { dx ->

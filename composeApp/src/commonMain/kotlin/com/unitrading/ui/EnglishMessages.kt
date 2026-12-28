@@ -3,6 +3,15 @@ package com.unitrading.ui
 // Presentation strings only. Keep numeric values, symbols and identifiers outside translations.
 internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     addLabels("""
+历史回补中|Loading history
+历史重试中|Retrying history
+历史无返回|No history returned
+历史请求被拒|History request rejected
+历史请求超时|History timed out
+历史数据异常|Invalid history
+历史回补失败|History failed
+重试历史|Retry history
+首柱|First bar
 对角失衡|Diagonal
 最新|Latest
 仅价格图|Price chart only

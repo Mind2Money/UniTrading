@@ -252,6 +252,40 @@ class OrderFlowUiTest {
         assertEquals(listOf(mes.symbol), watched.toList())
     }
 
+    @Test fun oppositeFillsShareTheCandleCenterAndSelectionWinsAtTheSamePrice() =
+        runDesktopComposeUiTest(width = 1000, height = 800) {
+            val minute = (at.floorDiv(60_000) + 1) * 60_000
+            val prints = listOf(
+                MarketTrade(minute + 100, 550_000, 40, Side.BUY),
+                MarketTrade(minute + 59_900, 550_000, 5, Side.SELL),
+                MarketTrade(minute + 60_000, 550_050, 1, Side.BUY),
+                MarketTrade(minute + 61_000, 549_950, 1, Side.SELL),
+                MarketTrade(minute + 120_000, 550_000, 1, Side.BUY),
+            )
+            val broker = plugin(MutableStateFlow(snapshot().copy(trades = prints)))
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                TradingTheme { OrderFlowPanel(broker, mes, Timeframe.M1, onClose = {}) }
+            } }
+            loaded("orderflow-footprint-bars")
+            onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
+            loaded("flow-bubble-plot")
+            loaded("flow-bubble-overlap")
+            val plot = onNodeWithTag("flow-bubble-plot")
+            val center = Offset(29f + (bounds("flow-bubble-plot").width - 68f - 58f) / 6f,
+                (bounds("flow-bubble-plot").height - 24f) / 2f)
+            // Neither the start nor the end of this minute is a separate trade target.
+            plot.performTouchInput { click(Offset(30f, center.y)) }
+            onNodeWithTag("flow-bubble-detail").assertDoesNotExist()
+            plot.performTouchInput { click(center) }
+            val detail = onNodeWithTag("flow-bubble-detail")
+            detail.assertIsDisplayed().assertTextContains("40 张").performClick()
+            // The smaller sell is hidden by default but can own the identical hit target.
+            onNodeWithTag("flow-large-0").performClick()
+            detail.assertIsDisplayed().assertTextContains("5 张")
+            plot.performTouchInput { click(center) }
+            detail.assertDoesNotExist()
+        }
+
     private fun panelTest(width: Int, height: Int, name: String) = runDesktopComposeUiTest(width = width, height = height) {
         val flow = MutableStateFlow(snapshot())
         val broker = plugin(flow)
@@ -283,8 +317,11 @@ class OrderFlowUiTest {
                 }
                 capture("$name-bubbles")
                 if (width == 1000) {
-                    // Tap the first print at the lowest price, 20 seconds into the first minute.
-                    onNodeWithTag("flow-bubble-plot").performTouchInput { click(Offset(42f, this.height - 60f)) }
+                    // Tap the first candle's center at its lowest traded price.
+                    val count = flow.value.trades.map { it.timeMs.floorDiv(60_000) }.distinct().size
+                    onNodeWithTag("flow-bubble-plot").performTouchInput {
+                        click(Offset(29f + (this.width - 68f - 58f) / (2 * count), this.height - 60f))
+                    }
                     onNodeWithTag("flow-bubble-detail").assertIsDisplayed().performClick()
                 }
                 onNodeWithTag("flow-merge").performScrollTo().performClick()
@@ -843,4 +880,36 @@ class OrderFlowUiTest {
         assertEquals(listOf(mes.symbol), watched.toList())
     }
 
+
+    @Test fun livePanelOffersOneHistoryRetryAndKeepsTheLiveSubscription() =
+        runDesktopComposeUiTest(width = 768, height = 850) {
+            val events = CopyOnWriteArrayList<String?>()
+            val flow = MutableStateFlow(snapshot().copy(trades = snapshot().trades.takeLast(1)))
+            val base = plugin(flow) { events.add(it) }
+            val progress = MutableStateFlow<TapeReplayStatus?>(TapeReplayStatus.EMPTY)
+            val control = object : TapeReplay {
+                override val replayStatus = progress
+                override fun retryReplay() { progress.value = TapeReplayStatus.RETRYING }
+            }
+            val wrapped = object : BrokerPlugin by base {
+                override val marketData = object : MarketDataSource by base.marketData!!, TapeReplaySource {
+                    override fun replayFor(contract: TradeContract) = control
+                }
+            }
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                TradingTheme { OrderFlowPanel(wrapped, mes, Timeframe.M1, onClose = {}) }
+            } }
+            loaded("orderflow-footprint-bars")
+            onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
+            loaded("flow-bubble-plot")
+            onNodeWithTag("orderflow-status").assertTextContains("历史无返回")
+            onNodeWithTag("flow-retry-history").assertIsDisplayed().performClick()
+            onNodeWithTag("orderflow-status").assertTextContains("历史重试中")
+            onNodeWithTag("flow-retry-history").assertDoesNotExist()
+            flow.value = snapshot()
+            progress.value = TapeReplayStatus.FINISHED
+            loaded("flow-large-0")
+            onNodeWithTag("orderflow-status").assertTextContains("实时")
+            assertEquals(listOf(mes.symbol), events.toList())
+        }
 }

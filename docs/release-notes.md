@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复 Rithmic 订单流首次历史请求返回空页后只显示实时柱的问题。历史回补支持有限重试和手动续接。修复高负载下遗漏整页成交、回补前缩放把视图锁在少数几根柱上的问题。气泡中心与所属 K 线及成交价格对齐。
 - 桌面和平板的订单流气泡新增跨价扫单，可按末笔价、首笔价或加权均价定位。默认按 100 毫秒滑动聚合，5 张起显示数字。上针尖、下针尖和实体可分别设置门槛、形状和买卖颜色。扫单按成交序列推断，可在明细中核对逐笔成交。
 - 桌面和平板订单流支持滚轮、双指缩放、拖动和坐标轴自动适配。气泡图移除逐笔价格折线，CVD 在缺失周期处断开。足迹、分布和 Delta 可分别调整坐标轴。
 - 在订单流的「ƒx」中可添加 Pine 和内置指标。足迹与气泡图支持价格叠加和独立副图，Delta 支持独立副图。指标设置与主图分开保存，使用当前合约本交易日的成交计算。
@@ -60,6 +61,7 @@
 
 ## English
 
+- Rithmic order flow retries an empty history response and lets you resume a failed request without closing the live feed. Fixed a dropped page under load and a zoom gesture that could keep the chart on a single bar as history arrived. Bubbles stay centered on their candle at the selected trade price.
 - On desktops and tablets, trade bubbles can group consecutive fills across price levels and mark the first, last or volume-weighted price. The default sliding window is 100 ms and labels start at five contracts. Set separate thresholds, shapes and buy/sell colors for the upper wick, lower wick and body. Sweeps are inferred from prints. Open a group to inspect its fills.
 - On desktop and tablets, zoom order flow with the wheel or a pinch, drag to pan, and fit the axes to the visible data. The bubble chart no longer draws a trade-price trace. CVD breaks at missing intervals. Footprint, profile and Delta have adjustable axes.
 - Use ƒx in order flow to add Pine or built-in indicators. Footprint and bubbles support overlays and separate panes. Delta supports separate panes. Settings are saved independently of the main chart. Calculations use the current contract’s trades from this trading day.

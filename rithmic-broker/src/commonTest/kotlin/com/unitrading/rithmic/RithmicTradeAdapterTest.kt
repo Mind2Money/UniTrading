@@ -166,4 +166,112 @@ class RithmicTradeAdapterTest {
         assertNotNull(broker.market.value.quotes["MESZ6"])
         assertTrue(broker.openSession("ACC1").preview(OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)).valid)
     }
+
+    @Test fun emptyHistoryRecoversWithoutClosingThePanelOrDoublingLivePrints() = runTest {
+        val server = FakeRithmicServer()
+        val broker = connect(server)
+        val frames = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(frames) }
+        runCurrent()
+        val replay = assertNotNull((broker.marketData as TapeReplaySource).replayFor(frames.last().contract!!))
+        val now = (FAKE_TIME / 1000).toInt()
+        server.print(RithmicEnums.BUY, size = 40)
+        advanceTimeBy(100)
+        assertEquals(1, frames.last().analysis.bars.size)
+        assertEquals(TapeReplayStatus.RETRYING, replay.replayStatus.value)
+        server.tapeRows = listOf(tick(now - 240, 11), tick(now - 120, 21), tick(now, 40))
+        advanceTimeBy(1_200)
+        assertEquals(3, frames.last().analysis.bars.size)
+        assertEquals(72L, frames.last().analysis.totalVolume)
+        assertEquals(TapeReplayStatus.FINISHED, replay.replayStatus.value)
+        assertFalse(frames.last().gap)
+        val requests = server.requests(Rt.REQUEST_TICK_BAR_REPLAY)
+        assertEquals(2, requests.size)
+        assertTrue(requests.all { it.int(Rf.FINISH_INDEX) == now })
+        assertEquals(1, server.requests(Rt.REQUEST_MARKET_DATA_UPDATE).size)
+    }
+
+    @Test fun twoEmptyRepliesProbeTheRecentSliceThenFillBackToSessionOpen() = runTest {
+        val server = FakeRithmicServer()
+        val broker = connect(server)
+        val frames = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(frames) }
+        runCurrent()
+        advanceTimeBy(1_200)
+        assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        val now = (FAKE_TIME / 1000).toInt()
+        val split = now - 900
+        val open = 1_762_297_200
+        server.print(RithmicEnums.BUY, size = 5)
+        // Both responses include the boundary to exercise the exact half-open intervals.
+        server.tapeRows = listOf(tick(open - 1, 999), tick(open, 2), tick(split - 1, 3),
+            tick(split, 7), tick(split, 7), tick(now - 2, 11), tick(now, 5))
+        advanceTimeBy(2_000)
+        val requests = server.requests(Rt.REQUEST_TICK_BAR_REPLAY)
+        assertEquals(listOf(open, open, split, open), requests.map { it.int(Rf.START_INDEX) })
+        assertEquals(listOf(now, now, now, split), requests.map { it.int(Rf.FINISH_INDEX) })
+        assertEquals(35L, frames.last().analysis.totalVolume)
+        assertFalse(frames.last().gap)
+        assertEquals(1, server.requests(Rt.REQUEST_MARKET_DATA_UPDATE).size)
+    }
+
+    @Test fun historyRejectionPausesForOneExplicitRetryOnTheSameTicker() = runTest {
+        val server = FakeRithmicServer().apply { denyTapeHistory = true }
+        val broker = connect(server)
+        val frames = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(frames) }
+        runCurrent()
+        server.print(RithmicEnums.BUY, size = 5)
+        advanceTimeBy(8_000)
+        val replay = assertNotNull((broker.marketData as TapeReplaySource).replayFor(frames.last().contract!!))
+        assertEquals(TapeReplayStatus.REJECTED, replay.replayStatus.value)
+        assertTrue(frames.last().gap)
+        assertEquals(1, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        server.denyTapeHistory = false
+        server.tapeRows = listOf(tick(1_762_297_200, 6))
+        repeat(4) { replay.retryReplay() }
+        advanceTimeBy(200)
+        assertEquals(TapeReplayStatus.FINISHED, replay.replayStatus.value)
+        assertFalse(frames.last().gap)
+        assertEquals(2, frames.last().analysis.bars.size)
+        assertEquals(11L, frames.last().analysis.totalVolume)
+        assertEquals(2, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        assertEquals(1, server.requests(Rt.REQUEST_MARKET_DATA_UPDATE).size)
+        assertTrue(broker.market.value.tradingReady)
+    }
+
+    @Test fun persistentEmptyReplyStopsAndClosingTheLastReaderInvalidatesRetry() = runTest {
+        val server = FakeRithmicServer()
+        val broker = connect(server)
+        val frames = mutableListOf<OrderFlowFrame>()
+        val reader = backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(frames) }
+        runCurrent()
+        advanceTimeBy(10_000)
+        val replay = assertNotNull((broker.marketData as TapeReplaySource).replayFor(frames.last().contract!!))
+        assertEquals(TapeReplayStatus.EMPTY, replay.replayStatus.value)
+        assertEquals(3, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+        reader.cancelAndJoin()
+        replay.retryReplay()
+        advanceTimeBy(1_000)
+        assertEquals(3, server.requests(Rt.REQUEST_TICK_BAR_REPLAY).size)
+    }
+
+    @Test fun aSplitSecondWithNoEarlierRowsStillAdvancesTheCursor() = runTest {
+        val server = FakeRithmicServer()
+        val second = (FAKE_TIME / 1000).toInt() - 60
+        val row = tick(second, 6)
+        server.tapeRows = listOf({
+            row()
+            string(Rf.REQUEST_KEY, "continuation")
+            server.tapeRows = listOf(row)
+        })
+        val broker = connect(server)
+        val frames = mutableListOf<OrderFlowFrame>()
+        backgroundScope.launch { broker.marketData.orderFlow("MESZ6").toList(frames) }
+        advanceTimeBy(200)
+        val requests = server.requests(Rt.REQUEST_TICK_BAR_REPLAY)
+        assertEquals(listOf(1_762_297_200, second), requests.map { it.int(Rf.START_INDEX) })
+        assertEquals(6L, frames.last().analysis.totalVolume)
+        assertFalse(frames.last().gap)
+    }
 }
