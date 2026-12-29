@@ -25,7 +25,9 @@ internal data class PineChartContext(
 }
 
 /** Contract-level values are constant throughout one execution context. */
-internal class PineMarketContext(instrument: Instrument, priceScale: Double) {
+internal class PineMarketContext(
+    instrument: Instrument, priceScale: Double, val metadata: PineSymbolMetadata? = null,
+) {
     private val futures = instrument.futures
     private val cmeProduct = cmeFuturesProduct(instrument)
     private val legacyContract = instrument.isFutures && instrument.quantityDecimals == 0 &&

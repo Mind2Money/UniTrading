@@ -178,6 +178,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     internal val accountRisk by lazy { AccountRiskController(store) }
     internal val analyticsCache by lazy { AnalyticsTradeCache(store) }
     internal var replayHistoryArchive: ReplayHistoryArchive? = null
+    internal val pineHistory by lazy { com.unitrading.chart.pine.PineHistoryArchive(replayStore) }
     internal val replayHistory by lazy { ReplayHistoryCache(replayStore, replayHistoryArchive) }
     internal val helpProgress by lazy { HelpProgress(store) }
     internal val replayRecords by lazy { ReplayRecords(store) }

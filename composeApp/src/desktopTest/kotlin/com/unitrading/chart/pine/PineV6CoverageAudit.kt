@@ -43,6 +43,7 @@ internal object PineV6CoverageAudit {
         "time" to listOf(pineTimeOffsetSignature, pineTimeSessionOffsetSignature),
         "time_close" to listOf(pineTimeOffsetSignature, pineTimeSessionOffsetSignature),
         "timestamp" to pineTimestampSignatures.filter { it !== pineTimestampCalendar },
+        "ticker.kagi" to pineKagiSignatures.drop(1),
         "array.get" to listOf(pineArrayGetMatrixSignature),
         "array.set" to listOf(pineArraySetMatrixSignature),
     ) + pinePointDrawingSignatures.mapValues { listOf(it.value) } + pineLogLevels.keys.associateWith { listOf(pineLogFormatSignature) }
@@ -55,7 +56,7 @@ internal object PineV6CoverageAudit {
         put("required", (signature.required - if (method) 1 else 0).coerceAtLeast(0))
         val parameters = if (method) signature.fixedParameters.drop(1) else signature.fixedParameters
         put("parameters", strings(parameters))
-        put("required_names", strings(parameters.take((signature.required - if (method) 1 else 0).coerceAtLeast(0))))
+        put("required_names", strings(signature.requiredNames.filter { it in parameters }))
         put("unsupported", strings(signature.unsupported))
         if (method) put("receiver", name.substringBeforeLast('.'))
         (signature.positionalVararg ?: signature.namedVararg)?.let { put("vararg", it) }
@@ -96,7 +97,9 @@ internal object PineV6CoverageAudit {
         require(plan.getValue("schema").jsonPrimitive.content == "3")
         val output = File(args[1]).also { it.mkdirs() }
         fun save(name: String, json: JsonElement) { File(output, name).writeText(json.toString() + "\n") }
-        val runner = PineV6ProbeExecution()
+        val fixture = plan["external_fixture"]?.jsonPrimitive?.content
+        require(fixture == null || fixture == "synthetic-v1") { "Unknown external data fixture: $fixture" }
+        val runner = PineV6ProbeExecution(includeExternal = fixture != null)
         save("registry.json", registry())
         save("probes.json", buildJsonArray {
             for (probe in plan.getValue("probes").jsonArray) add(runner.execute(probe.jsonObject))
@@ -105,6 +108,7 @@ internal object PineV6CoverageAudit {
             put("schema", 3)
             put("plan_sha256", pineAuditHash(planBytes))
             put("fixture_sha256", runner.fixtureHash)
+            if (fixture != null) put("external_fixture", fixture)
             put("environment", buildJsonObject {
                 for (property in listOf("os.name", "os.arch", "os.version", "java.version", "java.vendor"))
                     put(property, System.getProperty(property))

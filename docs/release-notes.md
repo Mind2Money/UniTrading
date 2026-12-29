@@ -11,6 +11,19 @@
 - 订单流沿用普通图表的时区、指标、绘图、右键菜单、草稿盈亏底色、价格轴标签和底部资金栏。可从图上编辑手数、提交草稿、调整保护价、撤单及平仓。点击盈亏即可切换金额和 ticks，与设置同步。
 - 普通图表和订单流可分别折叠、放大或删除副图。折叠保留指标在主图上的绘制。隐藏会收起副图并隐藏该指标的全部绘制。
 
+- 减少复杂 Pine 指标加载、盘中更新和收线时的历史页分配及状态复制。对于限制请求根数的指标，若目标行情和收线状态一致，开出新柱时可复用已核验的主图历史。
+- 优化 Pine 指标历史加载。符合条件的跨周期数值结果可在本机重启后复用，切回近期品种或周期时会先校验历史再恢复计算。
+- 对部分固定日内周期请求，历史修正、补柱和向前回放只重算受影响的尾段。安装无关的库或移动未被脚本读取的视口时减少重复计算。
+- 扩充离线 Pine 库，支持导入 TradingView/ta 第 7 至 12 版及更多社区库的常用函数。指标与依赖库可分别使用 v5 或 v6 语义。缺少库时显示完整引用路径。
+- 多张图表可按实际使用的库版本和源码共享编译结果。快速保存时保留源码行号变动后的输入设置。
+- 加快多周期 Pine 指标的实时更新和收线计算，复用已确认的数据、周月线和部分函数计算结果。性能面板显示重算原因、请求耗时与缓存占用估算。
+- 优化 Pine 低周期请求和自绘 K 线的实时更新，减少重复计算和内存分配。多图表可共享只读行情和预热历史。
+- 优化密集标记和表格绘制。Pine 性能面板新增计算 P95、调度与准备时间、执行根数、缓存统计和受支持桌面环境下的内存分配量。
+- 补充数组、填充、表格和周期函数的可选参数，修复跨周期收线及等待行情时盘中状态重复更新的问题。可按指标开启严格动态请求检查。
+- 新增 Pine v5 指标导入检查、兼容模式和恢复原稿功能。开发者可分批导出 TA 对照脚本，定位到具体柱和结果列。
+- Pine 指标新增公司资料、财报和分红字段，支持读取已提供的汇率、经济指标、财务数据、Quandl 和 Pine Seeds 数据。缺少数据时按脚本参数返回缺值或明确报错。
+- 支持构造 Renko、Kagi、Line Break 和点数图标识。读取价格需要对应的非标准图行情。修复 VWAP 选择公司事件时在期货上中断的问题。
+
 ## English
 
 - The Chinese desktop interface now labels copy trading as “复制” across panels, settings, logs and help. Copy rules and trade execution are unchanged.
@@ -21,6 +34,19 @@
 - Configure cross-price sweeps and wick and body markers. Hover to inspect traded highs and lows, last and total size at each extreme, range in ticks, volume and print count. Overlay a volume profile and view synchronized CVD and Delta panes below the candles.
 - Order flow shares the chart time zone, indicators, drawing tools, context actions, draft shading, axis prices and account bar. Edit quantity, submit the ticket, adjust protection, cancel or close from the chart. Click P&L to change the shared money/ticks setting.
 - Collapse, maximize or remove individual indicator panes. Collapsing preserves the study’s price overlays. Hiding the indicator folds its pane and removes its plots from both areas.
+
+- Reduced history allocations and state copying when loading, updating and closing bars for complex Pine indicators. Scripts with limited requests can reuse a verified chart prefix on append when target feeds and confirmation states match.
+- Reduced work during Pine history loading. Eligible confirmed numeric requests can be reused after restart. Chart switches validate recent sessions against the current candles before reuse.
+- Eligible fixed intraday requests now recalculate only the affected tail for recent corrections, gap fills and forward replay. Changes to unrelated libraries and unused viewport bounds trigger fewer recalculations.
+- Added offline support for common functions from TradingView/ta releases 7 through 12 and more community libraries. Indicators and libraries can use different Pine v5 and v6 semantics. Missing dependencies now show their import chain.
+- Charts reuse compiled scripts when the source and all imported libraries match. Quick saves retain Pine inputs after source lines move.
+- Improved live updates and bar closes for multi-timeframe Pine indicators by reusing confirmed data, calendar bars and eligible function results. The performance panel now shows update reasons, request timing and estimated cache usage.
+- Reduced repeated calculations and allocations for Pine lower-timeframe requests and custom candles. Charts on the same feed can share read-only market snapshots and warm-up history.
+- Improved rendering of dense markers and tables. The Pine performance panel now shows P95 calculation time, scheduling and preparation time, bars evaluated, cache statistics and memory allocated in KiB on supported desktop runtimes.
+- Added optional arguments for arrays, fills, tables and timeframes. Fixed cross-timeframe closes and duplicate intrabar state updates while waiting for data. Strict checks for dynamic requests are available per indicator.
+- Added Pine v5 import checks, a compatibility mode and an option to restore the original draft. Developers can export TA reference scripts in batches and trace differences to a specific bar and output column.
+- Pine indicators can read optional company metadata, corporate events, exchange rates, economic and financial series, Quandl and Pine Seeds snapshots. Missing data returns a missing value or raises a diagnostic according to the request options.
+- Added Renko, Kagi, Line Break and Point & Figure ticker constructors. Reading prices requires the matching chart feed. A missing issuer event on a futures contract no longer interrupts VWAP.
 
 # v2.1.0
 

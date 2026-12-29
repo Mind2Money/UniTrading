@@ -7,7 +7,11 @@ import com.unitrading.chart.IndicatorLineStyle
 import com.unitrading.chart.IndicatorLinePattern
 import com.unitrading.chart.pine.MAX_PINE_SOURCE_LENGTH
 import com.unitrading.chart.pine.PINE_CALCULATED_BARS_INPUT
+import com.unitrading.chart.pine.MAX_PINE_INPUTS
+import com.unitrading.chart.pine.PINE_STRICT_REQUESTS_INPUT
+import com.unitrading.chart.pine.preparePineV5Import
 import com.unitrading.chart.pine.compilePine
+import com.unitrading.chart.validPineInputs
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -75,6 +79,27 @@ class IndicatorSettingsTest {
         val config = IndicatorConfig("pine", IndicatorKind.PINE, pineSource = source, pineInputs = inputs)
         assertTrue(IndicatorController(store).apply(IndicatorSettings(listOf(config))))
         assertEquals(inputs, IndicatorController(store).settings.value.indicators.single().pineInputs)
+    }
+
+    @Test fun strictRequestSettingSurvivesSaveAndDoesNotUseAScriptInputSlot() = runTest {
+        val overrides = mapOf(PINE_STRICT_REQUESTS_INPUT to "true", PINE_CALCULATED_BARS_INPUT to "1200")
+        val max = (1..MAX_PINE_INPUTS).associate { "$it:n" to "1" } + overrides
+        assertTrue(validPineInputs(max))
+        assertFalse(validPineInputs(max + ("900:m" to "2")))
+        assertFalse(validPineInputs(overrides + (PINE_STRICT_REQUESTS_INPUT to "sometimes")))
+        val migrated = preparePineV5Import("""
+            //@version=5
+            indicator("dynamic", dynamic_requests=true)
+            plot(request.security("", "5", close))
+        """.trimIndent())
+        val config = IndicatorConfig("pine", IndicatorKind.PINE, pineSource = migrated.source, pineInputs = overrides)
+        val store = MemorySnapshotStore()
+        assertTrue(IndicatorController(store).apply(IndicatorSettings(listOf(config))))
+        val reopened = IndicatorController(store)
+        reopened.restorePine()
+        assertNull(reopened.error.value)
+        assertEquals(config, reopened.settings.value.indicators.single())
+        assertEquals(5, compilePine(reopened.settings.value.indicators.single().pineSource!!).program.version)
     }
 
     @Test fun invalidPineSettingsCommentIsNotRemovedAndStorageLimitIsEnforced() {

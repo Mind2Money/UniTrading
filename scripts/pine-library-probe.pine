@@ -1,0 +1,20 @@
+//@version=6
+indicator("UniTrading Library Probe", precision = 10)
+import TradingView/ta/12 as tv
+import TradingView/RelativeValue/3 as rv
+import TradingView/ValueAtTime/2 as vat
+
+// Run on standard one-minute candles with the default inputs in both engines.
+length = input.int(8, "Length", minval = 2)
+resetEvery = input.int(7, "Reset after bars", minval = 1)
+offsetMinutes = input.int(2, "Lookback minutes", minval = 1)
+reset = bar_index % resetEvery == 0
+[pastClose, pastTime, currentClose] = vat.valueAtTimeOffset(close, offsetMinutes * 60000, referenceTime = time)
+
+plot(bar_index, "UT_index")
+plot(tv.dema2(close, length + bar_index % 2), "UT_dema2")
+plot(tv.trima(close, length), "UT_trima")
+plot(tv.atr2(length), "UT_atr2")
+plot(tv.er(close, length), "UT_er")
+plot(rv.calcCumulativeSeries(close, reset), "UT_cumulative")
+plot(pastClose, "UT_lookback")

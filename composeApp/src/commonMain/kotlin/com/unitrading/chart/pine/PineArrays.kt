@@ -36,8 +36,8 @@ internal val pineArraySignatures: Map<String, PineSignature> = buildMap {
         put("array.$name", pineSignature(1, "id"))
     for (name in listOf("min", "max")) put("array.$name", pineSignature(1, "id", "nth"))
     for (name in listOf("unshift", "includes", "lastindexof")) put("array.$name", pineSignature(2, "id", "value"))
-    put("array.insert", pineSignature(3, "id", "index", "value"))
-    put("array.slice", pineSignature(3, "id", "index_from", "index_to"))
+    put("array.insert", PineSignature(2, listOf("id", "index", "value"), requiredNames = listOf("id", "value")))
+    put("array.slice", pineSignature(1, "id", "index_from", "index_to"))
     put("array.concat", pineSignature(2, "id", "array_id"))
     put("array.from", PineSignature(1, emptyList(), positionalVararg = "arg"))
     put("array.sort", pineSignature(1, "id", "order", "sort_field"))
@@ -60,7 +60,32 @@ internal val pineArrayReaders = setOf(
 
 internal data class PineArraySlice(val parent: PineArray, val start: Int, val length: Int, val line: Int)
 
-internal class PineArray(val type: String, internal val values: MutableList<Any?>, val readOnly: Boolean = false,
+/** The view held by each fork is stable, including when accessed through a slice. */
+private class PineArrayStorage(private var data: MutableList<Any?>) : AbstractMutableList<Any?>(), RandomAccess {
+    private var shared = false
+    fun fork(): PineArrayStorage {
+        shared = true
+        return PineArrayStorage(data).also { it.shared = true }
+    }
+    private fun writable(): MutableList<Any?> {
+        if (shared) {
+            data = ArrayDeque(data)
+            shared = false
+        }
+        return data
+    }
+    override val size get() = data.size
+    override fun get(index: Int) = data[index]
+    override fun set(index: Int, element: Any?) = writable().set(index, element)
+    override fun add(index: Int, element: Any?) = writable().add(index, element)
+    override fun removeAt(index: Int) = writable().removeAt(index)
+    override fun clear() {
+        if (shared) data = ArrayDeque() else data.clear()
+        shared = false
+    }
+}
+
+internal class PineArray(val type: String, values: MutableList<Any?>, val readOnly: Boolean = false,
     val identity: Any = Any(), val requested: Boolean = false) {
     private class Window(val parent: PineArray, val start: Int, var length: Int, val line: Int) : AbstractMutableList<Any?>() {
         override val size: Int get() = (parent.values.size - start).coerceIn(0, length)
@@ -83,6 +108,10 @@ internal class PineArray(val type: String, internal val values: MutableList<Any?
         }
     }
 
+    // Copy very small buffers eagerly. Growing arrays switch to shared storage
+    // on their first large checkpoint. Slices always resolve their current parent.
+    internal var values: MutableList<Any?> = values
+        private set
     private val window get() = values as? Window
     private val depth: Int = (window?.parent?.depth ?: -1) + 1
     val sourceSize: Int get() = window?.parent?.sourceSize ?: values.size
@@ -97,14 +126,21 @@ internal class PineArray(val type: String, internal val values: MutableList<Any?
     fun restoreSliceLength(length: Int) { window?.length = length }
 
     fun checkpoint(references: Map<PineArray, PineArray>): PineArray {
-        val slice = window ?: return PineArray(type, ArrayDeque(values), readOnly, identity, requested)
+        val slice = window
+        if (slice == null) {
+            val storage = if (values.size < 32) ArrayDeque(values) else {
+                val current = values as? PineArrayStorage ?: PineArrayStorage(values).also { values = it }
+                current.fork()
+            }
+            return PineArray(type, storage, readOnly, identity, requested)
+        }
         val parent = references[slice.parent] ?: slice.parent
         return PineArray(type, Window(parent, slice.start, slice.length, slice.line), readOnly, identity)
     }
 }
 
 /** Array references and their contents are isolated to one indicator replay. */
-internal class PineArrays(private val objects: PineObjects, private val version: Int,
+internal class PineArrays(private val objects: PineObjects, private val program: PineProgram,
     private val types: Map<String, PineStmt.TypeDef>) {
     private var allocations = 0
     private var elements = 0
@@ -130,8 +166,8 @@ internal class PineArrays(private val objects: PineObjects, private val version:
     }
 
     /** Preserve aliases while separating mutable array contents across realtime forks. */
-    fun checkpoint(newObjects: PineObjects): Pair<PineArrays, Map<PineArray, PineArray>> {
-        val copy = PineArrays(newObjects, version, types)
+    fun checkpoint(newObjects: PineObjects, metrics: PineExecutionMetrics? = null): Pair<PineArrays, Map<PineArray, PineArray>> {
+        val copy = PineArrays(newObjects, program, types)
         copy.allocations = allocations
         copy.elements = elements
         copy.requestedAllocations = requestedAllocations
@@ -139,6 +175,10 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         val references = mutableMapOf<PineArray, PineArray>()
         allocated.forEach { original ->
             val cloned = original.checkpoint(references)
+            if (metrics != null && original.sliceState == null) {
+                if (cloned.values is PineArrayStorage) metrics.sharedArrayElements += original.values.size
+                else metrics.copiedArrayElements += original.values.size
+            }
             copy.allocated.add(cloned)
             references[original] = cloned
         }
@@ -220,7 +260,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
 
     private fun checkedIndex(values: List<Any?>, args: PineArgs, allowEnd: Boolean): Int {
         val requested = args.integer("index", 0, -MAX_ARRAY_SIZE, MAX_ARRAY_SIZE)
-        if (requested < 0 && version < 6) args.error("Pine v5 数组索引不能为负数")
+        if (requested < 0 && program.legacyAt(args.line)) args.error("Pine v5 数组索引不能为负数")
         val actual = if (requested < 0) values.size + requested else requested
         if (actual < 0 || actual > values.size || (!allowEnd && actual == values.size)) args.error("数组索引 $requested 超出范围（数量 ${values.size}）")
         return actual
@@ -253,7 +293,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         if (name.startsWith("array.new<")) {
             val type = name.substringAfter('<').substringBefore('>')
             val size = args.integer("size", 0, 0, MAX_ARRAY_SIZE)
-            val initial = if (!args.has("initial_value") && type == "bool" && version >= 6) false else args["initial_value"]
+            val initial = if (!args.has("initial_value") && type == "bool" && !program.legacyAt(args.line)) false else args["initial_value"]
             validate(type, initial, args)
             if (++allocations > MAX_ARRAY_ALLOCATIONS || elements + size > MAX_ARRAY_ELEMENTS) args.error("数组总量超过限制")
             elements += size

@@ -15,6 +15,11 @@ internal data class PineProgram(
     val usesRightEdge: Boolean = false, val libraryImports: Map<String?, Set<String>> = emptyMap(),
     val libraryLocations: List<PineLibraryLocation> = emptyList(), val libraryPrivateTypes: Set<String> = emptySet(),
 ) {
+    // Linked line ranges belong to the declaring source, independent of the caller's version.
+    private val otherVersion = libraryLocations.filter { it.version != version }
+    fun legacyAt(line: Int): Boolean =
+        if (otherVersion.isEmpty() || otherVersion.none { line in it.lines }) version == 5 else version != 5
+
     fun locate(error: PineException): PineException {
         if (error.library != null) return error
         val location = libraryLocations.firstOrNull { error.line in it.lines } ?: return error
@@ -22,7 +27,7 @@ internal data class PineProgram(
     }
 }
 
-internal data class PineLibraryLocation(val path: String, val lines: IntRange)
+internal data class PineLibraryLocation(val path: String, val lines: IntRange, val version: Int = 6)
 
 internal data class PineArg(val name: String?, val value: PineExpr)
 internal data class PineParameter(val name: String, val type: String?, val qualifier: String?, val default: PineExpr?, val line: Int)
@@ -124,6 +129,9 @@ internal sealed interface PineExpr {
         val parts = if ('.' in path) path.split('.') else null
         var isMarket = path in pineMarketNames
         var isNumericMarket = path in pineNumericMarketNames
+        // Set during binding, never store a mutable runtime variable in a shared expression.
+        var constant: Any? = null
+        var recordPath = false
         val drawingEnumeration = if (path in pineDrawingEnumerations) path.substringBefore('.') else null
     }
     data class Field(val receiver: PineExpr, val name: String, override val line: Int) : PineExpr
@@ -132,6 +140,7 @@ internal sealed interface PineExpr {
         val arithmetic = operator in arithmeticOperators
         /** Set by the type checker only if the operands are numeric at every analyzed call site. */
         var numericOperands: Boolean? = null
+        var v5IntegerDivision: Boolean? = null
     }
     data class Choose(val condition: PineExpr, val yes: PineExpr, val no: PineExpr, override val line: Int) : PineExpr
     data class Tuple(val values: List<PineExpr>, override val line: Int) : PineExpr
@@ -148,6 +157,7 @@ internal sealed interface PineExpr {
         val isMethod: Boolean = false, val library: String? = null,
     ) : PineExpr {
         val request = !isMethod && name in pineRequestSignatures
+        val financial = !isMethod && name in pineFinancialRequests
     }
 }
 
@@ -173,13 +183,17 @@ private fun Char.isWordStart(): Boolean = this in 'a'..'z' || this in 'A'..'Z' |
 private fun Char.isWordPart(): Boolean = isWordStart() || isDigitAscii()
 private fun Char.isLineBreak(): Boolean = this == '\r' || this == '\n'
 
-internal class PineLexer(private val source: String) {
+internal class PineLexer(private val source: String, private val importingV5: Boolean = false) {
     private val tokens = mutableListOf<Token>()
     private val delimiters = mutableListOf<Token>()
     private var position = if (source.startsWith('\uFEFF')) 1 else 0
     private var line = 1
     private var blockLevel = 0
     var version: Int? = null
+        private set
+    var versionOffset: Int = -1
+        private set
+    var compatibilityMarker: Boolean = false
         private set
 
     private val current: Char? get() = source.getOrNull(position)
@@ -261,7 +275,13 @@ internal class PineLexer(private val source: String) {
         val annotation = source.substring(valueStart, position).trimStart()
         if (!annotation.startsWith('=')) fail("版本指令应写为 //@version=6")
         val value = annotation.substring(1).substringBefore("//").trim()
-        if (value != "6") fail("仅支持 Pine v6，请先将旧版本脚本转换为 v6")
+        if (version != null && (version == 5 || value == "5")) fail("不能混用多个 Pine 版本指令")
+        val commentStart = annotation.indexOf("//")
+        compatibilityMarker = commentStart >= 0 && annotation.substring(commentStart)
+            .substringBefore(" //").trimEnd() == PINE_V5_MARKER
+        if (value != "6" && !(value == "5" && (importingV5 || compatibilityMarker)))
+            fail("仅支持 Pine v6 直接编译，请在指标导入页检查 v5 兼容性或转换为 v6")
+        versionOffset = source.indexOf(value, valueStart)
         version = value.toInt()
     }
 

@@ -270,6 +270,13 @@ Pine 性能|Pine performance
 首次计算|First run
 最近计算|Latest run
 历史根数|History bars
+计算 P95|P95 time
+调度与准备|Queue & prep
+主图 / 请求|Chart / target
+目标缓存命中率|Target hit rate
+累计淘汰|Evictions
+本次分配|Allocated
+P95 取最近 64 次计算，主图和请求显示本次执行根数。|P95 uses up to 64 runs. Chart / target shows bars evaluated in the latest run.
 跨周期请求|Timeframe requests
 运行出错|Error
 后台运行|Hidden · running
@@ -277,6 +284,11 @@ Pine 性能|Pine performance
 运行中|Running
 正在计算历史数据|Calculating history
 搜索参数或分组|Search fields or groups
+检查并转换 v5|Check and convert v5
+恢复 v5 原稿|Restore v5 draft
+已转换为 Pine v6 并通过编译。请检查后添加到图表。|Converted to Pine v6 and compiled. Review the draft before adding it to your chart.
+已按 Pine v5 兼容模式编译。请复核以下差异后添加到图表。|Compiled in Pine v5 compatibility mode. Review the differences before adding it to your chart.
+Pine v5 转换失败，已保留原稿。|Could not convert Pine v5. Your draft has been kept.
 计算历史根数|Bars to calculate
 仅看已修改|Modified only
 本页没有已修改项|No changes on this tab

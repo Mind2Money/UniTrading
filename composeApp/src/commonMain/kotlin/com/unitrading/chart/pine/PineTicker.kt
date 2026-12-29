@@ -5,7 +5,9 @@ import com.unitrading.broker.usesCmeElectronicSession
 
 private const val TICKER_SEPARATOR = '\u001f'
 private const val SESSION_FEED_PREFIX = "\u001e"
-internal val pineTickerFunctions = setOf("ticker.new", "ticker.standard", "ticker.inherit", "ticker.modify", "ticker.heikinashi")
+internal val pineTickerFunctions = setOf("ticker.new", "ticker.standard", "ticker.inherit", "ticker.modify", "ticker.heikinashi",
+    "ticker.kagi", "ticker.linebreak", "ticker.pointfigure", "ticker.renko")
+internal val pineKagiSignatures = listOf(pineSignature(2, "symbol", "reversal"), pineSignature(3, "symbol", "param", "style"))
 
 /** These modifiers describe the data requested from a broker, independently of the chart's active session. */
 internal data class PineTicker(
@@ -15,11 +17,13 @@ internal data class PineTicker(
     val backadjustment: String? = null,
     val settlement: String? = null,
     val heikinAshi: Boolean = false,
+    val priceChart: PinePriceChart? = null,
 ) {
     fun id(): String {
-        if (!heikinAshi && session == null && adjustment == null && backadjustment == null && settlement == null) return symbol
+        val variant = if (heikinAshi) "ha" else priceChart?.encode()
+        if (variant == null && session == null && adjustment == null && backadjustment == null && settlement == null) return symbol
         return listOf(symbol, session.orEmpty(), adjustment.orEmpty(), backadjustment.orEmpty(), settlement.orEmpty())
-            .joinToString(TICKER_SEPARATOR.toString()) + if (heikinAshi) "${TICKER_SEPARATOR}ha" else ""
+            .joinToString(TICKER_SEPARATOR.toString()) + if (variant == null) "" else "$TICKER_SEPARATOR$variant"
     }
 
     fun regular(instrument: Instrument, inherited: Boolean, line: Int): Boolean = when (session) {
@@ -45,10 +49,11 @@ internal data class PineTicker(
 internal fun pineTicker(id: String): PineTicker {
     if (TICKER_SEPARATOR !in id) return PineTicker(id)
     val parts = id.split(TICKER_SEPARATOR)
-    val heikinAshi = parts.size == 6 && parts.last() == "ha"
-    if (parts.size != 5 && !heikinAshi) return PineTicker(id)
+    if (parts.size !in 5..6) return PineTicker(id)
+    val variant = parts.getOrNull(5)
+    val chart = if (variant == null || variant == "ha") null else PinePriceChart.decode(variant) ?: return PineTicker(id)
     return PineTicker(parts[0], parts[1].ifEmpty { null }, parts[2].ifEmpty { null },
-        parts[3].ifEmpty { null }, parts[4].ifEmpty { null }, heikinAshi)
+        parts[3].ifEmpty { null }, parts[4].ifEmpty { null }, variant == "ha", chart)
 }
 
 internal fun pineTickerCall(name: String, args: PineArgs, chartTicker: String, chartSession: String, standardTicker: String): String {
@@ -67,9 +72,10 @@ internal fun pineTickerCall(name: String, args: PineArgs, chartTicker: String, c
         return value
     }
     return when (name) {
-        "ticker.heikinashi" -> {
+        "ticker.heikinashi", "ticker.kagi", "ticker.linebreak", "ticker.pointfigure", "ticker.renko" -> {
             val base = context(args.text("symbol"))
-            base.copy(symbol = plain(base.symbol), heikinAshi = true).id()
+            val heikin = name == "ticker.heikinashi"
+            base.copy(symbol = plain(base.symbol), heikinAshi = heikin, priceChart = if (heikin) null else pinePriceChart(name, args)).id()
         }
         "ticker.standard" -> {
             val id = args.text("symbol", standardTicker)

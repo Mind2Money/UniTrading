@@ -8,7 +8,23 @@ internal class PineStaticValues(
     private val enumValues: Map<String, PineEnumValue>,
     private val globalConstants: Map<String, Any?>,
     private val inputs: Map<Int, Any?> = emptyMap(),
+    private val program: PineProgram,
 ) {
+    // input defaults and indicator arguments are inspected before type checking.
+    private val constantInts = mutableSetOf<String>()
+    private fun integer(expr: PineExpr): Boolean = when (expr) {
+        is PineExpr.Literal -> expr.numericKind == "int"
+        is PineExpr.Unary -> expr.operator != "not" && integer(expr.value)
+        is PineExpr.Binary -> expr.arithmetic && integer(expr.left) && integer(expr.right)
+        is PineExpr.Name -> expr.path in constantInts
+        is PineExpr.Call -> expr.name == "int"
+        else -> false
+    }
+    fun rememberType(declaration: PineStmt.Declare) {
+        if (program.legacyAt(declaration.line) && (declaration.declaredType == "int" ||
+            declaration.declaredType == null && integer(declaration.initializer))) constantInts.add(declaration.name)
+    }
+
     fun staticInput(expr: PineExpr): Any? = when (expr) {
         is PineExpr.Literal -> expr.value
         is PineExpr.ColorLiteral -> parsePineInputColor(expr.hex) ?: DynamicInput
@@ -35,7 +51,9 @@ internal class PineStaticValues(
                         right === DynamicInput -> DynamicInput
                         expr.operator == "and" || expr.operator == "or" -> if (left is Boolean && right is Boolean) right else DynamicInput
                         else -> try {
-                            pineBinary(left, expr.operator, right, expr.line) { }
+                            val value = pineBinary(left, expr.operator, right, expr.line) { }
+                            if (program.legacyAt(expr.line) && expr.operator == "/" && integer(expr) && value is Double)
+                                kotlin.math.truncate(value) else value
                         } catch (_: PineException) {
                             DynamicInput
                         }

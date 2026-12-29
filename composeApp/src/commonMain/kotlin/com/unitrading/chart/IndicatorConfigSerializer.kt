@@ -3,6 +3,7 @@ package com.unitrading.chart
 import com.unitrading.chart.pine.MAX_PINE_INPUTS
 import com.unitrading.chart.pine.MAX_PINE_STRING
 import com.unitrading.chart.pine.PINE_CALCULATED_BARS_INPUT
+import com.unitrading.chart.pine.PINE_STRICT_REQUESTS_INPUT
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -16,9 +17,10 @@ private const val PINE_SETTINGS_MARKER = "\n// unitrading:pinesettings:v1:"
 private val pineInputKey = Regex("[0-9]{1,5}:[A-Za-z_][A-Za-z0-9_]{0,127}(?::[1-9][0-9]{0,2})?")
 
 internal fun validPineInputs(inputs: Map<String, String>): Boolean {
-    val scriptInputCount = inputs.size - if (PINE_CALCULATED_BARS_INPUT in inputs) 1 else 0
+    val scriptInputCount = inputs.keys.count { it != PINE_CALCULATED_BARS_INPUT && it != PINE_STRICT_REQUESTS_INPUT }
     return scriptInputCount <= MAX_PINE_INPUTS && inputs.all { (key, value) ->
-        (key == PINE_CALCULATED_BARS_INPUT || key.matches(pineInputKey)) && value.length <= MAX_PINE_STRING
+        if (key == PINE_STRICT_REQUESTS_INPUT) value == "true" || value == "false"
+        else (key == PINE_CALCULATED_BARS_INPUT || key.matches(pineInputKey)) && value.length <= MAX_PINE_STRING
     }
 }
 

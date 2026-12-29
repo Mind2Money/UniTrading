@@ -229,7 +229,7 @@ compose.desktop {
             packageName = "UniTrading"
             packageVersion = "2.1.0"
             // jlink keeps only listed modules; `suggestRuntimeModules` lists what the jars need beyond the defaults.
-            modules("java.instrument", "java.management", "jdk.unsupported")
+            modules("java.instrument", "java.management", "jdk.management", "jdk.unsupported")
             windows { iconFile.set(project.file("icons/unitrading.ico")) }
             macOS {
                 bundleID = "com.unitrading.desktop"

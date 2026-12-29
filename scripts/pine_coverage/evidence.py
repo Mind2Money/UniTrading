@@ -91,7 +91,8 @@ def capture_inputs(root):
 
 def create_plan(root, reference=None):
     snapshot = reference or read_json(root / REFERENCE_PATH)
-    return {"schema": SCHEMA, "identity": source_identity(root), "probes": make_plan(snapshot["entries"])}
+    return {"schema": SCHEMA, "identity": source_identity(root), "external_fixture": "synthetic-v1",
+            "probes": make_plan(snapshot["entries"])}
 
 
 def read_junit(directory):
