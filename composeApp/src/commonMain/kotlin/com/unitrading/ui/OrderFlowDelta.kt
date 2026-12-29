@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.FootprintBar
@@ -120,6 +121,7 @@ private fun DeltaPane(
         onReset = scale::reset,
     )) {
         val height = maxHeight
+        val controls = studyBarHeight()
         val ticks = range.ticks((height / 42.dp).toInt().coerceIn(1, 20))
             .ifEmpty { listOf(((range.low + range.high) * .5).roundToLong()) }
         Row(Modifier.fillMaxSize()) {
@@ -149,7 +151,9 @@ private fun DeltaPane(
             Box(Modifier.width(axis - 1.dp).fillMaxHeight().clipToBounds().testTag("$tagPrefix-$name-axis")) {
                 for (v in ticks) {
                     val top = (height * range.fraction(v) - 8.dp).coerceIn(0.dp, maxOf(0.dp, height - 16.dp))
-                    FlowText(v.toString(), Modifier.fillMaxWidth().offset(y = top), c.Muted, 11)
+                    val end = if (top < controls) controls else 6.dp
+                    FlowText(v.toString(), Modifier.fillMaxWidth().offset(y = top).padding(end = end),
+                        c.Muted, 11, align = TextAlign.End)
                 }
             }
         }
@@ -278,6 +282,7 @@ internal fun DeltaChart(data: FlowView, indicators: FlowIndicators? = null, cand
         val track = window.axis()
         val hovered by remember(cursor, track) { derivedStateOf { cursor.point?.let { track.index(it.x) } } }
         val focus = shown[index]
+        val readoutIndex = pinned ?: hovered ?: index
         val labels = (width * (track.step * shown.size) / 80.dp).toInt().coerceIn(1, shown.size)
         val ticks = List(labels) { i -> ((i + .5f) * shown.size / labels).toInt() }
         val plotHeight = (maxHeight - 68.dp).coerceAtLeast(0.dp)
@@ -285,7 +290,7 @@ internal fun DeltaChart(data: FlowView, indicators: FlowIndicators? = null, cand
             Column(Modifier.weight(1f)) {
                 Row(Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DeltaReadout(shown[pinned ?: hovered ?: index], Modifier.weight(1f), "flow-delta-focus")
+                    DeltaReadout(shown[readoutIndex], Modifier.weight(1f), "flow-delta-focus")
                     if (!studies.cvd) FlowChip("+ CVD", false, "flow-reopen-cvd") { studies.visible(FlowPane.CVD, true) }
                     if (!studies.delta) FlowChip("+ Delta", false, "flow-reopen-delta") { studies.visible(FlowPane.DELTA, true) }
                     if (!window.following) FlowChip("最新", false, "flow-delta-latest") {
@@ -297,7 +302,7 @@ internal fun DeltaChart(data: FlowView, indicators: FlowIndicators? = null, cand
                     FlowChip("重置", false, "flow-delta-reset", ::reset)
                 }
                 DividerLine()
-                DeltaPanels(Modifier.weight(1f).fillMaxWidth().testTag("flow-delta-chart"), shown, period, index,
+                DeltaPanels(Modifier.weight(1f).fillMaxWidth().testTag("flow-delta-chart"), shown, period, readoutIndex,
                     ticks, window, cvd, delta, axis, ::select, 0f, "flow", cursor, maximized, ::toggle,
                     if (candleMode && data.cvd.size == bars.size) data.cvd.subList(window.start, window.end) else emptyList())
                 if (maximized == null && indicators != null && indicators.panes.isNotEmpty()) {
@@ -405,12 +410,19 @@ private fun DeltaPanels(
             val name = if (isCvd) "CVD" else "Delta"
             val prefix = "$tag-${name.lowercase()}"
             Box(Modifier.fillMaxWidth().height(height).clipToBounds()) {
-                if (folded) FoldedStudy(name, prefix)
-                else DeltaPane(Modifier.fillMaxSize(), shown, period, index, ticks, window,
-                    if (isCvd) cvd else delta, axis, isCvd, select, pad, tag,
-                    if (isCvd) candles else emptyList(), cursor) { toggle(kind) }
-                StudyButtons(name, prefix, folded, maximized == kind, Modifier.align(Alignment.TopEnd)
-                    .padding(end = if (folded) 0.dp else axis), restoreTag = "flow-restore-pane",
+                val value = if (isCvd) shown[index].cumulativeDelta else shown[index].delta
+                val valueColor = if (isCvd) TradingColors.Accent else TradingColors.flowColor(value)
+                if (folded) FoldedStudy(name, prefix, value, valueColor)
+                else {
+                    DeltaPane(Modifier.fillMaxSize(), shown, period, index, ticks, window,
+                        if (isCvd) cvd else delta, axis, isCvd, select, pad, tag,
+                        if (isCvd) candles else emptyList(), cursor) { toggle(kind) }
+                    StudyReadout(name, prefix, value, valueColor, Modifier.align(Alignment.TopStart)
+                        .padding(top = 4.dp, end = axis).background(TradingColors.Chart.copy(alpha = .88f))
+                        .padding(horizontal = 4.dp))
+                }
+                StudyButtons(name, prefix, folded, maximized == kind, Modifier.align(Alignment.TopEnd),
+                    restoreTag = "flow-restore-pane",
                     fold = {
                         if (maximized != null) { toggle(kind); studies.collapsed[kind.name] = true }
                         else studies.toggle(kind.name)

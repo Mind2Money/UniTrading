@@ -87,6 +87,12 @@ class OrderFlowUiTest {
         ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", file)
     }
 
+    private fun ComposeUiTest.revealStudyActions(tag: String) {
+        loaded("$tag-minimize")
+        onNodeWithTag("$tag-minimize").performMouseInput { moveTo(center) }
+        waitForIdle()
+    }
+
     private fun ComposeUiTest.bounds(tag: String) = onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
 
     private fun ComposeUiTest.assertMaterialRailItems(items: List<Pair<String, String>>) {
@@ -1360,14 +1366,15 @@ class OrderFlowUiTest {
         loaded(cvd)
         assertTrue(abs(before - bounds(price).height) < 2f)
         onNodeWithTag("flow-tab-FOOTPRINT").performClick()
-        loaded("flow-footprint-cvd-maximize")
+        loaded("flow-footprint-cvd-minimize")
         val grid = "orderflow-footprint-bars"
         onNodeWithTag(grid).performMouseInput { doubleClick(Offset(width * .4f, height * .32f)) }
         loaded("flow-restore-pane")
         onNodeWithTag("desktop-panel-rail").assertExists()
-        onNodeWithTag("flow-footprint-cvd-maximize").assertDoesNotExist()
+        onNodeWithTag("flow-footprint-cvd-minimize").assertDoesNotExist()
         onNodeWithTag(grid).performMouseInput { doubleClick(Offset(width * .4f, height * .32f)) }
-        loaded("flow-footprint-cvd-maximize")
+        loaded("flow-footprint-cvd-minimize")
+        revealStudyActions("flow-footprint-cvd")
         onNodeWithTag("flow-footprint-cvd-delete").performClick()
         onNodeWithTag(grid).performMouseInput { doubleClick(Offset(width * .4f, height * .32f)) }
         onNodeWithTag("flow-restore-pane").assertDoesNotExist()
@@ -1719,9 +1726,12 @@ class OrderFlowUiTest {
         loaded("chart-study-rsi1-minimize")
         val first = bounds("chart-study-rsi1-minimize")
         val second = bounds("chart-study-rsi2-minimize")
+        onNodeWithTag("chart-study-rsi1-delete").assertDoesNotExist()
+        onNodeWithTag("chart-study-rsi1-maximize").assertDoesNotExist()
         capture("normal-study-buttons")
         onNodeWithTag("chart-study-rsi1-minimize").performMouseInput { click() }
         loaded("chart-study-rsi1-collapsed")
+        revealStudyActions("chart-study-rsi2")
         onNodeWithTag("chart-study-rsi2-maximize").performMouseInput { click() }
         onNodeWithTag("chart-study-rsi1-collapsed").assertDoesNotExist()
         onNodeWithTag("chart-study-rsi2-maximize").performClick()
@@ -1729,9 +1739,12 @@ class OrderFlowUiTest {
         onNodeWithTag("chart-study-rsi1-minimize").performClick()
         assertEquals(first, bounds("chart-study-rsi1-minimize"))
         assertEquals(second, bounds("chart-study-rsi2-minimize"))
-        onNodeWithTag("chart-study-rsi2-delete").performClick()
+        revealStudyActions("chart-study-rsi2")
+        assertEquals(second, bounds("chart-study-rsi2-minimize"))
+        onNodeWithTag("chart-study-rsi2-delete").performMouseInput { click() }
         waitUntil(timeoutMillis = 5000L) { runtime.indicatorsForChart("main").settings.value.indicators.size == 2 }
         assertEquals(listOf("rsi1", "hidden"), runtime.indicatorsForChart("main").settings.value.indicators.map { it.id })
+        revealStudyActions("chart-study-rsi1")
         onNodeWithTag("chart-study-rsi1-delete").assertIsDisplayed()
     }
 
@@ -1748,12 +1761,18 @@ class OrderFlowUiTest {
         val before = bounds(price)
         val cvd = "flow-bubble-cvd"
         val delta = "flow-bubble-delta"
+        onNodeWithTag("$delta-delete").assertDoesNotExist()
+        onNodeWithTag("$delta-maximize").assertDoesNotExist()
+        onNodeWithTag("$delta-value").assertIsDisplayed()
+        val arrow = bounds("$delta-minimize")
+        assertTrue(arrow.left >= bounds("$delta-plot").right)
         capture("flow-study-buttons")
         onNodeWithTag("$cvd-minimize").performMouseInput { click() }
         loaded("$cvd-collapsed")
         onNodeWithTag("$delta-plot").assertIsDisplayed()
         onNodeWithTag("flow-study-rsi1-minimize").performMouseInput { click() }
         loaded("flow-study-rsi1-collapsed")
+        revealStudyActions("flow-study-rsi2")
         onNodeWithTag("flow-study-rsi2-maximize").performMouseInput { click() }
         onNodeWithTag(price).assertDoesNotExist()
         onNodeWithTag("$cvd-collapsed").assertDoesNotExist()
@@ -1773,15 +1792,22 @@ class OrderFlowUiTest {
         onNodeWithTag("$delta-minimize").performClick()
         loaded("$delta-collapsed")
         loaded("$cvd-collapsed")
+        assertEquals(arrow.right, bounds("$delta-minimize").right)
+        onNodeWithTag("$delta-value").assertIsDisplayed()
+        onNodeWithTag("$cvd-value").assertIsDisplayed()
+        capture("flow-studies-collapsed")
         assertTrue(bounds(price).height > before.height)
         onNodeWithTag("$delta-minimize").performClick()
         onNodeWithTag("$cvd-minimize").performClick()
         assertEquals(before,bounds(price))
+        revealStudyActions(cvd)
         onNodeWithTag("$cvd-maximize").performClick()
         onNodeWithTag("$delta-plot").assertDoesNotExist()
+        revealStudyActions(cvd)
         onNodeWithTag("$cvd-delete").performClick()
         loaded("$delta-plot")
         onNodeWithTag("$cvd-plot").assertDoesNotExist()
+        revealStudyActions(delta)
         onNodeWithTag("$delta-delete").performClick()
         onNodeWithTag("flow-bubble-delta").assertDoesNotExist()
         onNodeWithTag("chart-layers").performClick()
@@ -1789,15 +1815,19 @@ class OrderFlowUiTest {
         loaded("$cvd-plot")
         loaded("$delta-plot")
         onNodeWithTag("chart-layers").performClick()
+        revealStudyActions("flow-study-rsi1")
         onNodeWithTag("flow-study-rsi1-delete").performClick()
         waitUntil(timeoutMillis = 6000L) { runtime.indicatorsForChart("orderflow-main").settings.value.indicators.size == 2 }
-        loaded("flow-study-rsi2-maximize")
+        revealStudyActions("flow-study-rsi2")
+        onNodeWithTag("flow-study-rsi2-maximize").assertIsDisplayed()
         onNodeWithTag("flow-tab-FOOTPRINT").performClick()
-        loaded("flow-footprint-cvd-maximize")
+        loaded("flow-footprint-cvd-minimize")
+        revealStudyActions("flow-footprint-cvd")
         onNodeWithTag("flow-footprint-cvd-maximize").performClick()
         onNodeWithTag("orderflow-footprint-bars").assertDoesNotExist()
         onNodeWithTag("flow-footprint-cvd-minimize").performClick()
         loaded("flow-footprint-cvd-collapsed")
+        revealStudyActions("flow-footprint-cvd")
         onNodeWithTag("flow-footprint-cvd-delete").performClick()
         loaded("orderflow-footprint-bars")
     }
@@ -1875,6 +1905,9 @@ class OrderFlowUiTest {
         capture("tablet-flow-tabs")
         onNodeWithTag("workspace-tab-order-flow").performScrollTo().performTouchInput { click() }
         loaded("flow-bubble-delta-collapsed")
+        onNodeWithTag("flow-bubble-delta-maximize").assertDoesNotExist()
+        onNodeWithTag("flow-bubble-delta-minimize").performTouchInput { longClick() }
+        onNodeWithTag("flow-bubble-delta-collapsed").assertIsDisplayed()
         onNodeWithTag("flow-bubble-delta-maximize").performTouchInput { click() }
         loaded("flow-restore-pane")
         onNodeWithTag("flow-restore-pane").performTouchInput { click() }

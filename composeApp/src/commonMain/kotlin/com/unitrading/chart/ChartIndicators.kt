@@ -162,6 +162,7 @@ internal fun DrawScope.drawIndicatorPanes(
     chinese: Boolean,
     x: (Double) -> Float,
     sampler: ChartSampler? = null,
+    cornerButtonSize: Float = 0f,
 ) {
     val labelPadding = 3.dp.toPx()
     val labelHeight = textMeasurer.measure("0", labelStyle).size.height.toFloat()
@@ -218,9 +219,12 @@ internal fun DrawScope.drawIndicatorPanes(
         }
         fun axisText(text: String, center: Float) {
             val layout = textMeasurer.measure(text, labelStyle)
+            val labelY = (center - layout.size.height / 2).coerceIn(paneTop, maxOf(paneTop, paneBottom - layout.size.height))
+            // Keep the axis scale and the plot fixed. Only the label beside the chevron needs extra room.
+            val inset = if (labelY < paneTop + cornerButtonSize) cornerButtonSize else 0f
             val labelX = if (paneAxisLeft) maxOf(0f, left - layout.size.width - 8f)
-                else minOf(right + 8f, size.width - layout.size.width)
-            drawText(layout, topLeft = pixelOrigin(labelX, (center - layout.size.height / 2).coerceIn(paneTop, maxOf(paneTop, paneBottom - layout.size.height))))
+                else minOf(right + 8f, size.width - layout.size.width - inset).coerceAtLeast(0f)
+            drawText(layout, topLeft = pixelOrigin(labelX, labelY))
         }
         axisText(item.formatPaneValue(bounds.endInclusive, instrument), valueTop)
         axisText(item.formatPaneValue(bounds.start, instrument), valueBottom)

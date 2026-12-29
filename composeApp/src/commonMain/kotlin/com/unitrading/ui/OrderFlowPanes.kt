@@ -98,7 +98,7 @@ internal fun FlowPanes(
                                 left, right, listOf(IndicatorPaneBounds(pane.config.id, 0f, size.height)),
                                 step, text, style, c, axisLeft, periodMs = indicators.period,
                                 pineTextBudget = PineTextBudget(80 / minOf(visible + 1, scripts)),
-                                pineGeometryLimit = 16_000 / scripts, chinese = chinese,
+                                pineGeometryLimit = 16_000 / scripts, chinese = chinese, cornerButtonSize = bar.toPx(),
                                 x = { origin + (it - range.first + .5).toFloat() * step },
                             )
                             val edge = if (axisLeft) left else right
@@ -114,8 +114,7 @@ internal fun FlowPanes(
                             onPaneToggle = ::focus, onValueZoom = { _, _ -> }, onReset = {},
                         ))
                     }
-                    StudyButtons(title, tag, folded, solo, Modifier.align(Alignment.TopEnd)
-                        .padding(end = if (axisLeft || folded) 0.dp else axis), enabled = !locked,
+                    StudyButtons(title, tag, folded, solo, Modifier.align(Alignment.TopEnd), enabled = !locked,
                         fold = {
                             if (solo) { studies.expanded = null; studies.collapsed[id] = true }
                             else studies.toggle(id)

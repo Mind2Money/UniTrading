@@ -11,7 +11,7 @@
 - Tradovate 和 Rithmic 先显示实时与最近成交，再回补当前交易日的逐笔数据。桌面按合约、行情源和交易日复用缓存。
 - 气泡支持跨价扫单和上针尖、下针尖、实体独立设置。悬停查看最高价、最低价、两端的末笔和同价合计张数、幅度、总量和笔数。气泡图可叠加左侧分布、价格标记和联动的 CVD 与 Delta 副图。
 - 订单流沿用普通图表的时区、指标、绘图、右键菜单、草稿盈亏底色、价格轴标签和底部资金栏。可从图上编辑手数、提交草稿、调整保护价、撤单及平仓。点击盈亏即可切换金额和 ticks，与设置同步。
-- 普通图表和订单流可分别折叠、放大或删除副图。折叠保留指标在主图上的绘制。隐藏会收起副图并隐藏该指标的全部绘制。
+- 普通图表和订单流副图右上角的箭头可折叠或展开副图。鼠标悬停在箭头上或长按箭头可放大或删除副图。Delta 和 CVD 折叠后仍显示数值。折叠保留指标在主图上的绘制。隐藏会收起副图并隐藏该指标的全部绘制。
 
 - 减少复杂 Pine 指标加载、盘中更新和收线时的历史页分配及状态复制。对于限制请求根数的指标，若目标行情和收线状态一致，开出新柱时可复用已核验的主图历史。
 - 优化 Pine 指标历史加载。符合条件的跨周期数值结果可在本机重启后复用，切回近期品种或周期时会先校验历史再恢复计算。
@@ -46,7 +46,7 @@
 - Tradovate and Rithmic show live and recent prints while earlier trades in the current session load. Desktop caches are separated by feed, contract and trading day.
 - Configure cross-price sweeps and wick and body markers. Hover to inspect traded highs and lows, last and total size at each extreme, range in ticks, volume and print count. Overlay a volume profile and view synchronized CVD and Delta panes below the candles.
 - Order flow shares the chart time zone, indicators, drawing tools, context actions, draft shading, axis prices and account bar. Edit quantity, submit the ticket, adjust protection, cancel or close from the chart. Click P&L to change the shared money/ticks setting.
-- Collapse, maximize or remove individual indicator panes. Collapsing preserves the study’s price overlays. Hiding the indicator folds its pane and removes its plots from both areas.
+- Use the top-right arrow to collapse or expand a chart or order flow pane. Hover over the arrow or press and hold to maximize or remove the pane. Delta and CVD values remain visible when collapsed. Collapsing preserves the study’s price overlays. Hiding the indicator folds its pane and removes its plots from both areas.
 
 - Reduced history allocations and state copying when loading, updating and closing bars for complex Pine indicators. Scripts with limited requests can reuse a verified chart prefix on append when target feeds and confirmation states match.
 - Reduced work during Pine history loading. Eligible confirmed numeric requests can be reused after restart. Chart switches validate recent sessions against the current candles before reuse.

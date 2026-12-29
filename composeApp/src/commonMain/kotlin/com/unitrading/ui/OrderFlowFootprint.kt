@@ -160,7 +160,7 @@ internal fun Footprint(
             val tag = "flow-footprint-cvd"
             fun toggle() { studies.solo = if (maximized) null else FlowPane.CVD; cursor.point = null }
             Box(modifier) {
-                if (folded) FoldedStudy("CVD", tag)
+                if (folded) FoldedStudy("CVD", tag, displayed.last().cumulativeDelta)
                 else Row(Modifier.fillMaxSize().flowGestures(
                     onZoom = { factor, x, _ -> win.zoom(factor, x) }, onPan = { dx, _, _ -> win.pan(dx) },
                     onValueZoom = { _, _ -> }, onPaneToggle = ::toggle, onReset = { nav.reset() }),
@@ -169,9 +169,9 @@ internal fun Footprint(
                     CvdLine(displayed, Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp), period = period,
                         candles = if (bubbleStyle.cvdCandles && data.cvd.size == a.bars.size)
                             data.cvd.subList(win.start, win.end) else emptyList())
-                    if (profile > 0.dp) FlowText(signedFlow(displayed.last().cumulativeDelta), Modifier.width(profile), c.Accent, strong = true)
+                    if (profile > 0.dp) FlowText(signedFlow(displayed.last().cumulativeDelta), Modifier.width(profile).padding(end = studyBarHeight()), c.Accent, strong = true)
                 }
-                StudyButtons("CVD", tag, folded, maximized, Modifier.align(Alignment.TopEnd).padding(end = if (folded) 0.dp else profile),
+                StudyButtons("CVD", tag, folded, maximized, Modifier.align(Alignment.TopEnd),
                     fold = {
                         if (maximized) { toggle(); studies.collapsed["CVD"] = true } else studies.toggle("CVD")
                     }, maximize = ::toggle, remove = { studies.visible(FlowPane.CVD, false) })

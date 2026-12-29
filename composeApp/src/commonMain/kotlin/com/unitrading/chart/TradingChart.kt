@@ -1760,7 +1760,8 @@ fun TradingChart(
                 drawIndicatorPanes(listOf(pane), candles, range, range.first + readoutIndex, instrument, left, right, listOf(bounds), step,
                     textMeasurer, labelStyle, colors, axis.left, slots, periodMs, paneTextBudget, pineGeometryLimit,
                     pineTooltip, pineTableTooltip, pineClick, chinese, ::barX,
-                    samplers.getOrNull(index + if (showPricePane) 1 else 0))
+                    samplers.getOrNull(index + if (showPricePane) 1 else 0),
+                    cornerButtonSize = if (canManageStudies) foldedHeight else 0f)
                 drawingFrame?.let { frame -> drawFullHeightScenes(frame.scenes.filter { (objectRanks[drawingLayerKey(it.drawing.id)] ?: 0L) >= paneRank } + listOfNotNull(frame.draft), plotRect, bounds.top, bounds.bottom) }
             }
             drawPixelRule(colors.Border, Offset(if (axis.left) left else right, top), Offset(if (axis.left) left else right, bottom))
@@ -2156,8 +2157,8 @@ fun TradingChart(
                         val title = if (chinese) pane.title else englishLabel(pane.title)
                         val solo = focusedPane is ChartPaneTarget.Indicator
                         val shape = with(density) {
-                            Modifier.offset(x = left.toDp(), y = bounds.top.toDp())
-                                .width(plotWidth.toDp()).height(bounds.height.toDp()).clipToBounds()
+                            Modifier.offset(y = bounds.top.toDp()).fillMaxWidth()
+                                .height(bounds.height.toDp()).clipToBounds()
                         }
                         Box(shape) {
                             if (minimized) FoldedStudy(title, tag)
