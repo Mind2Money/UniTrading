@@ -83,7 +83,9 @@ internal fun joinVerifiedTail(cached: List<Candle>, tail: List<Candle>, frame: T
     if (tail.isEmpty()) return cached
     if (cached.isEmpty()) return tail
     if (tail.first().timeMs > cached.last().timeMs + frame.millis) return cached
-    return mergeCandleHistory(cached, tail, limit)
+    // A minute projection may extend a native chart, but must not rewrite its closed bars.
+    return if (frame.composedFromMinutes()) mergeCandleHistory(tail, cached, limit)
+    else mergeCandleHistory(cached, tail, limit)
 }
 
 /** Reuse only the dense prefix starting at this precise boundary. Sparse seconds require

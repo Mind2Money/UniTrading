@@ -14,6 +14,8 @@ else seconds <= Timeframe.HOUR && Timeframe.HOUR % seconds == 0
 
 internal fun Timeframe.closeSource() = if (localIntraday()) Timeframe.M1 else this
 
+internal fun Timeframe.composedFromMinutes() = seconds > Timeframe.MINUTE && localIntraday()
+
 internal fun Candle.addLater(next: Candle): Candle {
     val a = volume
     val b = next.volume

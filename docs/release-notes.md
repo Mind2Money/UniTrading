@@ -2,12 +2,14 @@
 
 ## 简体中文
 
+- 修复 Rithmic 从 1 分钟切到 5 分钟等周期后，已收线的开盘价、最高价、最低价或成交量可能仍显示合成值的问题。图表先显示本地数据，再用对应周期的原生 K 线校准。迟到的分钟数据不会覆盖已校准的 K 线。
 - Rithmic 图表在本机保存已确认的 K 线，重开时先显示历史，再补缺口。设置中的「图表 K 线缓存」同时显示 Tradovate 和 Rithmic 各自的根数上限。点选任一家即可调整上限、查看占用和清理缓存。桌面端导出的 API 日志增加 Rithmic 缓存命中与回补统计。
 - 桌面和平板资金栏显示 Rithmic 当前登录近一小时的 API 请求次数。桌面端原有的「导出 API 日志」同时导出 Tradovate 和 Rithmic 的脱敏明细、接口和分钟统计，按券商区分。
 - Rithmic 使用自选行情的实时成交在本地合成日内 K 线。多窗口共用行情，首次订阅时尝试通过秒线或逐笔历史补齐当前周期，收到官方收线后同步修正相关周期。
 
 ## English
 
+- Fixed Rithmic charts keeping incorrect prices or volume after switching from 1-minute to 5-minute or other locally aggregated intervals. Charts display local data first and reconcile closed bars with the requested interval. Late minute updates no longer overwrite a verified close.
 - Rithmic charts restore confirmed candles locally and backfill gaps on demand. Chart candle cache settings now show the Tradovate and Rithmic limits together. Select either provider to change its limit, inspect storage or clear cached symbols. The desktop API log includes Rithmic cache hits and replay request counts.
 - The desktop and tablet account strip shows the last hour of Rithmic requests for the current login. The existing desktop API log export now includes redacted Tradovate and Rithmic requests with separate endpoint and minute totals by broker.
 - Rithmic now builds intraday candles from live watchlist trades and shares them across charts. When a subscription starts mid-bar, the client tries to recover earlier trades from second bars or tick history and applies official closing corrections across timeframes.
