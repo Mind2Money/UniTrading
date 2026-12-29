@@ -153,6 +153,7 @@ class RithmicBroker(
     // v4 does not reuse older caches, which could include unverified forming bars or unfinished pages.
     private var candleCache = CandleCache(candleCacheStore, "rithmic-v4-$cacheIdentity", chartCacheCapacity)
     private var basis = RithmicBasisCache(candleCacheStore, cacheIdentity, chartCacheCapacity, candleCache)
+    private var checks = RithmicCloseChecks(candleCacheStore, cacheIdentity, chartCacheCapacity)
     private val regular = RegularHistory(candleCacheStore, "rithmic-v4-$cacheIdentity", chartCacheBars, scope, now, chartCacheCapacity,
         ::historyPriority, ::historicalRange)
     override val regularHistory = regular.history
@@ -923,6 +924,7 @@ class RithmicBroker(
                         val closed = nativeClosedStarts.getOrPut(series) { mutableSetOf() }
                         closed.add(bar.timeMs)
                         closed.removeAll { it < (merged.firstOrNull()?.timeMs ?: bar.timeMs) }
+                        checks.record(series, listOf(bar))
                         confirmHistory(series, listOf(bar))
                     }
                     updateTimeHistory(series, merged, bar.timeMs)
@@ -1323,7 +1325,9 @@ class RithmicBroker(
                 ?.bucketEnd(bar.timeMs, timeframe) ?: Long.MAX_VALUE
             else -> bar.timeMs + timeframe.millis
         }
-        val closed = candles.filter { it.timeMs in span.start until span.end && end(it) <= at }
+        val through = closedThrough(symbol, timeframe, at)
+        val closed = candles.filter { it.timeMs in span.start until span.end &&
+            (if (!regular && timeframe == Timeframe.D1) it.timeMs <= through else end(it) <= at) }
         val end = minOf(span.end, closed.lastOrNull()?.let(::end) ?: return)
         if (end <= span.start) return
         val safeSpan = CandleHistorySpan(span.start, end)
@@ -1335,6 +1339,11 @@ class RithmicBroker(
         if (currentCoroutineContext()[HistoryRequestContext] == null) return withContext(
             HistoryRequestContext { historyPriority(symbol to timeframe, false) }
         ) { historicalRange(symbol, timeframe, startMs, endMs) }
+        return readTimeRange(symbol, timeframe, startMs, endMs, exactCloses = false)
+    }
+
+    private suspend fun readTimeRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long,
+        exactCloses: Boolean): HistoricalRangeResult {
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         require(timeframe.isDaily || endMs <= Int.MAX_VALUE.toLong() * 1_000 - timeframe.millis) { "所选日期超出券商历史接口范围" }
         val input = electronicBarSource(symbol, timeframe)
@@ -1346,7 +1355,7 @@ class RithmicBroker(
             val native = historicalRange(symbol, input, from, until)
             // A replay page may end mid-bucket. Fetch through its close, then select by its open.
             val snapshot = CmeTradingCalendars.snapshots.value
-            val candles = aggregateCmeElectronicBars(completedBars(input, native.candles, asOf), timeframe, from,
+            val candles = aggregateCmeElectronicBars(completedBars(symbol to input, native.candles, asOf), timeframe, from,
                 symbol = symbol, snapshot = snapshot)
                 .filter { it.timeMs in startMs until endMs &&
                     snapshot.session(symbol, it.timeMs)?.bucketEnd(it.timeMs, timeframe)?.let { end -> end <= asOf } == true }
@@ -1376,6 +1385,10 @@ class RithmicBroker(
                 string(Rf.SYMBOL, source); string(Rf.EXCHANGE, exchange)
                 int32(Rf.BAR_TYPE, barType(timeframe)); int32(Rf.BAR_PERIOD, barPeriod(timeframe))
                 if (timeframe.isDaily) { int32(Rf.START_INDEX, yyyymmdd(from)); int32(Rf.FINISH_INDEX, yyyymmdd(until - 1)) }
+                else if (exactCloses) {
+                    int32(Rf.START_INDEX, (from / 1_000 + 1).toInt())
+                    int32(Rf.FINISH_INDEX, (until / 1_000).toInt())
+                }
                 // Intraday markers are bar close times. Overlap by a bar so no boundary candle is omitted.
                 else {
                     int32(Rf.START_INDEX, (from / 1_000).toInt())
@@ -1479,6 +1492,7 @@ class RithmicBroker(
             mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { !selected(it.symbol) }
             candleCache = CandleCache(freshStore, "rithmic-v4-$cacheIdentity", chartCacheCapacity)
             basis = RithmicBasisCache(freshStore, cacheIdentity, chartCacheCapacity, candleCache)
+            checks = RithmicCloseChecks(freshStore, cacheIdentity, chartCacheCapacity)
             rangeCache = freshStore?.let { RangeHistoryCache(it, "rithmic-$cacheIdentity", chartCacheCapacity) }
             publish()
             allJobs to retired
@@ -1765,8 +1779,10 @@ class RithmicBroker(
     }
 
     /** A replay requested at [asOf] cannot certify a bar that had not closed by then. */
-    private fun completedBars(frame: Timeframe, bars: List<Candle>, asOf: Long): List<Candle> =
-        bars.filter { it.timeMs <= asOf - frame.millis }
+    private fun completedBars(series: Pair<String, Timeframe>, bars: List<Candle>, asOf: Long): List<Candle> {
+        val through = closedThrough(series.first, series.second, asOf)
+        return bars.filter { it.timeMs <= through }
+    }
 
     /** Caller holds the broker lock. These bars came from a completed replay or a native close. */
     private fun confirmHistory(series: Pair<String, Timeframe>, bars: List<Candle>) {
@@ -2093,7 +2109,8 @@ class RithmicBroker(
         }
     }
 
-    private data class Seed(val rows: List<Candle>, val projectedFrom: Pair<String, Timeframe>? = null)
+    private data class Seed(val rows: List<Candle>, val projectedFrom: Pair<String, Timeframe>? = null,
+        val reviewed: List<Candle> = emptyList())
 
     /** Disk I/O and bulk projection never hold the quote/order lock. Only an unbroken suffix
      * of confirmed basis bars can advance a checkpoint. Deep history stays at native resolution. */
@@ -2101,8 +2118,8 @@ class RithmicBroker(
         if (candleCacheStore == null) return Seed(emptyList())
         val (symbol, frame) = series
         val at = now()
-        val (charts, disk) = lock.withLock { candleCache to basis }
-        val chart = charts.read(series, at).filter { it.timeMs <= at - frame.millis }
+        val (charts, disk, reviews) = lock.withLock { Triple(candleCache, basis, checks) }
+        val chart = completedBars(series, charts.read(series, at), at)
         if (!frame.localIntraday()) return Seed(chart)
         val key = symbol to if (frame.isSeconds) ONE_SECOND else Timeframe.M1
         val base = disk.read(key, at, chart.takeIf { key == series })
@@ -2110,7 +2127,10 @@ class RithmicBroker(
         val rows = mergeCandleHistory(base, memory, chartCacheCapacity)
         val tail = projectedTail(rows, frame, at, chartCacheBars)
         val joined = joinVerifiedTail(chart, tail, frame, chartCacheCapacity)
-        return Seed(joined, key.takeIf { it != series && joined !== chart })
+        val reviewed = if (chart.isEmpty()) emptyList() else reviews.read(series, at).filter { row ->
+            chart.getOrNull(lowerBound(chart, row.timeMs)) == row
+        }
+        return Seed(joined, key.takeIf { it != series && joined !== chart }, reviewed)
     }
 
     override fun chartHistoryIssue(symbol: String, timeframe: Timeframe): ChartHistoryIssue? =
@@ -2136,7 +2156,7 @@ class RithmicBroker(
                 val local = intraday[execution]?.takeIf { timeframe.localIntraday() }
                 if (local != null && attachLocal(series, local, at)) null
                 else FormingBarBootstrap(timeframe, at).also {
-                    updateTimeHistory(series, completedBars(timeframe, history[series].orEmpty(), at))
+                    updateTimeHistory(series, completedBars(series, history[series].orEmpty(), at))
                     joiningBars[series] = it
                     publish()
                 }
@@ -2181,6 +2201,7 @@ class RithmicBroker(
                     val cached = lock.withLock {
                         if (cacheResetting || series !in watched || startedGeneration != marketGeneration) return@launch
                         if (seed.rows.isNotEmpty()) trustedChartCache[series] = seed.rows
+                        checks.record(series, seed.reviewed, restored = true)
                         val verified = trustedHistory(series)
                         if (candleCacheStore != null)
                             ApiRequestLog.journal?.rithmicChartLookup(verified.isNotEmpty(), seed.projectedFrom != null)
@@ -2253,8 +2274,11 @@ class RithmicBroker(
                     if (series in watched) lock.withLock {
                         if (!historySessionIsCurrent(plant, generation) || executionSymbol(symbol) != execution) return@withLock
                         val current = history[series].orEmpty()
-                        val closed = completedBars(timeframe, page, replayStarted)
-                        val live = current.filter { it.timeMs > replayStarted - timeframe.millis || it.timeMs in nativeClosedStarts[series].orEmpty() }
+                        // An active daily bar is a broker snapshot, never a local projection.
+                        // It may be displayed now, but it is not a disk checkpoint yet.
+                        val closed = if (timeframe == Timeframe.D1) page else completedBars(series, page, replayStarted)
+                        val through = closedThrough(symbol, timeframe, replayStarted)
+                        val live = current.filter { it.timeMs > through || it.timeMs in nativeClosedStarts[series].orEmpty() }
                         val base = if (joined) mergeBars(cached, closed) else closed
                         // Keep disconnected old cache out of the visible sequence until the gap joins.
                         updateTimeHistory(series, mergeBars(base, live))
@@ -2266,7 +2290,7 @@ class RithmicBroker(
                     val accepted = lock.withLock {
                         if (series !in watched || !historySessionIsCurrent(plant, generation) || executionSymbol(symbol) != execution) false
                         else {
-                            val closed = completedBars(timeframe, page, replayStarted)
+                            val closed = completedBars(series, page, replayStarted)
                             confirmHistory(series, verifiedReplay(cached, closed).filterNot { it.timeMs in nativeClosedStarts[series].orEmpty() })
                             true
                         }
@@ -2278,7 +2302,7 @@ class RithmicBroker(
                 if (series !in watched) return@launch
                 val accepted = lock.withLock {
                     if (!historySessionIsCurrent(plant, generation) || executionSymbol(symbol) != execution) return@withLock false
-                    val closed = completedBars(timeframe, bars, replayStarted)
+                    val closed = completedBars(series, bars, replayStarted)
                     val verified = verifiedReplay(cached, closed).filterNot { it.timeMs in nativeClosedStarts[series].orEmpty() }
                     confirmHistory(series, verified)
                     updateTimeHistory(series, mergeBars(history[series].orEmpty(), verified))
@@ -2450,7 +2474,10 @@ class RithmicBroker(
         val spec = lock.withLock { specs[execution] } ?: throw RithmicRemoteException("spec", "合约规格尚未加载")
         // Only the alias holds a continuous series across rolls; the dated contract alone is not cached, here as on the chart.
         val disk = candleCache.read(series, now())
+        val reviews = checks
+        val restored = if (disk.isEmpty()) emptyList() else reviews.read(series, now())
         val (cached, baseline) = lock.withLock {
+            if (reviews === checks) checks.record(series, restored, restored = true)
             // Background periods need no retained second copy of a large disk snapshot.
             disk.ifEmpty { confirmedHistory[series].orEmpty() } to history[series].orEmpty()
         }
@@ -2458,20 +2485,20 @@ class RithmicBroker(
         val onJoined: suspend (List<Candle>) -> Unit = { page ->
             val accepted = lock.withLock {
                 if (series in watched || !historySessionIsCurrent(plant, generation) || history[series].orEmpty() != baseline) false
-                else { confirmHistory(series, verifiedReplay(cached, completedBars(timeframe, page, replayStarted))); true }
+                else { confirmHistory(series, verifiedReplay(cached, completedBars(series, page, replayStarted))); true }
             }
             if (accepted) saveCandleCache(series)
         }
         val target = if (deep) chartCacheBars else minOf(chartCacheBars, RITHMIC_RECENT_BARS)
-        val bars = if (route == null) loadBars(plant, spec.instrument.symbol, spec.exchange, spec, timeframe, cached, trustedCache = cached, onJoined = onJoined, targetBars = target)
-            else loadBars(plant, route.productCode, route.exchange, spec, timeframe, cached, trustedCache = cached, onJoined = onJoined, targetBars = target)
+        val bars = if (route == null) loadBars(plant, spec.instrument.symbol, spec.exchange, spec, timeframe, cached, trustedCache = cached, onJoined = onJoined, targetBars = target, chart = series)
+            else loadBars(plant, route.productCode, route.exchange, spec, timeframe, cached, trustedCache = cached, onJoined = onJoined, targetBars = target, chart = series)
         if (bars.isEmpty()) return PRELOAD_EMPTY_RETRY_MS
         // Opened or changed meanwhile: the foreground chart owns its own load.
         var count = 0
         val stored = lock.withLock {
             (series !in watched && historySessionIsCurrent(plant, generation) && history[series].orEmpty() == baseline).also { accepted ->
                 if (accepted) {
-                    val closed = completedBars(timeframe, bars, replayStarted)
+                    val closed = completedBars(series, bars, replayStarted)
                     val verified = verifiedReplay(cached, closed)
                     confirmHistory(series, verified)
                     val merged = mergeBars(cached, verified)
@@ -2537,13 +2564,14 @@ class RithmicBroker(
         onFirstPage: suspend (List<Candle>, Boolean) -> Unit, trustedCache: List<Candle>,
         onJoined: suspend (List<Candle>) -> Unit, generation: Long, asOf: Long): List<Candle> {
         if (lock.withLock { series !in singleContractSeries }) {
-            val stitched = loadBars(plant, route.productCode, route.exchange, spec, series.second, cached, onFirstPage, trustedCache, onJoined)
+            val stitched = loadBars(plant, route.productCode, route.exchange, spec, series.second, cached, onFirstPage, trustedCache, onJoined, chart = series)
             if (stitched.isNotEmpty() || cached.isNotEmpty()) return stitched
         }
         // An empty/unavailable alias does not prove that the month has data. Mark it only
         // when displaying its first closed bar, before any dated history can be checkpointed.
         val datedPage: suspend (List<Candle>, Boolean) -> Unit = { page, joined ->
-            if (page.any { it.timeMs <= asOf - series.second.millis }) lock.withLock {
+            val through = closedThrough(series.first, series.second, asOf)
+            if (page.any { it.timeMs <= through }) lock.withLock {
                 if (series in watched && historySessionIsCurrent(plant, generation) &&
                     executionSymbol(series.first) == spec.instrument.symbol && singleContractSeries.add(series)) {
                     problem = "服务器没有 ${series.first} 的连续历史，图表只显示 ${spec.instrument.symbol}"
@@ -2551,14 +2579,14 @@ class RithmicBroker(
             }
             onFirstPage(page, joined)
         }
-        return loadBars(plant, spec.instrument.symbol, spec.exchange, spec, series.second, cached, datedPage, trustedCache, onJoined)
+        return loadBars(plant, spec.instrument.symbol, spec.exchange, spec, series.second, cached, datedPage, trustedCache, onJoined, chart = null)
     }
 
     /** Read bounded windows newest first on every platform, showing the first verified page early. */
     private suspend fun loadBars(plant: RithmicPlant, symbol: String, exchange: String, spec: RithmicSpec,
         timeframe: Timeframe, cached: List<Candle>, onFirstPage: suspend (List<Candle>, Boolean) -> Unit = { _, _ -> },
         trustedCache: List<Candle> = emptyList(), onJoined: suspend (List<Candle>) -> Unit = {},
-        targetBars: Int = chartCacheBars): List<Candle> {
+        targetBars: Int = chartCacheBars, chart: Pair<String, Timeframe>? = symbol to timeframe): List<Candle> {
         val generation = lock.withLock {
             check(marketReady && historyPlant === plant && !stopped) { "券商历史行情尚未连接" }
             marketGeneration
@@ -2568,14 +2596,19 @@ class RithmicBroker(
         // In a published break, start the first intraday window at the most recent actual
         // segment close. The break may split a single trading date. Never skip a newer cache
         // anchor, or infer a closure from a missing calendar or a silent quote.
-        val calendar = if (timeframe.isDaily) null else CmeTradingCalendars.schedule(spec.instrument.symbol)
-        val end = calendar?.takeIf { it.closed(asOf) == true }?.dayAtOrBefore(asOf)?.intervals
+        val calendar = CmeTradingCalendars.schedule(spec.instrument.symbol)
+        val through = closedThrough(spec.instrument.symbol, timeframe, asOf)
+        val end = if (timeframe == Timeframe.D1) calendar.dailyReplayEnd(asOf)
+        else calendar?.takeIf { !timeframe.isDaily && it.closed(asOf) == true }?.dayAtOrBefore(asOf)?.intervals
             ?.lastOrNull { it.closeMs <= asOf }?.closeMs
             ?.takeIf { it > (cached.lastOrNull()?.timeMs ?: 0L) } ?: asOf
         val defaultFloor = (end - span * (chartCacheBars * 4L - 1)).coerceAtLeast(0L)
         // A stale cache can be older than four chart-widths, especially across a holiday.
         val floor = cached.lastOrNull()?.timeMs?.let { minOf(defaultFloor, it) } ?: defaultFloor
         val window = span * 899
+        val projected = timeframe.composedFromMinutes()
+        val checked = if (projected && chart != null && cached.isNotEmpty())
+            lock.withLock { checks.matching(chart, cached) } else emptyList()
         var until = end
         val bars = mutableListOf<Candle>()
         val receivedTimes = mutableSetOf<Long>()
@@ -2617,31 +2650,56 @@ class RithmicBroker(
                 if (from >= until) break
                 val requestContext = if (!overlapsCache && currentCoroutineContext()[RithmicRead] == null)
                     RithmicRead(ApiSource.GAP) else kotlin.coroutines.EmptyCoroutineContext
-                val reply = withContext(requestContext) { plant.request(Rt.REQUEST_TIME_BAR_REPLAY, 60_000) {
-                    string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, exchange)
-                    int32(Rf.BAR_TYPE, barType(timeframe)); int32(Rf.BAR_PERIOD, barPeriod(timeframe))
-                    if (timeframe.isDaily) { int32(Rf.START_INDEX, yyyymmdd(from)); int32(Rf.FINISH_INDEX, yyyymmdd(until - 1)) }
-                    else {
-                        int32(Rf.START_INDEX, (from / 1_000).toInt())
-                        val finish = if (end < asOf) minOf(until + span, asOf) else until + span
-                        int32(Rf.FINISH_INDEX, (finish / 1_000).toInt())
-                    }
-                    int32(Rf.TIME_ORDER, RithmicEnums.TIME_ORDER_FORWARDS)
-                } }
-                check(lock.withLock { historySessionIsCurrent(plant, generation) }) { "行情连接已变化，历史数据需要重新补取" }
+                // Checked closes are already part of the connected cache. Do not ask the server
+                // for them again, even if there are unchecked rows on both sides.
+                val known = checked.filter { it.timeMs in from until until }
+                val windows = if (known.isEmpty()) listOf(CandleHistorySpan(from, until))
+                    else uncheckedWindows(from, minOf(until, barStart(asOf, timeframe)), timeframe, known)
+                val received = known.toMutableList()
+                var missingSymbol = false
+                for (part in windows) {
+                    val reply = withContext(requestContext) { plant.request(Rt.REQUEST_TIME_BAR_REPLAY, 60_000) {
+                        string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, exchange)
+                        int32(Rf.BAR_TYPE, barType(timeframe)); int32(Rf.BAR_PERIOD, barPeriod(timeframe))
+                        if (timeframe.isDaily) {
+                            int32(Rf.START_INDEX, yyyymmdd(part.start)); int32(Rf.FINISH_INDEX, yyyymmdd(part.end - 1))
+                        } else if (known.isNotEmpty()) {
+                            // Rithmic uses inclusive close markers in seconds.
+                            int32(Rf.START_INDEX, (part.start / 1_000 + 1).toInt())
+                            int32(Rf.FINISH_INDEX, (part.end / 1_000).toInt())
+                        } else {
+                            int32(Rf.START_INDEX, (part.start / 1_000).toInt())
+                            val finish = if (end < asOf) minOf(part.end + span, asOf) else part.end + span
+                            int32(Rf.FINISH_INDEX, (finish / 1_000).toInt())
+                        }
+                        int32(Rf.TIME_ORDER, RithmicEnums.TIME_ORDER_FORWARDS)
+                    } }
+                    val page = if (timeframe == Timeframe.D1) {
+                        dailyPage(reply, spec, plant, symbol, exchange, part, through, requestContext)
+                    } else timeBarReplay(reply, spec, timeframe)
+                    val rows = page.filter { it.timeMs in part.start until part.end }
+                    received.addAll(rows)
+                    missingSymbol = reply.lastOrNull()?.let {
+                        it.rpCode().firstOrNull() == "7" && it.failureMessage().contains("reference data not available", ignoreCase = true)
+                    } == true
+                    if (missingSymbol) break
+                }
+                lock.withLock {
+                    check(historySessionIsCurrent(plant, generation)) { "行情连接已变化，历史数据需要重新补取" }
+                    if (projected && chart != null) checks.record(chart, received.filter {
+                        it.timeMs <= through && it.timeMs % span == 0L && it.timeMs !in nativeClosedStarts[chart].orEmpty()
+                    }.sortedBy(Candle::timeMs))
+                }
                 val previousCount = completedTimes.size
-                val received = timeBarReplay(reply, spec, timeframe).filter { it.timeMs in from until until }
                 bars.addAll(received)
                 previousWindowWasEmpty = received.isEmpty()
                 received.forEach { bar ->
                     receivedTimes.add(bar.timeMs)
-                    if (bar.timeMs <= asOf - span) completedTimes.add(bar.timeMs)
+                    if (bar.timeMs <= through) completedTimes.add(bar.timeMs)
                 }
                 // Rithmic explicitly reports an unavailable symbol this way (unlike a normal
                 // empty time window). Stop probing it so continuous charts can try their dated month.
-                if (received.isEmpty() && reply.lastOrNull()?.let {
-                        it.rpCode().firstOrNull() == "7" && it.failureMessage().contains("reference data not available", ignoreCase = true)
-                    } == true) break
+                if (received.isEmpty() && missingSymbol) break
                 val joinedBefore = overlapsCache
                 if (!overlapsCache && received.any { it.timeMs in cachedTimes }) overlapsCache = true
                 if (!overlapsCache && trustedCache.isNotEmpty() && from <= trustedCache.last().timeMs) {
@@ -2659,7 +2717,7 @@ class RithmicBroker(
                     delivered = true
                     val ordered = bars.distinctBy(Candle::timeMs).sortedBy(Candle::timeMs)
                     val visible = if (!overlapsCache || cached.isEmpty())
-                        ordered.filter { it.timeMs <= asOf - span }.takeLast(RITHMIC_RECENT_BARS) + ordered.filter { it.timeMs > asOf - span }
+                        ordered.filter { it.timeMs <= through }.takeLast(RITHMIC_RECENT_BARS) + ordered.filter { it.timeMs > through }
                     else ordered
                     onFirstPage(visible, overlapsCache)
                 }
@@ -2690,13 +2748,52 @@ class RithmicBroker(
         return result
     }
 
+    /** One incomplete daily record must not cost the whole chart. An active day can
+     * wait for its own live update. For a damaged close, ask for that exact marker
+     * once. Neither a rejection nor an unresolved hole is a valid cache checkpoint. */
+    private suspend fun dailyPage(reply: List<ProtoMessage>, spec: RithmicSpec, plant: RithmicPlant,
+        symbol: String, exchange: String, part: CandleHistorySpan, through: Long,
+        context: kotlin.coroutines.CoroutineContext): List<Candle> {
+        val invalid = mutableSetOf<Long>()
+        val rows = timeBarReplay(reply, spec, Timeframe.D1, invalid)
+        if (invalid.isEmpty()) return rows
+        val missing = invalid.filter { it in part.start until part.end && it <= through } - rows.map { it.timeMs }.toSet()
+        if (missing.isEmpty()) return rows
+        val day = checkNotNull(missing.singleOrNull()) { "券商返回不完整的历史 K 线，请稍后重试" }
+        val marker = yyyymmdd(day)
+        val repair = withContext(context + RithmicRead(ApiSource.GAP, retry = true)) {
+            plant.request(Rt.REQUEST_TIME_BAR_REPLAY, 5_000) {
+                string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, exchange)
+                int32(Rf.BAR_TYPE, RithmicEnums.BAR_DAILY); int32(Rf.BAR_PERIOD, 1)
+                int32(Rf.START_INDEX, marker); int32(Rf.FINISH_INDEX, marker)
+                int32(Rf.TIME_ORDER, RithmicEnums.TIME_ORDER_FORWARDS)
+            }
+        }
+        val corrected = timeBarReplay(repair, spec, Timeframe.D1).lastOrNull { it.timeMs == day }
+        return rows + checkNotNull(corrected) { "券商返回不完整的历史 K 线，请稍后重试" }
+    }
+
     /** A malformed historical row is not evidence of an empty trading interval. */
-    private fun timeBarReplay(reply: List<ProtoMessage>, spec: RithmicSpec, timeframe: Timeframe): List<Candle> =
+    private fun timeBarReplay(reply: List<ProtoMessage>, spec: RithmicSpec, timeframe: Timeframe,
+        invalidDays: MutableSet<Long>? = null): List<Candle> =
         reply.mapNotNull { message ->
             val hasBar = message.long(Rf.BAR_MARKER) != null ||
                 listOf(Rf.OPEN_PRICE, Rf.HIGH_PRICE, Rf.LOW_PRICE, Rf.CLOSE_PRICE).any { message.double(it) != null }
-            if (!hasBar) null
-            else checkNotNull(candleFrom(message, spec, timeframe)) { "券商返回不完整的历史 K 线，请稍后重试" }
+            if (!hasBar) return@mapNotNull null
+            candleFrom(message, spec, timeframe)?.let { return@mapNotNull it }
+            if (timeframe == Timeframe.D1) {
+                val marker = message.long(Rf.BAR_MARKER)?.let { barOpenTimeMs(it, timeframe) }
+                if (marker != null) {
+                    if ((message.long(Rf.BAR_VOLUME) ?: 0L) == 0L &&
+                        listOf(Rf.OPEN_PRICE, Rf.HIGH_PRICE, Rf.LOW_PRICE, Rf.CLOSE_PRICE).all { (message.double(it) ?: 0.0) == 0.0 } &&
+                        CmeTradingCalendars.schedule(spec.instrument.symbol).noTradeDate(marker)) return@mapNotNull null
+                    if (invalidDays != null) {
+                        invalidDays.add(marker)
+                        return@mapNotNull null
+                    }
+                }
+            }
+            error("券商返回不完整的历史 K 线，请稍后重试")
         }
 
     private fun candleFrom(bar: ProtoMessage, spec: RithmicSpec, timeframe: Timeframe): Candle? {
@@ -2766,7 +2863,7 @@ class RithmicBroker(
 
     /** Verify a live close, or the recently projected part of a chart after a period switch. */
     private fun refreshClosedBar(series: Pair<String, Timeframe>, start: Long, checkTail: Boolean = false) {
-        if (cacheResetting || start in nativeClosedStarts[series].orEmpty()) return
+        if (cacheResetting || !checkTail && start in nativeClosedStarts[series].orEmpty()) return
         val frame = series.second
         val previous = closedReplayJobs[series]
         if (frame.isSeconds && previous?.isActive == true) return
@@ -2776,9 +2873,11 @@ class RithmicBroker(
         val projected = frame.composedFromMinutes()
         // Historical continuous bars must follow the product route across a roll.
         val replaySymbol = if (checkTail && series !in singleContractSeries) series.first else contract
+        // With no checked neighbour, preserve the original lead-in for a missed live close.
+        val exactCloses = projected && (checkTail || checks.matching(series, history[series].orEmpty()).isNotEmpty())
         val from = when {
             checkTail -> start + frame.millis - Timeframe.H1.millis
-            frame.isSeconds -> start
+            frame.isSeconds || exactCloses -> start
             else -> start - frame.millis
         }.coerceAtLeast(0L)
         if (projected) {
@@ -2787,26 +2886,38 @@ class RithmicBroker(
             lastProjectionCheck[series] = start
         }
         fun pending() = series in watched && historySessionIsCurrent(plant, generation) &&
-            executionSymbol(series.first) == contract && start !in nativeClosedStarts[series].orEmpty()
+            executionSymbol(series.first) == contract && (checkTail || start !in nativeClosedStarts[series].orEmpty())
+        fun missing(): List<CandleHistorySpan> {
+            if (!pending()) return emptyList()
+            if (!exactCloses) return listOf(CandleHistorySpan(from, start + frame.millis))
+            val current = history[series].orEmpty()
+            val first = if (checkTail) maxOf(from, minOf(start, current.firstOrNull()?.timeMs ?: start)) else start
+            return uncheckedWindows(first, start + frame.millis, frame, checks.matching(series, current))
+        }
         previous?.cancel()
         closedReplayJobs[series] = scope.launch {
             val delays = if (frame.isSeconds) CLOSED_MINUTE_RETRY_DELAYS_MS.take(1) else CLOSED_MINUTE_RETRY_DELAYS_MS
             for ((attempt, wait) in delays.withIndex()) {
                 delay(wait)
-                if (!lock.withLock { pending() }) return@launch
-                val closed = try {
-                    val result = withTimeoutOrNull(5_000L) {
-                        withContext(HistoryRequestContext { historyPriority(series, false) } +
-                            RithmicRead(ApiSource.GAP, retry = attempt > 0)) {
-                            historicalRange(replaySymbol, frame, from, start + frame.millis)
-                        }
-                    }
-                    val through = minOf(start, now() - frame.millis)
-                    result?.candles?.filter { it.timeMs <= through &&
-                        (it.timeMs == start || checkTail && it.timeMs % frame.millis == 0L) }
-                } catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { null }
-                if (closed.isNullOrEmpty()) continue
+                val windows = lock.withLock { missing() }
+                if (windows.isEmpty()) return@launch
+                val closed = mutableListOf<Candle>()
+                for (part in windows) {
+                    if (!lock.withLock { pending() }) return@launch
+                    try {
+                        val result = withTimeoutOrNull(5_000L) {
+                            withContext(HistoryRequestContext { historyPriority(series, false) } +
+                                RithmicRead(ApiSource.GAP, retry = attempt > 0)) {
+                                readTimeRange(replaySymbol, frame, part.start, part.end, exactCloses)
+                            }
+                        } ?: continue
+                        val through = minOf(start, now() - frame.millis)
+                        result.candles.filterTo(closed) { it.timeMs <= through &&
+                            (it.timeMs == start || checkTail && it.timeMs % frame.millis == 0L) }
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { /* Only unverified windows are retried. */ }
+                }
+                if (closed.isEmpty()) continue
                 val accepted = lock.withLock {
                     if (!pending()) return@withLock false
                     if (frame == Timeframe.M1) {
@@ -2821,6 +2932,7 @@ class RithmicBroker(
                     if (verified.isEmpty()) return@withLock false
                     if (projected) {
                         val starts = nativeClosedStarts.getOrPut(series) { mutableSetOf() }
+                        checks.record(series, verified)
                         verified.forEach { starts.add(it.timeMs) }
                         starts.removeAll { it < (current.firstOrNull()?.timeMs ?: start) }
                     }
@@ -2831,7 +2943,7 @@ class RithmicBroker(
                     true
                 }
                 if (accepted) saveCandleCache(series)
-                if (closed.last().timeMs == start) return@launch
+                if (closed.last().timeMs == windows.last().end - frame.millis) return@launch
             }
         }
     }
@@ -2843,13 +2955,18 @@ class RithmicBroker(
     }
     private suspend fun saveCandleCache(series: Pair<String, Timeframe>? = null) {
         if (candleCacheStore == null) return
-        val (targets, at, cache) = lock.withLock {
-            Triple((if (series == null) confirmedHistory.toMap() else confirmedHistory[series]?.let { mapOf(series to it) } ?: emptyMap()) - singleContractSeries, now(), candleCache)
+        val (targets, at, stores) = lock.withLock {
+            val rows = (if (series == null) confirmedHistory.toMap() else confirmedHistory[series]?.let { mapOf(series to it) } ?: emptyMap()) - singleContractSeries
+            Triple(rows.mapValues { (key, bars) -> bars to checks.matching(key, bars) }, now(), candleCache to checks)
         }
-        for ((key, bars) in targets) {
+        val (cache, reviews) = stores
+        for ((key, target) in targets) {
             try {
-                val closed = completedBars(key.second, bars, at)
-                if (closed.isNotEmpty()) cache.saveChart(key, closed, at)
+                val closed = completedBars(key, target.first, at)
+                if (closed.isNotEmpty()) {
+                    cache.saveChart(key, closed, at)
+                    reviews.save(key, target.second, at)
+                }
             }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { /* Disposable cache. */ }

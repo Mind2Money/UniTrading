@@ -1543,15 +1543,20 @@ class RithmicBrokerTest {
         // The shown series stays the chart's; a continuous one replays its alias, as it does on the chart.
         assertEquals(listOf("MES" to 5, "MES" to 15, "MESZ6" to 60), server.requests(Rt.REQUEST_TIME_BAR_REPLAY).map { it.str(Rf.SYMBOL) to it.int(Rf.BAR_PERIOD) }.distinct())
         assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_UPDATE).size)
-        assertEquals(3, store.values.size)
+        val (checks, charts) = store.values.keys.partition { it.startsWith("candles-v1-rithmic-checked-v1-") }
+        assertEquals(3, charts.size)
+        assertEquals(charts.map { it.replace("rithmic-v4-", "rithmic-checked-v1-") }.toSet(), checks.toSet())
 
         val previousReplays = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+        val saved = broker.history("@MES", Timeframe.M15)
         broker.watch("@MES", Timeframe.M15)
         runCurrent()
-        assertEquals(5, broker.history("@MES", Timeframe.M15).size)
-        val newest = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(previousReplays).first()
-        assertTrue(newest.int(Rf.START_INDEX)!! <= broker.history("@MES", Timeframe.M15).last().timeMs / 1_000)
-        assertTrue(newest.int(Rf.FINISH_INDEX)!! >= broker.history("@MES", Timeframe.M15).last().timeMs / 1_000)
+        assertEquals(saved, broker.history("@MES", Timeframe.M15))
+        // Only older pages are still missing. No backfill may reach the verified tail.
+        val older = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(previousReplays)
+        assertTrue(older.isNotEmpty())
+        assertTrue(older.all { it.str(Rf.SYMBOL) == "MES" && it.int(Rf.BAR_PERIOD) == 15 &&
+            it.int(Rf.FINISH_INDEX)!!.toLong() * 1_000 <= saved.first().timeMs + Timeframe.M15.millis })
     }
 
     @Test fun cachedSeriesComeFromTheDiskAndAFailedOneStaysOffTheStatusLine() = runTest {
