@@ -157,6 +157,62 @@ class OrderFlowPineTemplateTest {
             onNodeWithTag("flow-template-apply-open").assertExists()
         }
 
+    @Test fun confirmationButtonsCancelWithoutWritingAndCannotFollowTheNextProduct() =
+        runDesktopComposeUiTest(width = 780, height = 660) {
+            val settings = slot()
+            val tab = workspace("NQH7", settings)
+            val shelf = settings.shelf
+            val es = slot("es")
+            val other = workspace("ESH7", es)
+            tab.controls.minimum = 40
+            other.controls.minimum = 100
+            val nqBefore = shelf.edit(FlowShelf(), "open", tab.controls)
+            val esBefore = es.shelf.edit(FlowShelf(), "open", other.controls)
+            tab.controls.minimum = 56
+            setContent { TradingTheme { FlowTemplateDialog(settings.shelf, tab.controls) {} } }
+            onNodeWithTag("flow-template-name").performTextReplacement("open")
+            onNodeWithTag("flow-template-save").performClick()
+            onNodeWithTag("flow-template-confirm").assertIsDisplayed()
+            onNodeWithTag("flow-template-cancel").performClick()
+            runOnIdle { assertEquals(nqBefore, shelf.shelf()) }
+            onNodeWithTag("flow-template-save").performClick()
+            onNodeWithTag("flow-template-confirm").performClick()
+            runOnIdle { assertNotEquals(nqBefore, shelf.shelf()) }
+            onNodeWithTag("flow-template-delete-open").performClick()
+            onNodeWithTag("flow-template-cancel").performClick()
+            onNodeWithTag("flow-template-delete-open").performClick()
+            onNodeWithTag("flow-template-confirm").assertIsDisplayed()
+            runOnIdle { tab.instrument = spec("ESH7") }
+            onNodeWithTag("flow-template-confirm").assertDoesNotExist()
+            onNodeWithTag("flow-template-product").assertTextContains("ES")
+            onNodeWithTag("flow-template-default-open").assertExists()
+            runOnIdle {
+                assertEquals(esBefore, es.shelf.shelf())
+                assertEquals(100L, tab.controls.minimum)
+                assertTrue("open" in shelf.shelf().items)
+            }
+        }
+
+    @Test fun tabletTemplateConfirmationKeepsBothActionsVisibleWithLongName() =
+        runDesktopComposeUiTest(width = 600, height = 490) {
+            val settings = slot()
+            val tab = workspace("NQH7", settings)
+            val name = "NQ 长名称模板 ".repeat(4).trim()
+            settings.shelf.edit(FlowShelf(), name, tab.controls)
+            setContent {
+                CompositionLocalProvider(LocalTabletWorkspace provides true) {
+                    TradingTheme { FlowTemplateDialog(settings.shelf, tab.controls) {} }
+                }
+            }
+            onNodeWithTag("flow-template-delete-$name").performClick()
+            val cancel = onNodeWithTag("flow-template-cancel").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val confirm = onNodeWithTag("flow-template-confirm").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(cancel.right <= confirm.left || cancel.bottom <= confirm.top)
+            onNodeWithTag("flow-template-confirm").performClick()
+            onNodeWithTag("flow-template-confirm").assertDoesNotExist()
+            runOnIdle { assertTrue(settings.shelf.shelf().items.isEmpty()) }
+        }
+
     @Test fun desktopAndTabletPineChoicesExposeSelectionAndRespectDisabledState() =
         runDesktopComposeUiTest(width = 900, height = 720) {
             var tablet by mutableStateOf(false)

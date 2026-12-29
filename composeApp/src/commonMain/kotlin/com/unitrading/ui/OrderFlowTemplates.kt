@@ -7,7 +7,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -113,8 +112,9 @@ internal fun FlowTemplateDialog(store: FlowTemplates, controls: FlowControls, cl
     val items = book?.items.orEmpty()
     var name by remember(store) { mutableStateOf("") }
     val key = name.trim()
-    var deleting by remember { mutableStateOf<String?>(null) }
-    var replacing by remember { mutableStateOf(false) }
+    // A pending confirmation belongs to this shelf, even if another product uses the same name.
+    var deleting by remember(store) { mutableStateOf<String?>(null) }
+    var replacing by remember(store) { mutableStateOf(false) }
     val pending = deleting ?: key.takeIf { replacing }
     fun cancel() { deleting = null; replacing = false }
     fun write(target: String, value: FlowControls?) {
@@ -128,14 +128,18 @@ internal fun FlowTemplateDialog(store: FlowTemplates, controls: FlowControls, cl
         book = runCatching { store.select(current, title) }.getOrNull()
         if (title != null) book?.active?.let { store.applyTo(controls, it); close() }
     }
-    AlertDialog(onDismissRequest = close, containerColor = c.Surface, titleContentColor = c.Ink,
+    TradingFormDialog(onDismissRequest = close,
         modifier = Modifier.testTag("flow-template-dialog"),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("本地订单流模板", color = c.Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("本地订单流模板", Modifier.weight(1f, fill = false), color = c.Ink, fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold)
                 Text(store.product.orEmpty(), Modifier.background(c.Selection, RoundedCornerShape(6.dp))
                     .padding(horizontal = 9.dp, vertical = 3.dp).testTag("flow-template-product"),
                     color = c.Accent, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (pending != null) {
+                    ActionIcon(AppIcons.Close, "关闭", "flow-template-close", tint = c.Muted, iconSize = 18.dp, onClick = close)
+                }
             }
         },
         text = {
@@ -144,24 +148,17 @@ internal fun FlowTemplateDialog(store: FlowTemplates, controls: FlowControls, cl
                 if (book == null) {
                     Text("无法读写模板，请重新打开并检查本地存储。", color = c.Loss)
                 } else if (pending != null) {
-                    Text(if (replacing) "确认用当前设置覆盖模板？" else "确认删除本地模板？", color = c.Ink)
-                    androidx.compose.material3.Text(pending, color = c.Accent)
-                    Row(Modifier.align(Alignment.End)) {
-                        TextButton(::cancel, Modifier.testTag("flow-template-cancel")) { Text("取消") }
-                        TextButton({ write(pending, if (replacing) controls else null) },
-                            Modifier.testTag("flow-template-confirm")) {
-                            Text(if (replacing) "覆盖" else "删除", color = if (replacing) c.Accent else c.Loss)
-                        }
-                    }
+                    Text(if (replacing) "确认用当前设置覆盖模板？" else "确认删除本地模板？", color = c.Loss)
+                    androidx.compose.material3.Text(pending, color = c.Ink, fontWeight = FontWeight.SemiBold)
                 } else {
                     Text("保存或应用后，切回该品种时自动加载。周期和指标保持不变。",
                         color = c.Muted, fontSize = 12.sp, lineHeight = 18.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(name, { if (it.length <= 40) name = it },
                             Modifier.weight(1f).testTag("flow-template-name"),
                             singleLine = true, label = { Text("模板名称") })
-                        TextButton({ if (key in items) replacing = true else write(key, controls) },
-                            Modifier.testTag("flow-template-save"), enabled = key.isNotBlank()) {
+                        DialogActionButton({ if (key in items) replacing = true else write(key, controls) },
+                            Modifier.testTag("flow-template-save"), enabled = key.isNotBlank(), danger = key in items) {
                             Text(if (key in items) "覆盖" else "保存")
                         }
                     }
@@ -203,7 +200,14 @@ internal fun FlowTemplateDialog(store: FlowTemplates, controls: FlowControls, cl
                     }
                 }
             }
-        }, confirmButton = {
-            TextButton(close, Modifier.testTag("flow-template-close")) { Text("完成") }
+        }, dismissButton = if (pending == null) null else ({
+            DialogCancelButton(::cancel, Modifier.testTag("flow-template-cancel")) { Text("取消") }
+        }), confirmButton = {
+            if (pending != null) {
+                DialogActionButton({ write(pending, if (replacing) controls else null) },
+                    Modifier.testTag("flow-template-confirm"), danger = true) {
+                    Text(if (replacing) "覆盖" else "删除")
+                }
+            } else DialogActionButton(close, Modifier.testTag("flow-template-close")) { Text("完成") }
         })
 }

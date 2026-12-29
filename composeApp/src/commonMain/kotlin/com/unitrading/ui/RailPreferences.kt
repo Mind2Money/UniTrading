@@ -39,11 +39,11 @@ internal fun RailPreferences(ui: DesktopAppearance, enabled: Boolean, save: (Lis
     var order by remember(ui) { mutableStateOf(desktopRailOrder(ui.railOrder)) }
     var hidden by remember(ui) { mutableStateOf(ui.hiddenRail) }
     TradingFormDialog(onDismissRequest = { open = false }, confirmButton = {
-        Button({
+        DialogActionButton({
             save(order.map { it.name }, order.filter { it.optional && it.name in hidden }.map { it.name }.toSet())
             open = false
         }, Modifier.testTag("rail-apply"), enabled = enabled) { Text(reviewText("保存", "Save")) }
-    }, dismissButton = { TextButton({ open = false }) { Text(reviewText("取消", "Cancel")) } },
+    }, dismissButton = { DialogCancelButton({ open = false }) { Text(reviewText("取消", "Cancel")) } },
         title = { Text(reviewText("自定义右侧导航", "Customize sidebar")) }, text = {
             val viewport = rememberReorderViewport()
             Column {

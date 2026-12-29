@@ -72,7 +72,15 @@ internal fun ChartMarginsDialog(
         Text(error ?: reviewText("上下留白按主图高度计算，自动缩放时生效。重置图表视图后，最新 K 线右侧留出指定根数。", "Top and bottom are shares of the main pane height during auto scale. Reset the chart for the right margin."),
             style = MaterialTheme.typography.bodySmall, color = if (error != null) TradingColors.Loss else TradingColors.Muted)
         DividerLine()
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        if (workspaceDialogs) DialogActions {
+            DialogCancelButton({ submit(true) }, Modifier.testTag("margin-all"), enabled = enabled) {
+                Text(reviewText("应用到全部", "Apply to all"))
+            }
+            DialogCancelButton(dismiss, enabled = !saving) { Text(reviewText("取消", "Cancel")) }
+            DialogActionButton({ submit(false) }, Modifier.testTag("margin-confirm"), enabled = enabled) {
+                Text(reviewText("确认", "Save"))
+            }
+        } else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val shape = RoundedCornerShape(9.dp)
             OutlinedButton({ submit(true) }, Modifier.testTag("margin-all"), enabled = enabled,

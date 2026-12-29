@@ -3120,7 +3120,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             Button({
                                 confirmation = null
                                 executeTrade(action)
-                            }, enabled = !busy && (livePreview == null || livePreview.valid), modifier = Modifier.testTag("confirm-action").focusRequester(confirmFocus),
+                            }, enabled = !busy && (livePreview == null || livePreview.valid), modifier = Modifier.testTag("confirm-action").focusRequester(confirmFocus).dialogButtonSize(), shape = dialogButtonShape,
                                 colors = ButtonDefaults.buttonColors(containerColor = confirmColor, contentColor = contentOn(confirmColor))) { Text(confirmLabel) }
                         },
                         dismissButton = { DialogCancelButton({ confirmation = null }, enabled = !busy) { Text("取消") } },
@@ -3194,7 +3194,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             val newPrice = price ?: return@Button
                             pendingEdit = null
                             perform { session.modifyOrder(requestId(), order.id, order.version, newPrice) }
-                        }, Modifier.testTag("confirm-pending-entry"), enabled = !busy && validVersion && estimate?.valid == true, colors = brandButtonColors()) { Text(if (skipConfirmation) "应用改价" else "确认改价") } },
+                        }, Modifier.testTag("confirm-pending-entry").dialogButtonSize(), shape = dialogButtonShape,
+                            enabled = !busy && validVersion && estimate?.valid == true, colors = brandButtonColors()) { Text(if (skipConfirmation) "应用改价" else "确认改价") } },
                         dismissButton = { DialogCancelButton({ pendingEdit = null }, enabled = !busy) { Text("取消") } },
                     )
                 }
@@ -3258,7 +3259,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         confirmButton = { Button({
                             protection = null
                             perform { session.modifyProtection(requestId(), p.id, p.version, sl, tp) }
-                        }, Modifier.testTag("confirm-protection"), enabled = validInput && validVersion && capabilityError == null && priceError == null && !busy, colors = brandButtonColors()) { Text(if (skipConfirmation) "应用修改" else "确认修改") } },
+                        }, Modifier.testTag("confirm-protection").dialogButtonSize(), shape = dialogButtonShape,
+                            enabled = validInput && validVersion && capabilityError == null && priceError == null && !busy, colors = brandButtonColors()) { Text(if (skipConfirmation) "应用修改" else "确认修改") } },
                         dismissButton = { DialogCancelButton({ protection = null }, enabled = !busy) { Text("取消") } },
                     )
                 }

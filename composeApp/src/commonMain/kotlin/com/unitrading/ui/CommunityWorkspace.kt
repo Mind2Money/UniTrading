@@ -38,10 +38,29 @@ private fun accessLabel(mode:String)=when(mode){"open"->"开放源码";"invite"-
 private fun cash(value:Long,ccy:String)=(if(value>0)"+" else if(value<0)"−" else "")+
     (if(ccy=="USD")"$" else "$ccy ")+money(kotlin.math.abs(value))
 
+internal enum class FeedAction { NORMAL, SECONDARY, WARNING, DESTRUCTIVE }
+
 @Composable
 internal fun FeedButton(name:String,icon:ImageVector?=null,primary:Boolean=false,soft:Boolean=false,
-                       enabled:Boolean=true,tag:String="",click:()->Unit) {
+                       enabled:Boolean=true,tag:String="",action:FeedAction=FeedAction.NORMAL,click:()->Unit) {
     val c=TradingColors
+    if (workspaceDialogs && (primary || action != FeedAction.NORMAL)) {
+        val modifier = if (tag.isEmpty()) Modifier else Modifier.testTag(tag)
+        val label: @Composable RowScope.() -> Unit = {
+            if (icon != null) {
+                Icon(icon, if (name.isBlank()) tag else null, Modifier.size(16.dp))
+                Spacer(Modifier.width(5.dp))
+            }
+            if (name.isNotEmpty()) Text(name)
+        }
+        when {
+            action == FeedAction.WARNING -> TextButton(click, modifier.dialogButtonSize(false), enabled = enabled,
+                colors = ButtonDefaults.textButtonColors(contentColor = c.Loss), content = label)
+            action == FeedAction.SECONDARY -> DialogCancelButton(click, modifier, enabled = enabled, content = label)
+            else -> DialogActionButton(click, modifier, enabled = enabled, danger = action == FeedAction.DESTRUCTIVE, content = label)
+        }
+        return
+    }
     val bg=when {primary->c.Brand;soft->c.Selection;else->Color.Transparent}
     val fg=when {primary->c.OnBrand;soft->c.Accent;else->c.Muted}
     Row(Modifier.clip(RoundedCornerShape(9.dp)).background(bg).then(if(tag.isNotEmpty())Modifier.testTag(tag) else Modifier)
@@ -469,13 +488,17 @@ internal fun FeedBody(feed:CommunityFeed,narrow:Boolean,openLibrary:(String)->Un
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FeedDialog(title:String,close:()->Unit,actions:@Composable RowScope.()->Unit={},
+internal fun FeedDialog(title:String,close:()->Unit,actions:(@Composable RowScope.()->Unit)?=null,
                        content:@Composable ColumnScope.()->Unit) {
     val c=TradingColors
     Dialog(close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        val workspace = workspaceDialogs
         Surface(Modifier.safeDrawingPadding().imePadding().padding(9.dp).widthIn(max=560.dp).fillMaxWidth(),
-            shape=RoundedCornerShape(18.dp),color=c.Surface) {
+            shape=RoundedCornerShape(if (workspace) 12.dp else 18.dp), color=c.Surface,
+            border = if (workspace) BorderStroke(1.dp, c.Border) else null,
+            shadowElevation = if (workspace) 8.dp else 0.dp) {
             Column(Modifier.padding(horizontal=18.dp)) {
                 Row(Modifier.height(48.dp),verticalAlignment=Alignment.CenterVertically) {
                     WideLabel(title,Modifier.weight(1f),17,bold=true)
@@ -484,9 +507,18 @@ internal fun FeedDialog(title:String,close:()->Unit,actions:@Composable RowScope
                 HorizontalDivider(color=c.Border)
                 Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()).padding(vertical=12.dp),
                     verticalArrangement=Arrangement.spacedBy(10.dp),content=content)
-                HorizontalDivider(color=c.Border)
-                Row(Modifier.fillMaxWidth().heightIn(min=52.dp),horizontalArrangement=Arrangement.End,
-                    verticalAlignment=Alignment.CenterVertically,content=actions)
+                if (workspace) {
+                    if (actions != null) {
+                        HorizontalDivider(color=c.Border)
+                        FlowRow(Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) { actions.invoke(this) }
+                    }
+                } else {
+                    HorizontalDivider(color=c.Border)
+                    Row(Modifier.fillMaxWidth().heightIn(min=52.dp),horizontalArrangement=Arrangement.End,
+                        verticalAlignment=Alignment.CenterVertically) { actions?.invoke(this) }
+                }
             }
         }
     }
@@ -652,11 +684,11 @@ private fun ShareDialog(feed:CommunityFeed,runtime:TradingRuntime,active:BrokerP
     val retain=feed.page.studio && visible && draft?.ccy=="USD" && !local
     val close={if(!feed.sending)feed.sharing=false}
     FeedDialog(if(mine==null)"分享今日盈亏" else "管理今日分享",close,{
-        if(mine!=null && !feed.legacy)FeedButton(if(confirmRemove)"确认撤回" else "撤回分享",enabled=!feed.sending){
+        if(mine!=null && !feed.legacy)FeedButton(if(confirmRemove)"确认撤回" else "撤回分享",enabled=!feed.sending,action=if (confirmRemove) FeedAction.DESTRUCTIVE else FeedAction.WARNING){
             if(!confirmRemove)confirmRemove=true else feed.act(scope,buildJsonObject {put("op","withdraw");put("id",mine.id)}){feed.sharing=false}
         }
-        Spacer(Modifier.weight(1f))
-        FeedButton(if(mine==null)"确认分享" else "替换今日分享",AppIcons.Send,primary=true,
+        if (!workspaceDialogs) Spacer(Modifier.weight(1f))
+        FeedButton(if(mine==null)"确认分享" else "替换今日分享",AppIcons.Send,primary=true,action=if (mine!=null) FeedAction.DESTRUCTIVE else FeedAction.NORMAL,
             enabled=draft!=null && connected && !feed.sending && !refreshing && !feed.legacy,tag="social-publish") {
             val next=read()
             if(next==null || draft==null || next.copy(asOf=draft.asOf)!=draft) {

@@ -197,7 +197,7 @@ internal fun DesktopFundsStrip(account: AccountSnapshot, figures: AccountFigures
             val width = (room - 24.dp).coerceIn(220.dp, 1230.dp)
             DropdownMenu(true, { details = false }, modifier = Modifier.width(width).testTag("funds-detail-popup"),
                 offset = DpOffset((room - width) / 2, 8.dp), shape = RoundedCornerShape(12.dp), containerColor = c.Surface,
-                tonalElevation = 0.dp, shadowElevation = 9.dp, border = BorderStroke(1.dp, c.Border)) {
+                tonalElevation = 0.dp, shadowElevation = 8.dp, border = BorderStroke(1.dp, c.Border)) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = if (slim) 12.dp else 20.dp, vertical = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         Text(reviewText("资金详情", "Account details"), color = c.Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)

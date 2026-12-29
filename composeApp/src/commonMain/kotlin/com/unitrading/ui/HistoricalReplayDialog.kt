@@ -138,32 +138,39 @@ private val replayChartIds = List(ChartPreferences.MAX_WORKSPACE_PANES, ::splitC
 internal fun ReplayPrompt(
     onDismissRequest: () -> Unit, title: @Composable () -> Unit, text: @Composable () -> Unit,
     confirmButton: @Composable () -> Unit, dismissButton: (@Composable () -> Unit)? = null,
+    danger: Boolean = false,
 ) {
     val palette = TradingColors
+    val workspace = workspaceDialogs
+    val warning = workspace && danger
+    val tint = if (warning) palette.Loss else palette.Brand
     TabletLargeDialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false), width = 456.dp) {
         Surface(Modifier.padding(12.dp).widthIn(max = 432.dp).fillMaxWidth().testTag("replay-prompt"),
             shape = RoundedCornerShape(12.dp), color = palette.Surface, contentColor = palette.Ink,
-            border = androidx.compose.foundation.BorderStroke(1.dp, palette.Border), shadowElevation = 6.dp) {
-            val tablet = LocalTabletWorkspace.current
+            border = androidx.compose.foundation.BorderStroke(1.dp, palette.Border), shadowElevation = if (workspace) 8.dp else 6.dp) {
+            val fixedFooter = workspace || LocalTabletWorkspace.current
             val scroll = rememberScrollState()
-            Column(Modifier.fillMaxWidth().imePadding().then(if (tablet) Modifier else Modifier.verticalScroll(scroll))) {
+            Column(Modifier.fillMaxWidth().imePadding().then(if (fixedFooter) Modifier else Modifier.verticalScroll(scroll))) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(30.dp).background(palette.Brand.copy(alpha = .1f), RoundedCornerShape(7.dp)),
+                    Box(Modifier.size(30.dp).background(tint.copy(alpha = .1f), RoundedCornerShape(7.dp)),
                         contentAlignment = Alignment.Center) {
-                        Icon(AppIcons.ReplayEntry, null, Modifier.size(19.dp), tint = palette.Brand)
+                        Icon(if (warning) AppIcons.Delete else AppIcons.ReplayEntry, null, Modifier.size(19.dp), tint = tint)
                     }
                     ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title)
                 }
-                Box(Modifier.fillMaxWidth().then(if (tablet) Modifier.weight(1f, fill = false).verticalScroll(scroll) else Modifier)
+                Box(Modifier.fillMaxWidth().then(if (fixedFooter) Modifier.weight(1f, fill = false).verticalScroll(scroll) else Modifier)
                     .padding(horizontal = 20.dp, vertical = 16.dp)) {
                     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
                         ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
                     }
                 }
                 DividerLine()
-                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                val actions = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                if (workspace) DialogActions(actions) {
+                    dismissButton?.invoke()
+                    confirmButton()
+                } else FlowRow(actions, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     dismissButton?.invoke()
                     confirmButton()
                 }
@@ -175,10 +182,17 @@ internal fun ReplayPrompt(
 @Composable
 private fun ReplayAction(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     destructive: Boolean = false, content: @Composable RowScope.() -> Unit) {
-    Button(onClick, modifier, enabled = enabled, shape = RoundedCornerShape(7.dp),
+    if (workspaceDialogs) DialogActionButton(onClick, modifier, enabled = enabled, danger = destructive, content = content)
+    else Button(onClick, modifier, enabled = enabled, shape = RoundedCornerShape(7.dp),
         colors = if (destructive) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
             contentColor = MaterialTheme.colorScheme.onError) else brandButtonColors(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), content = content)
+}
+
+@Composable
+internal fun ReplayCancel(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    if (workspaceDialogs) DialogCancelButton(onClick, modifier, content = content)
+    else TextButton(onClick, modifier, content = content)
 }
 
 private enum class ReplayRestartPrompt { WARNING, SAVE }
@@ -1853,7 +1867,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         onClear = { recordDeleteError = null; clearRecords = true },
         onDismiss = { recordsExpanded = false })
     if (clearRecords) ReplayPrompt(
-        onDismissRequest = { clearRecords = false },
+        danger = true, onDismissRequest = { clearRecords = false },
         title = { Text("删除全部回放记录？") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("将永久删除列表中的所有回放记录，包括临时记录。不会清除行情缓存或当前模拟持仓。")
@@ -1872,9 +1886,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 clearRecords = false
             }.onFailure { recordDeleteError = "删除失败：${it.message ?: "请检查存储"}" }
         }, Modifier.testTag("replay-records-clear-confirm"), destructive = true) { Text("全部删除") } },
-        dismissButton = { TextButton({ clearRecords = false }, Modifier.testTag("replay-records-clear-cancel")) { Text("取消") } })
+        dismissButton = { ReplayCancel({ clearRecords = false }, Modifier.testTag("replay-records-clear-cancel")) { Text("取消") } })
     recordToDelete?.let { saved -> ReplayPrompt(
-        onDismissRequest = { recordToDelete = null; recordDeleteError = null },
+        danger = true, onDismissRequest = { recordToDelete = null; recordDeleteError = null },
         title = { Text("删除回放记录？") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("将删除 ${saved.symbol} 的这条回放记录及其已平仓交易，删除后无法恢复。")
@@ -1891,7 +1905,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 recordToDelete = null; recordDeleteError = null
             }.onFailure { recordDeleteError = "删除失败：${it.message ?: "请检查存储"}" }
         }, modifier = Modifier.testTag("replay-record-delete-confirm"), destructive = true) { Text("删除") } },
-        dismissButton = { TextButton(onClick = { recordToDelete = null; recordDeleteError = null },
+        dismissButton = { ReplayCancel(onClick = { recordToDelete = null; recordDeleteError = null },
             modifier = Modifier.testTag("replay-record-delete-cancel")) { Text("取消") } },
     ) }
     report?.let { saved -> Dialog(onDismissRequest = { report = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -1940,7 +1954,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         title = { Text(if (action is LineAction.ClosePosition) "确认平仓" else "确认撤单") },
         text = { Text(if (action is LineAction.ClosePosition) "按当前回放价格平仓？" else "撤销此模拟挂单？") },
         confirmButton = { ReplayAction(onClick = { lineToConfirm = null; executeLine(intent) }, Modifier.testTag("replay-confirm-line")) { Text("确认") } },
-        dismissButton = { TextButton(onClick = { lineToConfirm = null }) { Text("取消") } }) }
+        dismissButton = { ReplayCancel(onClick = { lineToConfirm = null }) { Text("取消") } }) }
     orderToConfirm?.let { order ->
         val spec = order.instrument
         val at = quoteFor(spec, order.regular)
@@ -1952,14 +1966,14 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     switchTo?.let { symbol -> ReplayPrompt(onDismissRequest = { switchTo = null }, title = { Text("切换回放品种？") },
         text = { Text("切换品种会结束当前回放，模拟仓位和挂单将清除；已保存的平仓记录可用于分析。") },
         confirmButton = { ReplayAction(onClick = { finishReplay { switchTo = null; changeSymbol(symbol) } }) { Text("切换品种") } },
-        dismissButton = { TextButton(onClick = { switchTo = null }) { Text("取消") } }) }
+        dismissButton = { ReplayCancel(onClick = { switchTo = null }) { Text("取消") } }) }
     when (restartPrompt) {
         ReplayRestartPrompt.WARNING -> ReplayPrompt(onDismissRequest = { restartPrompt = null },
             title = { Text("重新开始回放？") },
             text = { Text("重新开始会回到原先选择的开始日期。本次模拟持仓将按回放价平仓，所有模拟挂单将撤销。") },
             confirmButton = { ReplayAction(onClick = { restartPrompt = ReplayRestartPrompt.SAVE },
                 modifier = Modifier.testTag("replay-confirm-reset")) { Text("继续") } },
-            dismissButton = { TextButton(onClick = { restartPrompt = null }) { Text("取消") } })
+            dismissButton = { ReplayCancel(onClick = { restartPrompt = null }) { Text("取消") } })
         ReplayRestartPrompt.SAVE -> ReplayPrompt(onDismissRequest = { restartPrompt = null; restartError = null },
             title = { Text(if (completionFinalized) "返回回放起点？" else "是否保存本次回放？") },
             text = { restartError?.let { Text(it, color = MaterialTheme.colorScheme.error) } },
@@ -1969,11 +1983,14 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                     enabled = records != null) { Text("保存并重新开始") }
             },
             dismissButton = {
-                Row {
+                val options: @Composable () -> Unit = {
                     if (!completionFinalized) TextButton(onClick = { restartWithRecord(false) },
-                        Modifier.testTag("replay-restart-discard")) { Text("不保存并重新开始") }
-                    TextButton(onClick = { restartPrompt = null; restartError = null }) { Text("取消") }
+                        Modifier.testTag("replay-restart-discard")) {
+                        Text("不保存并重新开始", color = if (workspaceDialogs) TradingColors.Loss else Color.Unspecified)
+                    }
+                    ReplayCancel(onClick = { restartPrompt = null; restartError = null }) { Text("取消") }
                 }
+                if (workspaceDialogs) options() else Row { options() }
             })
         null -> Unit
     }
@@ -1984,7 +2001,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             ReplayAction(onClick = { finishReplay(onDismiss) }, modifier = Modifier.testTag("confirm-close-replay")) {
                 Text(if (exitingApp) "退出 UniTrading" else "关闭回放")
             }
-        }, dismissButton = { OutlinedButton(onClick = ::cancelExit, shape = RoundedCornerShape(7.dp), modifier = Modifier.testTag("cancel-close-replay")) { Text("取消") } })
+        }, dismissButton = {
+            val closeTag = Modifier.testTag("cancel-close-replay")
+            if (workspaceDialogs) DialogCancelButton(::cancelExit, closeTag) { Text("取消") }
+            else OutlinedButton(onClick = ::cancelExit, shape = RoundedCornerShape(7.dp), modifier = closeTag) { Text("取消") }
+        })
     if (showSuccess) Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
         Surface(Modifier.widthIn(max = 460.dp).fillMaxWidth(.94f).testTag("replay-success"),
             shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface,
@@ -2013,8 +2034,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             currentRecordDeleted = false; completionFinalized = true; showSuccess = false
                             message = "本次回放已保存，可查看分析或重新开始。"
                         }.onFailure { message = "回放记录保存失败：${it.message ?: "请检查存储"}" }
-                }, modifier = Modifier.fillMaxWidth().testTag("replay-success-save"), enabled = records != null,
-                    colors = brandButtonColors()) { Text("保存本次回放") }
+                }, modifier = Modifier.fillMaxWidth().testTag("replay-success-save").dialogButtonSize(), enabled = records != null,
+                    shape = dialogButtonShape, colors = brandButtonColors()) { Text("保存本次回放") }
                 OutlinedButton(onClick = {
                     val completed = currentRecord("已达成")
                     runCatching { records?.let { if (it.list().any { saved -> saved.id == recordId }) it.delete(recordId) } }.onSuccess {
@@ -2024,7 +2045,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         message = "本次回放仅临时保留，可查看分析或重新开始；关闭回放后清除。"
                     }
                         .onFailure { message = "回放记录删除失败：${it.message ?: "请检查存储"}" }
-                }, modifier = Modifier.fillMaxWidth().testTag("replay-success-discard")) { Text("不保存本次回放") }
+                }, modifier = Modifier.fillMaxWidth().testTag("replay-success-discard").dialogButtonSize(false),
+                    shape = if (workspaceDialogs) dialogButtonShape else ButtonDefaults.outlinedShape) {
+                    Text("不保存本次回放", color = if (workspaceDialogs) TradingColors.Loss else Color.Unspecified)
+                }
             }
         }
     }
@@ -2036,7 +2060,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         } },
         confirmButton = { ReplayAction(onClick = { restartWithRecord(true) }, modifier = Modifier.testTag("replay-failure-save"),
             enabled = records != null) { Text("保存记录并重新开始") } },
-        dismissButton = { TextButton(onClick = { restartWithRecord(false) },
+        dismissButton = { ReplayCancel(onClick = { restartWithRecord(false) },
             modifier = Modifier.testTag("replay-failure-discard")) { Text("不保存并重新开始") } })
     }
 }

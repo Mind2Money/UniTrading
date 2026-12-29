@@ -81,7 +81,8 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
         }
     }
     @Composable fun saveButton() {
-        Button({ commit(save) }, Modifier.testTag("axis-colors-save"), enabled = !busy, shape = MaterialTheme.shapes.small) { Text("保存") }
+        if (workspaceDialogs) SettingsSave("axis-colors-save", !busy) { commit(save) }
+        else Button({ commit(save) }, Modifier.testTag("axis-colors-save"), enabled = !busy, shape = MaterialTheme.shapes.small) { Text("保存") }
     }
     @Composable fun fields() {
         val colors = TradingColors
@@ -135,9 +136,14 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
                 emptyList(), 0, { "" }, {}, enabled = !busy, footer = {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         reset()
-                        Spacer(Modifier.weight(1f))
-                        TextButton(::dismiss, enabled = !busy) { Text("取消") }
-                        saveButton()
+                        if (workspaceDialogs) DialogActions(Modifier.weight(1f)) {
+                            DialogCancelButton(::dismiss, enabled = !busy) { Text("取消") }
+                            saveButton()
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                            TextButton(::dismiss, enabled = !busy) { Text("取消") }
+                            saveButton()
+                        }
                     }
                 }) { side ->
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = side).padding(bottom = 14.dp),

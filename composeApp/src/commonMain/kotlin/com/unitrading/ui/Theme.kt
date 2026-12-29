@@ -219,7 +219,14 @@ fun TradingTheme(settings: com.unitrading.app.ThemeSettings = com.unitrading.app
             labelMedium = type(body - 1, body + 5, FontWeight.Medium),
             labelSmall = type((body - 2).coerceAtLeast(11), body + 4, FontWeight.Medium))
     }
-    androidx.compose.runtime.CompositionLocalProvider(LocalTradingPalette provides palette) {
+    // Resolve this once on the application window, before an anchored popup or IME
+    // can change the constraints seen by a nested form.
+    val tabletHost = !desktop && with(androidx.compose.ui.platform.LocalDensity.current) {
+        val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+        minOf(window.width, window.height).toDp() >= 600.dp
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalTradingPalette provides palette,
+        LocalTabletDialogHost provides tabletHost) {
         MaterialTheme(scheme, shapes = if (desktop) DesktopShapes else TradingShapes, typography = typography, content = content)
     }
 }

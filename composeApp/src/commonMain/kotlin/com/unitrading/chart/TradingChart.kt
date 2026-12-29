@@ -2467,7 +2467,7 @@ internal fun ChartDraftQuantityMenu(
     Box(Modifier.offset(x = with(density) { bounds.left.toDp() }, y = with(density) { bounds.bottom.toDp() })) {
         DropdownMenu(expanded = quantityMenu, onDismissRequest = { dismiss() },
             shape = RoundedCornerShape(12.dp), containerColor = colors.Surface,
-            border = BorderStroke(1.dp, colors.Border), shadowElevation = 6.dp) {
+            border = BorderStroke(1.dp, colors.Border), shadowElevation = if (workspaceDialogs) 8.dp else 6.dp) {
             var value by remember(accountKey, instrument.symbol, quantityMenu) { mutableStateOf(actions.draftQuantity) }
             fun valid(text: String): Boolean {
                 val n = instrument.parseQuantity(text) ?: return false

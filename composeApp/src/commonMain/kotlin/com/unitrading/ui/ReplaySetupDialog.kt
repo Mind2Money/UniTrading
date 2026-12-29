@@ -221,26 +221,25 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                     Row(Modifier.fillMaxWidth().then(if (fixedActions) Modifier.padding(horizontal = 14.dp, vertical = 8.dp) else Modifier), horizontalArrangement = Arrangement.End) {
                         if (fixedActions && !loading) {
                             ModalHelpButton("02-01", "help-replay", "历史回放帮助")
-                            Spacer(Modifier.weight(1f))
                         }
-                        TextButton(onClick = { job?.cancel(); progress = null; onDismiss() }) { Text(if (loading) "取消加载" else "取消") }
-                        Button(onClick = {
-                            if (progress != null) return@Button
-                            val config = runCatching { accountConfig() }.onFailure { expandedRules = true; error = it.message }.getOrNull() ?: return@Button
+                        fun cancel() { job?.cancel(); progress = null; onDismiss() }
+                        val begin: () -> Unit = startReplay@{
+                            if (progress != null) return@startReplay
+                            val config = runCatching { accountConfig() }.onFailure { expandedRules = true; error = it.message }.getOrNull() ?: return@startReplay
                             val range = replayDateRange(start, end, replayZone, startMinute)
-                            if (range == null) { error = "开始日期或时间无效，请检查日期顺序和所选时区的夏令时切换"; return@Button }
-                            if (dateLimit == null) return@Button
+                            if (range == null) { error = "开始日期或时间无效，请检查日期顺序和所选时区的夏令时切换"; return@startReplay }
+                            if (dateLimit == null) return@startReplay
                             val startDate = LocalDate.parse(start)
                             if (startDate !in dateLimit || LocalDate.parse(end) !in dateLimit) {
                                 error = "请选择 ${dateLimit.start} 至 ${dateLimit.endInclusive} 的回放日期"
-                                return@Button
+                                return@startReplay
                             }
                             val session = if (customSession) {
                                 val a = parseReplayCutoff(sessionStart.trim())
                                 val b = parseReplayCutoff(sessionEnd.trim())
                                 if (a == null || b == null || a == b) {
                                     error = "请用 HH:mm 输入两个不同的时段时间"
-                                    return@Button
+                                    return@startReplay
                                 }
                                 ReplaySession(a, b, TimeZone.of(replayZone.zoneId))
                             } else null
@@ -289,7 +288,18 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                 catch (failure: Exception) { error = failure.message ?: "历史数据读取失败" }
                                 finally { progress = null }
                             }
-                        }, Modifier.testTag("replay-begin"), enabled = !loading && resolving.isEmpty() && dateLimit != null, colors = brandButtonColors()) { Text(if (loading) "正在加载…" else "开始回放") }
+                        }
+                        val beginTag = Modifier.testTag("replay-begin")
+                        val enabled = !loading && resolving.isEmpty() && dateLimit != null
+                        val cancelLabel = if (loading) "取消加载" else "取消"
+                        val beginLabel = if (loading) "正在加载…" else "开始回放"
+                        if (fixedActions) DialogActions(Modifier.weight(1f)) {
+                            DialogCancelButton(::cancel) { Text(cancelLabel) }
+                            DialogActionButton(begin, beginTag, enabled) { Text(beginLabel) }
+                        } else {
+                            TextButton(::cancel) { Text(cancelLabel) }
+                            Button(begin, beginTag, enabled = enabled, colors = brandButtonColors()) { Text(beginLabel) }
+                        }
                     }
                 }
                 Column(Modifier.heightIn(max = if (tablet) 700.dp else 860.dp)) {
@@ -561,9 +571,11 @@ private fun ReplayStartTimeDialog(startMinute: Int, onDismiss: () -> Unit, onSel
                 isError = minute.isNotEmpty() && m == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
         }
     }, confirmButton = {
-        Button(onClick = { if (h != null && m != null) onSelect(h * 60 + m) },
-            enabled = h != null && m != null, modifier = Modifier.testTag("replay-start-time-apply")) { Text("确定") }
-    }, dismissButton = { TextButton(onDismiss) { Text("取消") } })
+        fun applyTime() { if (h != null && m != null) onSelect(h * 60 + m) }
+        val tag = Modifier.testTag("replay-start-time-apply")
+        if (workspaceDialogs) DialogActionButton(::applyTime, tag, enabled = h != null && m != null) { Text("确定") }
+        else Button(::applyTime, tag, enabled = h != null && m != null) { Text("确定") }
+    }, dismissButton = { ReplayCancel(onDismiss) { Text("取消") } })
 }
 
 @Composable
@@ -605,5 +617,5 @@ internal fun ReplayCalendarDialog(value: String, dateLimit: ClosedRange<LocalDat
                 }
             } } }
         }
-    }, confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } })
+    }, confirmButton = { ReplayCancel(onClick = onDismiss) { Text("取消") } })
 }

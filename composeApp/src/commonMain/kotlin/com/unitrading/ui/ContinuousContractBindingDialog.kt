@@ -84,7 +84,7 @@ internal fun ContinuousContractBindingDialog(
             }
         },
         confirmButton = {
-            Button(enabled = selected != null && !saving, modifier = Modifier.testTag("binding-confirm"), onClick = {
+            Button(enabled = selected != null && !saving, modifier = Modifier.testTag("binding-confirm").dialogButtonSize(), shape = dialogButtonShape, onClick = {
                 val contract = selected ?: return@Button
                 saving = true
                 bindingError = null

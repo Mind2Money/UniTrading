@@ -50,7 +50,7 @@ internal fun TradePicker(feed:CommunityFeed,book:ReportBook,close:()->Unit) {
     val symbol=rows.firstOrNull { it.id in ids }?.symbol
     val ready=remember(mode,day,ids,frame) { runCatching { book.select(mode,day,ids,frame) }.getOrNull() }
     FeedDialog("交易历史",close,{
-        if(initial!=null)FeedButton("移除图片") {
+        if(initial!=null)FeedButton("移除图片",action=FeedAction.WARNING) {
             feed.detachReport();close()
         }
         FeedButton("预览",primary=true,enabled=ready!=null,tag="report-attach") {

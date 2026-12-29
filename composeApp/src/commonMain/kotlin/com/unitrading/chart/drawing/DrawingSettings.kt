@@ -25,6 +25,10 @@ import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.ChartColorButton
 import com.unitrading.ui.ChartSettingsPanel
+import com.unitrading.ui.DialogActions
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.DialogCancelButton
+import com.unitrading.ui.workspaceDialogs
 import com.unitrading.ui.ChartSettingsSlider
 import com.unitrading.ui.IndicatorValueField
 import com.unitrading.ui.LineSample
@@ -434,15 +438,21 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
                             generation++
                             defaultStatus = if (english) "Defaults restored. Confirm to apply." else "已恢复初始默认，点确定后应用到当前图形"
                         })
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(::dismiss,Modifier.testTag("drawing-settings-dismiss"),shape = MaterialTheme.shapes.small,
-                        contentPadding = PaddingValues(horizontal = 10.dp)) { Text("取消") }
-                    Button({
+                    fun applyChanges() {
                         drawings.preview(original)
                         drawings.update(d)
                         drawings.closeSettings()
-                    }, Modifier.testTag("drawing-settings-save"), shape = MaterialTheme.shapes.small, enabled = valid,
-                        contentPadding = PaddingValues(horizontal = 18.dp)) { Text("确定") }
+                    }
+                    if (workspaceDialogs) DialogActions(Modifier.weight(1f)) {
+                        DialogCancelButton(::dismiss, Modifier.testTag("drawing-settings-dismiss")) { Text("取消") }
+                        DialogActionButton(::applyChanges, Modifier.testTag("drawing-settings-save"), enabled = valid) { Text("确定") }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        OutlinedButton(::dismiss, Modifier.testTag("drawing-settings-dismiss"), shape = MaterialTheme.shapes.small,
+                            contentPadding = PaddingValues(horizontal = 10.dp)) { Text("取消") }
+                        Button(::applyChanges, Modifier.testTag("drawing-settings-save"), shape = MaterialTheme.shapes.small,
+                            enabled = valid, contentPadding = PaddingValues(horizontal = 18.dp)) { Text("确定") }
+                    }
                 }
             }) { side ->
             key(id, generation, tab) {

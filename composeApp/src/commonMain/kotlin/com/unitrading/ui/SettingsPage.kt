@@ -942,31 +942,46 @@ internal fun SettingsPage(
         }
     }
     if (showRangeRthNotice) RangeRthNotice { showRangeRthNotice = false }
-    if (confirmCleanCandles) AlertDialog(
-        onDismissRequest = { if (!clearingCandles) confirmCleanCandles = false },
-        shape = RoundedCornerShape(16.dp), containerColor = colors.Surface,
-        title = { Text(if (language == UiLanguage.ENGLISH) "Clear ${selectedSymbols.size} symbols?" else "清理这 ${selectedSymbols.size} 个品种？") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text((if (clearAllCandles) (if (language == UiLanguage.ENGLISH) "All symbols" else "全部品种")
-                else selectedSymbols.sorted().joinToString("、")) + " · " + candleCacheSizeLabel(selectedSymbols.sumOf { cacheUsage[it] ?: 0L }))
-            Text(if (language == UiLanguage.ENGLISH)
-                "Also clears linked contracts across all intervals, sessions and Range charts. Open Tradovate charts will reload. Replay records are unchanged."
-                else "同时清理关联连续合约和当前月份的各周期、时段及 Range 缓存。已打开的 Tradovate 图表会重新加载，回放记录不受影响。")
-            candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
-        } },
-        confirmButton = { Button(shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = colors.Loss),
-            onClick = { preferenceScope.launch {
-            clearingCandles = true
-            try {
-                if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols, cacheProvider, plugin.descriptor.id)) {
-                    selectedSymbols = emptySet()
-                    clearAllCandles = false
-                    confirmCleanCandles = false
-                }
-            } finally { clearingCandles = false }
-        } }, enabled = !clearingCandles, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text(if (clearingCandles) "正在清理…" else "确认清理") } },
-        dismissButton = { TextButton(enabled = !clearingCandles, onClick = { confirmCleanCandles = false }) { Text("取消") } },
-    )
+    if (confirmCleanCandles) {
+        val title = if (language == UiLanguage.ENGLISH) "Clear ${selectedSymbols.size} symbols?" else "清理这 ${selectedSymbols.size} 个品种？"
+        val amount = (if (clearAllCandles) (if (language == UiLanguage.ENGLISH) "All symbols" else "全部品种")
+            else selectedSymbols.sorted().joinToString("、")) + " · " + candleCacheSizeLabel(selectedSymbols.sumOf { cacheUsage[it] ?: 0L })
+        val hint = if (language == UiLanguage.ENGLISH)
+            "Also clears linked contracts across all intervals, sessions and Range charts. Open Tradovate charts will reload. Replay records are unchanged."
+            else "同时清理关联连续合约和当前月份的各周期、时段及 Range 缓存。已打开的 Tradovate 图表会重新加载，回放记录不受影响。"
+        val label = if (clearingCandles) "正在清理…" else "确认清理"
+        val clear: () -> Unit = {
+            preferenceScope.launch {
+                clearingCandles = true
+                try {
+                    if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols, cacheProvider, plugin.descriptor.id)) {
+                        selectedSymbols = emptySet()
+                        clearAllCandles = false
+                        confirmCleanCandles = false
+                    }
+                } finally { clearingCandles = false }
+            }
+        }
+        if (workspaceDialogs) {
+            ActionDialog(title, AppIcons.DeleteSweep, label, { confirmCleanCandles = false }, clear,
+                danger = true, tag = "candle-cache-confirm-delete", busy = clearingCandles) {
+                ReviewSummary(amount)
+                Text(hint, color = colors.Muted)
+                candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
+            }
+        } else AlertDialog(
+            onDismissRequest = { if (!clearingCandles) confirmCleanCandles = false },
+            shape = RoundedCornerShape(16.dp), containerColor = colors.Surface, title = { Text(title) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(amount)
+                Text(hint)
+                candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
+            } },
+            confirmButton = { Button(shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = colors.Loss),
+                onClick = clear, enabled = !clearingCandles, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text(label) } },
+            dismissButton = { TextButton(enabled = !clearingCandles, onClick = { confirmCleanCandles = false }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
@@ -1458,6 +1473,8 @@ private fun ReplayCacheEditor(cache: ReplayHistoryCache, navigation: SettingsNav
                     Text(symbol, Modifier.weight(1f))
                     Text(candleCacheSizeLabel(bytes), color = TradingColors.Muted)
                     TextButton(onClick = { deleting = symbol }, enabled = !busy,
+                        colors = if (workspaceDialogs) ButtonDefaults.textButtonColors(contentColor = TradingColors.Loss)
+                            else ButtonDefaults.textButtonColors(),
                         modifier = Modifier.testTag("replay-cache-delete-$symbol")) { Text("清理") }
                 }
             }

@@ -77,7 +77,7 @@ internal fun AlertShell(
             }
             Surface(panel, color = c.Surface, contentColor = c.Ink,
                 border = if (phone && !compact) null else BorderStroke(1.dp, alertBorder),
-                shape = RoundedCornerShape(if (compact) 16.dp else if (phone) 0.dp else 18.dp)) {
+                shape = RoundedCornerShape(if (compact) 16.dp else if (phone) 0.dp else if (workspaceDialogs) 12.dp else 18.dp)) {
                 Column(Modifier.fillMaxSize().testTag(tag)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 52.dp else if (phone) 64.dp else 74.dp)
                         .padding(start = if (compact) 12.dp else if (phone) 16.dp else 24.dp, end = if (compact) 4.dp else 10.dp,
@@ -120,7 +120,21 @@ internal fun AlertActions(
     HorizontalDivider(color = alertBorder)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (LocalPhonePanel.current) 5.dp else 10.dp)) {
         error?.let { AlertNote(it, true, Modifier.testTag("alert-error").padding(bottom = 6.dp)) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (workspaceDialogs) BoxWithConstraints(Modifier.fillMaxWidth()) {
+            @Composable fun buttons(modifier: Modifier = Modifier) {
+                DialogActions(modifier) {
+                    DialogCancelButton(cancel, enabled = !busy) { Text("取消") }
+                    DialogActionButton(onConfirm, Modifier.testTag(confirmTag), enabled = enabled && !busy) { Text(confirm) }
+                }
+            }
+            if (maxWidth < 480.dp) Column {
+                if (extra != null) Row(verticalAlignment = Alignment.CenterVertically, content = extra)
+                buttons()
+            } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { extra?.invoke(this) }
+                buttons(Modifier.widthIn(max = 280.dp))
+            }
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             extra?.invoke(this)
             Spacer(Modifier.weight(1f))
             TextButton(cancel, enabled = !busy, shape = AlertShape) { Text("取消", color = TradingColors.Muted) }

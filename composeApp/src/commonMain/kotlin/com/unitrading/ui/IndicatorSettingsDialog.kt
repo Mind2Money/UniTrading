@@ -257,11 +257,16 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                         Spacer(Modifier.width(4.dp))
                         Text("恢复默认", maxLines = 1)
                     }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(dismiss, Modifier.testTag("indicators-cancel"), enabled = !saving) { Text("取消") }
-                    Button(::save, Modifier.testTag("indicators-save"), shape = MaterialTheme.shapes.small,
-                        enabled = candidate != null && !saving && pineFailure == null) {
-                        Text(if (savePhase == IndicatorSavePhase.CHECKING_PINE) "校验中" else "保存")
+                    val saveEnabled = candidate != null && !saving && pineFailure == null
+                    val saveLabel = if (savePhase == IndicatorSavePhase.CHECKING_PINE) "校验中" else "保存"
+                    if (workspaceDialogs) DialogActions(Modifier.weight(1f)) {
+                        DialogCancelButton(dismiss, Modifier.testTag("indicators-cancel"), enabled = !saving) { Text("取消") }
+                        DialogActionButton(::save, Modifier.testTag("indicators-save"), enabled = saveEnabled) { Text(saveLabel) }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(dismiss, Modifier.testTag("indicators-cancel"), enabled = !saving) { Text("取消") }
+                        Button(::save, Modifier.testTag("indicators-save"), shape = MaterialTheme.shapes.small,
+                            enabled = saveEnabled) { Text(saveLabel) }
                     }
                 }
             }) { side ->
