@@ -3,6 +3,8 @@ package com.unitrading.rithmic
 import com.unitrading.broker.Candle
 import com.unitrading.broker.CandleCache
 import com.unitrading.broker.CandleCacheStore
+import com.unitrading.broker.CachedCandleHistory
+import com.unitrading.broker.CandleHistorySpan
 import com.unitrading.broker.ChartHistoryIssue
 import com.unitrading.broker.CmeTradingCalendars
 import com.unitrading.broker.Timeframe
@@ -241,203 +243,237 @@ class RithmicChartRecoveryTest {
         assertEquals(ChartHistoryIssue.TIMEOUT, broker.chartHistoryIssue("MESZ6", Timeframe.M1))
     }
 
-    private val dailyFrame = Timeframe.D1
-    private val dailySymbol = "@NQ"
-    private fun timestamp(iso: String) = Instant.parse(iso).toEpochMilliseconds()
-    private fun dailyRow(day: Int) = Candle(timestamp("2026-12-${day}T00:00:00Z"), 2823725, 2825775, 2822425, 2824650, day.toLong())
+    private val symbol = "@NQ"
+    private val h = Timeframe.H1.millis
+    private val d = Timeframe.D1.millis
+    private fun time(iso: String) = Instant.parse(iso).toEpochMilliseconds()
+    private val winter = time("2026-12-29T00:00:00Z")
+    private val friday = time("2026-11-27T00:00:00Z")
+    private val christmas = time("2026-12-24T00:00:00Z")
 
-    private suspend fun TestScope.dailyChart(at: String, rows: List<Candle>, repair: Candle? = null,
-        check: suspend (RithmicBroker, FakeRithmicServer, CandleCache) -> Unit) {
+    private fun hours(open: Long, count: Int, base: Long = 2800000L) = List(count) { i ->
+        val p = base + 25 * i
+        Candle(open + i * h, p, p + 50, p - 25, p + 25, 1)
+    }
+
+    private fun expected(marker: Long, n: Int, base: Long = 2800000L) =
+        Candle(marker, base, base + 25 * (n + 1), base - 25, base + n * 25, n.toLong())
+
+    private suspend fun TestScope.dailyChart(at: Long, rows: List<Candle>, frame: Timeframe = Timeframe.D1,
+        check: suspend (RithmicBroker, FakeRithmicServer) -> Unit) {
         val prior = CmeTradingCalendars.snapshots.value
-        val close = timestamp("2026-12-24T18:15:00Z")
-        val time = timestamp(at)
         val store = object : CandleCacheStore {
             val data = mutableMapOf<String, String>()
             override suspend fun read(key: String) = data[key]
             override suspend fun write(key: String, value: String) { data[key] = value }
         }
+        // Migrating users may already have a conflicting close in the old D1 or W namespace.
+        for (old in listOf(Timeframe.D1, Timeframe.W1))
+            CandleCache(store, "rithmic-v4-days").write(symbol to old, listOf(expected(friday - 4*d, 1, 100)))
         val server = FakeRithmicServer().apply {
             knownSymbols["NQ"] = "CME"
             knownSymbols["NQH7"] = "CME"
             frontMonthSuffix = "H7"
-            historyNow = { time }
+            historyNow = { at }
+            rejectTimeReplay = { it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_DAILY }
             replayOverride = { request ->
-                if (request.int(Rf.BAR_TYPE) != RithmicEnums.BAR_DAILY) emptyList()
-                else if (repair != null && request.int(Rf.START_INDEX) == request.int(Rf.FINISH_INDEX)) listOf(repair)
-                else rows.filter { yyyymmdd(it.timeMs) in request.int(Rf.START_INDEX)!!..request.int(Rf.FINISH_INDEX)!! }
+                val from = request.int(Rf.START_INDEX)!!.toLong() * 1000
+                val end = request.int(Rf.FINISH_INDEX)!!.toLong() * 1000
+                if (request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 60)
+                    rows.filter { it.timeMs + h in from..end }.reversed()
+                else emptyList()
             }
         }
         val env = RithmicEnvironment.TEST
         val broker = RithmicBroker(RithmicCredentials(env, FAKE_GATEWAY, env.defaultSystemName, "anon", "test"),
             server, CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext.job)),
-            { time }, store, 10, 120, cacheIdentity = "days", onDemandHistory = true)
+            { at }, store, 250, 500, cacheIdentity = "days", onDemandHistory = true)
         try {
-            CmeTradingCalendars.install(CmeTradingCalendars.parse("e".repeat(64), holidayCalendar(close, equity = true)))
+            CmeTradingCalendars.install(CmeTradingCalendars.parse("e".repeat(64), holidayCalendar(christmas + 73*h/4, equity = true)))
             broker.connect()
             broker.searchInstruments("NQ")
-            broker.watch(dailySymbol, dailyFrame)
+            broker.watch(symbol, frame)
             runCurrent()
-            check(broker, server, CandleCache(store, "rithmic-v4-days"))
+            check(broker, server)
+            for (type in listOf(Rt.REQUEST_TIME_BAR_REPLAY, Rt.REQUEST_TIME_BAR_UPDATE))
+                assertTrue(server.requests(type).none { it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_DAILY })
         } finally {
             broker.disconnect()
             CmeTradingCalendars.install(prior)
         }
     }
 
-    @Test fun earlyCloseCompletesAtTheExchangeBoundaryAndTheWeekendEndsAtTheLastTradingDate() = runTest {
-        val rows = listOf(dailyRow(23), dailyRow(24))
-        for (at in listOf("2026-12-24T18:15:00Z", "2026-12-26T17:00:00Z", "2026-12-27T22:59:59Z")) {
-            dailyChart(at, rows) { broker, server, cache ->
-                assertEquals(20261224, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first().int(Rf.FINISH_INDEX))
-                assertEquals(rows, broker.history(dailySymbol, dailyFrame))
-                assertEquals(rows, cache.read(dailySymbol to dailyFrame, timestamp(at)))
-                assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
+    @Test fun winterDayMergesTwelveAndElevenHoursAndExcludesMaintenance() = runTest {
+        val open = winter - h
+        val rows = hours(open, 23) + hours(open + 23*h, 1, 9999900)
+        dailyChart(winter + 23*h, rows) { broker, server ->
+            val key = symbol to Timeframe.D1
+            broker.watchAll(listOf(key, symbol to RITHMIC_HALF_DAY, symbol to Timeframe.W1))
+            runCurrent()
+            assertEquals(listOf(expected(open, 12), expected(open + 12*h, 11, 2800300)), broker.history(symbol, RITHMIC_HALF_DAY))
+            val day = listOf(expected(winter, 23))
+            assertEquals(day, broker.history(symbol, Timeframe.D1))
+            assertEquals(day, broker.cachedHistory(symbol, Timeframe.D1).candles)
+            assertEquals(day, broker.historicalRange(symbol, Timeframe.D1, winter, winter + d).candles)
+            assertEquals(listOf(1), server.requests(Rt.REQUEST_TIME_BAR_UPDATE).map { it.int(Rf.BAR_PERIOD) })
+            assertNull(broker.chartHistoryIssue(symbol, Timeframe.D1))
+        }
+    }
+
+    @Test fun duringTheFirstHalfShowTheOpenDayWithoutWritingItAsClosed() = runTest {
+        val rows = hours(winter - d - h, 23) + hours(winter - h, 6)
+        dailyChart(winter + 4*h, rows) { broker, _ ->
+            val closed = expected(winter - d, 23)
+            assertEquals(listOf(closed, expected(winter, 5)), broker.history(symbol, Timeframe.D1))
+            assertEquals(listOf(closed), broker.cachedHistory(symbol, Timeframe.D1).candles)
+        }
+    }
+
+    @Test fun earlyCloseIncludesTheLastQuarterHourAndStopsForChristmas() = runTest {
+        val close = christmas + 73*h/4
+        val rows = hours(christmas - h, 19) + hours(close - h, 1, 2800475)
+        for (at in listOf(close, christmas + 2*d, christmas + 4*d - h - 1)) {
+            dailyChart(at, rows) { broker, _ ->
+                val day = listOf(expected(christmas, 20))
+                assertEquals(day, broker.history(symbol, Timeframe.D1))
+                assertEquals(day, broker.cachedHistory(symbol, Timeframe.D1).candles)
+                assertEquals(day, broker.historicalRange(symbol, Timeframe.D1, christmas, christmas + 4*d).candles)
+                assertTrue(broker.historicalRange(symbol, Timeframe.D1, christmas + d, christmas + 4*d).candles.isEmpty())
             }
         }
     }
 
-    @Test fun sundayReopenRequestsMondayBeforeUtcMidnightAndKeepsItOffDisk() = runTest {
-        val now = "2026-12-27T23:01:00Z"
-        val rows = listOf(dailyRow(24), dailyRow(28))
-        dailyChart(now, rows) { broker, server, cache ->
-            assertEquals(20261228, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first().int(Rf.FINISH_INDEX))
-            assertEquals(rows, broker.history(dailySymbol, dailyFrame))
-            assertEquals(rows.take(1), cache.read(dailySymbol to dailyFrame, timestamp(now)))
-            assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
+    @Test fun sundayEveningIsAlreadyMondayBeforeUtcMidnight() = runTest {
+        val monday = christmas + 4*d
+        dailyChart(monday - h - 1000, hours(christmas - h, 20)) { broker, server ->
+            server.plant(RithmicEnums.INFRA_TICKER).push {
+                int32(Rf.TEMPLATE_ID, Rt.LAST_TRADE); string(Rf.SYMBOL, "NQH7")
+                double(Rf.TRADE_PRICE, 28250.0); int32(Rf.TRADE_SIZE, 12)
+                int32(Rf.SSBOE, ((monday - h + 1000) / 1000).toInt())
+            }
+            runCurrent()
+            assertEquals(listOf(christmas, monday), broker.history(symbol, Timeframe.D1).map { it.timeMs })
+            assertEquals(2825000L, broker.history(symbol, Timeframe.D1).last().open)
+            assertEquals(listOf(christmas), broker.cachedHistory(symbol, Timeframe.D1).candles.map { it.timeMs })
         }
     }
 
-    @Test fun emptyHolidayPlaceholderDoesNotDiscardAdjacentDailyBarsOrRequireEveryCalendarDate() = runTest {
-        val missing = Candle(dailyRow(25).timeMs, 0, 0, 0, 0, 0)
-        for (valid in listOf(listOf(dailyRow(23), dailyRow(24), dailyRow(28)), listOf(dailyRow(23), dailyRow(28)))) {
-            dailyChart("2026-12-29T03:30:00Z", valid + missing) { broker, _, _ ->
-                assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
-                assertEquals(valid, broker.history(dailySymbol, dailyFrame))
-                assertEquals(valid, broker.historicalRange(dailySymbol, dailyFrame,
-                    dailyRow(23).timeMs, dailyRow(29).timeMs).candles)
+    private fun thanksgivingHours() = hours(friday - 25*h, 19) + hours(friday - h, 20, 2800475)
+    @Test fun thanksgivingPauseAndReopenDoNotSealTheDay() = runTest {
+        for (at in listOf(friday - 6*h, friday - h, friday, friday + 18*h)) {
+            dailyChart(at, thanksgivingHours()) { broker, _ ->
+                val count = 19 + ((at - friday + h) / h).coerceAtLeast(0).toInt()
+                assertEquals(listOf(expected(friday, count)), broker.history(symbol, Timeframe.D1))
+                assertTrue(broker.cachedHistory(symbol, Timeframe.D1).candles.isEmpty())
+                assertNull(broker.chartHistoryIssue(symbol, Timeframe.D1))
             }
         }
     }
 
-    @Test fun incompleteActiveSnapshotDoesNotPreventLoadingThePriorDailyCloses() = runTest {
-        val closed = listOf(dailyRow(24), dailyRow(28))
-        val now = "2026-12-29T04:13:06Z"
-        dailyChart(now, closed + dailyRow(29).copy(open = 0)) { broker, server, cache ->
-            assertEquals(closed, broker.history(dailySymbol, dailyFrame))
-            assertEquals(closed, cache.read(dailySymbol to dailyFrame, timestamp(now)))
-            assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
-            assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size)
+    @Test fun oneDatePageIncludesBothThanksgivingSessionsAndNoPlaceholderForThursday() = runTest {
+        val rows = thanksgivingHours() + hours(friday - 5*h, 2, 9999900)
+        dailyChart(friday + d, rows) { broker, server ->
+            val days = listOf(expected(friday, 39))
+            assertEquals(days, broker.history(symbol, Timeframe.D1))
+            assertEquals(days, broker.cachedHistory(symbol, Timeframe.D1).candles)
+            assertEquals(days, broker.historicalRange(symbol, Timeframe.D1, friday, friday + d).candles)
+            assertEquals((friday - 25*h)/1000, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).last().int(Rf.START_INDEX)?.toLong())
+            assertTrue(broker.historicalRange(symbol, Timeframe.D1, friday - d, friday).candles.isEmpty())
+            broker.watch(symbol, RITHMIC_HALF_DAY); runCurrent()
+            assertEquals(listOf(12L, 7L, 12L, 8L), broker.history(symbol, RITHMIC_HALF_DAY).map { it.volume })
         }
     }
 
-    @Test fun badClosedDayIsRepairedByOneRequestForItsNativeDateOnly() = runTest {
-        val now = "2026-12-29T04:13:06Z"
-        val rows = listOf(dailyRow(23), dailyRow(24), dailyRow(28))
-        dailyChart(now, rows.map { if (it == dailyRow(24)) it.copy(low = 0) else it }, dailyRow(24)) { broker, server, cache ->
-            assertEquals(rows, broker.history(dailySymbol, dailyFrame))
-            assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
-            assertEquals(rows, cache.read(dailySymbol to dailyFrame, timestamp(now)))
-            val repair = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(1).single()
-            assertEquals("NQ", repair.str(Rf.SYMBOL))
-            assertEquals(20261224, repair.int(Rf.START_INDEX))
-            assertEquals(20261224, repair.int(Rf.FINISH_INDEX))
+    @Test fun weeklyViewUsesTheVerySameDaysAndHoursWithoutNativeDailyRequests() = runTest {
+        val monday = friday - 4*d
+        val source = (0..2).flatMap { hours(monday + it*d - h, 23) } + thanksgivingHours()
+        dailyChart(friday + d, source, Timeframe.W1) { broker, server ->
+            val week = listOf(expected(monday, 39).copy(volume = 108L))
+            assertEquals(week, broker.history(symbol, Timeframe.W1))
+            assertEquals(week, broker.cachedHistory(symbol, Timeframe.W1).candles)
+            assertEquals(week, broker.historicalRange(symbol, Timeframe.W1, monday, monday+7*d).candles)
+            broker.watchAll(listOf(symbol to Timeframe.D1, symbol to Timeframe.W1, symbol to RITHMIC_HALF_DAY))
+            runCurrent()
+            assertEquals(4, broker.history(symbol, Timeframe.D1).size)
+            assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_UPDATE).size)
+            assertEquals(week, broker.history(symbol, Timeframe.W1))
         }
     }
 
-    @Test fun invalidDailyPriceOnATradingDayIsStillAnError() = runTest {
-        dailyChart("2026-12-29T03:30:00Z", listOf(dailyRow(23), dailyRow(24).copy(low = 0))) { broker, _, _ ->
-            assertEquals(ChartHistoryIssue.FAILED, broker.chartHistoryIssue(dailySymbol, dailyFrame))
-            assertTrue(broker.history(dailySymbol, dailyFrame).isEmpty())
-        }
-    }
-
-    private fun november(day: Int) = dailyRow(day).copy(timeMs = timestamp("2026-11-${day}T00:00:00Z"))
-
-    @Test fun thanksgivingWeeklyChartSharesDailyHistoryAndHandlesLiveReplacements() = runTest {
-        val at = "2026-11-30T15:00:00Z"
-        val rows = listOf(november(23), november(24), november(25), november(27), november(30))
-        dailyChart(at, rows) { broker, server, _ ->
-            val week = dailySymbol to Timeframe.W1
-            broker.watchAll(listOf(week, dailySymbol to dailyFrame)); runCurrent()
-            val closed = rows.first().copy(volume = 99)
-            assertEquals(listOf(closed, rows.last()), broker.history(dailySymbol, Timeframe.W1))
-            assertEquals(rows, broker.history(dailySymbol, Timeframe.D1))
-            broker.watch(dailySymbol, Timeframe.W1); runCurrent()
-            val updates = server.requests(Rt.REQUEST_TIME_BAR_UPDATE)
-            assertEquals(1, updates.size)
-            assertEquals(RithmicEnums.BAR_DAILY, updates.single().int(Rf.BAR_TYPE))
-            assertEquals(1L, parseTicks(updates.single(), Rf.BAR_PERIOD))
-            assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).all { it.int(Rf.BAR_PERIOD) == 1 })
-            val past = broker.historicalRange(dailySymbol, Timeframe.W1, november(23).timeMs, november(30).timeMs)
-            assertEquals(listOf(closed), past.candles)
-            assertEquals(listOf(closed), broker.cachedHistory(dailySymbol, Timeframe.W1).candles)
+    @Test fun aCorrectionInTheFirstHalfReplacesOldExtremaAndVolumeInBothViews() = runTest {
+        val open = winter - h
+        val source = hours(open, 18).toMutableList()
+        source[0] = source[0].copy(low = 10000, high = 9999900, volume = 500)
+        dailyChart(open + 18*h, source) { broker, server ->
+            broker.watchAll(listOf(symbol to Timeframe.W1, symbol to Timeframe.D1))
+            runCurrent()
+            assertEquals(517L, broker.history(symbol, Timeframe.D1).single().volume)
             repeat(2) {
                 server.plant(RithmicEnums.INFRA_HISTORY).push {
                     int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "NQH7"); string(Rf.EXCHANGE, "CME")
-                    int32(Rf.BAR_TYPE, RithmicEnums.BAR_DAILY); string(Rf.BAR_PERIOD, "1")
-                    int32(Rf.BAR_MARKER, 20261130)
-                    double(Rf.OPEN_PRICE, 28237.25); double(Rf.HIGH_PRICE, 28260.0)
-                    double(Rf.LOW_PRICE, 28224.25); double(Rf.CLOSE_PRICE, 28250.0)
-                    int64(Rf.BAR_VOLUME, 49L)
+                    int32(Rf.BAR_TYPE, RithmicEnums.BAR_MINUTE); string(Rf.BAR_PERIOD, "3600")
+                    int32(Rf.BAR_MARKER, ((open + h)/1000).toInt())
+                    double(Rf.OPEN_PRICE, 28000.0); double(Rf.HIGH_PRICE, 28000.50)
+                    double(Rf.LOW_PRICE, 27999.75); double(Rf.CLOSE_PRICE, 28000.25); int64(Rf.BAR_VOLUME, 1)
                 }
                 runCurrent()
             }
-            assertEquals(listOf(closed, rows.last().copy(high = 2826000, close = 2825000, volume = 49)),
-                broker.history(dailySymbol, Timeframe.W1))
-            assertEquals(listOf(closed), broker.cachedHistory(dailySymbol, Timeframe.W1).candles)
+            assertEquals(expected(winter, 18), broker.history(symbol, Timeframe.D1).single())
+            assertEquals(expected(winter - d, 18), broker.history(symbol, Timeframe.W1).single())
+            assertTrue(broker.cachedHistory(symbol, Timeframe.D1).candles.isEmpty())
         }
     }
 
-    @Test fun thanksgivingPauseAndReopenDoNotFinalizeTheCombinedNativeDay() = runTest {
-        val rows = listOf(november(25), november(27))
-        for (at in listOf("2026-11-26T18:00:00Z", "2026-11-26T22:59:59Z", "2026-11-26T23:00:00Z",
-            "2026-11-27T18:14:59.999Z")) {
-            dailyChart(at, rows) { broker, server, cache ->
-                assertEquals(20261127, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first().int(Rf.FINISH_INDEX))
-                assertEquals(rows.take(1), cache.read(dailySymbol to dailyFrame, timestamp(at)), at)
-                assertEquals(rows, broker.history(dailySymbol, dailyFrame))
-                assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
+    @Test fun partialLeadingDaysAndGapsDoNotBecomeCheckpoints() = runTest {
+        val open = winter - h
+        val rows = hours(open, 23)
+        val complete = CachedCandleHistory()
+        val snapshot = CmeTradingCalendars.snapshots.value
+        val broken = CachedCandleHistory(rows, listOf(
+            CandleHistorySpan(open, open + 12*h),
+            CandleHistorySpan(open + 13*h, open + 23*h)))
+        assertTrue(cachedRithmicDays(symbol, broken, complete, winter + d, snapshot).candles.isEmpty())
+        assertTrue(rithmicTradingDays(symbol, rows, open + h, snapshot).isEmpty())
+        assertEquals(listOf(expected(winter, 23)), rithmicTradingDays(symbol, rows, open, snapshot))
+    }
+
+    @Test fun chicagoTemplateUsesSummerHoursAndWinterHoursWithoutPublishedDates() {
+        val snapshot = CmeTradingCalendars.snapshots.value
+        val summer = time("2026-07-15T00:00:00Z")
+        for ((date, offset) in listOf(summer to 2, winter to 1)) {
+            val start = date - offset*h
+            assertEquals(listOf(expected(date, 23)), rithmicTradingDays("@MNQ", hours(start, 24), start, snapshot))
+            assertEquals(listOf(start, start+12*h), rithmicHalfDays("@MNQ", hours(start, 24), start, snapshot).map { it.timeMs })
+        }
+    }
+
+    @Test fun dailyPagesReuseOneCalendarBoundedReadAndDoNotTrustOldNativePrices() = runTest {
+        val now = winter + 17*h
+        dailyChart(now, hours(winter - h, 18)) { broker, server ->
+            val first = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first {
+                it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && it.int(Rf.BAR_PERIOD) == 60
             }
+            val calendar = CmeTradingCalendars.schedule(symbol)!!
+            val start = first.int(Rf.START_INDEX)!!.toLong() * 1000
+            assertEquals(calendar.dayAtOrBefore(start)?.start, start)
+            assertTrue(broker.cachedHistory(symbol, Timeframe.D1).candles.isEmpty())
+            val old = expected(christmas, 20)
+            broker.cacheHistory(symbol, Timeframe.D1, CandleHistorySpan(christmas, winter + d),
+                listOf(old, expected(winter, 18)), false)
+            assertEquals(listOf(old), broker.cachedHistory(symbol, Timeframe.D1).candles)
+            val before = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+            broker.historicalRange(symbol, Timeframe.D1, christmas, winter + d)
+            assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size - before)
         }
     }
 
-    @Test fun thanksgivingEarlierNativeLabelCannotBeCertifiedByUtcMidnight() = runTest {
-        val at = "2026-11-27T00:00:00Z"
-        val prior = listOf(november(25))
-        for (rows in listOf(prior + november(26), prior + november(26) + november(27))) {
-            dailyChart(at, rows) { broker, _, cache ->
-                assertEquals(rows, broker.history(dailySymbol, dailyFrame))
-                assertEquals(prior, cache.read(dailySymbol to dailyFrame, timestamp(at)))
-                assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
-            }
-        }
-    }
-
-    @Test fun incompleteThanksgivingSnapshotDuringTheSecondSegmentDoesNotTriggerClosedDayRepair() = runTest {
-        val at = "2026-11-27T11:00:00Z"
-        val rows = listOf(november(25), november(27))
-        dailyChart(at, rows + november(26).copy(open = 0)) { broker, server, cache ->
-            assertEquals(rows, broker.history(dailySymbol, dailyFrame))
-            assertEquals(rows.take(1), cache.read(dailySymbol to dailyFrame, timestamp(at)))
-            assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size)
-            assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
-            assertEquals(rows, broker.historicalRange(dailySymbol, dailyFrame, november(25).timeMs, timestamp(at)).candles)
-            assertEquals(2, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size)
-        }
-    }
-
-    @Test fun thanksgivingFinalCloseKeepsCombinedOrSplitDatesAndReopensOnMonday() = runTest {
-        for (rows in listOf(listOf(november(25), november(27)), listOf(november(25), november(26), november(27)))) {
-            for (at in listOf("2026-11-27T18:15:00Z", "2026-11-29T22:59:59Z", "2026-11-29T23:00:00Z")) {
-                val reopened = at == "2026-11-29T23:00:00Z"
-                dailyChart(at, rows + november(30)) { broker, server, cache ->
-                    assertEquals(if (reopened) 20261130 else 20261127,
-                        server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first().int(Rf.FINISH_INDEX))
-                    assertEquals(if (reopened) rows + november(30) else rows, broker.history(dailySymbol, dailyFrame))
-                    assertEquals(rows, cache.read(dailySymbol to dailyFrame, timestamp(at)))
-                    assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
-                }
-            }
+    @Test fun corruptInSessionHoursAreNotSavedAsSuccessfulDailyReplay() = runTest {
+        dailyChart(winter + 22*h, hours(winter - h, 23).mapIndexed { i, row ->
+            if (i == 7) row.copy(low = 0L) else row
+        }) { broker, _ ->
+            assertEquals(ChartHistoryIssue.FAILED, broker.chartHistoryIssue(symbol, Timeframe.D1))
+            assertTrue(broker.cachedHistory(symbol, Timeframe.D1).candles.isEmpty())
+            assertTrue(broker.history(symbol, Timeframe.D1).isEmpty())
         }
     }
 }

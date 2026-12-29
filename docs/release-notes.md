@@ -3,9 +3,9 @@
 ## 简体中文
 
 - Tradovate 和 Rithmic 图表新增周线。选择 1W 后，工具栏显示 W。电子时段按券商交易日期合并日线，常规时段单独汇总。日线修订会同步更新本周的价格和成交量。
-- 修复 Rithmic 在感恩节跨日暂停后可能提前确认日线或无法读取历史的问题。图表和向前翻页都会等到该交易日最后一个时段结束才确认收线。
+- Rithmic 的 CME 电子盘日线改用各品种的交易日历和 12 小时图的行情合成。日线和周线可在原生日线接口不可用时加载。提前收市按实际时间收线，跨日暂停后继续同一交易日。日线收盘价取最后成交价，可能与结算价不同。
 - 首次打开 Rithmic 1 分钟图时，订阅所在秒结束就回补开头的成交，优先合成后一次显示。回补较慢时先画出已收到的真实成交，补齐后整根替换。临时值仅用于显示。
-- Rithmic 合成分钟线会记住已核对的收线，切换周期和重启后只复核未确认或有变化的部分。日线按 CME 交易时段处理提前收市、跨日暂停和周末复市，保留 Rithmic 返回的交易日期。修复休市日空记录可能导致整页日线加载失败的问题。
+- Rithmic 合成分钟线会记住已核对的收线，切换周期和重启后只复核未确认或有变化的部分。
 - 修复 Rithmic 从 1 分钟切到 5 分钟等周期后，已收线的开盘价、最高价、最低价或成交量可能仍显示合成值的问题。图表先显示本地数据，再用对应周期的原生 K 线校准。迟到的分钟数据不会覆盖已校准的 K 线。
 - Rithmic 图表在本机保存已确认的 K 线，重开时先显示历史，再补缺口。设置中的「图表 K 线缓存」同时显示 Tradovate 和 Rithmic 各自的根数上限。点选任一家即可调整上限、查看占用和清理缓存。桌面端导出的 API 日志增加 Rithmic 缓存命中与回补统计。
 - 桌面和平板资金栏显示 Rithmic 当前登录近一小时的 API 请求次数。桌面端原有的「导出 API 日志」同时导出 Tradovate 和 Rithmic 的脱敏明细、接口和分钟统计，按券商区分。
@@ -14,9 +14,9 @@
 ## English
 
 - Tradovate and Rithmic now offer weekly charts. Select 1W to see W in the toolbar. Electronic hours use each provider's trading dates. Regular hours are aggregated separately. Revisions to daily prices and volume update the weekly candle.
-- Rithmic daily charts and older history pages now wait for the last session of a split trading day to end. This fixes premature closes and failed history reads during the Thanksgiving break and reopening.
+- Rithmic CME electronic daily and weekly charts now share the hourly data behind the 12-hour chart and work without native daily bars. Each product’s trading calendar determines early closes and split sessions. The last traded price can differ from settlement.
 - Rithmic 1-minute charts request the missing opening trades as soon as the subscription second ends. A fast replay produces one complete first candle. If replay lags, the chart previews actual trades until the complete candle replaces it. Preview values are for display only.
-- Rithmic charts remember verified minute-based closes across interval changes and restarts. Only missing or changed bars need another check. Daily charts follow CME early closes, breaks and weekend reopens while preserving Rithmic's own trade dates. Empty holiday records no longer block a full daily page.
+- Rithmic charts remember verified minute-based closes across interval changes and restarts. Only missing or changed bars need another check.
 - Fixed Rithmic charts keeping incorrect prices or volume after switching from 1-minute to 5-minute or other locally aggregated intervals. Charts display local data first and reconcile closed bars with the requested interval. Late minute updates no longer overwrite a verified close.
 - Rithmic charts restore confirmed candles locally and backfill gaps on demand. Chart candle cache settings now show the Tradovate and Rithmic limits together. Select either provider to change its limit, inspect storage or clear cached symbols. The desktop API log includes Rithmic cache hits and replay request counts.
 - The desktop and tablet account strip shows the last hour of Rithmic requests for the current login. The existing desktop API log export now includes redacted Tradovate and Rithmic requests with separate endpoint and minute totals by broker.

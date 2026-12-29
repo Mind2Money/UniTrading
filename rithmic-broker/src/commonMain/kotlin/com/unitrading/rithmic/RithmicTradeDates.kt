@@ -17,6 +17,12 @@ internal fun CmeSchedule?.dailyReplayEnd(at: Long): Long =
  * its incomplete prices a failed close while the exchange session is ongoing. */
 internal fun closedThrough(symbol: String, frame: Timeframe, at: Long): Long {
     val fallback = at - frame.millis
+    // A short last hour completes at the scheduled halt, even without a later print.
+    if (frame == Timeframe.H1) {
+        val start = barStart(at, frame)
+        val close = CmeTradingCalendars.schedule(symbol)?.at(start)?.closeMs
+        return if (close != null && close <= at) start else fallback
+    }
     if (frame != Timeframe.D1) return fallback
     val calendar = CmeTradingCalendars.schedule(symbol) ?: return fallback
     if (!calendar.covers(at)) return fallback

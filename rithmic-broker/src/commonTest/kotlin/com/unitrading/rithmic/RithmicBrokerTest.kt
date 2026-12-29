@@ -511,21 +511,22 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
-    @Test fun dailyWeekUsesInclusiveTradeDatesAndOnlyReportedDays() = runTest {
+    @Test fun dailyWeekRequestsFullElectronicSessionsAndOnlyEmitsReportedDates() = runTest {
         val server = FakeRithmicServer()
         val broker = ready(server)
         try {
             val monday = Instant.parse("2025-09-01T00:00:00Z").toEpochMilliseconds()
             val reported = listOf(1, 2, 4).map { monday + it * 86_400_000L }
             server.replayOverride = { message ->
-                if (message.int(Rf.BAR_TYPE) != RithmicEnums.BAR_DAILY) null
-                else reported.reversed().map { Candle(it, 550000, 550050, 549950, 550025) }
+                if (message.int(Rf.BAR_TYPE) == RithmicEnums.BAR_DAILY) error("unexpected daily replay")
+                reported.reversed().map { Candle(it - 2 * Timeframe.H1.millis, 550000, 550050, 549950, 550025) }
             }
             val before = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
             val result = broker.historicalRange("MESZ6", Timeframe.D1, monday, monday + 7 * 86_400_000L)
             val sent = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(before).single()
-            assertEquals(20250901, sent.int(Rf.START_INDEX))
-            assertEquals(20250907, sent.int(Rf.FINISH_INDEX))
+            assertEquals(RithmicEnums.BAR_MINUTE, sent.int(Rf.BAR_TYPE))
+            assertEquals(60, sent.int(Rf.BAR_PERIOD))
+            assertEquals((monday - 2 * Timeframe.H1.millis) / 1000, sent.int(Rf.START_INDEX)?.toLong())
             assertEquals(reported, result.candles.map { it.timeMs })
         } finally { broker.disconnect() }
     }
