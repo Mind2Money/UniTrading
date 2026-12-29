@@ -429,11 +429,11 @@ private fun CopyMessage(message: String) {
         Text(t("详情", "Details"), color = tint, style = MaterialTheme.typography.labelMedium)
     }
     detail?.let { snapshot ->
-        AlertDialog(onDismissRequest = { detail = null }, title = { Text(t("操作反馈", "Copy update")) },
+        TradingFormDialog(onDismissRequest = { detail = null }, title = { Text(t("操作反馈", "Copy update")) },
             text = {
                 SelectionContainer { Text(snapshot, Modifier.verticalScroll(rememberScrollState())) }
             }, confirmButton = {
-                TextButton({ detail = null }, Modifier.testTag("copy-feedback-close")) { Text(t("关闭", "Close")) }
+                DialogActionButton({ detail = null }, Modifier.testTag("copy-feedback-close")) { Text(t("关闭", "Close")) }
             })
     }
 }

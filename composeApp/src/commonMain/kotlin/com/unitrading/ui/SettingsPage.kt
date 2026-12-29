@@ -259,7 +259,7 @@ internal fun SettingsPage(
                 feature("settings-language", "语言 Language 中文 英文 English")
                 if (!phone) feature("settings-font", "字体大小 缩放 font size")
                 if (desktopAppearance) {
-                    feature("settings-ui-density", "界面密度 紧凑 标准 舒适 UI density compact standard comfortable")
+                    feature("settings-ui-density", "界面密度 标准 舒适 UI interface density standard comfortable roomy")
                     feature("settings-rail-items", "右侧导航 排序 隐藏 自定义 侧栏 sidebar reorder navigation")
                     feature("settings-icons-only", "右侧导航 仅图标 侧栏 icons only navigation")
                     feature("settings-prefer-chart", "优先保证图表宽度 图表优先 面板 chart width panels")
@@ -633,7 +633,6 @@ internal fun SettingsPage(
                                 DesktopDensity.entries, ui.density, "settings-ui-density", !savingTradingPreferences,
                                 hint = reviewText("调整桌面控件和间距，保留字体缩放。", "Adjust desktop controls and spacing independently of text zoom."),
                                 label = { when (it) {
-                                    DesktopDensity.COMPACT -> if (language == UiLanguage.ENGLISH) "Compact" else "紧凑"
                                     DesktopDensity.STANDARD -> if (language == UiLanguage.ENGLISH) "Standard" else "标准"
                                     DesktopDensity.COMFORTABLE -> if (language == UiLanguage.ENGLISH) "Roomy" else "舒适"
                                 } },

@@ -197,14 +197,15 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
         }
     }
     DividerLine()
-    Row(Modifier.fillMaxWidth().padding(14.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(14.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(validated.exceptionOrNull()?.message ?: t("保存后需手动启动。", "Start manually after saving."),
-            Modifier.weight(1f).testTag("copy-validation"), style = MaterialTheme.typography.bodySmall,
+            Modifier.fillMaxWidth().testTag("copy-validation"), style = MaterialTheme.typography.bodySmall,
             color = if (validated.isSuccess) c.Muted else c.Loss)
-        TextButton(cancel, Modifier.testTag("copy-cancel")) { Text(t("取消", "Cancel"), color = c.Muted) }
-        Button({ validated.getOrNull()?.let(save) }, Modifier.testTag("copy-save"), enabled = validated.isSuccess,
-            colors = brandButtonColors(), shape = MaterialTheme.shapes.small) { Text(t("保存", "Save")) }
+        DialogActions {
+            DialogCancelButton(cancel, Modifier.testTag("copy-cancel")) { Text(t("取消", "Cancel")) }
+            DialogActionButton({ validated.getOrNull()?.let(save) }, Modifier.testTag("copy-save"),
+                enabled = validated.isSuccess) { Text(t("保存", "Save")) }
+        }
     }
 }
 
@@ -373,7 +374,7 @@ internal fun CopyTrialContractField(contracts: List<Instrument>, selected: List<
                     items(matches, key = { it.symbol }) { spec ->
                         val checked = spec in selected
                         Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(MaterialTheme.shapes.small)
-                            .then(if (checked) Modifier.background(c.Selection) else Modifier)
+                            .menuFeedback(active = checked)
                             .testTag("$tag-${spec.symbol}").toggleable(checked, role = Role.Checkbox) { choose(spec) }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -388,8 +389,11 @@ internal fun CopyTrialContractField(contracts: List<Instrument>, selected: List<
             Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(count, Modifier.weight(1f), color = c.Muted, style = MaterialTheme.typography.bodySmall)
-                TextButton(clear, Modifier.testTag("$tag-clear"), enabled = selected.isNotEmpty()) { Text(t("清空", "Clear")) }
-                Button(close, Modifier.testTag("$tag-done"), shape = MaterialTheme.shapes.small) { Text(t("完成", "Done")) }
+                TextButton(clear, Modifier.testTag("$tag-clear"), enabled = selected.isNotEmpty(),
+                    shape = dialogButtonShape, colors = ButtonDefaults.textButtonColors(contentColor = c.Loss)) {
+                    Text(t("清空", "Clear"))
+                }
+                DialogActionButton(close, Modifier.testTag("$tag-done")) { Text(t("完成", "Done")) }
             }
         }
         if (contracts.isEmpty()) Text(t("请先在主账户加载到期合约或确认连续合约绑定。",
@@ -439,7 +443,7 @@ private fun CopyOption(selected: Boolean, modifier: Modifier, select: () -> Unit
                        content: @Composable () -> Unit) {
     val c = TradingColors
     Row(modifier.fillMaxWidth().heightIn(min = 36.dp).clip(MaterialTheme.shapes.small)
-        .then(if (selected) Modifier.background(c.Selection) else Modifier)
+        .menuFeedback(active = selected, enabled = enabled)
         .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = select).padding(horizontal = 8.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { content() }

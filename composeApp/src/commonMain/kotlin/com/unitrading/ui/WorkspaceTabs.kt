@@ -109,6 +109,8 @@ internal fun groupPriceDigits(price: String): String {
     return (if (negative) "-" else "") + whole + (if (parts.size == 2) ".${parts[1]}" else "")
 }
 
+private fun isDetachDrag(x: Float, y: Float, threshold: Float) = abs(y) > threshold && abs(y) > abs(x)
+
 /** Snapshot tab positions at drag start; the list is committed only when a horizontal drag is released. */
 private class WorkspaceTabDrag(
     val id: String, val ids: List<String>, val starts: List<Float>, val widths: List<Float>,
@@ -118,7 +120,7 @@ private class WorkspaceTabDrag(
     var y by mutableFloatStateOf(0f)
     val from = ids.indexOf(id)
     val pointerX get() = starts[from] + grabX + x
-    fun detaching(threshold: Float) = abs(y) > threshold && abs(y) > abs(x)
+    fun detaching(threshold: Float) = isDetachDrag(x, y, threshold)
     fun target(scroll: Int, threshold: Float): Int {
         if (detaching(threshold)) return from
         val center = starts[from] + widths[from] / 2f + x + scroll - startScroll
@@ -143,7 +145,7 @@ internal fun WorkspaceTabStrip(
     val language = LocalLanguage.current
     val detach by rememberUpdatedState(onDetach)
     val reorder by rememberUpdatedState(onReorder)
-    // Keep the native title bar protocol unchanged. Tools are never draggable chart workspaces.
+    // Flow tabs detach independently and do not participate in chart reordering.
     val flows = tabs.filter { it.id.isFlowTab() }
     val charts = tabs.filterNot { it.id.isFlowTab() }
     val currentTabs by rememberUpdatedState(charts)
@@ -294,6 +296,16 @@ internal fun WorkspaceTabStrip(
             Row(Modifier.height(if (titleBarStyle || touchSized) 40.dp else 32.dp).activeTab(active)
                 .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
                 .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
+                .pointerInput(flow.id, detachable, threshold) {
+                    if (!detachable) return@pointerInput
+                    var delta = Offset.Zero
+                    detectDragGestures(onDragStart = { delta = Offset.Zero }, onDragEnd = {
+                        if (isDetachDrag(delta.x, delta.y, threshold)) detach(flow.id)
+                    }) { change, amount ->
+                        delta += amount
+                        change.consume()
+                    }
+                }
                 .clickable { onSelect(flow.id) }.testTag("workspace-tab-${flow.id}")
                 .padding(start = 10.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -301,6 +313,10 @@ internal fun WorkspaceTabStrip(
                 Text(if (flows.size > 1) "订单流 ${flow.id.substringAfter("$FLOW_TAB-", "1")}" else "订单流", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink)
                 Text(flow.symbol, Modifier.widthIn(max = 86.dp).testTag("workspace-symbol-${flow.id}"),
                     style = MaterialTheme.typography.labelMedium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (detachable) IconButton({ onDetach(flow.id) }, Modifier.size(25.dp)
+                    .testTag("detach-workspace-${flow.id}")) {
+                    Icon(AppIcons.OpenInNew, "拖出图表布局", Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+                }
                 IconButton({ onClose(flow.id) }, Modifier.size(if (touchSized) 40.dp else 25.dp)
                     .testTag("close-workspace-${flow.id}")) {
                     Icon(AppIcons.Close, "关闭订单流", Modifier.size(16.dp), tint = colors.onSurfaceVariant)

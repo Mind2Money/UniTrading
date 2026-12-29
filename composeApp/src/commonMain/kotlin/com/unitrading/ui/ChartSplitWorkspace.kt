@@ -113,8 +113,9 @@ internal fun ChartLayoutMenu(
     val colors = MaterialTheme.colorScheme
     Box {
         DesktopHint(reviewText("分屏与多图同步", "Split charts and sync")) {
-            AssistChip(onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
-                label = { Text(if (desktopReview) reviewText("分屏", "Split") else "布局") }, leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(15.dp)) },
+            ChartToolbarChip(onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
+                label = { Text(if (desktopReview) reviewText("分屏", "Split") else "布局", maxLines = 1) },
+                leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(16.dp)) },
                 colors = AssistChipDefaults.assistChipColors(containerColor = toolbarSurface(colors.surfaceContainerHigh.copy(alpha = .94f)),
                     labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
                 border = BorderStroke(1.dp, colors.outlineVariant))
@@ -258,11 +259,11 @@ private fun ChartSyncToggle(label: String, id: String, checked: Boolean, onChang
 @Composable
 internal fun ChartNewWorkspaceButton(onClick: () -> Unit, enabled: Boolean) {
     val colors = MaterialTheme.colorScheme
-    AssistChip(onClick = onClick, enabled = enabled, modifier = Modifier.testTag("chart-new-workspace"),
+    ChartToolbarChip(onClick = onClick, enabled = enabled, modifier = Modifier.testTag("chart-new-workspace"),
         label = { Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(AppIcons.Add, null, Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
-            Text("新建窗口")
+            Text("新建窗口", maxLines = 1)
         } },
         colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
             labelColor = colors.onSurface), border = BorderStroke(1.dp, colors.outlineVariant))

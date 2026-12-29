@@ -28,8 +28,8 @@ internal fun ChartSessionControls(
     val regularLabel = if (customHours == null) "RTH" else "RTH · $customHours"
     var sessionOpen by remember { mutableStateOf(false) }
     Box {
-        AssistChip(onClick = { sessionOpen = true }, modifier = Modifier.testTag("chart-session-menu"),
-            label = { Text(if (session == ChartSession.REGULAR) regularLabel else "ETH") },
+        ChartToolbarChip(onClick = { sessionOpen = true }, modifier = Modifier.testTag("chart-session-menu"),
+            label = { Text(if (session == ChartSession.REGULAR) regularLabel else "ETH", maxLines = 1) },
             leadingIcon = { Icon(SettingsGlyph.session, "图表交易时段", Modifier.size(18.dp)) },
             colors = chipColors, border = BorderStroke(1.dp, colors.outlineVariant))
         ChartToolMenu(sessionOpen, { sessionOpen = false }, "图表交易时段", SettingsGlyph.session, Modifier) {

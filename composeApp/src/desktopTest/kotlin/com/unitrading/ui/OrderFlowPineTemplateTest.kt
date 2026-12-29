@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import com.unitrading.app.MemorySnapshotStore
@@ -211,6 +212,43 @@ class OrderFlowPineTemplateTest {
             onNodeWithTag("flow-template-confirm").performClick()
             onNodeWithTag("flow-template-confirm").assertDoesNotExist()
             runOnIdle { assertTrue(settings.shelf.shelf().items.isEmpty()) }
+        }
+
+    @Test fun flowTabsDetachByIdOnlyOnDesktopWithButtonOrVerticalDrag() =
+        runDesktopComposeUiTest(width = 1200, height = 360) {
+            val second = "$FLOW_TAB-2"
+            val tabs = listOf("main", FLOW_TAB, second).map { WorkspaceTabData(it, "@NQ", "—", "—", 0) }
+            val detached = mutableListOf<String>()
+            var tablet by mutableStateOf(false)
+            var canDetach by mutableStateOf(true)
+            setContent {
+                CompositionLocalProvider(LocalTabletWorkspace provides tablet) {
+                    TradingTheme {
+                        WorkspaceTabStrip(tabs, FLOW_TAB, onSelect = {}, onDetach = { detached += it },
+                            onClose = { fail("Unexpected close: $it") }, onReorder = { fail("Unexpected reorder: $it") },
+                            canDetach = canDetach, touchSized = tablet, titleBarStyle = !tablet)
+                    }
+                }
+            }
+            onNodeWithTag("detach-workspace-$second").assertIsDisplayed().performClick()
+            onNodeWithTag("workspace-tab-$FLOW_TAB").performTouchInput {
+                swipe(center, center + Offset(150f, 80f), 240)
+                swipe(center, center + Offset(0f, 25f), 240)
+            }
+            runOnIdle { assertEquals(listOf(second), detached) }
+            onNodeWithTag("workspace-tab-$FLOW_TAB").performTouchInput { swipe(center, center + Offset(0f, 110f), 240) }
+            onNodeWithTag("workspace-tab-$second").performTouchInput { swipe(center, center - Offset(0f, 110f), 240) }
+            runOnIdle {
+                assertEquals(listOf(second, FLOW_TAB, second), detached)
+                canDetach = false
+            }
+            onNodeWithTag("detach-workspace-$FLOW_TAB").assertDoesNotExist()
+            onNodeWithTag("workspace-tab-$FLOW_TAB").performTouchInput { swipe(center, center + Offset(0f, 110f), 240) }
+            runOnIdle { tablet = true; canDetach = true }
+            onNodeWithTag("detach-workspace-$FLOW_TAB").assertDoesNotExist()
+            onNodeWithTag("detach-workspace-$second").assertDoesNotExist()
+            onNodeWithTag("workspace-tab-$second").performTouchInput { swipe(center, center + Offset(0f, 110f), 240) }
+            runOnIdle { assertEquals(listOf(second, FLOW_TAB, second), detached) }
         }
 
     @Test fun desktopAndTabletPineChoicesExposeSelectionAndRespectDisabledState() =

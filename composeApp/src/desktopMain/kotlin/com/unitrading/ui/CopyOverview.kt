@@ -75,7 +75,7 @@ internal fun CopyFlattenMenu(g: CopyGroup, active: Boolean, open: Boolean, close
         for (followers in listOf(true, false)) {
             val id = if (followers) "followers" else "all"
             DividerLine()
-            Column(Modifier.fillMaxWidth().testTag("copy-flatten-$id-${g.id}").clickable(role = Role.Button) {
+            Column(Modifier.fillMaxWidth().testTag("copy-flatten-$id-${g.id}").menuFeedback().clickable(role = Role.Button) {
                 review(if (followers) CopyAction.FOLLOWERS else CopyAction.ALL)
             }.padding(14.dp, 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -140,8 +140,8 @@ internal fun DesktopRiskMembership(view: CopyView, broker: String, account: Stri
             Icon(AppIcons.ChevronRight, null, Modifier.size(16.dp))
         }
     }
-    if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text(group.name) },
-        confirmButton = { TextButton({ open = false }, Modifier.testTag("copy-risk-close")) { Text(t("关闭", "Close")) } },
+    if (open) TradingFormDialog(onDismissRequest = { open = false }, title = { Text(group.name) },
+        confirmButton = { DialogActionButton({ open = false }, Modifier.testTag("copy-risk-close")) { Text(t("关闭", "Close")) } },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text(t("只读详情 · ", "Read only · ") + contracts, color = c.Muted)

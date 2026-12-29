@@ -5,6 +5,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.animation.core.animateFloatAsState
@@ -122,6 +124,39 @@ internal fun DrawScope.drawDraftZones(
 }
 
 private data class PriceTag(val price: Long, val ink: Color, val background: Color, val priority: Int = 1, val reference: Boolean = false, val side: String? = null)
+
+/** Keep the tip at the fill itself, so inspecting a marker still uses the exact bar and price.
+ * Size in chart pixels like the candles. A narrow bar should never get a fixed-size badge. */
+private fun DrawScope.drawHistoryFill(
+    x: Float, y: Float, upward: Boolean, step: Float, colors: TradingPalette, compact: Boolean,
+    selected: Boolean = false,
+) {
+    val color = if (upward) colors.Up else colors.Down
+    if (!compact) {
+        val marker = Path().apply {
+            moveTo(x, y + if (upward) -6f else 6f)
+            lineTo(x - 5f, y + if (upward) 5f else -5f)
+            lineTo(x + 5f, y + if (upward) 5f else -5f)
+            close()
+        }
+        drawPath(marker, colors.Surface, style = Stroke(4f))
+        drawPath(marker, color)
+        if (selected) drawCircle(colors.Accent, 9.dp.toPx(), Offset(x, y), style = Stroke(2.dp.toPx()))
+        return
+    }
+    val arm = (step * .35f).coerceIn(1.75f, 3.75f)
+    val tail = if (upward) y + arm else y - arm
+    val chevron = Path().apply {
+        moveTo(x - arm, tail)
+        lineTo(x, y)
+        lineTo(x + arm, tail)
+    }
+    val stroke = if (selected) 1.85f else (arm * .45f).coerceIn(1.1f, 1.55f)
+    drawPath(chevron, color, alpha = if (selected) 1f else .85f,
+        style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    if (selected) drawCircle(colors.Accent, arm * 1.42f + 1.5f, Offset(x, y), style = Stroke(1.2f))
+}
+
 private sealed interface PriceObject {
     val rank: Long
     data class Indicator(val item: ComputedIndicator, override val rank: Long) : PriceObject
@@ -1638,36 +1673,17 @@ fun TradingChart(
                         priceTags.add(PriceTag(ask, foreground, background, reference = true, side = "Ask"))
                 }
             }
+            val compactHistory = !mobilePlatform && !chrome.phoneContextMenu
             if (showHistory) executions.forEach { execution ->
-                val x = x(execution.timeMs)
-                if (x != null) {
-                    val y = scale.y(execution.price)
-                    val up = execution.side == Side.BUY
-                    val marker = Path().apply {
-                        moveTo(x, y + if (up) -6f else 6f)
-                        lineTo(x - 5f, y + if (up) 5f else -5f)
-                        lineTo(x + 5f, y + if (up) 5f else -5f)
-                        close()
-                    }
-                    drawPath(marker, colors.Surface, style = Stroke(4f))
-                    drawPath(marker, if (up) colors.Up else colors.Down)
-                    if (execution.id == selectedExecution?.id) drawCircle(colors.Accent, 9.dp.toPx(), Offset(x, y), style = Stroke(2.dp.toPx()))
-                }
+                val x = x(execution.timeMs) ?: return@forEach
+                drawHistoryFill(x, scale.y(execution.price), execution.side == Side.BUY, step, colors,
+                    compactHistory, execution.id == selectedExecution?.id)
             }
             if (showHistory) trades.forEach { trade ->
                 fun marker(time: Long, price: Long, opening: Boolean) {
                     val x = x(time) ?: return
-                    val y = scale.y(price)
                     val upward = if (opening) trade.side == Side.BUY else trade.side == Side.SELL
-                    val color = if (upward) colors.Up else colors.Down
-                    val path = Path().apply {
-                        moveTo(x, y + if (upward) -6 else 6)
-                        lineTo(x - 5, y + if (upward) 5 else -5)
-                        lineTo(x + 5, y + if (upward) 5 else -5)
-                        close()
-                    }
-                    drawPath(path, colors.Surface, style = Stroke(4f))
-                    drawPath(path, color)
+                    drawHistoryFill(x, scale.y(price), upward, step, colors, compactHistory)
                 }
                 marker(trade.openedAtMs, trade.entryPrice, true)
                 marker(trade.closedAtMs, trade.exitPrice, false)

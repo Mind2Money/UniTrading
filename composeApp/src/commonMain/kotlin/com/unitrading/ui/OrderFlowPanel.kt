@@ -60,6 +60,7 @@ internal class OrderFlowWorkspace(val chart: String, initial: Instrument, period
             selected = value
         }
     var lineGesture: FlowLineGesture? = null
+    var detached by mutableStateOf(false)
     var focused by mutableStateOf(false)
     var marketOpen by mutableStateOf(false)
     var orderOpen by mutableStateOf(false)

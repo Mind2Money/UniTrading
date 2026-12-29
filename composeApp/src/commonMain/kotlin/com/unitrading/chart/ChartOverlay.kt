@@ -13,12 +13,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import com.unitrading.ui.ChartToolMenu
 import com.unitrading.ui.ChartToolItem
+import com.unitrading.ui.ChartToolbarChip
+import com.unitrading.ui.chartToolHeight
 import com.unitrading.ui.LocalCommunity
 import com.unitrading.ui.LocalLanguage
 import com.unitrading.ui.render
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -185,8 +186,9 @@ internal fun ChartToolbar(
                     val narrow = onAlerts != null && (if (phoneWheel) hideSearch else maxWidth < 340.dp)
                     val gap = when {
                         phoneWheel -> phoneGap
-                        narrow -> 1.dp
                         com.unitrading.ui.desktopReview -> (com.unitrading.ui.LocalDesktopUi.current.gapDp / 2).dp
+                        com.unitrading.ui.LocalTabletWorkspace.current -> 8.dp
+                        narrow -> 1.dp
                         else -> 8.dp
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
@@ -207,18 +209,16 @@ internal fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifi
     if (com.unitrading.ui.desktopReview) {
         val c = com.unitrading.ui.TradingColors
         com.unitrading.ui.DesktopHint(label) {
-            AssistChip(onClick, { Text(label, maxLines = 1) },
-                modifier.testTag(tag).height(com.unitrading.ui.LocalDesktopUi.current.fieldDp.dp),
-                shape = MaterialTheme.shapes.small,
-                leadingIcon = leading?.let { icon -> { Icon(icon, null, Modifier.size(17.dp)) } },
-                trailingIcon = trailing?.let { icon -> { Icon(icon, null, Modifier.size(15.dp)) } },
+            ChartToolbarChip(onClick, { Text(label, maxLines = 1) }, modifier.testTag(tag),
+                leadingIcon = leading?.let { icon -> { Icon(icon, null, Modifier.size(18.dp)) } },
+                trailingIcon = trailing?.let { icon -> { Icon(icon, null, Modifier.size(16.dp)) } },
                 colors = AssistChipDefaults.assistChipColors(containerColor = if (active) c.Selection else c.Surface,
                     labelColor = if (active) c.Accent else c.Ink, leadingIconContentColor = c.Muted, trailingIconContentColor = c.Muted),
                 border = BorderStroke(1.dp, if (active) c.Accent.copy(alpha = .38f) else c.Border))
         }
         return
     }
-    AssistChip(onClick, { Text(label, maxLines = 1) }, modifier.testTag(tag),
+    ChartToolbarChip(onClick, { Text(label, maxLines = 1) }, modifier.testTag(tag),
         leadingIcon = leading?.let { icon -> { Icon(icon, contentDescription = null, Modifier.size(AssistChipDefaults.IconSize)) } },
         trailingIcon = trailing?.let { icon -> { Icon(icon, contentDescription = null, Modifier.size(AssistChipDefaults.IconSize)) } },
         colors = AssistChipDefaults.assistChipColors(containerColor = if (active) scheme.secondaryContainer else scheme.surfaceContainerHigh.copy(alpha = .94f),
@@ -529,8 +529,7 @@ internal fun ChartLegend(
 @Composable
 internal fun ChartControlFrame(modifier: Modifier, content: @Composable () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val height = if (com.unitrading.ui.desktopReview) com.unitrading.ui.LocalDesktopUi.current.fieldDp.dp else 32.dp
-    Surface(modifier.height(height), shape = MaterialTheme.shapes.small,
+    Surface(modifier.height(chartToolHeight()), shape = MaterialTheme.shapes.small,
         color = com.unitrading.ui.toolbarSurface(scheme.surfaceContainerHigh.copy(alpha = .94f)),
         border = BorderStroke(1.dp, scheme.outlineVariant), content = content)
 }

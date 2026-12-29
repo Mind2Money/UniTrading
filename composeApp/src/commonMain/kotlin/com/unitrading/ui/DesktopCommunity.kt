@@ -64,13 +64,13 @@ internal fun CommunityLayoutButton(actions: CommunityActions, workspace: String)
     }) { launch ->
         val scheme = MaterialTheme.colorScheme
         val state = LocalLayoutStatus.current
-        AssistChip(launch, {
+        ChartToolbarChip(launch, {
             if (name == null) LocalizedText(if (desktopReview) reviewText("布局管理", "Layouts") else "布局设置", maxLines = 1)
-            else Text(name,style = MaterialTheme.typography.bodyMedium,maxLines = 1,overflow = TextOverflow.Ellipsis)
-        }, Modifier.widthIn(max = 198.dp).height(36.dp).testTag("chart-layout-settings")
+            else Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }, Modifier.widthIn(max = 198.dp).testTag("chart-layout-settings")
             .onGloballyPositioned { anchor.value = it.boundsInWindow() },
             leadingIcon = { LayoutIndicator() },
-            trailingIcon = if (name != null) { { Icon(AppIcons.ExpandMore,null,Modifier.size(17.dp)) } } else null,
+            trailingIcon = if (name != null) { { Icon(AppIcons.ExpandMore,null,Modifier.size(16.dp)) } } else null,
             colors = AssistChipDefaults.assistChipColors(containerColor = if (name != null) scheme.secondaryContainer else toolbarSurface(scheme.surfaceContainerHigh),
                 labelColor = if (name != null) scheme.onSecondaryContainer else scheme.onSurface),
             border = if (state.isEmpty()) BorderStroke(1.dp,scheme.outlineVariant) else BorderStroke(1.5.dp,layoutTint(state)))

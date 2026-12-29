@@ -67,8 +67,12 @@ class SettingsPageTest {
         val trade = prefs.preferences.value
         compose.onNodeWithTag("open-settings").performClick()
         compose.onNodeWithTag("settings-search").performTextReplacement("界面密度")
-        compose.onNodeWithTag("settings-ui-density-COMPACT").assertIsDisplayed().performClick()
-        compose.waitUntil(5000) { prefs.desktopAppearance.value.density == DesktopDensity.COMPACT }
+        compose.onNodeWithTag("settings-ui-density-COMPACT").assertDoesNotExist()
+        compose.onNodeWithTag("settings-ui-density-STANDARD").assertIsDisplayed().assertIsSelected()
+        compose.onNodeWithTag("settings-ui-density-COMFORTABLE").assertIsDisplayed().performClick()
+        compose.waitUntil(5000) { prefs.desktopAppearance.value.density == DesktopDensity.COMFORTABLE }
+        compose.onNodeWithTag("settings-ui-density-STANDARD").performClick()
+        compose.waitUntil(5000) { prefs.desktopAppearance.value.density == DesktopDensity.STANDARD }
         compose.onNodeWithTag("settings-search").performTextReplacement("右侧导航")
         compose.onNodeWithTag("settings-icons-only").assertIsDisplayed().performClick()
         compose.waitUntil(5000) { prefs.desktopAppearance.value.iconsOnly }

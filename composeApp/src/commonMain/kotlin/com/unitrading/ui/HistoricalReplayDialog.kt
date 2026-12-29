@@ -1407,9 +1407,9 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                             openPaneIndicators(activeChart)
                         },
                             Modifier.weight(1f), additionalControls = {
-                                AssistChip(onClick = { showHistory = !showHistory }, modifier = Modifier.testTag("replay-history-toggle"),
-                                    label = { Text("历史订单") }, leadingIcon = { Icon(AppIcons.History, null, Modifier.size(18.dp)) },
-                                    colors = AssistChipDefaults.assistChipColors(containerColor = if (showHistory) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
+                                ChartToolbarChip(onClick = { showHistory = !showHistory }, modifier = Modifier.testTag("replay-history-toggle"),
+                                    label = { Text("历史订单", maxLines = 1) }, leadingIcon = { Icon(AppIcons.History, null, Modifier.size(18.dp)) },
+                                    colors = AssistChipDefaults.assistChipColors(containerColor = if (showHistory) MaterialTheme.colorScheme.secondaryContainer else toolbarSurface(MaterialTheme.colorScheme.surfaceContainerHigh)),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                                 Box(Modifier.guideAnchor(GuideTarget.REPLAY_LAYOUT)) {
                                     ChartLayoutMenu(layout, sync, { updateLayout(settings = it) }) { updateLayout(next = it) }
@@ -1424,11 +1424,11 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                         requestFinerHistory(chartSessionSource(spec.symbol, chartFrame, true), activeChart)
                                     } else { chartSessions[activeChart] = nextRegular; message = null }
                                 }
-                                AssistChip(onClick = { setFullscreen(!fullscreen) }, modifier = Modifier.testTag("replay-fullscreen"),
-                                    label = { Text(if (fullscreen) "退出全屏" else "图表全屏") },
+                                ChartToolbarChip(onClick = { setFullscreen(!fullscreen) }, modifier = Modifier.testTag("replay-fullscreen"),
+                                    label = { Text(if (fullscreen) "退出全屏" else "图表全屏", maxLines = 1) },
                                     leadingIcon = { Icon(if (fullscreen) AppIcons.FullscreenExit else AppIcons.Fullscreen, null, Modifier.size(18.dp)) },
                                     colors = AssistChipDefaults.assistChipColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),
+                                        containerColor = toolbarSurface(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f)),
                                         labelColor = MaterialTheme.colorScheme.onSurface,
                                         leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))

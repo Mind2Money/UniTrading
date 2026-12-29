@@ -26,6 +26,19 @@ class DesktopAppearanceTest {
         }
     }
 
+    @Test fun legacyCompactUsesStandardAndKeepsSidebarChoices() = runBlocking {
+        val store = MemorySnapshotStore()
+        store.write("device-desktop-appearance-v1",
+            """{"density":"COMPACT","iconsOnly":true,"preferChart":false,"railOrder":["COPY","SETTINGS"],"hiddenRail":["COMMUNITY"]}""")
+        val prefs = TradingPreferencesController(store)
+        val expected = DesktopAppearance(DesktopDensity.STANDARD, iconsOnly = true, preferChart = false,
+            railOrder = listOf("COPY", "SETTINGS"), hiddenRail = setOf("COMMUNITY"))
+        assertEquals(listOf(DesktopDensity.STANDARD, DesktopDensity.COMFORTABLE), DesktopDensity.entries.toList())
+        assertEquals(expected, prefs.desktopAppearance.value)
+        assertTrue(prefs.changeAppearance { it.copy(density = DesktopDensity.COMFORTABLE) })
+        assertEquals(expected.copy(density = DesktopDensity.COMFORTABLE), TradingPreferencesController(store).desktopAppearance.value)
+    }
+
     @Test fun visualChoicesSurviveRestartWithoutChangingTradePreferences() = runBlocking {
         val store = MemorySnapshotStore()
         val controller = TradingPreferencesController(store)
