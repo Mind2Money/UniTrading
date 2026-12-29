@@ -242,7 +242,8 @@ internal fun OrderFlowPanel(
     val menu = workspace?.menu ?: remember(indicators) { indicators?.let(::FlowIndicatorMenu) }
     val timed = controls.tab != FlowTool.PROFILE && controls.tab != FlowTool.TAPE
     val configs = indicators?.settings?.collectAsState()?.value?.indicators.orEmpty()
-    val query = controls.query(timeframe).copy(pine = if (timed && configs.isNotEmpty() && menu != null)
+    val period = if (workspace != null && !workspace.id.isFlowTab()) timeframe else controls.period ?: timeframe
+    val query = controls.query(period).copy(period = period, pine = if (timed && configs.isNotEmpty() && menu != null)
         menu.request else FlowPineRequest())
     val current by rememberUpdatedState(query)
     key(source, instrument.symbol, instrument.executionSymbol) {

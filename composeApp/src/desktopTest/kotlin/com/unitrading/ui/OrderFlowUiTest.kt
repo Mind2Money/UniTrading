@@ -472,6 +472,55 @@ class OrderFlowUiTest {
         onNodeWithTag("trading-chart").assertIsDisplayed()
     }
 
+    private fun ComposeUiTest.openFlowTab(touch: Boolean = false) {
+        fun press(tag: String) {
+            val node = onNodeWithTag(tag).let { if (tag == "workspace-order-flow") it.performScrollTo() else it }
+            if (touch) node.performTouchInput { click() } else node.performClick()
+        }
+        press("chart-new-workspace")
+        press("workspace-order-flow")
+    }
+
+    @Test fun railTogglesOnlySelectedCellAndPlusKeepsTheSplit() =
+        runDesktopComposeUiTest(width = 1800, height = 1000) {
+            val spec = source.instruments.first()
+            val broker = plugin(MutableStateFlow(snapshot(spec))) {}
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(1800.dp, 1000.dp)) { TradingScreen(runtime) }
+            } }
+            val panels = runtime.desktopLayout.preferences.value
+            onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
+            onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
+            onNodeWithTag("split-cell-split1").performTouchInput { click() }
+            val rail = onNodeWithTag("rail-order-flow")
+            rail.assertIsOff().performClick()
+            loaded("flow-bubble-plot")
+            rail.assertIsOn()
+            onNodeWithTag("chart-view-main").assertIsDisplayed()
+            onNodeWithTag("pane-order-flow-split1").assertIsDisplayed()
+            onNodeWithTag("workspace-tab-order-flow").assertDoesNotExist()
+            onNodeWithTag("chart-layout-menu").assertIsDisplayed()
+            onNodeWithTag("split-cell-main").performTouchInput { click() }
+            rail.assertIsOff().performClick()
+            onNodeWithTag("pane-order-flow-main").assertIsDisplayed()
+            onNodeWithTag("pane-order-flow-split1").assertIsDisplayed()
+            rail.assertIsOn().performClick()
+            onNodeWithTag("chart-view-main").assertIsDisplayed()
+            onNodeWithTag("pane-order-flow-split1").performTouchInput { click() }
+            rail.assertIsOn()
+            openFlowTab()
+            loaded("workspace-tab-order-flow")
+            onNodeWithTag("close-workspace-order-flow").performClick()
+            onNodeWithTag("pane-order-flow-split1").assertIsDisplayed()
+            rail.assertIsOn().performClick()
+            rail.assertIsOff()
+            onNodeWithTag("chart-view-split1").assertIsDisplayed()
+            onNodeWithTag("chart-view-main").assertIsDisplayed()
+            onNodeWithTag("order-flow-panel").assertDoesNotExist()
+            assertEquals(panels, runtime.desktopLayout.preferences.value)
+        }
+
     @Test fun independentOrderFlowTabKeepsWorkspaceAndTapeAcrossSwitches() = runDesktopComposeUiTest(width = 1600, height = 1000) {
         val spec = source.instruments.first()
         val watched = CopyOnWriteArrayList<String?>()
@@ -493,7 +542,7 @@ class OrderFlowUiTest {
         onNodeWithTag("rail-order").assertIsOn()
         onNodeWithTag("rail-terminal").assertIsOn()
         onNodeWithTag("rail-order-flow").assertIsOff()
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         onNodeWithTag("rail-order-flow").assertIsOn()
         loaded("flow-bubble-plot")
         assertEquals(bounds("desktop-chart-area"), bounds("order-flow-panel"))
@@ -536,7 +585,7 @@ class OrderFlowUiTest {
             Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
         val before = runtime.desktopLayout.preferences.value
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-bubble-plot")
         val normal = bounds("order-flow-panel")
         onNodeWithTag("flow-expand").performClick()
@@ -564,7 +613,7 @@ class OrderFlowUiTest {
         val preferred = runtime.desktopLayout.preferences.value
         val originalSidebar = bounds("desktop-sidebar")
         val terminalHeight = bounds("desktop-terminal").height
-        onNodeWithTag("rail-order-flow").performScrollTo().performClick()
+        openFlowTab()
         loaded("flow-bubble-plot")
         onNodeWithTag("desktop-sidebar").assertDoesNotExist()
         onNodeWithTag("desktop-order").assertDoesNotExist()
@@ -592,7 +641,7 @@ class OrderFlowUiTest {
             Box(Modifier.requiredSize(width, 820.dp)) { TradingScreen(runtime) }
         } }
         if (onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty()) onNodeWithText("跳过").performTouchInput { click() }
-        onNodeWithTag("rail-order-flow").performScrollTo().performTouchInput { click() }
+        openFlowTab(touch = true)
         loaded("flow-bubble-plot")
         assertEquals(bounds("desktop-chart-area"), bounds("order-flow-panel"))
         onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performTouchInput { click() }
@@ -611,7 +660,7 @@ class OrderFlowUiTest {
         onNodeWithTag("rail-order-flow").assertIsOff()
         onNodeWithTag("order-flow-panel").assertDoesNotExist()
         onNodeWithTag("rail-terminal").assertIsOn()
-        onNodeWithTag("rail-order-flow").performScrollTo().performTouchInput { click() }
+        openFlowTab(touch = true)
         loaded("flow-bubble-plot")
         onNodeWithTag("flow-expand").performTouchInput { click() }
         onNodeWithTag("desktop-panel-rail").assertDoesNotExist()
@@ -1209,7 +1258,7 @@ class OrderFlowUiTest {
         val empty = session.state.value.copy(positions = emptyList(), orders = emptyList())
         state.value = empty
         waitForIdle()
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-bubble-plot")
         onNodeWithTag("rail-order").performClick()
         loaded("flow-trades")
@@ -1286,7 +1335,7 @@ class OrderFlowUiTest {
             setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
                 Box(Modifier.requiredSize(1540.dp, 970.dp)) { TradingScreen(runtime) }
             } }
-            onNodeWithTag("rail-order-flow").performClick()
+            openFlowTab()
             loaded("flow-bubble-plot")
             fun openSettings() {
                 onNodeWithTag("flow-settings").performClick()
@@ -1330,7 +1379,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1540.dp, 970.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-bubble-cvd-plot")
         val cvd = "flow-bubble-cvd-plot"
         val delta = "flow-bubble-delta-plot"
@@ -1394,7 +1443,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1640.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-bubble-plot")
         val plot = onNodeWithTag("flow-bubble-plot")
         fun menu(y: Float = .71f) {
@@ -1458,7 +1507,7 @@ class OrderFlowUiTest {
             Box(Modifier.requiredSize(1100.dp, 840.dp)) { TradingScreen(runtime) }
         } }
         if (onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty()) onNodeWithText("跳过").performTouchInput { click() }
-        onNodeWithTag("rail-order-flow").performScrollTo().performTouchInput { click() }
+        openFlowTab(touch = true)
         loaded("flow-bubble-plot")
         onNodeWithTag("flow-drawing-toolbar", true).assertIsDisplayed()
         onNodeWithTag("flow-bubble-cvd-plot").performTouchInput { doubleClick(center) }
@@ -1514,7 +1563,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1570.dp, 950.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-bubble-plot")
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-${spec.symbol}").performClick()
@@ -1570,7 +1619,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-bubble-plot")
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-${spec.symbol}").performClick()
@@ -1648,7 +1697,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-bubble-plot")
         onNodeWithTag("flow-account-bar", true).assertIsDisplayed()
         onNodeWithTag("flow-bubble-plot").performMouseInput { rightClick(Offset(width * .4f, height * .68f)) }
@@ -1681,7 +1730,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-bubble-plot")
         onNodeWithTag("flow-bubble-plot").performMouseInput { rightClick(Offset(width * .40f, height * .68f)) }
         onNodeWithTag("plot-menu-BUY-LIMIT").performScrollTo().performClick()
@@ -1754,7 +1803,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1680.dp, 1070.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-study-rsi1-minimize")
         loaded("flow-study-rsi2-minimize")
         val price = "flow-bubble-plot"
@@ -1841,7 +1890,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1680.dp, 1010.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-study-rsi1-minimize")
         onNodeWithTag("flow-bubble-cvd-minimize").performClick()
         onNodeWithTag("flow-bubble-plot").performMouseInput { rightClick(Offset(width * .40f, height * .68f)) }
@@ -1895,7 +1944,7 @@ class OrderFlowUiTest {
             Box(Modifier.requiredSize(1150.dp,880.dp)) { TradingScreen(runtime) }
         } }
         if (onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty()) onNodeWithText("跳过").performTouchInput { click() }
-        onNodeWithTag("rail-order-flow").performScrollTo().performTouchInput { click() }
+        openFlowTab(touch = true)
         loaded("flow-bubble-plot")
         onNodeWithTag("flow-bubble-delta-minimize").performTouchInput { click() }
         loaded("flow-bubble-delta-collapsed")
@@ -2030,7 +2079,7 @@ class OrderFlowUiTest {
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1600.dp,970.dp)) { TradingScreen(runtime) }
         } }
-        onNodeWithTag("rail-order-flow").performClick()
+        openFlowTab()
         loaded("flow-bubble-plot")
         onNodeWithTag("flow-expand").performClick()
         onNodeWithText("退出全屏").assertIsDisplayed()

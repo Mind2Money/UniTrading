@@ -101,6 +101,7 @@ internal fun DesktopWorkspace(
     socialView: (@Composable (Modifier) -> Unit)? = null,
     showSocial: (Boolean) -> Unit = {},
     help: WorkspaceHelpState? = null,
+    paneFlowOpen: Boolean = false,
 ) {
     val flowOpen = orderFlow != null && flowTab != null && orderFlowOpen
     val activeFlow = flowTab.takeIf { flowOpen }
@@ -407,13 +408,15 @@ internal fun DesktopWorkspace(
                                     RailToggle(AppIcons.Settings, "设置", "open-settings", false, onToggle = { showSocial(false); onOpenSettings() })
                             }
                             RailItem.FLOW -> {
-                                if (orderFlow != null && (!hidden || flowOpen)) RailToggle(WorkspaceIcons.orderFlow, "订单流", "rail-order-flow", flowOpen) {
-                                    if (!flowOpen) {
+                                if (orderFlow != null && (!hidden || flowOpen || paneFlowOpen)) RailToggle(
+                                    WorkspaceIcons.orderFlow, "订单流", "rail-order-flow", flowOpen || paneFlowOpen
+                                ) {
+                                    if (socialVisible && !flowOpen) {
                                         copyOpen = false
                                         tabletSlot?.dismiss()
                                         if (showAlerts) onOpenAlerts?.invoke()
                                     }
-                                    onOrderFlowOpenChange(!flowOpen)
+                                    onOrderFlowOpenChange(!flowOpen && !paneFlowOpen)
                                 }
                             }
                         }

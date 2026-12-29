@@ -55,7 +55,8 @@ class OrderFlowPineDetachedWorkspaceUiTest {
             }
             val mainSymbol = demo.instruments.first().symbol
             val flowSymbol = demo.instruments[1].symbol
-            onNodeWithTag("rail-order-flow").performClick()
+            onNodeWithTag("chart-new-workspace").performClick()
+            onNodeWithTag("workspace-order-flow").performScrollTo().performClick()
             loaded("flow-bubble-plot")
             onNodeWithTag("chart-symbol").performClick()
             onNodeWithTag("symbol-option-$flowSymbol").performClick()

@@ -106,7 +106,8 @@ class PineDesktopToolbarTest {
                 whole("interval-group-range")
                 onNodeWithTag("interval-option-15").performClick()
                 assertEquals(saved, runtime.chartPreferences.preferences.value.favorites)
-                onNodeWithTag("rail-order-flow").performClick()
+                onNodeWithTag("chart-new-workspace").performClick()
+                onNodeWithTag("workspace-order-flow").performScrollTo().performClick()
                 waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("flow-toolbar").fetchSemanticsNodes().isNotEmpty() }
                 for (w in listOf(1393, 1280, 1100, 960, 2240)) {
                     resize(w)

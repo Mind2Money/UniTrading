@@ -41,6 +41,7 @@ internal class WorkspaceLauncher(
     val applyLocal: (ChartTemplate) -> Unit,
     val canCreate: () -> Boolean,
     val current: () -> String? = { null },
+    val openOrderFlow: (() -> Unit)? = null,
 )
 
 @Composable
@@ -145,6 +146,12 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
     }
     choice(t("复制此布局", "Duplicate this layout"), WorkspaceIcons.copy, "workspace-copy", enabled = canCreate) {
         dismiss(); action.copy()
+    }
+    action.openOrderFlow?.let { open ->
+        choice(t("打开订单流", "Open order flow"), WorkspaceIcons.orderFlow, "workspace-order-flow", TradingColors.Accent) {
+            dismiss()
+            open()
+        }
     }
     HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = TradingColors.Border)
     if (!canCreate) caption(t("标签已满，可切换已打开的云布局","Tab limit reached. Switch to an open layout."))
