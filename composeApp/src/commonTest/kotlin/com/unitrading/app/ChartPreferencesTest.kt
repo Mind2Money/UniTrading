@@ -323,6 +323,20 @@ class ChartPreferencesTest {
         assertEquals(ChartPreferences(), broken.preferences.value)
     }
 
+    @Test fun weeklyIntervalRestoresAcrossChartsAndDoesNotDuplicateLegacySevenDays() = runTest {
+        val store = MemorySnapshotStore()
+        val first = ChartPreferencesController(store)
+        assertTrue(first.toggleFavorite(Timeframe.W1))
+        assertTrue(first.addCustom(Timeframe.ofMinutes(10080)))
+        assertTrue(first.setLastChart("tradovate-demo", "@MNQ", Timeframe.W1))
+        assertTrue(first.setExtraCharts("rithmic-test", listOf(Triple("c1", "@NQ", Timeframe.W1))))
+        val reopened = ChartPreferencesController(store).preferences.value
+        assertEquals(Timeframe.W1, reopened.lastTimeframe)
+        assertEquals(604800, reopened.extraCharts.single().timeframeSeconds)
+        assertEquals(1, reopened.favorites.count { it == Timeframe.W1 })
+        assertTrue(reopened.custom.isEmpty())
+    }
+
     @Test fun favoritesAndCustomIntervalsPersistAcrossRestart() = runTest {
         val store = MemorySnapshotStore()
         val first = TradingRuntime(store)

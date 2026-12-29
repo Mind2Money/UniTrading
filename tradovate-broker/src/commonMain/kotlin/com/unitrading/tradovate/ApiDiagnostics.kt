@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlin.time.TimeSource
 
-enum class ApiSource { USER, ACCOUNT, CONNECT, RESYNC, ACCOUNT_EVENT, TRADE_HISTORY, CHART_RETIRE, CHART_CLEANUP, RISK, PRELOAD, REPLAY, INDICATOR, MARKET, GAP, HISTORY, MATCH, CAPACITY, AUTH, OTHER, RISK_CONFIG }
+typealias ApiSource = com.unitrading.broker.diagnostics.ApiSource
 enum class HistoryLookup { REPLAY, CHART, RANGE, REGULAR, PRELOAD, DISK }
 
 /** One measurement session per process. Enable before connecting so all subscription ACKs are observed. */

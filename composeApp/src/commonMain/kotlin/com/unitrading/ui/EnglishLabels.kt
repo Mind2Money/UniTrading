@@ -6,7 +6,7 @@ private val words = Regex("[一-鿿]+")
 private val removeItems = Regex("""移除 (\d+) 个(指标|绘图)""")
 private val orderPanel = Regex("""以 (.+) 打开下单面板""")
 private val horizontalLine = Regex("""在 (.+) 画水平线""")
-private val interval = Regex("""(\d+)(秒|分钟|分|小时|天)""")
+private val interval = Regex("""(\d+)(秒|分钟|分|小时|天|周)""")
 private val oneContract = Regex("""(?<![\d.])1 张""")
 private val chartCacheLimit = Regex("""每个品种、周期和时段最多 (\d+) 根""")
 private val stepLabel = Regex("""(\d+[smhd])/步""")
@@ -27,6 +27,7 @@ internal fun englishLabel(text: String): String {
             "秒" -> "s"
             "小时" -> "h"
             "天" -> "d"
+            "周" -> "W"
             else -> "m"
         }
     }
@@ -311,6 +312,7 @@ TL 订单记录|TL order history
 TL 账户与订单|TL account & orders
 TP 止盈|TP Take profit
 Traders Launch 账户|Traders Launch account
+图表 K 线缓存|Chart candle cache
 Tradovate 图表 K 线缓存|Tradovate chart cache
 Tradovate 的平仓请求本身也会撤掉该合约的挂单|Tradovate also cancels orders for that contract when flattening
 UTC / 雷克雅未克|UTC / Reykjavik
@@ -1202,6 +1204,7 @@ SL 盈亏|SL P/L
 多选时|When selecting multiple symbols
 大循环|Supercycle
 天|days
+周|week
 失败|Failed
 头肩形态|Head and shoulders
 头部|Head

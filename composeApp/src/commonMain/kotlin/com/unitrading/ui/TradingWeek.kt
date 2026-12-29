@@ -27,6 +27,7 @@ internal fun weeklyHistoryTarget(provider: CandleCacheProvider?, initialBars: In
  * DailyBar timestamps label trade dates at UTC midnight. RTH uses the app's session buckets.
  */
 internal fun tradingWeekStart(timeMs: Long, frame: Timeframe, regular: Boolean): Long {
+    if (frame == Timeframe.W1) return com.unitrading.broker.tradingWeekStart(timeMs)
     val zone = if (frame.isDaily && !regular) TimeZone.UTC else TimeZone.of("America/Chicago")
     val opening = when {
         regular -> LocalTime(8, 30)

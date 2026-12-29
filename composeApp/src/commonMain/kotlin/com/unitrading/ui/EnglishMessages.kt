@@ -336,8 +336,8 @@ Bearer Token（可选）|Bearer token (optional)
 管理交易确认与成交音效。|Manage order confirmations and fill sounds.
 管理交易确认、键盘快捷键与成交音效。|Manage order confirmations, keyboard shortcuts and fill sounds.
 查看并管理所选子账户的风控规则。|Review and manage risk limits for the selected subaccount.
-更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。|Change the theme, chart time zone, watermark and session dividers. Manage the Tradovate chart cache.
-更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。回放 K 线缓存有独立的保留和清理设置。|Change the theme, time zone, watermark and session dividers. Manage the Tradovate chart cache and separate replay cache.
+更改主题、图表时区、水印和交易日分割线。可分别管理 Tradovate 和 Rithmic 图表 K 线缓存。|Change the theme, chart time zone, watermark and session dividers. Manage the Tradovate and Rithmic chart caches separately.
+更改主题、图表时区、水印和交易日分割线。可分别管理 Tradovate 和 Rithmic 图表 K 线缓存。回放 K 线缓存有独立的保留和清理设置。|Change the theme, time zone, watermark and session dividers. Manage Tradovate and Rithmic chart caches and the separate replay cache.
 选择退出时是否保存窗口与图表布局。|Choose whether to save the window and chart layout on exit.
 管理持仓盈亏通知。|Manage notifications for open position P&L.
 暂停或继续模拟行情，或按需重置本地模拟账户。|Pause or resume simulated quotes, or reset the local demo account.

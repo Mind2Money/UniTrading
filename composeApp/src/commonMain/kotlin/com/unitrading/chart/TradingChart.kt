@@ -347,8 +347,34 @@ fun TradingChart(
         animateFloatAsState(candles.size.toFloat(),
             animationSpec = if (chrome.replayAxisSession != null && appended) tween(120) else snap(), label = "replay-horizontal-follow")
     }
-    val plotViewport = if (chrome.replayAxisSession != null && reconciledViewport.followsMargin(margins) && appended)
-        reconciledViewport.copy(offset = reconciledViewport.offset + (candles.size - animatedTotal).toDouble().coerceAtLeast(0.0)) else reconciledViewport
+    val remote = environment != BrokerEnvironment.LOCAL_DEMO
+    val sessionClock = LocalChartSessionClock.current
+    var wallClockMs by remember(remote, sessionClock) { mutableLongStateOf(if (remote) sessionClock() else 0L) }
+    LaunchedEffect(remote, sessionClock) {
+        if (remote) while (true) {
+            wallClockMs = sessionClock()
+            delay(1_000)
+        }
+    }
+    val nowMs = if (remote) wallClockMs.takeIf { it > 0 } else quote?.timeMs
+    // A missing prefix may affect the open, extrema and volume. Paint separately so history,
+    // Pine, saved views, order gestures and the crosshair never treat it as a verified bar.
+    val pendingMinute = if (marketDataSource is com.unitrading.rithmic.RithmicBroker && connected &&
+        timeframe == Timeframe.M1 && rangeBars == null && chrome.replayAxisSession == null &&
+        chrome.replaySession == null && nowMs != null) {
+        val previews = marketDataSource.minutePreviews.collectAsState()
+        val bar by remember(previews, instrument.symbol) { derivedStateOf { previews.value[instrument.symbol] } }
+        bar?.takeIf { nowMs in it.timeMs until it.timeMs + Timeframe.M1.millis &&
+            it.timeMs > (candles.lastOrNull()?.timeMs ?: Long.MIN_VALUE) &&
+            (!chrome.regularSession || isRegularChartTime(instrument.symbol, it.timeMs)) }
+    } else null
+    val plotViewport = when {
+        chrome.replayAxisSession != null && reconciledViewport.followsMargin(margins) && appended ->
+            reconciledViewport.copy(offset = reconciledViewport.offset + (candles.size - animatedTotal).toDouble().coerceAtLeast(0.0))
+        pendingMinute != null && reconciledViewport.followsMargin(margins) ->
+            reconciledViewport.copy(offset = reconciledViewport.offset - 1.0)
+        else -> reconciledViewport
+    }
     val range = plotViewport.range(candles.size)
     val slots = plotViewport.slots(candles.size)
     val visible = if (range.isEmpty()) emptyList() else candles.slice(range)
@@ -364,6 +390,13 @@ fun TradingChart(
         if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) heikinCache.update(candles) else candles
     }
     val displayVisible = if (range.isEmpty()) emptyList() else displayCandles.slice(range)
+    val tip = pendingMinute?.takeIf { visible.isNotEmpty() && range.last == candles.lastIndex && candles.size in slots }
+    val paintRows = if (tip == null) visible else visible + tip
+    val paintDisplay = when {
+        tip == null -> displayVisible
+        chrome.chartStyle == ChartStyle.HEIKIN_ASHI -> displayVisible + heikinCache.next(tip)
+        else -> paintRows
+    }
     val oldestTime = candles.firstOrNull()?.timeMs
     val beforeSharedWindow = oldestTime != null && sharedWindow != null &&
         (sharedWindow.end <= oldestTime || syncedDateRange && sharedWindow.start < oldestTime)
@@ -490,21 +523,17 @@ fun TradingChart(
         }
     })
     val selectedPosition = positions.firstOrNull { it.id == selectedPositionId } ?: positions.firstOrNull()
-    val remote = environment != BrokerEnvironment.LOCAL_DEMO
-    val sessionClock = LocalChartSessionClock.current
-    var wallClockMs by remember(remote, sessionClock) { mutableLongStateOf(if (remote) sessionClock() else 0L) }
-    LaunchedEffect(remote, sessionClock) {
-        if (remote) while (true) {
-            wallClockMs = sessionClock()
-            delay(1_000)
-        }
-    }
-    val nowMs = if (remote) wallClockMs.takeIf { it > 0 } else quote?.timeMs
     val connectedAt = remember(marketDataSource, instrument.symbol, connected) { if (remote) Clock.System.now().toEpochMilliseconds() else quote?.timeMs ?: 0L }
     val marketState = marketSessionState(instrument, chrome.statusQuote ?: quote, connected, nowMs ?: 0L, connectedAt, chrome.sessionCalendar)
     val countdown = when {
         rangeBars != null || nowMs == null -> null
         remote && chrome.replayAxisSession == null && marketState == MarketSessionState.CLOSED -> null
+        timeframe == Timeframe.W1 -> candles.lastOrNull()?.let { bar ->
+            val week = remember(calendar, instrument.symbol, bar.timeMs, chrome.regularSession) {
+                com.unitrading.chart.pine.pineSecurityWindow(bar, timeframe, instrument.symbol, chrome.regularSession, true)
+            }
+            barCountdown(week.start, week.end - week.start, nowMs)
+        }
         environment.isRithmicChartSource && chrome.replayAxisSession == null && !timeframe.isDaily ->
             if (marketState == MarketSessionState.OPEN) rithmicIntradayCountdown(instrument.symbol, timeframe, chrome.regularSession, nowMs) else null
         chrome.replaySession != null -> candles.lastOrNull()?.let { bar ->
@@ -569,8 +598,8 @@ fun TradingChart(
         }
     }
     val logarithmic = axis.mode == PriceScaleMode.LOGARITHMIC && visible.all { it.low > 0 }
-    val fitted = if (margins == null) PriceScale.from(displayVisible, extras, top, plotBottom)
-        else PriceScale.fitMargins(displayVisible, margins, top, plotBottom, logarithmic, axis.inverted, extras)
+    val fitted = if (margins == null) PriceScale.from(paintDisplay, extras, top, plotBottom)
+        else PriceScale.fitMargins(paintDisplay, margins, top, plotBottom, logarithmic, axis.inverted, extras)
     // While the newest bar is on screen the automatic axis keeps the current price in the middle of the plot.
     val livePrice = chartPrice?.bid?.takeIf { it > 0 } ?: candles.lastOrNull()?.close
     val atReplayEdge = chrome.replayAxisSession != null && reconciledViewport.followsMargin(margins)
@@ -579,8 +608,8 @@ fun TradingChart(
     SideEffect { autoCenter[0] = autoMiddle ?: Double.NaN }
     // Older bars far from the price may leave a centred axis; the newest fifth of the screen always stays in view.
     val requestedScale = autoMiddle?.let {
-        val recent = displayVisible.takeLast(maxOf(10, displayVisible.size / 5)).flatMap { bar -> listOf(bar.low, bar.high) }
-        PriceScale.centered(displayVisible, tradingPrices + recent + pineScaleValues, it, top, plotBottom)
+        val recent = paintDisplay.takeLast(maxOf(10, paintDisplay.size / 5)).flatMap { bar -> listOf(bar.low, bar.high) }
+        PriceScale.centered(paintDisplay, tradingPrices + recent + pineScaleValues, it, top, plotBottom)
     } ?: fitted
     // A scrolling replay advances the first visible bar on every step. Keep both the grid and its percent/index
     // reference while following. Panning, zooming, switching session or restarting fits a fresh view.
@@ -1565,8 +1594,10 @@ fun TradingChart(
             }
             drawChartContent(samplers.firstOrNull(), plotRect) {
                 paintPriceObjects(true)
-                paintBars(visible, displayVisible, range.first, chrome.chartStyle, colors, scale, plotBottom, step,
-                    candleWidth, ::barX) { index -> pineCandleTints.firstNotNullOfOrNull { it.candleColor(index) } }
+                paintBars(paintRows, paintDisplay, range.first, chrome.chartStyle, colors, scale, plotBottom, step,
+                    candleWidth, ::barX) { index ->
+                    if (index < candles.size) pineCandleTints.firstNotNullOfOrNull { it.candleColor(index) } else null
+                }
                 paintPriceObjects(false)
             }
             computedIndicators.forEach { indicator ->
@@ -1838,9 +1869,10 @@ fun TradingChart(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 // Keep unverified bars out of gestures, saved views, orders, history paging and Pine.
                 var expired by remember(marketDataSource, viewKey) { mutableStateOf(false) }
-                if (paintPreview.isNotEmpty() && !expired) {
-                    LaunchedEffect(marketDataSource, viewKey) { delay(1500); expired = true }
-                    val sample = paintPreview.takeLast(viewport.count.toInt().coerceAtLeast(2))
+                if (pendingMinute != null || paintPreview.isNotEmpty() && !expired) {
+                    if (pendingMinute == null) LaunchedEffect(marketDataSource, viewKey) { delay(1500); expired = true }
+                    val sample = if (pendingMinute != null) listOf(pendingMinute)
+                        else paintPreview.takeLast(viewport.count.toInt().coerceAtLeast(2))
                     val painted = if (chrome.chartStyle == ChartStyle.HEIKIN_ASHI) HeikinAshiCache().update(sample) else sample
                     Canvas(Modifier.fillMaxSize().testTag("intraday-preview")) {
                         val floor = (size.height - bottomMargin).coerceAtLeast(top + 1f)

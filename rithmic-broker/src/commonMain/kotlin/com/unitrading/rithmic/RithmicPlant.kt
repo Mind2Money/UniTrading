@@ -2,6 +2,7 @@ package com.unitrading.rithmic
 
 import com.unitrading.broker.HistoryReplayScheduler
 import com.unitrading.broker.HistoryRequestContext
+import com.unitrading.broker.diagnostics.ApiRequestLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,7 +20,16 @@ internal class RithmicPlant(
     private val onEvent: suspend (ProtoMessage) -> Unit,
     private val onClosed: (String) -> Unit,
     private val historyScheduler: HistoryReplayScheduler? = null,
+    private val api: RithmicApiMeter? = null,
 ) {
+    private val channel = apiPlant(name)
+
+    private suspend fun begin(template: Int, payload: ByteArray): ((Int, String) -> Unit)? {
+        if (template == Rt.REQUEST_HEARTBEAT) return null
+        api?.tick(sent = true)
+        return ApiRequestLog.journal?.rithmicStart(api?.group, channel, template, payload, currentCoroutineContext()[RithmicRead])
+    }
+
     private class Pending(val key: String? = null, val leases: List<HistoryReplayScheduler.Lease> = emptyList(),
         val parts: MutableList<ProtoMessage> = mutableListOf(), val waiter: CompletableDeferred<List<ProtoMessage>> = CompletableDeferred())
     private val pending = mutableMapOf<String, Pending>()
@@ -116,17 +126,22 @@ internal class RithmicPlant(
         } } catch (error: Throwable) { leases.forEach { it.release() }; throw error }
         if (duplicate) { leases.forEach { it.release() }; return await(entry).filter { it.templateId != Rt.REJECT } }
         var submitted = false
+        var finish: ((Int, String) -> Unit)? = null
         try {
             val payload = ProtoWriter().int32(Rf.TEMPLATE_ID, templateId).string(Rf.USER_MSG, id).apply(build).toByteArray()
             sendLock.withLock {
                 if (beforeSend != null && !beforeSend()) throw RithmicRemoteException("stale","保护单或仓位已变化，未发送")
+                // Only the physical sender reaches this point, after admission and the stale-order guard.
+                finish = begin(templateId, payload)
                 submitted = true
                 wire.send(frameMessage(payload))
             }
             val parts = await(entry)
+            finish?.reply(templateId, parts)
             return parts.filter { it.templateId != Rt.REJECT }
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (error: Exception) {
+        } catch (error: Exception) {
+            finish?.failed(error)
+            if (error is CancellationException) throw error
             if (submitted && error !is RithmicRemoteException) runCatching { withContext(NonCancellable) { wire.close() } }
             throw error
         } finally {
@@ -152,7 +167,16 @@ internal class RithmicPlant(
     /** Fire-and-forget frame; heartbeats and logouts expect no correlated reply. */
     suspend fun send(templateId: Int, build: ProtoWriter.() -> Unit = {}) {
         val payload = ProtoWriter().int32(Rf.TEMPLATE_ID, templateId).apply(build).toByteArray()
-        sendLock.withLock { wire.send(frameMessage(payload)) }
+        sendLock.withLock {
+            val finish = begin(templateId, payload)
+            try {
+                wire.send(frameMessage(payload))
+                finish?.invoke(-1, "SENT")
+            } catch (error: Exception) {
+                finish?.failed(error)
+                throw error
+            }
+        }
     }
 
     suspend fun login(credentials: RithmicCredentials, infraType: Int, aggregatedQuotes: Boolean? = null): ProtoMessage {

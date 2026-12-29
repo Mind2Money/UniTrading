@@ -59,6 +59,8 @@ import com.unitrading.app.*
 import com.unitrading.broker.*
 import com.unitrading.chart.chartSessionCandles
 import com.unitrading.chart.chartSessionSource
+import com.unitrading.chart.regularSourcePeriod
+import com.unitrading.chart.regularTradingWeeks
 import com.unitrading.chart.isRegularWarmTime
 import com.unitrading.chart.isRithmicChartSource
 import com.unitrading.chart.ChartLayerState
@@ -84,6 +86,7 @@ import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.PineInputAnchor
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
+import com.unitrading.rithmic.RithmicBroker
 import com.unitrading.tradovate.TradovateBroker
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
@@ -131,12 +134,13 @@ private class OpenChartData(val pine: ChartPineState) {
 
 @Composable
 private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe: Timeframe, regular: Boolean, revision: Long): SessionResult {
-    if (regular && feed is RegularChartHistory && supportsRegularHistory(symbol, timeframe)) {
+    if (regular && feed is RegularChartHistory && supportsRegularHistory(symbol, timeframe.regularSourcePeriod())) {
         return key(feed, symbol, timeframe) {
-            val series = symbol to timeframe
+            val series = symbol to timeframe.regularSourcePeriod()
             val updates = remember { feed.regularHistory.map { it[series].orEmpty() }.distinctUntilChanged { a, b -> a === b } }
             val bars by updates.collectAsState(feed.regularHistory.value[series].orEmpty())
-            SessionResult(bars, if (bars.isEmpty()) "正在读取常规时段历史 K 线。" else null)
+            val display = if (timeframe == Timeframe.W1) remember(bars) { regularTradingWeeks(symbol, bars) } else bars
+            SessionResult(display, if (display.isEmpty()) "正在读取常规时段历史 K 线。" else null)
         }
     }
     val source = chartSessionSource(symbol, timeframe, regular)
@@ -870,8 +874,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         // Both streams stay resident through a session switch while the regular session is open.
         val warmCharts = if (regularHistory != null && regularOpen) dataCharts else regularCharts
-        val regularTargets = (warmCharts.map { it.symbol to it.timeframe } +
-            alternateSecuritySeries.filter { it.first.regular }.map { (feed, frame) -> feed.symbol to frame })
+        val regularTargets = (warmCharts.filter { it.timeframe != Timeframe.W1 || it in regularCharts }
+            .map { it.symbol to it.timeframe.regularSourcePeriod() } +
+            alternateSecuritySeries.filter { it.first.regular }.map { (feed, frame) -> feed.symbol to frame.regularSourcePeriod() })
             .filter { (name, frame) -> supportsRegularHistory(name, frame) }.distinct()
             .let { targets -> if (regularHistory != null && regularOpen) targets.sortedWith(compareBy({ it.first }, { it.second.seconds })) else targets }
         val liveSeries = (dataCharts.flatMap { slot ->
@@ -2152,7 +2157,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val olderHistory = if (rangeBars != null) null else remember(chartData, historyKey) {
                         chartData.history?.takeIf { it.first == historyKey }?.second
                             ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
-                                useCache = cacheProvider == CandleCacheProvider.TRADOVATE,
+                                useCache = cacheProvider != null,
                                 weeklyTarget = weeklyHistoryTarget(cacheProvider, runtime.candleCacheSettings.minimum),
                                 writeCache = { span, bars, regular ->
                                 runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
@@ -3372,7 +3377,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             MainFundsBar(runtime.desktopLayout, tablet = tablet) {
                                 AccountStrip(mainAccount, if (tablet) Modifier.testTag("tablet-account-bar") else Modifier,
                                     compact = tablet, note = if (localDemo) "${if (paused) "模拟已暂停" else "模拟行情 ×15"} · 报价 ${clockLabel(market.simulatedTimeMs, true)} UTC · 无真实资金"
-                                    else remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker,
+                                    else remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage,
+                                    rithmicUsage = (plugin as? RithmicBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker,
                                     environment = environment, currency = mainSession.account.currency)
                             }
                         }
@@ -3843,7 +3849,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         }
                                         if (!childFull && childFundsOpen) DesktopFundsBar("detached-funds-$id", onFold = { childFundsOpen = false }) {
                                             AccountStrip(childAccount, Modifier.testTag("detached-account-strip-$id"),
-                                                note = remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker,
+                                                note = remoteAccountNote, connected = statusMarket.connected, apiUsage = (plugin as? TradovateBroker)?.apiUsage,
+                                                rithmicUsage = (plugin as? RithmicBroker)?.apiUsage, realizedOnly = plugin is HyperpropChartBroker,
                                                 environment = environment, currency = childSession?.account?.currency ?: "—")
                                         }
                                     }
