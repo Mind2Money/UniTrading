@@ -1289,6 +1289,8 @@ class RithmicBroker(
 
     override fun history(symbol: String, timeframe: Timeframe): List<Candle> {
         val key = symbol to timeframe
+        if (timeframe == Timeframe.W1 && key !in electronicSources)
+            return aggregateTradingWeeks(history[symbol to Timeframe.D1].orEmpty())
         return if (key in electronicSources) electronicHistory[key].orEmpty() else history[key].orEmpty()
     }
 
@@ -1302,7 +1304,8 @@ class RithmicBroker(
             val unchanged = calendarRevisions[display] == snapshot.revision
             val rebuildFrom = changedAt?.takeIf { old.isNotEmpty() && unchanged }
                 ?.let { snapshot.session(display.first, it)?.bucketStart(it, display.second) }
-            val projected = aggregateCmeElectronicBars(bars, display.second, bars.firstOrNull()?.timeMs ?: 0L, old, rebuildFrom, display.first, snapshot)
+            val projected = if (display.second == Timeframe.W1) aggregateTradingWeeks(bars)
+                else aggregateCmeElectronicBars(bars, display.second, bars.firstOrNull()?.timeMs ?: 0L, old, rebuildFrom, display.first, snapshot)
             calendarRevisions[display] = snapshot.revision
             electronicHistory = electronicHistory + (display to projected)
         }
@@ -1311,6 +1314,11 @@ class RithmicBroker(
     override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
         withContext(Dispatchers.Default) {
             if (regular) this@RithmicBroker.regular.cached(symbol to timeframe)
+            else if (timeframe == Timeframe.W1) {
+                val at = now()
+                val disk = candleCache
+                cachedTradingWeeks(disk.history(symbol to Timeframe.D1, at), disk.history(symbol to timeframe, at), at, symbol)
+            }
             else candleCache.history(symbol to timeframe, now())
         }
 
@@ -1322,6 +1330,8 @@ class RithmicBroker(
         // have already been aggregated by historicalRange, including the short final bucket.
         val electronic = !regular && electronicBarSource(symbol, timeframe) != timeframe
         fun end(bar: Candle): Long = when {
+            timeframe == Timeframe.W1 -> if (tradingWeekStart(bar.timeMs) == bar.timeMs)
+                bar.timeMs + timeframe.millis else Long.MAX_VALUE
             regular -> regularBucketEnd(bar.timeMs, timeframe)
             electronic -> cmeElectronicSessionAt(bar.timeMs)
                 ?.takeIf { it.bucketStart(bar.timeMs, timeframe) == bar.timeMs }
@@ -1330,6 +1340,7 @@ class RithmicBroker(
         }
         val through = closedThrough(symbol, timeframe, at)
         val closed = candles.filter { it.timeMs in span.start until span.end &&
+            (timeframe != Timeframe.W1 || end(it) <= span.end) &&
             (if (!regular && timeframe == Timeframe.D1) it.timeMs <= through else end(it) <= at) }
         val end = minOf(span.end, closed.lastOrNull()?.let(::end) ?: return)
         if (end <= span.start) return
@@ -1350,6 +1361,13 @@ class RithmicBroker(
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         require(timeframe.isDaily || endMs <= Int.MAX_VALUE.toLong() * 1_000 - timeframe.millis) { "所选日期超出券商历史接口范围" }
         val input = electronicBarSource(symbol, timeframe)
+        if (timeframe == Timeframe.W1) {
+            val first = tradingWeekStart(startMs)
+            val from = if (first < startMs) first + timeframe.millis else first
+            if (from >= endMs) return HistoricalRangeResult(emptyList(), cacheable = true)
+            val days = historicalRange(symbol, Timeframe.D1, from, endMs)
+            return days.copy(candles = aggregateTradingWeeks(days.candles, from))
+        }
         if (input != timeframe) {
             val asOf = now()
             val from = (startMs - input.millis).coerceAtLeast(0L)
@@ -1414,7 +1432,12 @@ class RithmicBroker(
                     }
                 }
             }
-            val received = timeBarReplay(reply, spec, timeframe)
+            val received = if (timeframe == Timeframe.D1) {
+                val rows = dailyPage(reply, spec, plant, source, exchange, CandleHistorySpan(from, until),
+                    closedThrough(symbol, timeframe, asOf), kotlin.coroutines.EmptyCoroutineContext) { requests++ }
+                check(lock.withLock { historySessionIsCurrent(plant, generation) }) { "行情连接已变化，历史数据需要重新补取" }
+                rows
+            } else timeBarReplay(reply, spec, timeframe)
             requests++
             largestReply = maxOf(largestReply, received.size)
             bars.addAll(received.filter { it.timeMs in startMs until endMs })
@@ -1767,8 +1790,10 @@ class RithmicBroker(
                         if (source in previous && display !in electronicHistory) {
                             val bars = history[source].orEmpty()
                             val snapshot = CmeTradingCalendars.snapshots.value
-                            electronicHistory = electronicHistory + (display to aggregateCmeElectronicBars(bars, display.second,
-                                bars.firstOrNull()?.timeMs ?: 0L, symbol = display.first, snapshot = snapshot))
+                            val projectedBars = if (display.second == Timeframe.W1) aggregateTradingWeeks(bars)
+                                else aggregateCmeElectronicBars(bars, display.second,
+                                    bars.firstOrNull()?.timeMs ?: 0L, symbol = display.first, snapshot = snapshot)
+                            electronicHistory = electronicHistory + (display to projectedBars)
                             calendarRevisions[display] = snapshot.revision
                             publish()
                         }
@@ -2398,7 +2423,8 @@ class RithmicBroker(
         val previous = preloadTargets.value
         // Production prefetch only warms a small number of disk snapshots. Network history
         // belongs to visible charts. Explicit bulk preload remains available to other callers.
-        preloadTargets.value = if (onDemandHistory) series.distinct().take(4) else series.distinct()
+        val native = series.map { if (it.second == Timeframe.W1) it.first to Timeframe.D1 else it }.distinct()
+        preloadTargets.value = if (onDemandHistory) native.take(4) else native
         if (onDemandHistory) {
             val targets = preloadTargets.value
             scope.launch {
@@ -2800,7 +2826,7 @@ class RithmicBroker(
      * once. Neither a rejection nor an unresolved hole is a valid cache checkpoint. */
     private suspend fun dailyPage(reply: List<ProtoMessage>, spec: RithmicSpec, plant: RithmicPlant,
         symbol: String, exchange: String, part: CandleHistorySpan, through: Long,
-        context: kotlin.coroutines.CoroutineContext): List<Candle> {
+        context: kotlin.coroutines.CoroutineContext, onRepair: () -> Unit = {}): List<Candle> {
         val invalid = mutableSetOf<Long>()
         val rows = timeBarReplay(reply, spec, Timeframe.D1, invalid)
         if (invalid.isEmpty()) return rows
@@ -2808,6 +2834,7 @@ class RithmicBroker(
         if (missing.isEmpty()) return rows
         val day = checkNotNull(missing.singleOrNull()) { "券商返回不完整的历史 K 线，请稍后重试" }
         val marker = yyyymmdd(day)
+        onRepair()
         val repair = withContext(context + RithmicRead(ApiSource.GAP, retry = true)) {
             plant.request(Rt.REQUEST_TIME_BAR_REPLAY, 5_000) {
                 string(Rf.SYMBOL, symbol); string(Rf.EXCHANGE, exchange)

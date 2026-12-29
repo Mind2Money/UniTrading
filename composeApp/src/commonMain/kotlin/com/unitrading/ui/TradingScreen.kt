@@ -59,6 +59,8 @@ import com.unitrading.app.*
 import com.unitrading.broker.*
 import com.unitrading.chart.chartSessionCandles
 import com.unitrading.chart.chartSessionSource
+import com.unitrading.chart.regularSourcePeriod
+import com.unitrading.chart.regularTradingWeeks
 import com.unitrading.chart.isRegularWarmTime
 import com.unitrading.chart.isRithmicChartSource
 import com.unitrading.chart.ChartLayerState
@@ -132,12 +134,13 @@ private class OpenChartData(val pine: ChartPineState) {
 
 @Composable
 private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe: Timeframe, regular: Boolean, revision: Long): SessionResult {
-    if (regular && feed is RegularChartHistory && supportsRegularHistory(symbol, timeframe)) {
+    if (regular && feed is RegularChartHistory && supportsRegularHistory(symbol, timeframe.regularSourcePeriod())) {
         return key(feed, symbol, timeframe) {
-            val series = symbol to timeframe
+            val series = symbol to timeframe.regularSourcePeriod()
             val updates = remember { feed.regularHistory.map { it[series].orEmpty() }.distinctUntilChanged { a, b -> a === b } }
             val bars by updates.collectAsState(feed.regularHistory.value[series].orEmpty())
-            SessionResult(bars, if (bars.isEmpty()) "正在读取常规时段历史 K 线。" else null)
+            val display = if (timeframe == Timeframe.W1) remember(bars) { regularTradingWeeks(symbol, bars) } else bars
+            SessionResult(display, if (display.isEmpty()) "正在读取常规时段历史 K 线。" else null)
         }
     }
     val source = chartSessionSource(symbol, timeframe, regular)
@@ -871,8 +874,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         // Both streams stay resident through a session switch while the regular session is open.
         val warmCharts = if (regularHistory != null && regularOpen) dataCharts else regularCharts
-        val regularTargets = (warmCharts.map { it.symbol to it.timeframe } +
-            alternateSecuritySeries.filter { it.first.regular }.map { (feed, frame) -> feed.symbol to frame })
+        val regularTargets = (warmCharts.filter { it.timeframe != Timeframe.W1 || it in regularCharts }
+            .map { it.symbol to it.timeframe.regularSourcePeriod() } +
+            alternateSecuritySeries.filter { it.first.regular }.map { (feed, frame) -> feed.symbol to frame.regularSourcePeriod() })
             .filter { (name, frame) -> supportsRegularHistory(name, frame) }.distinct()
             .let { targets -> if (regularHistory != null && regularOpen) targets.sortedWith(compareBy({ it.first }, { it.second.seconds })) else targets }
         val liveSeries = (dataCharts.flatMap { slot ->

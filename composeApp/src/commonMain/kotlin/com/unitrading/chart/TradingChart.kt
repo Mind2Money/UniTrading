@@ -528,6 +528,12 @@ fun TradingChart(
     val countdown = when {
         rangeBars != null || nowMs == null -> null
         remote && chrome.replayAxisSession == null && marketState == MarketSessionState.CLOSED -> null
+        timeframe == Timeframe.W1 -> candles.lastOrNull()?.let { bar ->
+            val week = remember(calendar, instrument.symbol, bar.timeMs, chrome.regularSession) {
+                com.unitrading.chart.pine.pineSecurityWindow(bar, timeframe, instrument.symbol, chrome.regularSession, true)
+            }
+            barCountdown(week.start, week.end - week.start, nowMs)
+        }
         environment.isRithmicChartSource && chrome.replayAxisSession == null && !timeframe.isDaily ->
             if (marketState == MarketSessionState.OPEN) rithmicIntradayCountdown(instrument.symbol, timeframe, chrome.regularSession, nowMs) else null
         chrome.replaySession != null -> candles.lastOrNull()?.let { bar ->

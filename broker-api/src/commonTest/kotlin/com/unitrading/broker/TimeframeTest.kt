@@ -13,7 +13,38 @@ class TimeframeTest {
         assertEquals("1小时", Timeframe.H1.label)
         assertEquals("4小时", Timeframe.ofMinutes(240).label)
         assertEquals("1天", Timeframe.D1.label)
+        assertEquals("1周", Timeframe.W1.label)
+        assertEquals("10080", Timeframe.W1.id)
+        assertEquals(Timeframe.of(7, Timeframe.DAY), Timeframe.W1)
+        assertTrue(Timeframe.W1 in Timeframe.presets)
         assertEquals("3天", Timeframe.ofMinutes(3 * 1440).label)
+    }
+
+    @Test fun weeklyBarsUseMondayTradeDatesAndReplaceDailyRevisionsAcrossNewYear() {
+        val day = Timeframe.D1.millis
+        val mon = kotlinx.datetime.LocalDate(2026, 12, 28).toEpochDays() * day
+        fun bar(i: Int, p: Long, size: Long?) = Candle(mon + i * day, p, p + 5, p - 3, p + 1, size)
+        val rows = listOf(bar(0, 30, 2), bar(1, 100, 99), bar(1, 35, 3), bar(3, 25, 4), bar(7, 20, 1))
+        assertEquals(mon, tradingWeekStart(mon + 6 * day))
+        assertEquals(mon - 7 * day, tradingWeekStart(mon - 1))
+        assertEquals(listOf(Candle(mon, 30, 40, 22, 26, 9), bar(7, 20, 1)), aggregateTradingWeeks(rows))
+        assertEquals(listOf(bar(7, 20, 1)), aggregateTradingWeeks(rows.drop(1)))
+        assertEquals(2, aggregateTradingWeeks(rows.drop(1), mon).size)
+        assertNull(aggregateTradingWeeks(listOf(bar(0, 10, Long.MAX_VALUE), bar(1, 15, 2))).single().volume)
+        assertNull(aggregateTradingWeeks(listOf(bar(0, 10, 2), bar(1, 15, null))).single().volume)
+    }
+
+    @Test fun weeklyCacheDoesNotCertifyMissingDaysOrPersistThisWeek() {
+        val d = Timeframe.D1.millis
+        val m = kotlinx.datetime.LocalDate(2026, 11, 23).toEpochDays() * d
+        val rows = listOf(0, 1, 2, 4, 7).map { Candle(m + it * d, 50, 60, 40, 54, 10) }
+        val empty = CachedCandleHistory()
+        val gap = CachedCandleHistory(rows, listOf(CandleHistorySpan(m, m + 2*d), CandleHistorySpan(m + 3*d, m + 8*d)))
+        assertEquals(empty, cachedTradingWeeks(gap, empty, m + 9*d))
+        val daily = CachedCandleHistory(rows, listOf(CandleHistorySpan(m, m + 8*d)))
+        assertEquals(empty, cachedTradingWeeks(daily, empty, m + 4*d))
+        assertEquals(CachedCandleHistory(listOf(rows.first().copy(volume = 40)), listOf(CandleHistorySpan(m, m + 7*d))),
+            cachedTradingWeeks(daily, empty, m + 9*d))
     }
     @Test fun presetsAreSortedDistinctAndContainTheDefaultFavorites() {
         assertEquals(Timeframe.presets.sortedBy { it.seconds }, Timeframe.presets)

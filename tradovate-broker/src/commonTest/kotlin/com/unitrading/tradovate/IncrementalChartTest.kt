@@ -154,6 +154,93 @@ class IncrementalChartTest {
 
     private fun lastRange(wire: Wire) = wire.charts.last().getValue("timeRange").jsonObject
 
+    @Test fun dailyAndWeeklyShareOneNativeStreamAndReplaceLiveVolume() = runTest {
+        val monday = Instant.parse("2026-12-21T00:00:00Z").toEpochMilliseconds()
+        val day = Timeframe.D1.millis
+        val dates = listOf(0, 1, 2, 3, 7, 8).map { monday + it * day }
+        val wire = Wire().apply { serverBars = dates }
+        val broker = ready(wire, cacheBars = dates.size)
+        val weekly = "MESZ6" to Timeframe.W1
+        val daily = "MESZ6" to Timeframe.D1
+        fun weeks() = broker.history(weekly.first, weekly.second)
+        try {
+            broker.watchIntraday(listOf(weekly, daily), emptySet(), emptySet(), emptySet()); runCurrent()
+            val request = wire.charts.single().getValue("chartDescription").jsonObject
+            assertEquals("DailyBar", request.str("underlyingType"))
+            assertEquals(1L, request.long("elementSize"))
+            assertEquals(dates, broker.history(daily.first, daily.second).map { it.timeMs })
+            assertEquals(listOf(monday, monday + 7 * day), weeks().map { it.timeMs })
+            assertEquals(listOf(20L, 10L), weeks().map { it.volume })
+            assertSame(weeks(), weeks())
+            val live = wire.liveId
+            broker.watch(weekly.first, weekly.second); runCurrent()
+            assertEquals(1, wire.liveSubscriptions.size)
+            wire.bars(live, dates.last(), "5501.00", "s"); runCurrent()
+            assertEquals(5_501_000_000L, weeks().last().close)
+            assertEquals(10L, weeks().last().volume)
+            wire.bars(live, monday + 9 * day, "5501.50", "s"); runCurrent()
+            assertEquals(15L, weeks().last().volume)
+            assertEquals(5_501_500_000L, weeks().last().close)
+            wire.bars(live, monday + 14 * day, "5502", "s"); runCurrent()
+            assertEquals(monday + 14 * day, weeks().last().timeMs)
+            assertEquals(5L, weeks().last().volume)
+            broker.watchAll(emptyList()); runCurrent()
+            assertTrue(live.toString() in wire.cancelled)
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun thanksgivingWeeksAreFoldedAfterDailyPaginationAndPineUsesTheSameDates() = runTest {
+        val monday = Instant.parse("2026-11-23T00:00:00Z").toEpochMilliseconds()
+        val day = Timeframe.D1.millis
+        val dates = listOf(0, 1, 2, 4, 7, 8, 9, 10, 11).map { monday + it * day }
+        val wire = Wire().apply { serverBars = dates; pageLimit = 2 }
+        val broker = ready(wire)
+        try {
+            val weeks = broker.historicalRange("MESZ6", Timeframe.W1, monday, monday + 14 * day)
+            assertTrue(weeks.cacheable)
+            assertEquals(listOf(monday, monday + 7 * day), weeks.candles.map { it.timeMs })
+            assertEquals(listOf(20L, 25L), weeks.candles.map { it.volume })
+            assertTrue(wire.charts.size > 1)
+            assertEquals(wire.charts.size, weeks.requestStatistics?.requests)
+            val second = broker.pineHistory("MESZ6", Timeframe.W1, monday + day, monday + 14 * day)
+            assertEquals(weeks.candles.takeLast(1), second.candles)
+            val count = wire.charts.size
+            val none = broker.historicalRange("MESZ6", Timeframe.W1, monday + day, monday + 7 * day)
+            assertTrue(none.candles.isEmpty())
+            assertEquals(count, wire.charts.size)
+            assertTrue(wire.charts.all {
+                val source = it.getValue("chartDescription").jsonObject
+                source.str("underlyingType") == "DailyBar" && source.long("elementSize") == 1L
+            })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun closedWeeksCanBeRestoredFromDailyCacheWithoutSavingThisWeeksPartialBar() = runTest {
+        val monday = Instant.parse("2026-12-21T00:00:00Z").toEpochMilliseconds()
+        val day = Timeframe.D1.millis
+        val symbol = "MESZ6"
+        val dates = listOf(0, 1, 2, 3, 7, 8).map { monday + it * day }
+        val rows = dates.map { Candle(it, 100, 104, 99, 101, 5) }
+        val store = Store()
+        val disk = CandleCache(store, NAMESPACE)
+        disk.write(symbol to Timeframe.D1, rows)
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire, store)
+        try {
+            val weeks = broker.cachedHistory(symbol, Timeframe.W1)
+            assertEquals(listOf(rows.first().copy(volume = 20)), weeks.candles)
+            broker.watch(symbol, Timeframe.W1); runCurrent()
+            val display = broker.history(symbol, Timeframe.W1)
+            assertEquals(listOf(20L, 10L), display.map { it.volume })
+            broker.cacheHistory(symbol, Timeframe.W1, com.unitrading.broker.CandleHistorySpan(monday, CACHE_NOW), display)
+            assertEquals(weeks.candles, disk.read(symbol to Timeframe.W1, CACHE_NOW))
+            assertEquals(rows, disk.read(symbol to Timeframe.D1, CACHE_NOW))
+            store.values.clear()
+            broker.clearChartHistory(setOf(symbol)); runCurrent()
+            assertTrue(broker.history(symbol, Timeframe.W1).isEmpty())
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
 
 
     private val priorDay = com.unitrading.broker.CmeElectronicSession(

@@ -170,7 +170,22 @@ class ChartSessionTest {
         val daily = chartSessionCandles(bars, "@OTHER", Timeframe.D1, true).first
         assertEquals(1, daily.size)
         assertEquals(bars[1].timeMs, daily.single().timeMs)
-        assertNotNull(chartSessionCandles(bars, "@OTHER", Timeframe.ofMinutes(7 * 1440), true).second)
+        assertNotNull(chartSessionCandles(bars, "@OTHER", Timeframe.ofMinutes(3 * 1440), true).second)
+    }
+    @Test fun weeklyRegularSessionSkipsThanksgivingAndStopsAtFridaysEarlyClose() {
+        val monday = candle("2026-11-23T14:30:00Z")
+        val friday = candle("2026-11-27T14:30:00Z", high = 14)
+        val bars = listOf(monday, candle("2026-11-26T14:30:00Z", high = 99), friday,
+            candle("2026-11-27T18:14:00Z", high = 17, close = 16),
+            candle("2026-11-27T18:15:00Z", high = 100), candle("2026-11-30T14:30:00Z"))
+        assertEquals(Timeframe.M1, chartSessionSource("@MNQ", Timeframe.W1, true))
+        assertEquals(Timeframe.W1, chartSessionSource("@MNQ", Timeframe.W1, false))
+        val (weeks, notice) = chartSessionCandles(bars, "@MNQ", Timeframe.W1, true)
+        assertNull(notice)
+        assertEquals(listOf(candle("2026-11-23T00:00:00Z", high = 17, close = 16, volume = 6),
+            candle("2026-11-30T00:00:00Z")), weeks)
+        assertEquals(weeks, regularTradingWeeks("@MNQ", listOf(monday, bars[1],
+            friday.copy(high = 17, close = 16, volume = 4), bars.last())))
     }
     @Test fun secondBarsAreBuiltWithinTheRegularSession() {
         val bars = listOf(candle("2026-07-15T13:29:59Z", high = 99), candle("2026-07-15T13:30:00Z", volume = 3),

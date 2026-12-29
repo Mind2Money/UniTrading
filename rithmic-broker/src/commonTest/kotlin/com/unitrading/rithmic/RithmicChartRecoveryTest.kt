@@ -36,7 +36,7 @@ class RithmicChartRecoveryTest {
         it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && it.int(Rf.BAR_PERIOD) == 1
     }
 
-    private fun holidayCalendar(close: Long): String {
+    private fun holidayCalendar(close: Long, equity: Boolean = false): String {
         val products = """["CME:ES","CME:MES","CME:NQ","CME:MNQ","CME:RTY","CME:M2K","CME:6A","CME:6B","CME:6C","CME:6E","CME:6J","CME:6N","CME:6S","CBOT:YM","CBOT:MYM","CBOT:ZC","CBOT:ZN","NYMEX:CL","NYMEX:QM","NYMEX:MCL","COMEX:GC","COMEX:MGC","COMEX:SI","COMEX:SIL"]"""
         val monday = Instant.parse("2026-11-02T00:00:00Z").toEpochMilliseconds()
         val days = (0..140).mapNotNull { i ->
@@ -45,6 +45,8 @@ class RithmicChartRecoveryTest {
             if (i % 7 >= 5 || date == 20261225 || date == 20261126) return@mapNotNull null
             if (date == 20261127) {
                 val hour = Timeframe.H1.millis
+                // NQ and MNQ closed 90 minutes before MCL in both segments of this trade date.
+                if (equity) return@mapNotNull "[$date,${midnight - 25 * hour},${midnight - 6 * hour},${midnight - hour},${midnight + 73 * hour / 4}]"
                 return@mapNotNull "[$date,${midnight - 25 * hour},${midnight - 9 * hour / 2},${midnight - hour},${midnight + 79 * hour / 4}]"
             }
             val end = if (date == 20261224) close else midnight + 22 * Timeframe.H1.millis
@@ -270,7 +272,7 @@ class RithmicChartRecoveryTest {
             server, CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext.job)),
             { time }, store, 10, 120, cacheIdentity = "days", onDemandHistory = true)
         try {
-            CmeTradingCalendars.install(CmeTradingCalendars.parse("e".repeat(64), holidayCalendar(close)))
+            CmeTradingCalendars.install(CmeTradingCalendars.parse("e".repeat(64), holidayCalendar(close, equity = true)))
             broker.connect()
             broker.searchInstruments("NQ")
             broker.watch(dailySymbol, dailyFrame)
@@ -349,13 +351,93 @@ class RithmicChartRecoveryTest {
         }
     }
 
-    @Test fun thanksgivingPauseDoesNotFinalizeTheCombinedNativeDay() = runTest {
-        val now = "2026-11-26T19:45:00Z"
-        val combined = dailyRow(24).copy(timeMs = timestamp("2026-11-27T00:00:00Z"))
-        dailyChart(now, listOf(combined)) { broker, server, cache ->
-            assertEquals(20261127, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first().int(Rf.FINISH_INDEX))
-            assertTrue(cache.read(dailySymbol to dailyFrame, timestamp(now)).isEmpty())
-            assertEquals(listOf(combined), broker.history(dailySymbol, dailyFrame))
+    private fun november(day: Int) = dailyRow(day).copy(timeMs = timestamp("2026-11-${day}T00:00:00Z"))
+
+    @Test fun thanksgivingWeeklyChartSharesDailyHistoryAndHandlesLiveReplacements() = runTest {
+        val at = "2026-11-30T15:00:00Z"
+        val rows = listOf(november(23), november(24), november(25), november(27), november(30))
+        dailyChart(at, rows) { broker, server, _ ->
+            val week = dailySymbol to Timeframe.W1
+            broker.watchAll(listOf(week, dailySymbol to dailyFrame)); runCurrent()
+            val closed = rows.first().copy(volume = 99)
+            assertEquals(listOf(closed, rows.last()), broker.history(dailySymbol, Timeframe.W1))
+            assertEquals(rows, broker.history(dailySymbol, Timeframe.D1))
+            broker.watch(dailySymbol, Timeframe.W1); runCurrent()
+            val updates = server.requests(Rt.REQUEST_TIME_BAR_UPDATE)
+            assertEquals(1, updates.size)
+            assertEquals(RithmicEnums.BAR_DAILY, updates.single().int(Rf.BAR_TYPE))
+            assertEquals(1L, parseTicks(updates.single(), Rf.BAR_PERIOD))
+            assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).all { it.int(Rf.BAR_PERIOD) == 1 })
+            val past = broker.historicalRange(dailySymbol, Timeframe.W1, november(23).timeMs, november(30).timeMs)
+            assertEquals(listOf(closed), past.candles)
+            assertEquals(listOf(closed), broker.cachedHistory(dailySymbol, Timeframe.W1).candles)
+            repeat(2) {
+                server.plant(RithmicEnums.INFRA_HISTORY).push {
+                    int32(Rf.TEMPLATE_ID, Rt.TIME_BAR); string(Rf.SYMBOL, "NQH7"); string(Rf.EXCHANGE, "CME")
+                    int32(Rf.BAR_TYPE, RithmicEnums.BAR_DAILY); string(Rf.BAR_PERIOD, "1")
+                    int32(Rf.BAR_MARKER, 20261130)
+                    double(Rf.OPEN_PRICE, 28237.25); double(Rf.HIGH_PRICE, 28260.0)
+                    double(Rf.LOW_PRICE, 28224.25); double(Rf.CLOSE_PRICE, 28250.0)
+                    int64(Rf.BAR_VOLUME, 49L)
+                }
+                runCurrent()
+            }
+            assertEquals(listOf(closed, rows.last().copy(high = 2826000, close = 2825000, volume = 49)),
+                broker.history(dailySymbol, Timeframe.W1))
+            assertEquals(listOf(closed), broker.cachedHistory(dailySymbol, Timeframe.W1).candles)
+        }
+    }
+
+    @Test fun thanksgivingPauseAndReopenDoNotFinalizeTheCombinedNativeDay() = runTest {
+        val rows = listOf(november(25), november(27))
+        for (at in listOf("2026-11-26T18:00:00Z", "2026-11-26T22:59:59Z", "2026-11-26T23:00:00Z",
+            "2026-11-27T18:14:59.999Z")) {
+            dailyChart(at, rows) { broker, server, cache ->
+                assertEquals(20261127, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first().int(Rf.FINISH_INDEX))
+                assertEquals(rows.take(1), cache.read(dailySymbol to dailyFrame, timestamp(at)), at)
+                assertEquals(rows, broker.history(dailySymbol, dailyFrame))
+                assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
+            }
+        }
+    }
+
+    @Test fun thanksgivingEarlierNativeLabelCannotBeCertifiedByUtcMidnight() = runTest {
+        val at = "2026-11-27T00:00:00Z"
+        val prior = listOf(november(25))
+        for (rows in listOf(prior + november(26), prior + november(26) + november(27))) {
+            dailyChart(at, rows) { broker, _, cache ->
+                assertEquals(rows, broker.history(dailySymbol, dailyFrame))
+                assertEquals(prior, cache.read(dailySymbol to dailyFrame, timestamp(at)))
+                assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
+            }
+        }
+    }
+
+    @Test fun incompleteThanksgivingSnapshotDuringTheSecondSegmentDoesNotTriggerClosedDayRepair() = runTest {
+        val at = "2026-11-27T11:00:00Z"
+        val rows = listOf(november(25), november(27))
+        dailyChart(at, rows + november(26).copy(open = 0)) { broker, server, cache ->
+            assertEquals(rows, broker.history(dailySymbol, dailyFrame))
+            assertEquals(rows.take(1), cache.read(dailySymbol to dailyFrame, timestamp(at)))
+            assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size)
+            assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
+            assertEquals(rows, broker.historicalRange(dailySymbol, dailyFrame, november(25).timeMs, timestamp(at)).candles)
+            assertEquals(2, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size)
+        }
+    }
+
+    @Test fun thanksgivingFinalCloseKeepsCombinedOrSplitDatesAndReopensOnMonday() = runTest {
+        for (rows in listOf(listOf(november(25), november(27)), listOf(november(25), november(26), november(27)))) {
+            for (at in listOf("2026-11-27T18:15:00Z", "2026-11-29T22:59:59Z", "2026-11-29T23:00:00Z")) {
+                val reopened = at == "2026-11-29T23:00:00Z"
+                dailyChart(at, rows + november(30)) { broker, server, cache ->
+                    assertEquals(if (reopened) 20261130 else 20261127,
+                        server.requests(Rt.REQUEST_TIME_BAR_REPLAY).first().int(Rf.FINISH_INDEX))
+                    assertEquals(if (reopened) rows + november(30) else rows, broker.history(dailySymbol, dailyFrame))
+                    assertEquals(rows, cache.read(dailySymbol to dailyFrame, timestamp(at)))
+                    assertNull(broker.chartHistoryIssue(dailySymbol, dailyFrame))
+                }
+            }
         }
     }
 }

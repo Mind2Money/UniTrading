@@ -12,14 +12,15 @@ private val CmeTradeDate.marker: Long get() = date.toEpochDays() * Timeframe.D1.
 internal fun CmeSchedule?.dailyReplayEnd(at: Long): Long =
     this?.dayAtOrBefore(at)?.let { it.marker + Timeframe.D1.millis } ?: at
 
-/** Only the end of the final matching interval completes a trade date, never a pause.
- * Keep the old conservative cutoff outside coverage and for broker-only date labels. */
+/** A holiday trade date can cover two civil days. Rithmic may supply a separate
+ * label for the first day. UTC midnight must not promote that snapshot or make
+ * its incomplete prices a failed close while the exchange session is ongoing. */
 internal fun closedThrough(symbol: String, frame: Timeframe, at: Long): Long {
     val fallback = at - frame.millis
     if (frame != Timeframe.D1) return fallback
     val calendar = CmeTradingCalendars.schedule(symbol) ?: return fallback
-    val last = calendar.lastCompleted(at)?.marker ?: return fallback
-    return maxOf(last, fallback)
+    if (!calendar.covers(at)) return fallback
+    return calendar.lastCompleted(at)?.marker ?: minOf(fallback, calendar.days.first().start - 1L)
 }
 
 /** Some daily pages contain an empty record for a holiday. Only allow a date

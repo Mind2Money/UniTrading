@@ -505,7 +505,7 @@ private class PineChartWindows(
     fun window(index: Int): PineSecurityWindow {
         val slot = index % recent.size
         if (indices[slot] == index) return checkNotNull(recent[slot])
-        val window = if (!frame.isDaily || frame == Timeframe.D1) cursor.window(bars[index], frame) else {
+        val window = if (!frame.isDaily || frame == Timeframe.D1 || frame == Timeframe.W1) cursor.window(bars[index], frame) else {
             // A multi-day candle ends at the next candle's actual session opening.
             val start = cursor.window(bars[index], Timeframe.D1).start
             val end = bars.getOrNull(index + 1)?.let { cursor.window(it, Timeframe.D1).start } ?: Long.MAX_VALUE
@@ -561,6 +561,7 @@ private val pineChicago = TimeZone.of("America/Chicago")
 
 internal inline fun pineSecurityWindow(bar: Candle, frame: Timeframe, regular: Boolean, electronic: Boolean,
     cme: Boolean, schedule: PineCmeSchedule? = null, sessionAt: (Long) -> CmeElectronicSession?): PineSecurityWindow {
+    if (frame == Timeframe.W1 && (cme || regular)) return pineTradingWeekWindow(bar.timeMs, regular, schedule)
     if (frame == Timeframe.D1 && !regular && cme) {
         val date = utcPineTradingDate(bar.timeMs)
         schedule?.date(date)?.let { return it.daily }

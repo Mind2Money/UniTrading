@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Tradovate 和 Rithmic 图表新增周线。选择 1W 后，工具栏显示 W。电子时段按券商交易日期合并日线，常规时段单独汇总。日线修订会同步更新本周的价格和成交量。
+- 修复 Rithmic 在感恩节跨日暂停后可能提前确认日线或无法读取历史的问题。图表和向前翻页都会等到该交易日最后一个时段结束才确认收线。
 - 首次打开 Rithmic 1 分钟图时，订阅所在秒结束就回补开头的成交，优先合成后一次显示。回补较慢时先画出已收到的真实成交，补齐后整根替换。临时值仅用于显示。
 - Rithmic 合成分钟线会记住已核对的收线，切换周期和重启后只复核未确认或有变化的部分。日线按 CME 交易时段处理提前收市、跨日暂停和周末复市，保留 Rithmic 返回的交易日期。修复休市日空记录可能导致整页日线加载失败的问题。
 - 修复 Rithmic 从 1 分钟切到 5 分钟等周期后，已收线的开盘价、最高价、最低价或成交量可能仍显示合成值的问题。图表先显示本地数据，再用对应周期的原生 K 线校准。迟到的分钟数据不会覆盖已校准的 K 线。
@@ -11,6 +13,8 @@
 
 ## English
 
+- Tradovate and Rithmic now offer weekly charts. Select 1W to see W in the toolbar. Electronic hours use each provider's trading dates. Regular hours are aggregated separately. Revisions to daily prices and volume update the weekly candle.
+- Rithmic daily charts and older history pages now wait for the last session of a split trading day to end. This fixes premature closes and failed history reads during the Thanksgiving break and reopening.
 - Rithmic 1-minute charts request the missing opening trades as soon as the subscription second ends. A fast replay produces one complete first candle. If replay lags, the chart previews actual trades until the complete candle replaces it. Preview values are for display only.
 - Rithmic charts remember verified minute-based closes across interval changes and restarts. Only missing or changed bars need another check. Daily charts follow CME early closes, breaks and weekend reopens while preserving Rithmic's own trade dates. Empty holiday records no longer block a full daily page.
 - Fixed Rithmic charts keeping incorrect prices or volume after switching from 1-minute to 5-minute or other locally aggregated intervals. Charts display local data first and reconcile closed bars with the requested interval. Late minute updates no longer overwrite a verified close.

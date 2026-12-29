@@ -39,6 +39,28 @@ class DesktopOlderHistoryTest {
     }
     companion object { private fun bar(time: Long) = Candle(time, 100, 102, 99, 101) }
 
+    @Test fun weeklyPagingAnchorsAtMondaysAndDoesNotMixElectronicAndRegularBars() = runTest {
+        fun ms(day: String) = kotlin.time.Instant.parse("2026-11-${day}T00:00:00Z").toEpochMilliseconds()
+        val monday = ms("23")
+        val end = ms("30")
+        for (regular in listOf(false, true)) {
+            val broker = Broker()
+            val loader = DesktopOlderHistory(broker, "@NQ", Timeframe.W1, regular, backgroundScope,
+                weeklyTarget = 1, fetchRange = { source, from, until ->
+                    assertEquals(if (regular) Timeframe.M1 else Timeframe.W1, source)
+                    assertEquals(monday, from)
+                    assertEquals(end, until)
+                    val open = monday + 14 * 3_600_000L + 30 * 60_000L
+                    HistoricalRangeResult(listOf(bar(if (regular) open else monday)), cacheable = true)
+                })
+            loader.retainDisplaced(listOf(bar(end)))
+            loader.request(end)
+            runCurrent()
+            assertEquals(listOf(bar(monday)), loader.older)
+            assertEquals(1, broker.writes)
+        }
+    }
+
     @Test fun aUserRequestPrependsOlderBarsAndKeepsRollingRecentHistory() = runTest {
         val broker = Broker()
         val loader = DesktopOlderHistory(broker, "@ES", Timeframe.M1, false, backgroundScope)
