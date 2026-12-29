@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 减少复杂 Pine 指标加载、盘中更新和收线时的历史页分配及状态复制。对于限制请求根数的指标，若目标行情和收线状态一致，开出新柱时可复用已核验的主图历史。
 - 优化 Pine 指标历史加载。符合条件的跨周期数值结果可在本机重启后复用，切回近期品种或周期时会先校验历史再恢复计算。
 - 对部分固定日内周期请求，历史修正、补柱和向前回放只重算受影响的尾段。安装无关的库或移动未被脚本读取的视口时减少重复计算。
 - 扩充离线 Pine 库，支持导入 TradingView/ta 第 7 至 12 版及更多社区库的常用函数。指标与依赖库可分别使用 v5 或 v6 语义。缺少库时显示完整引用路径。
@@ -16,6 +17,7 @@
 
 ## English
 
+- Reduced history allocations and state copying when loading, updating and closing bars for complex Pine indicators. Scripts with limited requests can reuse a verified chart prefix on append when target feeds and confirmation states match.
 - Reduced work during Pine history loading. Eligible confirmed numeric requests can be reused after restart. Chart switches validate recent sessions against the current candles before reuse.
 - Eligible fixed intraday requests now recalculate only the affected tail for recent corrections, gap fills and forward replay. Changes to unrelated libraries and unused viewport bounds trigger fewer recalculations.
 - Added offline support for common functions from TradingView/ta releases 7 through 12 and more community libraries. Indicators and libraries can use different Pine v5 and v6 semantics. Missing dependencies now show their import chain.

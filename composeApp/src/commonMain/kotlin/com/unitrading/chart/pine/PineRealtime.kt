@@ -76,7 +76,8 @@ internal class PineRealtimeSession(
     // candle visible to its chart prefix is unchanged, including target warm-up rows.
     private class Repair(val runtime: PineRuntime, val next: Int, val capacity: Int, val source: List<Candle>,
         val chart: PineChartContext, val regular: Boolean, val electronic: Boolean, val replay: Boolean, val alert: Boolean,
-        val targets: Map<Timeframe, List<Candle>>, val requested: Set<Timeframe>)
+        val targets: Map<Timeframe, List<Candle>>, val requested: Set<Timeframe>,
+        val fixed: PineSecurityContext.FixedFeeds? = null)
     private var repair: Repair? = null
     private val canCheckpoint by lazy(LazyThreadSafetyMode.NONE) {
         executionFrame == null && !usesFootprint && !script.usesWallClock && !script.program.usesRightEdge &&
@@ -107,6 +108,12 @@ internal class PineRealtimeSession(
     private val mappedFrames by lazy(LazyThreadSafetyMode.NONE) {
         if (canCheckpoint && !strictRequests) script.fixedMappedFrames(timeframe) else emptySet()
     }
+    private val canResumeLimited by lazy(LazyThreadSafetyMode.NONE) {
+        script.usesRequestBarLimit && script.dynamicRequests && !strictRequests && executionFrame == null &&
+            !usesFootprint && !script.usesWallClock && !script.program.usesRightEdge && !script.usesChartViewport &&
+            script.callBindings.values.none { it.name.startsWith("log.") || it.name == "math.random" || it.name == "alert" }
+    }
+
     private val canRepair get() = canCheckpoint && (!usesTargets || mappedFrames.isNotEmpty())
 
     fun update(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext? = null,
@@ -533,23 +540,29 @@ internal class PineRealtimeSession(
     private fun rebuild(sample: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?,
         windows: List<PineSecurityWindow>?, chart: PineChartContext = lastChart): PineResult {
         if (strictRequests) security?.beginRequestHistory(null)
-        val eligible = sample.size in 512..(MAX_PINE_BARS + LIVE_HISTORY_HEADROOM) && windows == null && canRepair &&
+        val bounded = sample.size in 512..(MAX_PINE_BARS + LIVE_HISTORY_HEADROOM) && windows == null &&
             (security?.externalData ?: PineExternalData.Empty) === PineExternalData.Empty
+        val eligible = bounded && canRepair
+        val limited = bounded && realtime && canResumeLimited && security != null && !security.replay &&
+            !security.alertCalculation && security.asOf != null
         val prior = repair?.takeIf {
-            eligible && it.capacity <= sample.size && sample.size - it.next <= 256 &&
+            (if (it.fixed != null) limited else eligible) && it.capacity <= sample.size && sample.size - it.next <= 256 &&
                 it.chart == chart && it.regular == (security?.regular == true) &&
                 it.electronic == (security?.electronic == true) && it.replay == (security?.replay == true) &&
                 it.alert == (security?.alertCalculation == true) && pineSamePrefix(it.source, sample, it.next) &&
-                it.targets == targetPrefix(sample, it.next, security)
+                (if (it.fixed != null) security?.matches(it.fixed) == true
+                 else it.targets == targetPrefix(sample, it.next, security))
         }
         if (prior != null && prior.requested.isNotEmpty()) security?.restoreMappedRequests(prior.requested)
+        prior?.fixed?.let { security?.restore(it) }
         val start = prior?.next ?: 0
         var saved = prior
         var runtime = prior?.runtime?.checkpoint(sample, security, windows) ?:
             PineRuntime(script, sample, instrument, timeframe, foreground, background, lastConfirmed, inputs, checkCancelled,
                 security, frameResolution = executionFrame, frameWindows = windows, chartContext = chart, budget = budget)
         security?.executionMetrics?.let {
-            if (prior != null) it.reason = "局部历史修正"
+            if (prior?.fixed != null) it.reason = "复用跨周期历史"
+            else if (prior != null) it.reason = "局部历史修正"
             else if (bars.isEmpty()) it.reason = "首次加载"
             else if (it.reason == "更新当前柱") it.reason = "历史或环境变化"
         }
@@ -565,7 +578,21 @@ internal class PineRealtimeSession(
         }
         for (index in start..historicalEnd) {
             checkCancelled()
-            if (eligible && saved == null && index == sample.size - 128) {
+            // The old last-confirmed-history candle and the old right edge both
+            // change meaning on append. Re-evaluate them from the preceding snapshot.
+            if (limited && saved == null && index == sample.size - 2) {
+                val fixed = security?.fixedFeeds()
+                if (fixed != null) {
+                    val prefix = runtime
+                    runtime = prefix.checkpoint(sample, security, windows)
+                    val bytes = prefix.detachSecurity() + fixed.bytes + index * 112L
+                    val allowance = security.targetCache?.chartPrefixBudget ?: (12L * 1024 * 1024)
+                    if (bytes <= allowance) {
+                        saved = Repair(prefix, index, sample.size, sample.take(index), chart, security.regular,
+                            security.electronic, false, false, emptyMap(), emptySet(), fixed)
+                    }
+                }
+            } else if (eligible && saved == null && index == sample.size - 128) {
                 val targets = targetPrefix(sample, index, security)
                 if (targets != null) {
                     val prefix = runtime

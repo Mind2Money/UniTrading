@@ -171,4 +171,118 @@ class PineMappedResumeTest {
         """)
         checkFallback("""plot(request.security("", "5", close))""", cap = 4)
     }
+    private fun limitedCode() = script("""
+        [x, m] = request.security(syminfo.tickerid, "5", [close, ta.ema(close, 3)], lookahead=barmerge.lookahead_on, calc_bars_count=90)
+        plot(ta.ema(nz(x) + close, 4))
+        plot(barstate.islastconfirmedhistory ? close : na)
+        plot(barstate.islast and barstate.isconfirmed ? m : na)
+        alertcondition(close > m, "above", "above")
+    """)
+
+    @Test fun limitedTargetReplaysBothEdgesAcrossClosesAndValidatesEveryFeed() {
+        val code = limitedCode()
+        val cached = session(code)
+        val cache = PineTargetCache.forChart(false)
+        val fixed = five.take(118)
+        fun compare(count: Int, rows: List<Candle>, expected: Long) {
+            val fresh = session(code)
+            val current = minutes.take(count)
+            for (phase in 0..2) {
+                val clock = current.last().timeMs + listOf(0L, 59_999L, 60_000L)[phase]
+                val bars = if (phase == 0) current.dropLast(1) + current.last().copy(close = 9999L) else current
+                val ctx = context(rows, clock, cache = cache)
+                val actual = cached.update(bars, true, phase == 2, ctx)
+                same(fresh.update(bars, true, phase == 2, context(rows, clock)), actual)
+                assertEquals(if (phase == 0) expected else 1L, ctx.executionMetrics?.chartBars)
+                assertEquals(setOf(Timeframe.M5), ctx.requested.toSet())
+            }
+        }
+        compare(600, fixed, 600)
+        compare(601, fixed, 3)
+        compare(602, fixed, 4)
+        val revised = fixed.toMutableList().apply { this[65] = row(325, 19_000) }
+        compare(603, revised, 603)
+        compare(604, revised, 3)
+        // Even an exact append shifts the target's 90-bar calculation window.
+        compare(605, revised + five[118], 605)
+    }
+
+    @Test fun aLimitedChartSourceOrTargetCrossingItsCloseRequiresFullHistory() {
+        fun counts(code: PineScript, count: Int, rows: List<Candle>): Long {
+            val cached = session(code)
+            val cache = PineTargetCache.forChart(false)
+            cached.update(minutes.take(count), true, false, context(rows, (count - 1) * 60_000L, cache = cache))
+            val input = minutes.take(count + 1)
+            val clock = count * 60_000L
+            val ctx = context(rows, clock, cache = cache)
+            same(session(code).update(input, true, false, context(rows, clock)),
+                cached.update(input, true, false, ctx))
+            return assertNotNull(ctx.executionMetrics).chartBars
+        }
+        val local = script("""
+            plot(request.security(syminfo.tickerid, "1", close, calc_bars_count=10))
+        """)
+        assertEquals(601L, counts(local, 600, five.take(119)))
+        assertEquals(601L, counts(limitedCode(), 600, five.take(120)))
+        assertEquals(3L, counts(limitedCode(), 601, five.take(121)))
+    }
+
+    @Test fun scalarSlotsKeepDynamicHistoryPersistentBindingsAndForkIsolation() {
+        val code = script("""
+            Aa = close
+            BB = open
+            float localValue = high + low
+            var float first = close
+            offset = bar_index % 4
+            read() => Aa[offset] + BB[1]
+            [x, y, _] = ta.bb(close, 3, 2.0)
+            plot(read())
+            plot(localValue + first)
+            plot(x[1] + y)
+        """)
+        val live = session(code)
+        val original = minutes.take(512)
+        val first = assertNotNull(live.update(original, true, false))
+        val initial = first.plots.map { it.values.copyOf() }
+        for (delta in 1L..4L) {
+            val next = original.dropLast(1) + original.last().copy(close = 11000L + delta)
+            same(session(code).update(next, true, delta == 4L), live.update(next, true, delta == 4L))
+        }
+        first.plots.forEachIndexed { index, plot -> assertContentEquals(initial[index], plot.values) }
+        val input = minutes.take(513).toMutableList().apply { this[511] = original.last().copy(close = 11004L) }
+        val final = assertNotNull(live.update(input, true, false))
+        assertEquals((input[512].close + input[511].open).toDouble() / 100, final.plots[0].values.last(), 1e-9)
+        same(session(code).update(input, true, false), final)
+    }
+
+    @Test fun limitedPrefixPreservesTheContextLimitForHistoricalOnlyCalls() {
+        val code = script(buildString {
+            for (i in 1..32) appendLine(
+                "v$i = bar_index == 0 ? request.security(syminfo.tickerid, \"5\", high, calc_bars_count=$i) : na")
+            appendLine("plot(bar_index >= 600 ? request.security(syminfo.tickerid, \"5\", low) : na)")
+        })
+        val active = session(code)
+        val fixed = five.take(119)
+        val start = context(fixed, 600 * 60_000L)
+        active.update(minutes.take(600), true, false, start)
+        fun checkLimit(current: PineRealtimeSession) = kotlin.test.assertFailsWith<PineException> {
+            current.update(minutes.take(601), true, false, context(fixed, 601 * 60_000L))
+        }.message
+        assertEquals(checkLimit(session(code)), checkLimit(active))
+    }
+
+    @Test fun mutableRequestOutputsCannotBeJoinedToOldAliases() {
+        val code = script("""
+            xs = request.security(syminfo.tickerid, "5", array.from(open, high), calc_bars_count=90)
+            plot(na(xs) ? na : array.get(xs, 1))
+        """)
+        val active = session(code)
+        val fixed = five.take(119)
+        active.update(minutes.take(600), true, false, context(fixed, 600 * 60_000L))
+        val next = context(fixed, 601 * 60_000L)
+        same(session(code).update(minutes.take(601), true, false, context(fixed, 601 * 60_000L)),
+            active.update(minutes.take(601), true, false, next))
+        assertEquals(601L, next.executionMetrics?.chartBars)
+    }
+
 }

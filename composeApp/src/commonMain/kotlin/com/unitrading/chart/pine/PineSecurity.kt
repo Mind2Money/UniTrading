@@ -136,6 +136,7 @@ internal class PineSecurityContext(
     var lowerHistoryLimit = Int.MAX_VALUE
         private set
     private var resultScript: PineScript? = null
+    private var prefixSites = emptySet<PineTargetSite>()
     // The expression is identified by its compiled call and lexical scope. Two calls
     // reading the same feed may evaluate different expressions and own different state.
     private data class WarmRequest(val scope: String, val call: Int, val depth: Int, val symbol: String,
@@ -413,6 +414,7 @@ internal class PineSecurityContext(
     ): TargetResult {
         if (replay && asOf == null) throw PineException("回放时间尚不可用，无法安全读取跨周期数据", call.line)
         if (resultScript !== origin.script) {
+            if (resultScript != null) prefixSites = emptySet()
             results.clear()
             plans.clear()
             staticResults.clear()
@@ -428,7 +430,10 @@ internal class PineSecurityContext(
         val cached = results[site]
         if (cached != null && cached.chartSource === localSource) return cached
         val source = target.sourceFrame
-        if (cached == null && results.size >= 32) throw PineException("跨周期表达式上下文超过限制", call.line)
+        // Sites reached only before a restored checkpoint still count against the same limit.
+        if (cached == null && site !in prefixSites &&
+            results.size + prefixSites.count { it !in results } >= 32)
+            throw PineException("跨周期表达式上下文超过限制", call.line)
         val reconstructed = if (routed) (feedSymbol to source) in replayCrossPartialFrames else source in replayPartialFrames
         val acceptPartial = replay && !completeOnly && (localSource != null || reconstructed)
         val limit = minOf(chartBarCap, maxOf(MAX_PINE_BARS, minOf(barsCount, MAX_PINE_EXTENDED_BARS)))
@@ -684,6 +689,74 @@ internal class PineSecurityContext(
             while (end > 0 && cursor.window(source[end - 1], frame).end > cutoff) end--
             source.subList(0, end)
         }
+    }
+
+    // A limited request can shift its entire sample when another candle arrives. Only
+    // external, unchanged target feeds may keep a chart prefix. Preserve subscriptions
+    // and lookahead invalidation flags even when the request is conditional in the tail.
+    internal class FixedFeeds(
+        val sites: Set<PineTargetSite>,
+        val rows: Map<Timeframe, List<Candle>>,
+        val cross: Map<Pair<String, Timeframe>, List<Candle>>,
+        val instruments: List<Instrument>,
+        val developing: Set<Timeframe>,
+        val delayed: Set<Timeframe>,
+        val from: Long, val until: Long, val cap: Int,
+    ) {
+        val calendar = com.unitrading.broker.CmeTradingCalendars.snapshots.value
+        val bytes get() = (rows.values.sumOf { it.size } + cross.values.sumOf { it.size }) * 112L
+    }
+
+    internal fun fixedFeeds(): FixedFeeds? {
+        val now = asOf ?: return null
+        val types = resultScript?.securityTypes ?: return null
+        // A new target runtime can allocate fresh array or record identities. They cannot
+        // be spliced into a prefix whose chart variables still alias the old handles.
+        fun scalar(type: PineSecurityType?): Boolean = when (type) {
+            is PineSecurityType.Tuple -> type.items.all(::scalar)
+            is PineSecurityType.Value -> type.kind in pineIntrabarScalarTypes
+            PineSecurityType.BooleanValue -> true
+            null -> false
+        }
+        if (replay || alertCalculation || externalData !== PineExternalData.Empty || !usesMappedRequests ||
+            usesNestedRequests || targetWarnings.isNotEmpty() || results.isEmpty() || lowerHistoryLimit != Int.MAX_VALUE ||
+            plans.values.any { it.intrabar || it.nested || it.readsMetadata } ||
+            results.any { (site, result) ->
+                result.chartSource != null || site.priceChart != null || site.heikinAshi ||
+                    !scalar(types["${site.scope}:${site.call}"]) ||
+                    site.resolution.aggregated && site.resolution.unit == PineResolutionUnit.DAY ||
+                    result.series.first.isEmpty()
+            }) return null
+        // Crossing a target close may change a value without changing its OHLCV.
+        val until = results.values.map { it.series.first.last().end }.filter { it > now }.minOrNull() ?: Long.MAX_VALUE
+        var remaining = 12L * 1024 * 1024
+        fun retained(data: List<Candle>?): List<Candle>? {
+            if (data.isNullOrEmpty() || data.size > MAX_PINE_EXTENDED_BARS) return null
+            remaining -= data.size * 112L
+            if (remaining < 0) return null
+            return if (data is PineBarSnapshot && data.cacheable && data.retainedRows == data.size) data else data.toList()
+        }
+        return FixedFeeds(results.keys.toSet(), requested.associateWith { retained(feeds[it]) ?: return null },
+            crossRequested.associateWith { retained(crossFeeds[it]) ?: return null }, instruments.toList(),
+            historyUsesDeveloping.toSet(), delayedFrames.toSet(), now, until, chartBarCap)
+    }
+
+    internal fun matches(fixed: FixedFeeds): Boolean {
+        val now = asOf ?: return false
+        if (replay || alertCalculation || now < fixed.from || now >= fixed.until ||
+            fixed.calendar !== com.unitrading.broker.CmeTradingCalendars.snapshots.value ||
+            externalData !== PineExternalData.Empty || fixed.cap != chartBarCap || instruments != fixed.instruments) return false
+        return fixed.rows.all { (key, rows) -> key !in unavailable && feeds[key] == rows } &&
+            fixed.cross.all { (key, rows) -> key !in crossUnavailable && crossFeeds[key] == rows }
+    }
+
+    internal fun restore(fixed: FixedFeeds) {
+        prefixSites = fixed.sites
+        usesMappedRequests = true
+        requested.addAll(fixed.rows.keys)
+        crossRequested.addAll(fixed.cross.keys)
+        historyUsesDeveloping.addAll(fixed.developing)
+        delayedFrames.addAll(fixed.delayed)
     }
 
     fun restoreMappedRequests(frames: Set<Timeframe>) {

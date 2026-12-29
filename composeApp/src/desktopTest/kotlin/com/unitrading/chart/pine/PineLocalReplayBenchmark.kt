@@ -9,6 +9,7 @@ import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateCmeElectronicBars
 import com.unitrading.chart.pineAllocatedBytes
 import java.io.File
+import java.lang.management.ManagementFactory
 import java.security.MessageDigest
 import java.time.Instant
 import kotlinx.coroutines.runBlocking
@@ -21,11 +22,11 @@ internal object PineLocalReplayBenchmark {
 
     @JvmStatic
     fun main(args: Array<String>) = runBlocking {
-        require(args.size in 3..4) { "<script> <replay-data> <regular|moving> [repetitions]" }
+        require(args.size in 3..4) { "<script> <replay-data> <regular|moving|close> [repetitions]" }
         val moving = when (args[2]) {
             "moving" -> true
-            "regular" -> false
-            else -> error("Expected regular or moving")
+            "regular", "close" -> false
+            else -> error("Expected regular, moving or close")
         }
         val count = if (moving) 1000 else 5000
         val ticks = if (moving) 7 else 13
@@ -44,10 +45,52 @@ internal object PineLocalReplayBenchmark {
         val chart = feeds.getValue(Timeframe.M5).takeLast(count)
         require(chart.size == count)
         val script = compilePine(File(args[0]).readText())
-        println("mode,rep,tick,nanos,allocated,chartBars,targetBars,sha256")
+        val cpu = ManagementFactory.getThreadMXBean().takeIf { it.isCurrentThreadCpuTimeSupported && it.isThreadCpuTimeEnabled }
+        val collectors = ManagementFactory.getGarbageCollectorMXBeans()
+        println("mode,rep,tick,nanos,allocated,chartBars,targetBars,sha256,phase,cpuNanos,gcCount")
+        // Isolate the chart close from a simultaneous replacement of higher-timeframe history.
+        // Freeze the secondary feeds at the last completed window before this sequence begins.
+        val startIndex = chart.lastIndex - 64
+        val fixed = if (args[2] == "close") feeds.mapValues { (frame, rows) ->
+            rows.takeWhile { pineSecurityWindow(it, frame, instrument, false, true).end <= chart[startIndex].timeMs }
+        } else emptyMap()
         repeat(args.getOrNull(3)?.toInt() ?: 5) { rep ->
             val cache = PineTargetCache.forChart(false)
             val session = PineRealtimeSession(script, instrument, Timeframe.M5, 0xff303030.toInt(), -1, emptyMap())
+            fun measure(i: Int, phase: String, bars: List<Candle>, rows: Map<Timeframe, List<Candle>>,
+                asOf: Long, confirmed: Boolean) {
+                val metrics = PineExecutionMetrics()
+                val context = PineSecurityContext(rows, electronic = true,
+                    crossFeeds = mapOf((pineSessionFeedKey(instrument.symbol, false) to Timeframe.M5) to rows.getValue(Timeframe.M5)),
+                    asOf = asOf, targetCache = cache)
+                context.executionMetrics = metrics
+                val gc = collectors.sumOf { it.collectionCount }
+                val startCpu = cpu?.currentThreadCpuTime
+                val before = pineAllocatedBytes()
+                val start = System.nanoTime()
+                val result = checkNotNull(session.update(bars, true, confirmed, context))
+                val nanos = System.nanoTime() - start
+                val bytes = before?.let { pineAllocatedBytes()?.minus(it) }
+                val elapsedCpu = startCpu?.let { cpu.currentThreadCpuTime - it }
+                val collections = collectors.sumOf { it.collectionCount } - gc
+                if (phase == "close") check(metrics.chartBars > 0) { "Expected a live close" }
+                val hash = digest(result, context)
+                println("${args[2]},$rep,$i,$nanos,${bytes ?: ""},${metrics.chartBars},${metrics.targetBars},$hash,$phase,${elapsedCpu ?: ""},$collections")
+            }
+            if (args[2] == "close") {
+                for (i in 0..64) {
+                    val index = startIndex + i
+                    val bar = chart[index]
+                    val end = pineSecurityWindow(bar, Timeframe.M5, instrument, false, true).end
+                    val open = bar.copy(high = bar.open, low = bar.open, close = bar.open, volume = null)
+                    val prior = chart.subList(0, index)
+                    measure(i, if (i == 0) "load" else "append", prior + open, fixed, bar.timeMs, false)
+                    val price = if (i % 2 == 0) bar.close else bar.close - 25L
+                    measure(i, "tick", prior + bar.copy(low = minOf(bar.low, price), close = price), fixed, end - 1, false)
+                    measure(i, "close", chart.subList(0, index + 1), fixed, end, true)
+                }
+                return@repeat
+            }
             for (i in 0..ticks) {
                 val last = chart.last()
                 val price = last.close + 25L * (i % 7)
@@ -55,17 +98,8 @@ internal object PineLocalReplayBenchmark {
                 val rows = if (!moving || i == 0) feeds else feeds.mapValues { (tf, data) ->
                     if (tf.seconds in 301 until 86400) revise(data, price) else data
                 }
-                val metrics = PineExecutionMetrics()
-                val context = PineSecurityContext(rows, electronic = true,
-                    crossFeeds = mapOf((pineSessionFeedKey(instrument.symbol, false) to Timeframe.M5) to feeds.getValue(Timeframe.M5)),
-                    asOf = last.timeMs + Timeframe.M5.millis / 2 + i * 100L, targetCache = cache)
-                context.executionMetrics = metrics
-                val before = pineAllocatedBytes()
-                val start = System.nanoTime()
-                val result = checkNotNull(session.update(bars, true, i == ticks, context))
-                val nanos = System.nanoTime() - start
-                val bytes = before?.let { pineAllocatedBytes()?.minus(it) }
-                println("${args[2]},$rep,$i,$nanos,${bytes ?: ""},${metrics.chartBars},${metrics.targetBars},${digest(result)}")
+                val phase = when (i) { 0 -> "load"; ticks -> "close"; else -> "tick" }
+                measure(i, phase, bars, rows, last.timeMs + Timeframe.M5.millis / 2 + i * 100L, i == ticks)
             }
         }
     }
@@ -75,12 +109,34 @@ internal object PineLocalReplayBenchmark {
         return rows.dropLast(1) + last.copy(close = price, high = maxOf(price, last.high), low = minOf(price, last.low))
     }
 
-    private fun digest(result: PineResult): String {
+    private fun digest(result: PineResult, context: PineSecurityContext): String {
         val hash = MessageDigest.getInstance("SHA-256")
         fun add(value: Any?) {
             hash.update(value.toString().toByteArray())
             hash.update(0)
         }
+        add(context.requested)
+        add(context.crossRequested)
+        add(result.levels)
+        add(result.logs)
+        add(result.visualOrder)
+        for (plot in result.candlePlots) {
+            add(plot.title)
+            add(plot.opens.contentToString())
+            add(plot.highs.contentToString())
+            add(plot.lows.contentToString())
+            add(plot.closes.contentToString())
+            add(plot.colors.contentToString())
+            add(plot.wickColors.contentToString())
+            add(plot.borderColors.contentToString())
+        }
+        for (fill in result.fills) fill.gradient?.let {
+            add(it.top.contentToString())
+            add(it.bottom.contentToString())
+            add(it.topColors.contentToString())
+            add(it.bottomColors.contentToString())
+        }
+        for (alert in result.alerts) { add(alert.title); add(alert.message) }
         add(result.drawings)
         add(result.marks)
         add(result.priceTables)

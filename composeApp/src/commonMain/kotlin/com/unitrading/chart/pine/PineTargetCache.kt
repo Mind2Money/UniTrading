@@ -52,6 +52,10 @@ internal class PineTargetCache(
     private var ordinaryCells = CELL_LIMIT
     private var totalCells = PEER_CELL_LIMIT
     private var retainedLimit = Long.MAX_VALUE
+    // Charge the full history even when a fork shares most scalar pages.
+    // Only an expanded worker may retain one large chart prefix.
+    var chartPrefixBudget = 12L * 1024 * 1024
+        private set
     val estimatedBytes get() = entries.values.sumOf { it.retained }
     val size get() = entries.size
     var delayedHits = 0L
@@ -274,6 +278,8 @@ internal class PineTargetCache(
             checkpointBudgetBytes = (if (phone) 10L else 24L) * 1024 * 1024,
             peerBudgetBytes = (if (phone) 20L else 48L) * 1024 * 1024,
         ).apply {
+            if (!phone && com.unitrading.ui.nativeChartPlatform == com.unitrading.ui.ChartPlatform.DESKTOP)
+                chartPrefixBudget = 56L * 1024 * 1024
             maxSites = if (phone) 16 else 32
             retainedLimit = (if (phone) 24L else 56L) * 1024 * 1024
             ordinaryCells = retainedLimit / 128
