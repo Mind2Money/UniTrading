@@ -27,6 +27,7 @@ data class Timeframe private constructor(val seconds: Int) {
      */
     val id: String get() = if (isSeconds) "${seconds}s" else "${seconds / MINUTE}"
     val label: String get() = when {
+        seconds == WEEK -> "1周"
         isDaily -> "${seconds / DAY}天"
         seconds % HOUR == 0 -> "${seconds / HOUR}小时"
         isSeconds -> "${seconds}秒"
@@ -36,6 +37,7 @@ data class Timeframe private constructor(val seconds: Int) {
         const val MINUTE = 60
         const val HOUR = 3_600
         const val DAY = 86_400
+        const val WEEK = 7 * DAY
         const val MAX_SECONDS = DAY * 366
         fun ofSeconds(seconds: Int) = Timeframe(seconds)
         fun ofMinutes(minutes: Int): Timeframe {
@@ -47,9 +49,10 @@ data class Timeframe private constructor(val seconds: Int) {
         val M15 = ofMinutes(15)
         val H1 = ofMinutes(60)
         val D1 = ofMinutes(1440)
-        /** Dropdown presets grouped by unit like TradingView: seconds, minutes, hours, days. */
+        val W1 = ofSeconds(WEEK)
+        /** Dropdown presets grouped by unit: seconds, minutes, hours, days, weeks. */
         val presets: List<Timeframe> = listOf(1, 5, 10, 15, 30).map(::ofSeconds) +
-            listOf(1, 2, 3, 5, 10, 15, 30, 45, 60, 120, 180, 240, 360, 480, 720, 1440).map(::ofMinutes)
+            listOf(1, 2, 3, 5, 10, 15, 30, 45, 60, 120, 180, 240, 360, 480, 720, 1440).map(::ofMinutes) + W1
         val defaultFavorites: List<Timeframe> = listOf(M1, M5, M15, H1)
         /** [count] units of [unitSeconds] (1, [MINUTE], [HOUR] or [DAY]), or null when outside the supported range. */
         fun of(count: Int, unitSeconds: Int): Timeframe? {

@@ -107,6 +107,15 @@ class PhoneIntervalPickerTest {
         assertTrue(changes.isEmpty())
     }
 
+    @Test fun weeklyPresetAppearsInAllPeriodsAndUsesWInThePhoneToolbar() = phone { changes ->
+        onNodeWithTag("interval-menu").performClick()
+        onNodeWithTag("phone-period-all").performClick()
+        onNodeWithText("1周").performScrollTo().performClick()
+        waitForIdle()
+        assertEquals(listOf(Timeframe.W1), changes)
+        onNode(hasAnyAncestor(hasTestTag("interval-menu")) and hasText("W")).assertExists()
+    }
+
     @Test fun phoneWheelOffersSavedCustomTimeButNotRange() =
         phone(custom = listOf(Timeframe.ofMinutes(7))) { changes ->
             onNodeWithTag("interval-menu").performTouchInput { click() }

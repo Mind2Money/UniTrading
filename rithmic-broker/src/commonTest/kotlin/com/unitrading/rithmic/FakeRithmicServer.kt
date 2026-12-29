@@ -35,6 +35,9 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var silentTimeReplay: ((ProtoMessage) -> Boolean)? = null
     var malformedTimeReplay: ((ProtoMessage) -> Boolean)? = null
     var silentReferenceData: ((ProtoMessage) -> Boolean)? = null
+    // Optional history for one-trade bars. Kept separate from range chart data.
+    var tickRows: (ProtoMessage) -> List<ProtoWriter.() -> Unit> = { emptyList() }
+    var tickResponseCode = "0"
     var rangeReplayRows: List<Pair<Int, String>>? = null
     var silentRangeReplay: ((ProtoMessage) -> Boolean)? = null
     private val heldReplays = mutableListOf<Pair<FakeSocket, ProtoMessage>>()
@@ -251,6 +254,11 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
             else reply(Rt.RESPONSE_TIME_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
             Rt.REQUEST_TICK_BAR_REPLAY -> {
+                if (m.int(Rf.BAR_TYPE) == 1 && m.has(Rf.USER_MAX_COUNT)) {
+                    for (row in tickRows(m)) reply(Rt.RESPONSE_TICK_BAR_REPLAY, terminal = false, build = row)
+                    reply(Rt.RESPONSE_TICK_BAR_REPLAY, codes = listOf(tickResponseCode))
+                    return
+                }
                 if (m.int(Rf.BAR_TYPE) == 1) {
                     if (denyTapeHistory) reply(Rt.RESPONSE_TICK_BAR_REPLAY, codes = listOf("13", "history denied"))
                     else {

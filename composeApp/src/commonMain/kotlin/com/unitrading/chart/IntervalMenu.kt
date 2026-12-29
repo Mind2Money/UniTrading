@@ -122,7 +122,7 @@ private fun TimeIntervals(frame: Timeframe, intervals: IntervalOptions, favorite
         Row(Modifier.fillMaxWidth().height(36.dp).intervalTile(current), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).fillMaxHeight().testTag("interval-option-${item.id}")
                 .selectable(current, role = Role.Button) { select(item) }, contentAlignment = Alignment.Center) {
-                Text(if (item == Timeframe.D1) "1D" else item.shortLabel, maxLines = 1,
+                Text(if (item == Timeframe.D1 || item == Timeframe.W1) "1${item.shortLabel}" else item.shortLabel, maxLines = 1,
                     color = if (current) colors.Accent else colors.Ink, style = MaterialTheme.typography.bodyMedium,
                     fontWeight = if (current) FontWeight.Bold else FontWeight.Normal)
             }
@@ -140,7 +140,7 @@ private fun TimeIntervals(frame: Timeframe, intervals: IntervalOptions, favorite
     } else {
         IntervalGrid("秒", presets.filter { it.isSeconds }, 5, cell = cell)
         IntervalGrid("分钟", presets.filter { it.seconds in Timeframe.MINUTE until Timeframe.HOUR }, 4, cell = cell)
-        IntervalGrid(reviewText("小时与日线", "Hours and days"), presets.filter { it.seconds >= Timeframe.HOUR }, 4, cell = cell)
+        IntervalGrid(reviewText("小时、日线与周线", "Hours, days and weeks"), presets.filter { it.seconds >= Timeframe.HOUR }, 5, cell = cell)
         val extra = (intervals.custom + favorites + frame).distinct().filterNot { it in presets }.sortedBy { it.seconds }
         IntervalGrid(reviewText("已添加", "Custom"), extra, 3, cell = cell)
     }

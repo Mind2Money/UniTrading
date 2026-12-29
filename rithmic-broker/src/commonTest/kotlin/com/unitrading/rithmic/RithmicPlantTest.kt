@@ -119,6 +119,33 @@ class RithmicPlantTest {
         assertEquals(3, socket.sent.size)
     }
 
+    @Test fun onlyTheFullTapeContinuesWhenTheChartPrefixReturnsAKeyForTheSameSymbol() = runTest {
+        val socket = ScriptedSocket()
+        val plant = plant(socket, mutableListOf())
+        val spec = RithmicSpec(com.unitrading.broker.Instrument("NQH7", "NQ", "CME", 2, 25, 1_250_000),
+            "CME", PriceScale(2), "NQ", null)
+        val tape = async { plant.singlePrints() }
+        val prefix = async { plant.request(Rt.REQUEST_TICK_BAR_REPLAY) {
+            tickPrefix(spec, FAKE_TIME - 3_000, FAKE_TIME, FAKE_TIME)
+        } }
+        runCurrent()
+        val tapeId = socket.sent.single { !it.has(Rf.USER_MAX_COUNT) }.userMsg()!!
+        val prefixId = socket.sent.single { it.has(Rf.USER_MAX_COUNT) }.userMsg()!!
+        socket.page(prefixId) { string(Rf.REQUEST_KEY, "truncated") }
+        socket.page(tapeId) { int32(RangeBarFields.VOLUME, 7) }
+        socket.page(tapeId) { string(Rf.REQUEST_KEY, "full-day") }
+        socket.page(prefixId) { string(Rf.RP_CODE, "0") }
+        val rows = prefix.await()
+        assertEquals("truncated", rows.first().str(Rf.REQUEST_KEY))
+        assertNull(tickSeconds(rows, spec, FAKE_TIME - 3_000, FAKE_TIME, emptyList()))
+        assertEquals(listOf("full-day"), socket.sent.filter { it.templateId == 210 }.map { it.str(Rf.REQUEST_KEY) })
+        assertFalse(tape.isCompleted)
+        socket.push { int32(Rf.TEMPLATE_ID, 211); string(Rf.USER_MSG, socket.sent.last().userMsg()!!); string(Rf.RP_CODE, "0") }
+        socket.page(tapeId) { int32(RangeBarFields.VOLUME, 8) }
+        socket.page(tapeId) { string(Rf.RP_CODE, "0") }
+        assertEquals(listOf(7, 8, null), tape.await().map { it.int(RangeBarFields.VOLUME) })
+    }
+
     @Test fun canceledReplayRetainsItsSlotUntilTheServerFinishes() = runTest {
         val socket = ScriptedSocket()
         val scheduler = HistoryReplayScheduler()

@@ -70,6 +70,9 @@ internal fun rememberPineWarmup(
     load: suspend (Timeframe, Long, Long) -> HistoricalRangeResult,
 ): List<Candle> {
     if (historySource == null || limit <= visible.size || visible.isEmpty()) return emptyList()
+    // Weekly RTH already uses the provider's paged regular-day history. Don't start a
+    // second unbounded minute download or feed raw minutes to a weekly calculation.
+    if (regular && timeframe == Timeframe.W1) return emptyList()
     val day = Timeframe.D1.millis
     val first = visible.first().timeMs
     // Whole-day boundaries keep the history request stable while the recent window moves.

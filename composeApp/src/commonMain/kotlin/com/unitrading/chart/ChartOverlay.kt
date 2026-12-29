@@ -429,8 +429,9 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
     }
 }
 
-/** Toolbar name of an interval, short enough for a row of them on a phone: 15s, 5m, 4h, D, 2D. */
+/** Compact toolbar and phone wheel labels include 15s, 5m, 4h, D, 2D and W. */
 internal val Timeframe.shortLabel: String get() = when {
+    this == Timeframe.W1 -> "W"
     seconds == Timeframe.DAY -> "D"
     isDaily -> "${seconds / Timeframe.DAY}D"
     seconds % Timeframe.HOUR == 0 -> "${seconds / Timeframe.HOUR}h"
@@ -476,7 +477,7 @@ private fun fitIntervals(
     }
 }
 
-/** Starred intervals inline plus a dropdown with second / minute / hour / day presets, favourites and custom intervals. */
+/** Starred intervals inline plus a dropdown with presets, favourites and custom intervals. */
 @Composable
 internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions, toolbarScrolls: Boolean = false,
     phoneWheel: Boolean = false, instrument: Instrument? = null, desktopWidth: Dp? = null) {

@@ -184,6 +184,7 @@ class TradovateBroker(
     private data class QuoteSides(val bid: Long?, val ask: Long?, val time: Long, val bidTime: Long?, val askTime: Long?, val lastTrade: Long?, val settlement: Long?)
     private val quoteSides = mutableMapOf<String, QuoteSides>()
     private var history = emptyMap<Pair<String, Timeframe>, List<Candle>>()
+    private var weeklyViews = emptyMap<String, Lazy<List<Candle>>>()
     // v2: older entries stopped at the first page, about a month of intraday bars, and a cached series only ever grows at its end.
     private var candleCache = CandleCache(candleCacheStore, "v2-${credentials.environment.wire}-${credentials.userId}", chartCacheCapacity)
     private val cachedHistory = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
@@ -229,7 +230,7 @@ class TradovateBroker(
     private val foregroundHistory = MutableStateFlow(true)
     override fun focusHistory(symbol: String, timeframe: Timeframe?, range: RangeSeries?) {
         foregroundHistory.value = true
-        focusedHistory.value = HistoryFocus(symbol, timeframe, range)
+        focusedHistory.value = HistoryFocus(symbol, timeframe?.tradovateChartSource(), range)
         scope.launch { historyScheduler.reconsider() }
     }
     override fun blurHistory() {
@@ -2436,16 +2437,44 @@ class TradovateBroker(
 
     private fun chartCacheKey(series: Pair<String, Timeframe>, source: String): Pair<String, Timeframe> = source to series.second
 
-    override fun history(symbol: String, timeframe: Timeframe): List<Candle> = history[symbol to timeframe] ?: emptyList()
+    // A chart and its weekly view consume one immutable D1 snapshot. Replacing a day (including
+    // a correction to an earlier high) invalidates the view; quote-only updates do no folding.
+    private fun installChartBars(series: IntradayKey, rows: List<Candle>) {
+        if (series.second == Timeframe.D1 && history[series] !== rows) {
+            weeklyViews = weeklyViews + (series.first to lazy { aggregateTradingWeeks(rows) })
+        }
+        history = history + (series to rows)
+    }
+
+    override fun history(symbol: String, timeframe: Timeframe): List<Candle> =
+        if (timeframe == Timeframe.W1) weeklyViews[symbol]?.value.orEmpty() else history[symbol to timeframe].orEmpty()
+
     override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
         withContext(Dispatchers.Default) {
-            (if (regular) regularCache else candleCache).history(symbol to timeframe, now()).also { ApiDiagnostics.cache(HistoryLookup.DISK, it.candles.isNotEmpty()) }
+            val disk = if (regular) regularCache else candleCache
+            val at = now()
+            val saved = disk.history(symbol to timeframe, at)
+            val result = if (timeframe == Timeframe.W1 && !regular)
+                cachedTradingWeeks(disk.history(symbol to Timeframe.D1, at), saved, at, symbol)
+            else saved
+            ApiDiagnostics.cache(HistoryLookup.DISK, result.candles.isNotEmpty())
+            result
         }
 
     override suspend fun cacheHistory(symbol: String, timeframe: Timeframe, span: CandleHistorySpan,
         candles: List<Candle>, regular: Boolean) {
-        (if (regular) regularCache else candleCache).saveRange(symbol to timeframe, candles, span, now())
+        val disk = if (regular) regularCache else candleCache
+        val at = now()
+        if (timeframe == Timeframe.W1 && !regular) {
+            val start = firstWeeklyOpen(span.start)
+            val end = tradingWeekStart(minOf(span.end, at))
+            if (end > start) disk.saveRange(symbol to timeframe, candles.filter { it.timeMs in start until end },
+                CandleHistorySpan(start, end), at)
+        } else disk.saveRange(symbol to timeframe, candles, span, at)
     }
+
+    private fun firstWeeklyOpen(start: Long): Long =
+        tradingWeekStart(start).let { if (it < start) it + Timeframe.W1.millis else it }
 
     override suspend fun historicalRange(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long): HistoricalRangeResult =
         historyFrom(symbol, timeframe, startMs, endMs, ApiSource.HISTORY)
@@ -2460,9 +2489,17 @@ class TradovateBroker(
 
     private suspend fun historyFrom(symbol: String, timeframe: Timeframe, startMs: Long, endMs: Long,
         origin: ApiSource, pine: Boolean): HistoricalRangeResult {
-        ApiDiagnostics.meter?.intent(Intent.HISTORY_RANGE)
+        if (timeframe != Timeframe.W1) ApiDiagnostics.meter?.intent(Intent.HISTORY_RANGE)
         require(startMs >= 0 && startMs < endMs) { "历史数据日期范围无效" }
         check(marketReady && !stopped) { "券商行情尚未连接" }
+        if (timeframe == Timeframe.W1) {
+            val from = firstWeeklyOpen(startMs)
+            if (from >= endMs) return HistoricalRangeResult(emptyList(), cacheable = true,
+                requestStatistics = HistoricalRequestStatistics(0, 0))
+            // Complete the shared D1 pager before folding. A page boundary can split a week.
+            val daily = historyFrom(symbol, Timeframe.D1, from, endMs, origin, pine)
+            return daily.copy(candles = aggregateTradingWeeks(daily.candles, from))
+        }
         val inherited = currentCoroutineContext()[HistoryRequestContext]?.priority
         val series = symbol to timeframe
         val demand = HistoryDemand(origin) {
@@ -2614,6 +2651,7 @@ class TradovateBroker(
             rangeSubscriptions.keys.removeAll { selected(it.symbol) }
             mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { !selected(it.symbol) }
             history = history.filterKeys { !selected(it.first) }
+            weeklyViews = weeklyViews.filterKeys { !selected(it) }
             cachedHistory.keys.removeAll { selected(it.first) }
             dirtyHistory.keys.removeAll { selected(it.first) }
             regularSeries.keys.removeAll { selected(it.first) }
@@ -2641,6 +2679,7 @@ class TradovateBroker(
                 cancelledChartIds.addAll(retired.keys)
                 retired.keys.forEach(charts::remove)
                 history = history.filterKeys { !selected(it.first) }
+                weeklyViews = weeklyViews.filterKeys { !selected(it) }
                 cachedHistory.keys.removeAll { selected(it.first) }
                 dirtyHistory.keys.removeAll { selected(it.first) }
                 regularSeries.keys.removeAll { selected(it.first) }
@@ -3253,20 +3292,23 @@ class TradovateBroker(
     fun watchWithPine(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>,
         indicators: Set<Pair<String, Timeframe>>) = applyWatch(series, extended, indicators, MinuteDemand())
 
+    private fun chartSource(key: IntradayKey): IntradayKey =
+        if (key.second == Timeframe.W1) key.first to Timeframe.D1 else key
+
     private fun applyWatch(series: List<IntradayKey>, extended: Set<IntradayKey>, indicators: Set<IntradayKey>, demand: MinuteDemand,
         singleChart: Boolean = false) {
         if (stopped) return
         val lost = minuteDemand.targets - demand.targets
         minuteDemand = demand
-        pineSeries = indicators.intersect(series.toSet())
-        val next = series.distinct()
+        val next = series.map(::chartSource).distinct()
         val nextSeries = next.toSet()
+        pineSeries = indicators.mapTo(mutableSetOf(), ::chartSource).intersect(nextSeries)
         val previous = watched
         // Only conflate unsent cold intervals when the user has switched again
         // during an outstanding read on the same symbol. Never delay the first selection.
         val burst = singleChart && previous.isNotEmpty() && previous.first().first == next.first().first &&
             previous.first() != next.first() && (chartWatchLock.isLocked || switchingDuringRead?.isActive == true)
-        val nextExtended = extended.intersect(nextSeries)
+        val nextExtended = extended.mapTo(mutableSetOf(), ::chartSource).intersect(nextSeries)
         val changedDepth = (extendedHistory - nextExtended) + (nextExtended - extendedHistory)
         extendedHistory = nextExtended
         if (previous.firstOrNull()?.first != next.firstOrNull()?.first) { continuousJob?.cancel(); continuousJob = null }
@@ -3390,7 +3432,7 @@ class TradovateBroker(
                     lock.withLock { cachedHistory[cacheSeries] = bars }
                 }
                 if (!deep) ApiDiagnostics.cache(HistoryLookup.CHART, cached.isNotEmpty())
-                lock.withLock { if (series !in history) history = history + (series to cached); publish() }
+                lock.withLock { if (series !in history) installChartBars(series, cached); publish() }
                 if (series in minuteDemand.targets && history[series] === cached) previewTail(series, cached)
                 try {
                     // The leader of the chart being worked on is checked here; the other charts' symbols are checked with the watch list.
@@ -3886,7 +3928,7 @@ class TradovateBroker(
     override fun preloadHistory(series: List<Pair<String, Timeframe>>) {
         if (stopped) return
         val previous = preloadTargets.value
-        preloadTargets.value = series.distinct()
+        preloadTargets.value = series.map(::chartSource).distinct()
         scope.launch {
             lock.withLock {
                 preloadRunning.filterKeys { (work, regular) -> !regular && work !in preloadTargets.value }.values.forEach { it.cancel() }
@@ -3922,7 +3964,7 @@ class TradovateBroker(
                     if (cachedHistory[series] == null) {
                         cachedHistory[series] = bars
                         if (bars.isNotEmpty() && series !in history) {
-                            history = history + (series to bars)
+                            installChartBars(series, bars)
                             previewTail(series, bars)
                         }
                     }
@@ -4021,7 +4063,7 @@ class TradovateBroker(
                     val closed = bars.filter { it.timeMs <= replayStarted - series.second.millis }
                         .let { if (before.isEmpty() || deep && before.size <= chartCacheBars) it.takeLast(depth) else it }
                     cachedHistory[series] = closed
-                    history = history + (series to bars.takeLast(chartCacheBars))
+                    installChartBars(series, bars.takeLast(chartCacheBars))
                     if (!deep && before.isEmpty() && closed.size >= depth && depth < chartCacheBars) preloadDeepPending.add(series)
                     if (deep) {
                         if (closed.size >= chartCacheBars) preloadDeepPending.remove(series)
@@ -4615,7 +4657,7 @@ class TradovateBroker(
         // A cached chart still reading the bars it lacks would draw the live bar right after its stale last one.
         val joining = page.load.anchor != null && !page.load.complete && !page.load.failed && !endOfHistory && now() - page.startedAt < CHART_JOIN_HOLD_MS
         // The server replays a page newest day first; shown packet by packet, a chart would fill from right to left.
-        if (!joining && (chart.str("s") != "db" || chart.bool("eoh") == true)) history = history + (key to page.load.visibleCandles())
+        if (!joining && (chart.str("s") != "db" || chart.bool("eoh") == true)) installChartBars(key, page.load.visibleCandles())
         if (page.load.complete && bars.isNotEmpty() && !page.load.extended) {
             val cacheKey = chartCacheKey(key, page.sourceSymbol)
             val confirmed = if (key in minuteDemand.targets) bars.dropLastWhile { it.timeMs + key.second.millis > now() } else bars

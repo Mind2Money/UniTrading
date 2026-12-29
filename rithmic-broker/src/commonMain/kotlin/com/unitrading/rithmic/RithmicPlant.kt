@@ -2,6 +2,7 @@ package com.unitrading.rithmic
 
 import com.unitrading.broker.HistoryReplayScheduler
 import com.unitrading.broker.HistoryRequestContext
+import com.unitrading.broker.diagnostics.ApiRequestLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,16 +20,26 @@ internal class RithmicPlant(
     private val onEvent: suspend (ProtoMessage) -> Unit,
     private val onClosed: (String) -> Unit,
     private val historyScheduler: HistoryReplayScheduler? = null,
+    private val api: RithmicApiMeter? = null,
 ) {
+    private val channel = apiPlant(name)
+
+    private suspend fun begin(template: Int, payload: ByteArray): ((Int, String) -> Unit)? {
+        if (template == Rt.REQUEST_HEARTBEAT) return null
+        api?.tick(sent = true)
+        return ApiRequestLog.journal?.rithmicStart(api?.group, channel, template, payload, currentCoroutineContext()[RithmicRead])
+    }
+
     private class Pending(val id: String, val key: String?, val leases: List<HistoryReplayScheduler.Lease>) {
         val parts = mutableListOf<ProtoMessage>()
         val waiter = CompletableDeferred<List<ProtoMessage>>()
         var tick: TickRequest? = null
     }
 
-    /** 206 also carries range bars. Only a regular, one-trade replay uses the tape protocol. */
+    /** Template 206 also carries Range bars and bounded chart prefixes. Only the full tape may resume. */
     private class TickRequest(val query: ProtoMessage) {
-        val tape = query.int(Rf.BAR_TYPE) == 1 && query.str(RangeBarFields.SPECIFIER) == "1" &&
+        val tape = !query.has(Rf.USER_MAX_COUNT) && query.int(Rf.BAR_TYPE) == 1 &&
+            query.str(RangeBarFields.SPECIFIER) == "1" &&
             query.int(RangeBarFields.SUBTYPE) == RangeBarFields.REGULAR
         var rows = 0
         var lastResume = -1
@@ -207,6 +218,7 @@ internal class RithmicPlant(
         } } catch (error: Throwable) { leases.forEach { it.release() }; throw error }
         if (duplicate) { leases.forEach { it.release() }; return await(entry).filter { it.templateId != Rt.REJECT } }
         var submitted = false
+        var finish: ((Int, String) -> Unit)? = null
         try {
             val payload = ProtoWriter().int32(Rf.TEMPLATE_ID, templateId).string(Rf.USER_MSG, id).apply(build).toByteArray()
             sendLock.withLock {
@@ -215,13 +227,17 @@ internal class RithmicPlant(
                     val tick = TickRequest(decodeProto(payload))
                     lock.withLock { entry.tick = tick }
                 }
+                // Only the physical sender reaches this point, after admission and the stale-order guard.
+                finish = begin(templateId, payload)
                 submitted = true
                 wire.send(frameMessage(payload))
             }
             val parts = await(entry)
+            finish?.reply(templateId, parts)
             return parts.filter { it.templateId != Rt.REJECT }
-        } catch (cancel: CancellationException) { throw cancel }
-        catch (error: Exception) {
+        } catch (error: Exception) {
+            finish?.failed(error)
+            if (error is CancellationException) throw error
             if (submitted && error !is RithmicRemoteException) runCatching { withContext(NonCancellable) { wire.close() } }
             throw error
         } finally {
@@ -247,7 +263,16 @@ internal class RithmicPlant(
     /** Fire-and-forget frame; heartbeats and logouts expect no correlated reply. */
     suspend fun send(templateId: Int, build: ProtoWriter.() -> Unit = {}) {
         val payload = ProtoWriter().int32(Rf.TEMPLATE_ID, templateId).apply(build).toByteArray()
-        sendLock.withLock { wire.send(frameMessage(payload)) }
+        sendLock.withLock {
+            val finish = begin(templateId, payload)
+            try {
+                wire.send(frameMessage(payload))
+                finish?.invoke(-1, "SENT")
+            } catch (error: Exception) {
+                finish?.failed(error)
+                throw error
+            }
+        }
     }
 
     suspend fun login(credentials: RithmicCredentials, infraType: Int, aggregatedQuotes: Boolean? = null): ProtoMessage {
