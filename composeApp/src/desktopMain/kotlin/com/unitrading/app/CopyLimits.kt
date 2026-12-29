@@ -63,9 +63,16 @@ internal suspend fun probeCopyLimit(
         val result = session.orderCapacity(request, hint)
         val qty = requireNotNull(result.maximumLotsHundredths) { result.message ?: "试算无结果，请确认本地额度" }
         require(qty >= 0 && qty % 100 == 0L) { "试算数量无效" }
-        val max = (qty / 100).coerceAtMost(COPY_QTY_CEILING.toLong()).toInt()
+        val additional = (qty / 100).coerceAtMost(COPY_QTY_CEILING.toLong()).toInt()
+        // TDV reports room for a new ticket. Only add back proven held exposure in
+        // the trial's own units. Do not credit resting orders, in-flight writes or
+        // unrelated positions. A non-flat probe cannot raise the prior gross limit.
+        val held = if (liveRefresh) account.positions.singleOrNull { it.symbol == spec.symbol }
+            ?.lotsHundredths?.div(100L) ?: 0L else 0L
+        val max = if (held == 0L) additional else minOf(held + additional,
+            (previous?.brokerMax ?: previous?.value?.max ?: additional).toLong()).toInt()
         CopyCapacity(max, "TDV · ${spec.symbol} $side", System.currentTimeMillis(), max > 0,
-            if (isCopyMicro(spec.symbol)) "Micro" else "Mini")
+            if (isCopyMicro(spec.symbol)) "Micro" else "Mini", probedAdditional = additional)
     }
     if (live) {
         val after = session.state.value
@@ -113,10 +120,12 @@ internal fun CopyGroup.limit(
     val details = CopyLimitDetail(limitingQuota.capacity, quotas.binding(false, used), quotas.binding(true, used))
     val mini = details.mini.contracts
     val micro = details.micro.contracts
+    fun totalRoom(micro: Boolean) = if (used == null) 0 else
+        lots(quotas.values.minOf { it.available(micro, used, perOrder = false) })
     return CopyLimit(lots(max), lots(use?.held ?: 0L), lots(use?.working ?: 0L), lots(pending.weighted(limitingQuota.miniWeight)),
         if (isCopyMicro(setup.symbol)) micro else mini, limiting,
         lots(quotas.values.minOf { it.available(false, CopyLots(), perOrder = false) }),
-        lots(quotas.values.minOf { it.available(true, CopyLots(), perOrder = false) }), mini, micro, details)
+        lots(quotas.values.minOf { it.available(true, CopyLots(), perOrder = false) }), mini, micro, details, totalRoom(false), totalRoom(true))
 }
 
 internal fun AccountSnapshot.copyLots(): CopyLots? {
@@ -167,18 +176,21 @@ internal fun AccountSnapshot.copyUsage(weight: (String) -> Long = { 1L }): CopyU
  * different threads. No I/O or broker operations while holding this monitor. */
 internal class CopyReservations {
     private class Pending(
-        val symbol: String, val lots: Long, val previous: Long, val changed: String?,
+        val symbol: String, var lots: Long, val previous: Long, val changed: String?,
         val requested: Long, val side: Side, val before: Map<String, Execution>? = null,
-        val priorFilled: Long = 0L, var id: String? = null,
+        val priorFilled: Long = 0L, var id: String? = null, val replacedVersion: Long? = null,
     ) {
         /** An acknowledgement alone cannot prove settlement. Match the order quantity
          * and also reconcile subsequent trades, including a fast close in the same frame. */
         fun reflected(snapshot: AccountSnapshot, terminalLots: Long? = null): Boolean {
             val orderId = id ?: return false
-            val resting = snapshot.orders.singleOrNull { it.id == orderId }
+            val matching = snapshot.orders.filter { it.id == orderId }
+            if (matching.size > 1) return false
+            val resting = matching.singleOrNull()
             if (resting != null && (terminalLots != null || resting.role != OrderRole.ENTRY || resting.reduceOnly ||
                 resting.request.symbol != symbol || resting.request.side != side ||
-                resting.request.lotsHundredths != requested)) return false
+                resting.request.lotsHundredths != requested ||
+                replacedVersion != null && resting.version <= replacedVersion)) return false
             val total = resting?.filledLotsHundredths ?: terminalLots ?: requested
             if (total !in priorFilled..requested || total % 100L != 0L) return false
             if (resting != null && total == priorFilled) return true // fully counted in working exposure
@@ -223,6 +235,7 @@ internal class CopyReservations {
     ) {
         if (!snapshot.canReconcile(key)) return
         val candidates = synchronized(this) {
+            pendingLots(key, snapshot)
             entries[key].orEmpty().mapNotNull { entry ->
                 val id = entry.id ?: return@mapNotNull null
                 if (snapshot.orders.any { it.id == id }) null else entry to id
@@ -240,6 +253,17 @@ internal class CopyReservations {
     @Synchronized
     fun pendingLots(key: CopyAccount, snapshot: AccountSnapshot, reconcile: Boolean = true): CopyLots {
         val pending = entries[key] ?: return CopyLots()
+        // An edit replaces a receipt only when this exact quantity is visible
+        // in the broker book or has filled. Until then reserve increases only.
+        if (snapshot.canReconcile(key)) {
+            val replaced = pending.filter { it.changed != null && it.id != null && it.reflected(snapshot) }
+            for (edit in replaced) {
+                val index = pending.indexOf(edit)
+                if (index < 0) continue
+                pending.subList(0, index).removeAll { it.id == edit.id }
+                edit.lots = edit.requested - edit.priorFilled
+            }
+        }
         var result = CopyLots()
         val iterator = pending.iterator()
         while (iterator.hasNext()) {
@@ -287,6 +311,7 @@ internal class CopyReservations {
         val changed: String?
         val increase: Long
         var priorFilled = 0L
+        var replacedVersion: Long? = null
         when (action) {
             is RiskCheck.Place -> {
                 changed = null
@@ -300,31 +325,48 @@ internal class CopyReservations {
                 val qty = action.lotsHundredths ?: return null
                 changed = action.orderId
                 val old = requireNotNull(snapshot.orders.singleOrNull { it.id == changed }) { "原委托已变化" }
-                if (qty <= old.request.lotsHundredths || old.reduceOnly) return null
-                require(!old.isProtection) { "请先核对保护数量" }
+                if (old.reduceOnly || qty == old.request.lotsHundredths) return null
+                if (qty < old.request.lotsHundredths && (old.isProtection || entries[key].orEmpty().none { it.id == changed }))
+                    return null
+                require(!old.isProtection && qty >= old.filledLotsHundredths && qty > 0 && qty % 100 == 0L) { "请先核对保护数量" }
+                pendingLots(key, snapshot)
+                require(entries[key].orEmpty().none { it.changed == changed && !it.reflected(snapshot) }) { "上一笔修改待核对" }
                 priorFilled = old.filledLotsHundredths
+                replacedVersion = old.version
                 order = old.request.copy(lotsHundredths = qty)
-                increase = qty - old.request.lotsHundredths
+                increase = (qty - old.request.lotsHundredths).coerceAtLeast(0L)
             }
             else -> return null
         }
-        require(increase > 0 && increase % 100 == 0L && quotas.isNotEmpty() &&
+        val reducingEdit = increase == 0L && changed != null
+        if (!reducingEdit) require(increase > 0 && increase % 100 == 0L && quotas.isNotEmpty() &&
             quotas.all { order.lotsHundredths <= it.single(isCopyMicro(order.symbol)) } &&
             increase <= room(key, snapshot, quotas, order)) { "超过跟单组开仓上限，请核对持仓、挂单及在途委托" }
         val item = Pending(order.symbol, increase, snapshot.positions.singleOrNull { it.symbol == order.symbol }?.net ?: 0L,
             changed, order.lotsHundredths, order.side,
-            snapshot.executions.filter { it.symbol == order.symbol }.associateBy { it.id }, priorFilled)
+            snapshot.executions.filter { it.symbol == order.symbol }.associateBy { it.id }, priorFilled,
+            replacedVersion = replacedVersion)
         entries.getOrPut(key) { mutableListOf() }.add(item)
         return CopyRiskReservation { result ->
             synchronized(this) {
                 when (result?.outcome) {
                     CommandOutcome.REJECTED, CommandOutcome.NOT_SENT -> entries[key]?.remove(item)
-                    CommandOutcome.ACCEPTED -> item.id = item.changed ?: result.entityId?.takeIf { it.isNotBlank() }
-                    else -> Unit // ambiguous result continues to occupy the budget
+                    else -> {
+                        // UNKNOWN may still identify a broker order. Keep the budget
+                        // until matching fills or an authoritative terminal record.
+                        item.id = item.changed ?: result?.entityId?.takeIf { it.isNotBlank() }
+                    }
                 }
             }
             if (result?.outcome == CommandOutcome.REJECTED) onReject(result.message)
             if (result == null || result.outcome == CommandOutcome.UNKNOWN) onReject("委托结果不明，已保留在途额度")
+        }
+    }
+
+    @Synchronized fun uncertain(key: CopyAccount, snapshot: AccountSnapshot): List<String> {
+        if (snapshot.canReconcile(key)) pendingLots(key, snapshot)
+        return entries[key].orEmpty().filterNot { it.reflected(snapshot) }.map {
+            "${it.symbol} · ${it.id ?: "编号未知"} · ${it.requested / 100} 张"
         }
     }
 

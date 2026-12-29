@@ -65,7 +65,8 @@ internal data class CopyGroup(
 
 internal val CopyGroup.needsReview: Boolean
     get() = symbol != COPY_AUTO || followers.any {
-        it.symbol != COPY_AUTO || !it.size.supported || it.protection != CopyProtection.PRICE
+        it.symbol != COPY_AUTO || !it.size.supported || (it.size == CopySize.RATIO && it.value < 1.0) ||
+            it.protection != CopyProtection.PRICE
     }
 
 internal enum class CopyExposure {
@@ -90,6 +91,8 @@ internal data class CopyCapacity(
     val rms: CopyRms? = null,
     // Confirmed cash at the last order check. Never use floating equity as a trigger.
     val liveBalanceMicros: Long? = null,
+    // Last TDV dry-run headroom, for display only. It is not a gross limit.
+    val probedAdditional: Int? = null,
     // Combined limits are derived locally. Only the individual dated entries go to disk.
     @kotlinx.serialization.Transient val byContract: Map<String, CopyCapacity> = emptyMap(),
     @kotlinx.serialization.Transient val ceilings: CopyCeilings? = null,
@@ -100,6 +103,7 @@ internal data class CopyLimit(
     val miniMax: Int = max, val microMax: Int = max,
     val miniRemaining: Int = remaining, val microRemaining: Int = remaining,
     val usageDetail: CopyLimitDetail? = null,
+    val miniRoom: Int = miniRemaining, val microRoom: Int = microRemaining,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -153,6 +157,7 @@ internal data class CopyView(
     val status: Map<CopyAccount, String> = emptyMap(),
     val logs: List<String> = emptyList(), // fast, newest-first preview
     val events: List<CopyEvent> = emptyList(),
+    val closed: Map<CopyAccount, List<com.unitrading.broker.ClosedTrade>> = emptyMap(),
     val preferences: CopyPreferences = CopyPreferences(),
     val busyRoutes: Set<CopyRouteKey> = emptySet(),
     val waitingRoutes: Set<CopyRouteKey> = emptySet(),

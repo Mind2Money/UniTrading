@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 桌面 Copy 运行中按合约核对主从净仓。主账户空仓后，自动平掉跟随账户已确认的残仓，保留主账户入场挂单。子账户从第三方独立开仓也会自动平仓，包括跟单范围外的合约。同合约同方向仅减掉超出跟单目标的手数，核对后继续跟单。请使用专用模拟账户。
+- 跟单倍数最低为 1，原有低倍数配置需要手动修改。批量平仓默认跳过已暂停账户，可勾选仅本次纳入。改量后的额度按回报核对，实盘余额变化后的可新增量与总额度分开显示。额度缓存损坏时保留跟单组和风控互斥。
+- 新增各账户成功率、跨通道耗时、按操作类型的统计、不利滑点和已匹配净盈亏差。支持按主成交查看跟随结果，CSV 记录合并成交编号和未跟原因。
 - 桌面 Copy 在减仓被明确拒绝后保留已有持仓的保护与平仓管理，不重复提交同一目标。平仓回执不明且无法确认成交归属时暂停核对。主动暂停的账户不跟随任何交易操作。
 - 断线后可对照最近持仓与当前挂单、保护和新见成交，核对后手动恢复。不会自动补跟旧仓。跟单组支持设置开仓延迟和报价偏离上限，默认为 2000 毫秒和 4 跳。登录内排队的平仓、撤单与止损操作优先。
 - 刷新额度保留手动上限。可查看 Mini 和 Micro 的限制账户、券商与本地额度。拒单按原因处理，避免无关缓存失效。
@@ -9,6 +12,9 @@
 
 ## English
 
+- While desktop Copy is running, verified residual follower positions are closed per contract after the leader is flat. Leader entry orders remain in place. Independent positions opened elsewhere also close automatically, including contracts outside the selected pairs. For same-direction additions only excess size above the copy target is reduced. Copying continues after verification. Use dedicated simulated accounts.
+- Multipliers below 1 require manual revision. Bulk exits skip paused followers by default, with a one-time opt-in. Edited quantities are reconciled against broker reports. LIVE estimates distinguish additional size from total limits. A damaged limit cache no longer removes follower bindings or risk exclusions.
+- Review completion rates, channel and action timing, adverse slippage and matched realized net differences. Inspect follower results per leader fill and export combined source IDs and skip categories.
 - Desktop Copy keeps managing verified protection and exits after a definite reduction rejection without replaying that target. Ambiguous exits without verifiable fill ownership require review. Manually paused followers remain untouched.
 - Compare positions, working orders, protection and newly observed fills after a disconnect. Resume manually without replaying old entries. Entry delay and quote drift limits default to 2,000 ms and four ticks. Queued exits, cancellations and stop updates have priority within each login.
 - Refreshing a broker estimate preserves manual ceilings. Inspect broker and local limits, including which members constrain Mini and Micro orders. Rejections invalidate only relevant estimates when the cause is known.

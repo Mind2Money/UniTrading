@@ -15,6 +15,37 @@ import java.time.ZoneId
 
 private fun String?.orDash() = this ?: "—"
 private fun Long?.ms() = this?.let { "${it}ms" }.orDash()
+private fun Double?.ticks() = this?.let { String.format(java.util.Locale.ROOT, "%.2f", it) }.orDash()
+private fun CopyQuality.rate() = success?.let { String.format(java.util.Locale.ROOT, "%.1f%%", it) }.orDash()
+private fun CopyOperation.label(t: CopyWords) = when (this) {
+    CopyOperation.OPEN -> t("开仓", "Open")
+    CopyOperation.ADD -> t("加仓", "Add")
+    CopyOperation.REDUCE -> t("减仓", "Reduce")
+    CopyOperation.CLOSE -> t("平仓", "Close")
+    CopyOperation.REPAIR -> t("独立仓处理", "Independent exit")
+}
+private fun CopySkip.label(t: CopyWords) = when (this) {
+    CopySkip.PRICE -> t("报价", "Price")
+    CopySkip.DELAY -> t("超时", "Delay")
+    CopySkip.QUOTA -> t("额度", "Limit")
+    CopySkip.PROTECTION -> t("保护", "Protection")
+    CopySkip.OUTSIDE -> t("外部交易", "External")
+    CopySkip.REJECTED -> t("未通过", "Rejected")
+    CopySkip.OTHER -> t("其他", "Other")
+}
+
+@Composable
+private fun QualityLine(title: String, rows: List<CopyEvent>) {
+    val type = MaterialTheme.typography
+    val c = TradingColors
+    val stat = remember(rows) { rows.copyStats() }
+    val quality = remember(rows) { rows.quality() }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), color = c.Ink, style = type.labelMedium)
+        Text("${quality.filled}/${quality.resolved}  ·  ${quality.rate()}  ·  ${stat.mean.ms()}",
+            color = c.Muted, style = type.bodySmall)
+    }
+}
 
 @Composable
 internal fun CopyHealthHeader(view: CopyView, g: CopyGroup) {
@@ -58,17 +89,39 @@ internal fun CopyHealthHeader(view: CopyView, g: CopyGroup) {
             DividerLine()
             Text(t("开仓与加仓限制   ${g.maxDelayMs}ms  /  ${g.maxDriftTicks} 跳",
                 "Entry & add limits   ${g.maxDelayMs}ms  /  ${g.maxDriftTicks} ticks"), style = type.bodySmall)
+            val outcomes = remember(events) { events.filter { it.kind == CopyEventKind.SKIP || it.receipt != null } }
+            val quality = remember(outcomes) { outcomes.quality() }
+            Text(t("全部成交 / 已知结果  ·  成功率  ·  平均耗时", "Filled / resolved  ·  Success  ·  Mean latency"),
+                style = type.bodySmall, color = c.Muted)
+            for ((path, rows) in remember(outcomes) { outcomes.filter { it.channel != null && it.action != CopyOperation.REPAIR }
+                .groupBy { it.channel.orEmpty() }.toSortedMap() }) QualityLine(path, rows)
+            for (action in CopyOperation.entries) {
+                val rows = remember(outcomes, action) { outcomes.filter { it.action == action } }
+                if (rows.isNotEmpty() && action != CopyOperation.REPAIR) QualityLine(action.label(t), rows)
+            }
+            if (quality.missed > 0) Text(quality.reasonCounts.entries.joinToString("  ·  ") {
+                "${it.key.label(t)} ${it.value}"
+            }, color = c.Caution, style = type.bodySmall)
             for (f in g.followers) {
-                val samples = remember(events, f.account) { events.filter { it.account == f.account }.copyStats() }
+                val rows = remember(outcomes, f.account) { outcomes.filter { it.account == f.account } }
+                val samples = remember(rows) { rows.copyStats() }
+                val summary = remember(rows) { rows.quality() }
                 val name = view.accounts.find { it.account == f.account }?.alias?.takeIf(String::isNotBlank) ?: f.account.account
-                Text("$name   ·   " + t("${samples.samples} 笔   未跟 ${samples.skipped}", "${samples.samples} fills   ${samples.skipped} skipped"),
-                    style = type.labelMedium, color = c.Ink)
+                DividerLine()
+                QualityLine(name, rows)
+                val net = remember(rows, view.closed, g.master) { rows.matchedNet(g.master, f.account, view.closed) }
+                Text(t("不利滑点  均值 ${summary.meanAdverse.ticks()}  /  最大 ${summary.maxAdverse.ticks()} 跳",
+                    "Adverse slippage  Avg ${summary.meanAdverse.ticks()}  /  Max ${summary.maxAdverse.ticks()} ticks"),
+                    style = type.bodySmall, color = c.Muted)
+                Text(t("已实现净盈亏差（子 − 主） ${copyBalance(net?.difference)} · 已匹配 ${net?.matched ?: 0} 对",
+                    "Realized net Δ (follower − leader) ${copyBalance(net?.difference)} · ${net?.matched ?: 0} pairs"),
+                    style = type.bodySmall, color = c.Muted)
                 Text(t("平均 ${samples.mean.ms()}   P95 ${samples.p95.ms()}   最大 ${samples.max.ms()}",
                     "Avg ${samples.mean.ms()}   P95 ${samples.p95.ms()}   Max ${samples.max.ms()}"),
                     style = type.bodySmall, color = c.Muted)
             }
-            Text(t("按本机今日保留的完整成交回报统计。点开日志可查看各阶段耗时。",
-                "Based on completed orders in today's retained local log. Open Activity for stage times."),
+            Text(t("统计本机今日记录。成功率按全部成交与明确未跟的笔数计算，待确认和独立仓处理除外。不利滑点按成交量加权。净盈亏仅比较开平两端均可核对的实际金额，未按倍数调整。",
+                "Today’s local log. Success uses completed and missed orders, excluding pending orders and independent exits. Adverse ticks are volume-weighted. Actual net P&L requires both legs matched, without scaling."),
                 style = type.bodySmall, color = c.Muted)
         }
     }

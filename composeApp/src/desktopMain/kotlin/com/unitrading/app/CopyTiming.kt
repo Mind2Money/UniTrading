@@ -19,6 +19,11 @@ internal data class CopyReceipt(
     val cumulative: Long, val requested: Long, val latencyMs: Long?,
     val quotaMs: Long, val queueMs: Long, val ackMs: Long, val fillMs: Long,
     val driftTicks: Double?,
+    val action: CopyOperation? = null,
+    val sources: List<String> = emptyList(),
+    val quantity: Long? = null,
+    val masterTime: Long? = null,
+    val childTime: Long? = null,
 )
 
 internal class CopyTiming(
@@ -26,8 +31,14 @@ internal class CopyTiming(
     private val tick: Long,
     private val basis: BigDecimal?,
     private val onReceipt: (CopyReceipt) -> Unit,
+    private val action: CopyOperation,
+    private val sources: List<String> = emptyList(),
 ) {
     val masterId get() = trigger?.fill?.id
+    fun missed(reason: String, record: (List<String>, CopyOperation, String) -> Unit) {
+        val id = masterId ?: return
+        record(sources.ifEmpty { listOf(id) }, action, reason)
+    }
     private val started = System.nanoTime()
     private var queued = started
     private val epoch = System.currentTimeMillis()
@@ -57,7 +68,8 @@ internal class CopyTiming(
         }
         onReceipt(CopyReceipt(masterId.orEmpty(), fill.id, fill.orderId, cumulative, requested,
             seen?.let { ms(observed - it) }, ms(queued - started), ms(dispatched - queued),
-            ms(acknowledged - dispatched), ms(observed - acknowledged), drift))
+            ms(acknowledged - dispatched), ms(observed - acknowledged), drift, action, sources,
+            fill.lotsHundredths, trigger?.fill?.timeMs, fill.timeMs))
         return "跟单耗时 · $label ${cumulative / 100}/${requested / 100} 张 · 主成交 ${trigger?.fill?.id} ${broker(trigger?.fill?.timeMs)}" +
             " · 本机首见 ${seen?.let(::local) ?: "未知"} · 入队 ${local(queued)} · 提交通道 ${local(dispatched)}" +
             " · 受理回报 ${local(acknowledged)} · 跟随成交 ${fill.orderId}/${fill.id} ${broker(fill.timeMs)}" +

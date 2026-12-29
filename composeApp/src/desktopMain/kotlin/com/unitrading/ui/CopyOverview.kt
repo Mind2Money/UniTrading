@@ -98,8 +98,8 @@ internal fun CopyFlattenMenu(g: CopyGroup, active: Boolean, open: Boolean, close
             }
         }
         DividerLine()
-        Text(t("两种操作都包含范围内已暂停的跟随账户。已暂停账户不会自动恢复。下一步请逐账户核对。",
-            "Both choices include paused followers in scope. They stay paused. Review each account next."),
+        Text(t("默认跳过已暂停账户。下一步可勾选本次一并处理，操作后仍保持暂停。",
+            "Paused followers are skipped by default. You may include them once without resuming copying."),
             Modifier.padding(14.dp, 10.dp).testTag("copy-flatten-notice"), style = MaterialTheme.typography.bodySmall, color = c.Caution)
     }
 }

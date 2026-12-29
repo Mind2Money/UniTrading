@@ -84,7 +84,7 @@ private fun csvMessage(event: String): String {
 internal fun exportCopyEvents(file: File, records: List<CopyEvent>) {
     writeCopyCsv(file) { out ->
         out.write("\uFEFFsequence,local_time,event,kind,group_id,broker,account,contract,master_fill,child_fill,order_id," +
-            "filled_lots,requested_lots,latency_ms,quota_ms,queue_ms,ack_ms,fill_ms,adverse_ticks\r\n")
+            "filled_lots,requested_lots,latency_ms,quota_ms,queue_ms,ack_ms,fill_ms,adverse_ticks,channel,action,skip_reason,master_fill_ids,fill_quantity\r\n")
         records.asReversed().forEachIndexed { index, e ->
             val r = e.receipt
             val prefix = timestamp.find(e.line)
@@ -93,7 +93,10 @@ internal fun exportCopyEvents(file: File, records: List<CopyEvent>) {
             val numbers = listOf(r?.cumulative?.div(100), r?.requested?.div(100), r?.latencyMs, r?.quotaMs, r?.queueMs,
                 r?.ackMs, r?.fillMs, r?.driftTicks)
             out.write((index + 1).toString() + "," + text.joinToString(",") { "\"" + csvMessage(it.orEmpty()) + "\"" } +
-                "," + numbers.joinToString(",") { it?.toString().orEmpty() } + "\r\n")
+                "," + numbers.joinToString(",") { it?.toString().orEmpty() } + "," +
+                listOf(e.channel, e.action?.name, e.reason?.name, e.sources.joinToString(" ")).joinToString(",") {
+                    "\"" + csvMessage(it.orEmpty()) + "\""
+                } + "," + r?.quantity?.div(100)?.toString().orEmpty() + "\r\n")
         }
     }
 }

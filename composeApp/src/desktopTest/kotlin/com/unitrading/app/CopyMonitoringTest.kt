@@ -10,7 +10,7 @@ import kotlin.test.*
 class CopyMonitoringTest {
     private val leader = CopyAccount("tdv", "main")
     private val child = CopyAccount("rith", "child")
-    private val f = CopyFollower(child, size = CopySize.RATIO, value = 0.5)
+    private val f = CopyFollower(child, size = CopySize.RATIO, value = 1.5)
     private val group = CopyGroup("g", "desk", leader, followers = listOf(f))
     private val key = CopyRouteKey(child, "NQH27")
     private fun row(symbol: String, qty: Long) = CopyExposureRow(symbol, qty, 0, 1, true, true, false)
@@ -24,7 +24,7 @@ class CopyMonitoringTest {
 
     @Test fun signedNetIsComparedPerDeliveryWithBrokerRoundingAndWithoutPendingOrPausedTrades() {
         val active = view(-500, -300)
-        assertEquals(CopyDifference(-200, -300), active.difference(group, f, "NQH7"))
+        assertEquals(CopyDifference(-700, -300), active.difference(group, f, "NQH7"))
         assertNull(active.difference(group, f, "MNQH7"))
         assertNull(active.difference(group, f, "NQM7"))
         assertNull(active.difference(group, f.copy(paused = true), "NQH7"))
@@ -118,6 +118,44 @@ class CopyMonitoringTest {
         assertTrue(rows.first().matches("nqh27 master-1", false))
         assertTrue(rows.last().matches("child last", true))
         assertFalse(rows.first().matches("child", true))
+    }
+
+    @Test fun completedActionsAndConfirmedMissesExcludeDuplicatesRepairsAndPendingResults() {
+        val fill = CopyReceipt("lead", "child1", "ticket", 100, 300, 15, 0, 1, 3, 11, -1.0,
+            CopyOperation.OPEN, listOf("lead", "lead2"), quantity = 100)
+        val partial = CopyEvent(100, "a", CopyEventKind.FILL, group.id, child, key.symbol, fill)
+        val final = partial.copy(receipt = fill.copy(childFill = "child2", cumulative = 300, quantity = 200, driftTicks = 3.0))
+        val skip = CopyEvent(100, "late", CopyEventKind.SKIP, group.id, child, key.symbol,
+            masterFill = "second", reason = CopySkip.DELAY, action = CopyOperation.ADD)
+        val repair = partial.copy(receipt = fill.copy(requested = 100), action = CopyOperation.REPAIR)
+        val rows = listOf(partial, final, final, skip, skip, repair)
+        val stats = rows.quality()
+        assertEquals(50.0, stats.success)
+        assertEquals(2.0, stats.meanAdverse)
+        assertEquals(3.0, stats.maxAdverse)
+        assertEquals(mapOf(CopySkip.DELAY to 1), stats.reasonCounts)
+        assertTrue(partial.matches("lead2", false))
+        assertNull(listOf(repair, partial).quality().success)
+    }
+
+    @Test fun compareActualNetOnlyWithBothExecutionLinksForTheRightAccountAndExpiry() {
+        fun trade(id: String, code: String, amount: Long) : ClosedTrade {
+            val open = Execution("$id-a", code, Side.BUY, 100, 1000, 1, "open")
+            val close = open.copy(id = "$id-b", side = Side.SELL, timeMs = 2, orderId = "close")
+            return ClosedTrade(id, "p", code, Side.BUY, 100, 1000, 1020, 1, 2, amount, "",
+                evidence = TradeEvidence(open, close, TradeMatch.TDV_PAIR))
+        }
+        fun event(leg: String, at: Long) = CopyEvent(at, "", CopyEventKind.FILL, group.id, child, key.symbol,
+            CopyReceipt("a-$leg", "b-$leg", "o", 100, 100, 1, 0, 0, 0, 1, 0.0, sources = listOf("a-$leg"),
+                masterTime = at, childTime = at), leader = leader)
+        val entries = listOf(event("a", 1), event("b", 2))
+        val source = trade("a", "NQH7", 3000000L)
+        val dest = trade("b", "NQH27", 2500000L)
+        val trades = mapOf(leader to listOf(source), child to listOf(dest, dest, trade("external", "NQH27", 6000000L)))
+        assertEquals(-500000L, entries.matchedNet(leader, child, trades)?.difference)
+        assertNull(entries.drop(1).matchedNet(leader, child, trades))
+        assertNull(entries.matchedNet(leader, child, trades + (child to listOf(dest.copy(netPnlMicros = null)))))
+        assertNull(entries.matchedNet(leader, child, trades + (child to listOf(trade("b", "MNQH27", 2500000L)))))
     }
 
     @Test fun disconnectedFollowerNeverRejoinsOrClosesOnItsOwn() = runBlocking {

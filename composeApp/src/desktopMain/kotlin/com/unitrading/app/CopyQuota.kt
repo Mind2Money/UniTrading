@@ -167,9 +167,8 @@ internal fun CopyGroup.quotas(
         val quota = cached[member]?.quota(setup.symbol, ratio, rule?.maxContracts ?: COPY_QTY_CEILING)
             ?: return null
         val multiple = if (rule?.size == CopySize.RATIO) rule.value else 1.0
-        if (!multiple.isFinite() || multiple <= 0.0 || multiple > 1e6) return null
-        // Smaller multipliers may never increase the group's unscaled ceiling.
-        result[member] = if (multiple <= 1.0) quota else {
+        if (!multiple.isFinite() || multiple < 1.0 || multiple > 1e6) return null
+        result[member] = if (multiple == 1.0) quota else {
             val divisor = BigDecimal.valueOf(multiple)
             fun project(amount: Long) = BigDecimal.valueOf(amount).divide(divisor, 0, RoundingMode.DOWN).longValueExact()
             fun Int?.scaled() = this?.let { project(it.toLong()).toInt() }

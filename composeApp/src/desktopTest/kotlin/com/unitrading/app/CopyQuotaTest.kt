@@ -94,7 +94,12 @@ class CopyQuotaTest {
             group.copy(followers = listOf(leg.copy(size = CopySize.RATIO, value = multiple, paused = true)))
                 .quotas(pool, setup)
         ).getValue(child)
-        assertEquals(1500L, projected(0.1).capacity)
+        val old = group.copy(followers = listOf(leg.copy(size = CopySize.RATIO, value = 0.1, paused = true)))
+        old.validateStored(listOf(old))
+        assertTrue(old.needsReview)
+        assertFails { old.validate(listOf(old)) }
+        assertNull(old.quotas(pool, setup))
+        assertEquals(1500L, projected(1.0).capacity)
         assertEquals(1000L, projected(1.5).capacity)
         assertEquals(100L, projected(2.0).remaining("NQH7", 0L))
         assertEquals(700L, projected(2.0).remaining("MNQH7", 0L))

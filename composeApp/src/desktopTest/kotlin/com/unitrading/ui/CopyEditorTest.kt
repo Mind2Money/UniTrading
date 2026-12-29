@@ -88,10 +88,11 @@ class CopyEditorTest {
     }
 
     @Test fun roundTripCrossChannelChanges() {
-        val leg = draft.legs.single().copy(size = CopySize.RATIO, value = ".5", max = "3")
+        val leg = draft.legs.single().copy(size = CopySize.RATIO, value = "1.5", max = "3")
+        assertFailsWith<IllegalArgumentException> { draft.copy(legs = listOf(leg.copy(value = "0.5"))).group(demo, t) }
         val g = draft.copy(legs = listOf(leg)).group(demo, t)
         assertEquals(g, CopyDraft(g).group(demo.copy(groups = listOf(g)), t))
-        assertEquals(0.5, g.followers.single().value)
+        assertEquals(1.5, g.followers.single().value)
         assertEquals(CopyProtection.PRICE, g.followers.single().protection)
     }
 
@@ -115,7 +116,10 @@ class CopyEditorTest {
         )).group(view, t)
         assertEquals(group.followers.reversed(), swapped.followers)
         assertTrue(view.review(CopyAction.START, group).canStart())
-        assertEquals(setOf("NQH27"), view.review(CopyAction.FOLLOWERS, group).bound[offline])
+        for (action in listOf(CopyAction.FOLLOWERS, CopyAction.ALL)) {
+            assertNull(view.review(action, group).bound[offline])
+            assertEquals(setOf("NQH27"), view.review(action, group, includePaused = true).bound[offline])
+        }
         val paused = group.copy(followers = group.followers.map { it.copy(paused = true) })
         assertFalse(view.review(CopyAction.START, paused).canStart())
         assertFalse(view.review(CopyAction.START, group).current(view.copy(groups = listOf(paused))))

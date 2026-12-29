@@ -31,6 +31,11 @@ internal data class CopyEvent(
     val group: String? = null, val account: CopyAccount? = null, val symbol: String? = null,
     val receipt: CopyReceipt? = null, val masterFill: String? = receipt?.masterFill,
     val legacy: Boolean = false,
+    val leader: CopyAccount? = null,
+    val channel: String? = null,
+    val action: CopyOperation? = receipt?.action,
+    val sources: List<String> = receipt?.sources.orEmpty(),
+    val reason: CopySkip? = null,
 ) {
     val line get() = if (legacy) message else "${at.localCopyTime()}  $message"
     val issue get() = kind == CopyEventKind.SKIP || kind == CopyEventKind.REVIEW || kind == CopyEventKind.DISCONNECT
@@ -38,7 +43,7 @@ internal data class CopyEvent(
         if (onlyIssues && !issue) return false
         if (search.isBlank()) return true
         val fields = listOfNotNull(line, group, account?.account, account?.broker, symbol, masterFill,
-            receipt?.childFill, receipt?.orderId).joinToString(" ")
+            receipt?.childFill, receipt?.orderId, channel, action?.name, reason?.name, sources.joinToString(" ")).joinToString(" ")
         return search.trim().split(' ').all { fields.contains(it, ignoreCase = true) }
     }
 }
@@ -136,7 +141,9 @@ internal class CopyJournal(private val store: SnapshotStore) {
 internal data class CopyStats(val mean: Long?, val p95: Long?, val max: Long?, val skipped: Int, val samples: Int)
 
 internal fun List<CopyEvent>.copyStats(): CopyStats {
-    val times = mapNotNull { it.receipt?.takeIf { r -> r.cumulative == r.requested }?.latencyMs }.sorted()
+    val times = filter { it.receipt != null && it.action != CopyOperation.REPAIR }
+        .distinctBy { listOf(it.group, it.account, it.symbol, it.masterFill, it.receipt?.orderId, it.receipt?.childFill) }
+        .mapNotNull { it.receipt?.takeIf { r -> r.cumulative == r.requested }?.latencyMs }.sorted()
     val p95 = times.getOrNull((times.size * 95 + 99) / 100 - 1)
     return CopyStats(if (times.isEmpty()) null else times.average().toLong(), p95, times.lastOrNull(),
         count { it.kind == CopyEventKind.SKIP }, times.size)

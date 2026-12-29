@@ -49,6 +49,8 @@ internal class CopyGrowth(private val plan: CopyPlan) {
 
     private fun scaled() = notional.movePointRight(plan.dest.priceDecimals - plan.source.priceDecimals)
 
+    fun fillIds(): List<String> = parts.map { it.cause.fill.id }
+
     fun average(): BigDecimal? = if (volume == 0L) null
         else scaled().divide(volume.toBigDecimal(), MathContext.DECIMAL128)
 

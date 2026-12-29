@@ -62,6 +62,28 @@ class CopyLimitsTest {
         }
     }
 
+    @Test fun corruptLimitsPreserveMembershipAndManualCapButNeverCountAsFresh() = runBlocking {
+        val store = MemorySnapshotStore()
+        val g = group(a, b)
+        exercise(store = store) {
+            arm(g, 10)
+            stopTeam()
+            confirmLimit(b.key, 3)
+            state.first { it.capacities[b.key]?.max == 3 }
+        }
+        store.write("desktop-copy-limits-v2", "{broken")
+        exercise(store = store) { runtime ->
+            val view = state.value
+            assertTrue(g in view.groups && view.active.isEmpty())
+            assertTrue(runtime.accountRisk.copyPolicy.value!!.isFollower(b, b.key.account))
+            assertEquals(3, view.capacities[b.key]?.ceilings?.manual)
+            assertFalse(view.capacities[b.key]?.valid == true)
+            recheck(b.key)
+            state.first { it.capacities[b.key]?.valid == true }
+            arm(g, 3)
+        }
+    }
+
     @Test fun onlyCacheMissesEvenAcrossSwapsRecreationAndRestart() = runBlocking {
         val store = MemorySnapshotStore()
         val first = group(a, b, c, d)
@@ -154,22 +176,25 @@ class CopyLimitsTest {
         }
     }
 
-    @Test fun unrelatedWebsiteOrderStopsOnlyThatFollowerAndSavesOptOut() = runBlocking {
+    @Test fun unrelatedWebsiteEntryIsFlattenedWithoutChangingAnyOtherRouteOrProbing() = runBlocking {
         val store = MemorySnapshotStore()
         val g = group(a,b,c)
         exercise(store = store) {
             arm(g,10)
+            val probes = all.map { it.probes.size }
             a.fill(100)
             for (child in listOf(b,c)) child.state.first { it.positions.isNotEmpty() }
             b.fill(100,"website",symbol="ESH27")
-            state.first { it.runningFollowers[g.id] == setOf(c.key) }
+            b.state.first { it.positions.singleOrNull()?.symbol == b.spec.symbol }
+            assertEquals(100L, b.net)
+            assertEquals(setOf(b.key, c.key), state.value.runningFollowers[g.id])
             a.fill(0)
-            c.state.first { it.positions.isEmpty() }
-            assertEquals(2,b.state.value.positions.size)
-            assertTrue(state.value.groups.single().followers.first().paused)
+            for (child in listOf(b,c)) child.state.first { it.positions.isEmpty() }
+            assertFalse(state.value.groups.single().followers.first().paused)
+            assertEquals(probes, all.map { it.probes.size })
         }
         exercise(store = store) {
-            assertTrue(state.value.groups.single().followers.first().paused)
+            assertFalse(state.value.groups.single().followers.first().paused)
             assertTrue(state.value.active.isEmpty())
         }
     }

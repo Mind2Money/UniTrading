@@ -138,6 +138,7 @@ internal class CopyPlan(val source: Instrument, val dest: Instrument, val rule: 
         require(!rule.paused) { "跟随账户已暂停" }
         require(rule.protection == CopyProtection.PRICE) { "旧保护方式已停用，请重新确认跟随价格" }
         require(rule.size.supported) { "旧手数方式已停用，请重新设置" }
+        require(rule.size != CopySize.RATIO || rule.value in 1.0..1e6) { "跟单倍数不能小于 1" }
         require(srcTick.compareTo(dstTick) == 0 && from.pointValue > 0 && to.pointValue > 0 &&
             from.pointValue.isFinite() && to.pointValue.isFinite()) { "合约最小变动单位或乘数异常" }
         require(abs(from.pointValue / to.pointValue - 1.0) < 1e-7 &&

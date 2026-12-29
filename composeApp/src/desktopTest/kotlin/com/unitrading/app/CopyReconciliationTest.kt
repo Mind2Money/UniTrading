@@ -46,6 +46,10 @@ class CopyReconciliationTest {
         assertEquals(100L, projected.available(false, CopyLots()))
         assertEquals(400L, projected.available(true, CopyLots()))
         assertEquals(2500L, projected.available(true, CopyLots(), false))
+        val display = assertNotNull(doubled.limit(mapOf(a to leader, b to cap), setup.copy(symbol = "MNQH7"),
+            empty, CopyReservations()))
+        assertEquals(25, display.microRoom)
+        assertEquals(4, display.microRemaining)
     }
 
     @Test fun manualAndCachedCapsNeverRelaxKnownBrokerLimits() {
@@ -172,5 +176,66 @@ class CopyReconciliationTest {
         val summer = CopyCapacity(10, "test", at("2026-06-01T15:00:00Z"))
         assertFalse(summer.crossedTradingDay("NQU6", at("2026-06-01T21:59:00Z")))
         assertTrue(summer.crossedTradingDay("NQU6", at("2026-06-01T22:01:00Z")))
+    }
+
+    @Test fun editedReservationsTrackJustTheLatestQuantityIncludingImmediateRoundTrip() = runBlocking {
+        val key = CopyAccount("tdv","A")
+        val empty = AccountSnapshot("A", 10000000L)
+        val quotas = listOf(CopyQuota(10,10000))
+        val order = OrderRequest("NQH7", Side.BUY, OrderKind.LIMIT, 200L, 10000L)
+        for (later in listOf(100L,300L)) {
+            val entries = CopyReservations()
+            entries.reserve(key,empty,quotas,RiskCheck.Place(order)) {}!!.finish(TradeResult(true,"ok","entry"))
+            val working = empty.copy(orders = listOf(PendingOrder("entry",order,0)))
+            assertEquals(800L,entries.room(key,working,quotas,order))
+            val change = RiskCheck.Change("entry",10000L,later)
+            entries.reserve(key,working,quotas,change) {}!!.finish(TradeResult(false,"no"))
+            assertEquals(800L,entries.room(key,working,quotas,order))
+            entries.reserve(key,working,quotas,change) {}!!.finish(TradeResult(true,"ok","entry"))
+            assertEquals(1000L - maxOf(200L,later),entries.room(key,working,quotas,order))
+            val edited = working.copy(orders = listOf(PendingOrder("entry",order.copy(lotsHundredths=later),0,2)))
+            val stale = edited.copy(orders = listOf(edited.orders.single().copy(version = 1)))
+            assertTrue(entries.outstanding(key,stale) > 0L)
+            assertEquals(1000L-later,entries.room(key,edited,quotas,order))
+            assertEquals(0L,entries.outstanding(key,edited))
+            val entry = Execution("trade1","NQH7",Side.BUY,later,10000L,1,"entry")
+            val exit = entry.copy(id="trade2",orderId="exit",side=Side.SELL,timeMs=2)
+            val flat = empty.copy(executions=listOf(entry,exit))
+            assertEquals(1000L,entries.room(key,flat,quotas,order))
+        }
+    }
+
+    @Test fun unknownReceiptUsesVerifiedIdOnlyAndNeverExpiresOnItsOwn() = runBlocking {
+        val key = CopyAccount("tdv","A")
+        val empty = AccountSnapshot("A",10000000)
+        val ledger = CopyReservations()
+        val order = OrderRequest("NQH7",Side.BUY,OrderKind.MARKET,100)
+        for (id in listOf("known",null)) {
+            ledger.reserve(key,empty,listOf(CopyQuota(10,10000)),RiskCheck.Place(order)) {}!!
+                .finish(TradeResult(false,"timeout",id,CommandOutcome.UNKNOWN))
+        }
+        ledger.reconcileTerminal(key,empty) { _,_ -> null }
+        assertEquals(200L, ledger.outstanding(key,empty))
+        ledger.reconcileTerminal(key,empty) { _,id -> assertEquals("known",id); 0L }
+        assertEquals(100L, ledger.outstanding(key,empty))
+        assertTrue(ledger.uncertain(key,empty).single().contains("编号未知"))
+    }
+
+    @Test fun liveNewOrderTrialDoesNotSubtractTheHeldQuantityTwice() = runBlocking {
+        val source = Sandbox(CopyAccount("tdv","A"),tdv,BrokerEnvironment.LIVE)
+        val setup = CopyTrialSetup(tdv.symbol,mapOf(source.key to 10))
+        val hints = OrderCapacityCache(MemorySnapshotStore())
+        source.capacity = 1000L
+        val first = probeCopyLimit(source.key,source,source,hints,null,tdv,setup)
+        source.fill(400)
+        source.capacity = 600L
+        source.state.value = source.state.value.copy(balanceMicros=source.state.value.balanceMicros-1000)
+        val live = probeCopyLimit(source.key,source,source,hints,first,tdv,setup,liveRefresh=true)
+        val quota = assertNotNull(live.value.quota(tdv.symbol,10))
+        assertEquals(600L,quota.available(false,CopyLots(400)))
+        assertEquals(1000L,quota.available(false,CopyLots()))
+        source.capacity = 1000L
+        val capped = probeCopyLimit(source.key,source,source,hints,first,tdv,setup,liveRefresh=true)
+        assertEquals(10,capped.value.max)
     }
 }

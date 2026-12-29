@@ -69,11 +69,30 @@ internal class CopyController(
     private val signalFilter = CopySignalFilter()
     private val lastConnected = mutableMapOf<CopyAccount, AccountSnapshot>()
 
+    private var limitsDamaged = false
+
+    // Keep a small backup of explicit ceilings with the group. It is never a
+    // valid trial and can only tighten the result of a fresh broker check.
+    private fun List<StoredCopyLimit>.manualBackup() = mapNotNull { item ->
+        val max = item.manualCeiling ?: return@mapNotNull null
+        item.copy(value = CopyCapacity(max, "自定义 · 待核对", 1, valid = false),
+            brokerMax = null, userCeiling = max)
+    }
+
     private fun readFile(): CopyFile {
         val file = store.read(storageKey)?.let { Json.decodeFromString(CopyFile.serializer(), it) } ?: CopyFile()
+        limitsDamaged = false
         if (!file.separateLimits) return file
-        val limits = Json.decodeFromString<List<StoredCopyLimit>>(requireNotNull(store.read(limitsKey)))
-        return file.copy(limits = limits)
+        return try {
+            val limits = Json.decodeFromString<List<StoredCopyLimit>>(requireNotNull(store.read(limitsKey)))
+            require(limits.distinctBy { Triple(it.key, it.environment, it.contract) }.size == limits.size)
+            file.copy(limits = limits)
+        } catch (_: Exception) {
+            limitsDamaged = true
+            // Membership and risk exclusion belong to the primary configuration.
+            // Never let a broken trial cache turn a follower into an ordinary account.
+            file.copy(limits = file.limits.manualBackup(), separateLimits = false)
+        }
     }
 
     private suspend fun collectJournal() {
@@ -113,7 +132,11 @@ internal class CopyController(
             disk.groups.forEach { it.validateStored(disk.groups) }
             require(disk.limits.distinctBy { Triple(it.key, it.environment, it.contract) }.size == disk.limits.size)
             loaded = true
-            publish(if (disk.groups.isEmpty()) "" else "启动后默认暂停。请先核对券商挂单和仓位。")
+            publish(when {
+                limitsDamaged -> "额度缓存读取失败，已保留跟单组及风控互斥。请核对手动上限，重新试算或确认额度。"
+                disk.groups.isEmpty() -> ""
+                else -> "启动后默认暂停。请先核对券商挂单和仓位。"
+            })
         } catch (_: Exception) {
             loaded = false
             disk = CopyFile()
@@ -188,12 +211,14 @@ internal class CopyController(
     }
 
     private fun book(key: CopyAccount, setup: CopyTrialSetup?,
-                     prices: MutableMap<CopyRouteKey, CopyPositionPrices>? = null): CopyBook {
+                     prices: MutableMap<CopyRouteKey, CopyPositionPrices>? = null,
+                     closed: MutableMap<CopyAccount, List<ClosedTrade>>? = null): CopyBook {
         val broker = plugin(key) ?: return CopyBook()
         if (!broker.market.value.connected) return CopyBook()
         val snapshot = runCatching { broker.openSession(key.account).state.value }
             .getOrNull()?.takeIf { it.accountId == key.account } ?: return CopyBook()
         val result = runCatching { snapshot.copyBook(setup) }.getOrNull() ?: return CopyBook()
+        if (closed != null && result.complete && snapshot.trades.isNotEmpty()) closed[key] = snapshot.trades
         // Resolve decimals locally on the owning login. An incomplete or ambiguous
         // position has no display price. The execution and review paths skip this work.
         if (prices != null && result.complete) for (row in result.rows) {
@@ -208,7 +233,8 @@ internal class CopyController(
 
     private fun CopyView.withDisplayBooks(): CopyView {
         val prices = mutableMapOf<CopyRouteKey, CopyPositionPrices>()
-        val snapshots = books(prices)
+        val closed = mutableMapOf<CopyAccount, List<ClosedTrade>>()
+        val snapshots = books(prices, closed)
         val lost = disconnects.filter { (key, value) ->
             groups.any { g -> g.id == value.group && g.followers.any { it.account == key && !it.paused } }
         }.mapValues { (key, value) ->
@@ -216,7 +242,7 @@ internal class CopyController(
             if (snapshot == null || snapshots[key]?.complete != true) value else value.copy(
                 newFills = snapshot.executions.filter { it.id !in value.fillsBefore }.map { it.id })
         }
-        val next = copy(books = snapshots, positionPrices = prices, disconnects = lost)
+        val next = copy(books = snapshots, positionPrices = prices, disconnects = lost, closed = closed)
         return next.copy(alerts = signalFilter.update(next))
     }
 
@@ -241,9 +267,10 @@ internal class CopyController(
         record(text, event = CopyEvent(entry.time, text, CopyEventKind.DISCONNECT, g.id, child))
     }
 
-    private fun books(prices: MutableMap<CopyRouteKey, CopyPositionPrices>? = null) = disk.groups.flatMap { group ->
+    private fun books(prices: MutableMap<CopyRouteKey, CopyPositionPrices>? = null,
+                      closed: MutableMap<CopyAccount, List<ClosedTrade>>? = null) = disk.groups.flatMap { group ->
         val setup = setup(group)
-        group.members().map { key -> key to book(key, setup, prices) }
+        group.members().map { key -> key to book(key, setup, prices, closed) }
     }.toMap()
 
     private fun contracts() = disk.groups.map { it.master.broker }.distinct().associateWith { id ->
@@ -269,8 +296,8 @@ internal class CopyController(
         val setup = setup(g) ?: return@mapNotNull null
         val snapshot = runCatching { plugin(g.master)?.openSession(g.master.account)?.state?.value }.getOrNull()
         val limit = g.limit(cache, setup, snapshot, policy.reservations) ?: return@mapNotNull null
-        g.id to if (g.master in policy.manageOnly) limit.copy(
-            remaining = 0, miniRemaining = 0, microRemaining = 0) else limit
+        g.id to if (policy.restricted(state.value, g) != null) limit.copy(
+            remaining = 0, miniRemaining = 0, microRemaining = 0, miniRoom = 0, microRoom = 0) else limit
     }.toMap()
 
     private fun publish(message: String) {
@@ -304,8 +331,10 @@ internal class CopyController(
         if (persist) try {
             // Switch v1 to the sidecar only after the complete legacy cache was saved.
             if (limitsChanged || !disk.separateLimits) store.write(limitsKey, Json.encodeToString(limits))
-            if (configChanged || !disk.separateLimits || required && !limitsChanged)
-                store.write(storageKey, Json.encodeToString(next.copy(logs = emptyList(), limits = emptyList())))
+            if (configChanged || !disk.separateLimits || required && !limitsChanged ||
+                limitsChanged && limits.manualBackup() != disk.limits.manualBackup())
+                store.write(storageKey, Json.encodeToString(next.copy(logs = emptyList(), limits = limits.manualBackup())))
+            limitsDamaged = false
         } catch (_: Exception) {
             if (required) error("跟单配置保存失败，请检查本地存储")
             saveFailed = true
@@ -423,10 +452,10 @@ internal class CopyController(
             for (fill in snapshot.executions) if (fill.id !in history) firstSeen.putIfAbsent(fill.id, System.nanoTime())
         }
 
-        fun foreign(snapshot: AccountSnapshot, bound: Set<String>): Boolean =
-            snapshot.positions.any { it.symbol !in bound } ||
-                snapshot.orders.any { it.request.symbol !in bound } ||
-                snapshot.executions.any { it.id !in history && it.symbol !in bound }
+        fun newActivity(snapshot: AccountSnapshot, symbol: String): Boolean =
+            snapshot.positions.any { it.symbol == symbol } ||
+                snapshot.orders.any { it.request.symbol == symbol } ||
+                snapshot.executions.any { it.id !in history && it.symbol == symbol }
 
         fun arm(leader: Boolean) {
             admit(leader)
@@ -479,7 +508,7 @@ internal class CopyController(
     private fun endpoint(key: CopyAccount, symbol: String) = Participant(key).endpoint(symbol)
 
     private fun clearBindings(g: CopyGroup) {
-        val keys = g.members(true).toSet()
+        val keys = g.members().toSet()
         mutable.update { it.copy(bound = it.bound - keys, status = it.status - keys,
             routes = it.routes.filterKeys { route -> route.account !in keys }, startedGroups = it.startedGroups - g.id) }
     }
@@ -1172,6 +1201,34 @@ internal class CopyController(
                 }
             }
         }
+        val subscribed = pairs.mapTo(hashSetOf()) { it.dst.spec.symbol }
+        // Outside deliveries have no CopyLink. The account was verified flat at
+        // arm. Reconcile third-party positions using only its existing stream.
+        launch {
+            val owner = currentCoroutineContext().job
+            val exits = CopyOutside(child.session as GuardedAccountSession, queues.getValue(child.key.broker),
+                { code -> child.initial(code).fills },
+                { code ->
+                    owner.isActive && child.key !in policy.stopped && g.id in state.value.active &&
+                        main.current() && child.current() && compatible(child) &&
+                        main.session.state.value.holdingsComplete && main.plugin.market.value.tradingReady &&
+                        child.plugin.market.value.tradingReady && !setup.allows(code) &&
+                        !policy.reservations.hasUnsettled(child.key, child.session.state.value, code)
+                },
+                { code, id -> trace(g, CopyRouteKey(child.key, code), id, "范围外独立仓平仓", false) }
+            ) { code, detail, review ->
+                val text = "${g.name} · ${child.key.account} $code · $detail"
+                record(text, event = CopyEvent(System.currentTimeMillis(), text,
+                    if (review) CopyEventKind.REVIEW else CopyEventKind.INFO, g.id, child.key, code))
+            }
+            combine(child.session.state, main.session.state.map { it.holdingsComplete }.distinctUntilChanged(),
+                child.plugin.market.map { it.tradingReady }.distinctUntilChanged(),
+                main.plugin.market.map { it.tradingReady }.distinctUntilChanged()) { snapshot, _, _, _ -> snapshot }
+                .collect { snapshot ->
+                    if (snapshot.holdingsComplete && snapshot.accountId == child.key.account)
+                        exits.observe(snapshot, subscribed)
+                }
+        }
         // Once a route has stopped, its worker no longer inspects new trades.
         // Remember known exits and fills so an outside entry still pauses this follower.
         val stoppedBooks = mutableMapOf<String, CopyFrame>()
@@ -1184,7 +1241,7 @@ internal class CopyController(
                         before.orders.none { it.id == order.id } } ||
                         before.hasNewExposure(snapshot, symbol)
                 }
-                if (changed || child.foreign(snapshot, state.value.bound[child.key].orEmpty()))
+                if (changed)
                     interrupt(g.id, child.key, "检测到外部交易")
             }
         }
@@ -1275,13 +1332,17 @@ internal class CopyController(
                 check(compatible(child)) { "跟随账户金额保护发生变化" }
                 val snapshot = main.session.state.value
                 main.observe(snapshot)
-                if (snapshot.holdingsComplete && main.plugin.market.value.tradingReady) {
-                    for (position in snapshot.positions) {
-                        if (!setup.allows(position.symbol)) continue
-                        starters.remove(position.symbol)?.invoke()
+                val follower = child.session.state.value
+                if (snapshot.holdingsComplete && main.plugin.market.value.tradingReady && starters.isNotEmpty()) {
+                    for ((src, dst) in pairs) {
+                        val code = src.spec.symbol
+                        if (code in starters && (main.newActivity(snapshot, code) ||
+                                child.newActivity(follower, dst.spec.symbol))) starters.remove(code)?.invoke()
                     }
                 }
-                withTimeoutOrNull(250) { main.session.state.first { it !== snapshot } }
+                withTimeoutOrNull(250) {
+                    combine(main.session.state, child.session.state) { m, f -> m !== snapshot || f !== follower }.first { it }
+                }
             }
         } finally {
             for ((key, control) in installed) if (controls[key] === control) controls.remove(key)
@@ -1298,16 +1359,26 @@ internal class CopyController(
         var beforeGrowth = 0L
         var beforeFills = emptyList<Execution>()
         var sample: CopyReceipt? = null
-        fun audit(detail: String, kind: CopyEventKind, master: String? = null, fill: CopyReceipt? = null) {
+        fun channel(side: Participant) = when (side.plugin.descriptor.environment) {
+            BrokerEnvironment.REMOTE_DEMO, BrokerEnvironment.LIVE -> "TDV"
+            else -> "Rithmic"
+        }
+        val path = "${channel(main)} → ${channel(child)}"
+        fun audit(detail: String, kind: CopyEventKind, master: String? = null, fill: CopyReceipt? = null,
+                  action: CopyOperation? = fill?.action, sources: List<String> = fill?.sources.orEmpty(),
+                  reason: CopySkip? = null) {
             val text = "$route · $detail"
             record(text, event = CopyEvent(System.currentTimeMillis(), text, kind, g.id, child.key,
-                dst.spec.symbol, fill, master ?: fill?.masterFill))
+                dst.spec.symbol, fill, master ?: fill?.masterFill, leader = main.key, channel = path,
+                action = action, sources = sources, reason = reason))
         }
         val link = CopyLink(src, dst, CopyPlan(src.spec, dst.spec, rule), baseline, initial,
             {
                 routeJob.isActive && g.id in state.value.active && child.key !in policy.stopped &&
-                    !child.foreign(child.session.state.value, state.value.bound[child.key].orEmpty()) && compatible(child)
-            }, report, { note ->
+                    compatible(child)
+            }, { note ->
+                report(if (child.key in policy.manageOnly) "仅管理持仓 · 请核对后重启跟单组" else note)
+            }, { note ->
                 val fill = sample
                 sample = null
                 val kind = when {
@@ -1319,7 +1390,10 @@ internal class CopyController(
             },
             maxDelayMs = g.maxDelayMs, maxDriftTicks = g.maxDriftTicks,
             onReceipt = { sample = it },
-            onSkipped = { master, reason -> audit("未跟单 · $reason", CopyEventKind.SKIP, master) },
+            onMiss = { sources, action, reason ->
+                audit("未跟单 · $reason", CopyEventKind.SKIP, sources.firstOrNull(), action = action,
+                    sources = sources, reason = copySkip(reason))
+            },
             onIntent = { request, action, growth -> trace(g, key, request, action, growth) },
             busyChanged = { busy -> mutable.update {
                 it.copy(busyRoutes = if (busy) it.busyRoutes + key else it.busyRoutes - key)
@@ -1338,24 +1412,32 @@ internal class CopyController(
             },
             onlyManage = { reason -> routeState(key, CopyRouteMode.MANAGE, reason) },
             preflightGrowth = { if (dst.live) refreshBeforeEntry(g, child.key) },
-            reconciledFlat = { routeState(key, CopyRouteMode.READY) },
+            stillRestricted = { child.key in policy.manageOnly || main.key in policy.manageOnly },
+            reconciledFlat = {
+                if (child.key in policy.manageOnly) routeState(key, CopyRouteMode.MANAGE, "账户仍受限，请核对后重启跟单组")
+                else routeState(key, CopyRouteMode.READY)
+            },
             stoppedSnapshot = stoppedSnapshot,
             requireStop = g.requireStop,
             skipOpenCycle = baseline.position != null,
             confirmedTerminal = { orderId, filled ->
                 dst.plugin.copyTerminal(child.key, dst.spec.symbol, orderId) == filled
             })
-        val before = dst.frame()
-        check(before.clean() && initial.fills.toHashSet().containsAll(before.fills)) { "跟随合约已出现其他交易" }
+        // initial is the reviewed empty baseline. An outside fill may itself be
+        // the first activity that woke this route. Reconcile it against that baseline.
         bind(src, dst)
         if (main.key !in policy.manageOnly)
             status(main.key, "自动 · ${state.value.bound[main.key].orEmpty().joinToString()}")
         // A worker can start after the reviewed recovery action has published its result.
         // Matching is diagnostic and must not overwrite that confirmation.
         record("$route · 已匹配", notify = false)
-        if (dst.plugin.market.value.quotes[dst.spec.symbol] == null) {
+        if (dst.plugin.market.value.quotes[dst.spec.symbol] == null &&
+            dst.session.state.value.positions.none { it.symbol == dst.spec.symbol }) {
             report("等待 ${dst.spec.symbol} 报价")
-            waitForCopy("跟随合约缺少报价") { dst.plugin.market.value.quotes[dst.spec.symbol] != null }
+            waitForCopy("跟随合约缺少报价") {
+                dst.plugin.market.value.quotes[dst.spec.symbol] != null ||
+                    dst.session.state.value.positions.any { it.symbol == dst.spec.symbol }
+            }
         }
         while (currentCoroutineContext().isActive) {
             check(compatible(child)) { "账户保护设置已变更" }
@@ -1400,8 +1482,8 @@ internal class CopyController(
         }
     }
 
-    private fun CopyGroup.members(includeMaster: Boolean) =
-        followers.map { it.account } + if (includeMaster) listOf(master) else emptyList()
+    private fun CopyGroup.members(includeMaster: Boolean, includePaused: Boolean = false) =
+        followers.filter { includePaused || !it.paused }.map { it.account } + if (includeMaster) listOf(master) else emptyList()
 
     /** A click can re-arm only the affected contracts of running followers. A paused
      * account/group, a healthy sibling, and any new failure after the click are left alone. */
@@ -1413,6 +1495,12 @@ internal class CopyController(
             g.validate(disk.groups)
             val running = shown.runningFollowers[id].orEmpty()
             val results = mutableListOf<String>()
+            for (member in g.members()) {
+                reconcile(member)
+                val current = localSnapshot(member) ?: continue
+                for (pending in policy.reservations.uncertain(member, current))
+                    results += "${member.account} $pending 在途未确认，保留额度，请核对券商终态，勿重复下单"
+            }
             for (follower in g.followers) {
                 val key = follower.account
                 val snapshot = book(key, setup(g))
@@ -1447,7 +1535,7 @@ internal class CopyController(
     }
 
     fun flatten(id: String, includeMaster: Boolean, confirmed: Map<CopyAccount, Set<String>>? = null,
-                approved: Map<CopyAccount, CopyBook>? = null) {
+                approved: Map<CopyAccount, CopyBook>? = null, includePaused: Boolean = false) {
         val shown = state.value
         reviewed(id) {
             val g = group(id)
@@ -1455,7 +1543,8 @@ internal class CopyController(
             g.validate(disk.groups)
             val setup = requireNotNull(setup(g)) { "没有已核对的跟单合约，请到交易通道核对" }
             require(setup == shown.trialSetups[id]) { "跟单范围已变化" }
-            val members = g.members(includeMaster)
+            require(!includePaused || approved != null && confirmed != null) { "请先逐一核对已暂停账户" }
+            val members = g.members(includeMaster, includePaused)
             val live = state.value.copy(books = books())
             require(approved == null || members.all { approved[it] == live.books[it] }) {
                 "持仓或挂单已变化，请重新核对后确认"

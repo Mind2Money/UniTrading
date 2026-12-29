@@ -67,7 +67,11 @@ internal class CopySignalFilter {
             if (!lost && account !in view.runningFollowers[g.id].orEmpty()) continue
             val follower = view.books[account] ?: continue
             if (!follower.complete) continue
-            for (row in follower.rows.filter { it.inScope && it.net != 0L }) {
+            for (row in follower.rows.filter { it.net != 0L }) {
+                if (!row.inScope) {
+                    if (!lost) flag(CopyRouteKey(account, row.symbol), CopyProblem.EXTERNAL, delayed = true)
+                    continue
+                }
                 val key = CopyRouteKey(account, row.symbol)
                 if (key in view.busyRoutes) continue
                 val delivery = copyDelivery(row.symbol) ?: continue

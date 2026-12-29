@@ -92,7 +92,14 @@ internal class DesktopCopyPolicy(
         }
     }
 
+    fun restricted(view: CopyView, g: CopyGroup): CopyAccount? =
+        g.master.takeIf { it in manageOnly } ?: g.followers.firstOrNull {
+            !it.paused && it.account in view.runningFollowers[g.id].orEmpty() && it.account in manageOnly
+        }?.account
+
     private fun CopyView.budgets(g: CopyGroup): Collection<CopyQuota> {
+        // Leader writes use restrictionFor. A sibling's reject must not cancel
+        // another follower's dispatch for an already confirmed leader fill.
         if (g.master in manageOnly) return emptyList()
         val setup = trialSetups[g.id] ?: return emptyList()
         return g.quotas(capacities, setup)?.values?.toList().orEmpty()
@@ -123,6 +130,7 @@ internal class DesktopCopyPolicy(
         val setup = trialSetups[g.id]
         if (setup != null && !setup.leaderBindingCurrent(g, symbol)) return COPY_BINDING_CHANGED
         if (setup?.allows(symbol) != true) return setup.restriction()
+        restricted(this, g)?.let { return "${it.account} 仅管理持仓，请暂停并核对后重启跟单组" }
         val child = suspendedRoute(g, symbol) ?: return null
         return "${child.account} 的 $symbol 跟单异常，请先核对并恢复该合约"
     }

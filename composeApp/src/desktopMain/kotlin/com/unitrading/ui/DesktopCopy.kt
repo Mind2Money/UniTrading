@@ -175,12 +175,13 @@ internal data class CopyReview(
     val bindings: List<CopyChoice?>,
     val bound: Map<CopyAccount, Set<String>>,
     val reviewedBooks: Map<CopyAccount, CopyBook> = emptyMap(),
+    val includePaused: Boolean = false,
 ) {
     fun current(view: CopyView): Boolean {
         if (group !in view.groups) return false
         if (action == CopyAction.REMOVE) return group.id !in view.active
         if (group.needsReview || (action == CopyAction.START && group.id in view.active)) return false
-        val latest = view.review(action, group)
+        val latest = view.review(action, group, includePaused)
         // Positions change while the dialog is open. Recheck them live without unpinning identity.
         fun identities(rows: List<CopyChoice?>) = rows.map { it?.copy(exposure = CopyExposure.FLAT) }
         return bound == latest.bound && reviewedBooks == latest.reviewedBooks && identities(bindings) == identities(latest.bindings)
@@ -221,16 +222,19 @@ private fun CopyChoice?.startIssue(leader: Boolean) =
     if (this?.ready == true && !blocked && (if (leader) exposure.leaderReady else !conflict && exposure == CopyExposure.FLAT))
         null else CopyStartIssue(this, leader)
 
-internal fun CopyView.review(action: CopyAction, group: CopyGroup): CopyReview {
+internal fun CopyView.review(action: CopyAction, group: CopyGroup, includePaused: Boolean = false): CopyReview {
     val members = listOf(group.master) + group.followers.map { it.account }
     val choices = members.map { key ->
         accounts.find { it.account == key }?.copy(balanceMicros = null, risk = "")
     }
-    val targets = if (action == CopyAction.FOLLOWERS) members.drop(1) else members
     val flatten = action == CopyAction.FOLLOWERS || action == CopyAction.ALL
+    val targets = members.filter { key ->
+        (action != CopyAction.FOLLOWERS || key != group.master) &&
+            (!flatten || includePaused || group.followers.none { it.account == key && it.paused })
+    }
     val symbols = if (flatten) targets.associateWith { reviewSymbols(it) }.filterValues { it.isNotEmpty() }
         else bound.filterKeys { it in targets }
-    return CopyReview(action, group, choices, symbols, if (flatten) books.filterKeys { it in targets } else emptyMap())
+    return CopyReview(action, group, choices, symbols, if (flatten) books.filterKeys { it in targets } else emptyMap(), includePaused)
 }
 
 // The dock is part of the workspace. Inherit its surface, including custom light and dark colours.
@@ -247,7 +251,9 @@ internal fun DesktopCopyPanel(controller: CopyController, close: () -> Unit) {
         review = view.review(action, group)
     }
     review?.let { snapshot ->
-        CopyActionReview(snapshot, view, onDismiss = { review = null }) { setup ->
+        CopyActionReview(snapshot, view, onDismiss = { review = null }, togglePaused = {
+            review = view.review(snapshot.action, snapshot.group, it)
+        }) { setup ->
             val latest = controller.state.value
             if (!snapshot.current(latest) || (snapshot.action == CopyAction.START &&
                     (setup == null || !latest.review(CopyAction.START, snapshot.group).canStart() ||
@@ -258,8 +264,8 @@ internal fun DesktopCopyPanel(controller: CopyController, close: () -> Unit) {
             when (snapshot.action) {
                 CopyAction.START -> controller.start(id, requireNotNull(setup))
                 CopyAction.REMOVE -> controller.remove(id)
-                CopyAction.FOLLOWERS -> controller.flatten(id, false, snapshot.bound, snapshot.reviewedBooks)
-                CopyAction.ALL -> controller.flatten(id, true, snapshot.bound, snapshot.reviewedBooks)
+                CopyAction.FOLLOWERS -> controller.flatten(id, false, snapshot.bound, snapshot.reviewedBooks, snapshot.includePaused)
+                CopyAction.ALL -> controller.flatten(id, true, snapshot.bound, snapshot.reviewedBooks, snapshot.includePaused)
             }
         }
     }
@@ -630,12 +636,20 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
             DividerLine()
             CopyIdentity(f.account, child, follower = true, showRole = true)
             Text(t.detail(f))
+            IndependentPositionWarning(t)
             ReviewNote(t.stopRule(g.requireStop), if (g.requireStop) c.Muted else c.Caution)
             ReviewNote(t("主账户须空仓，可保留跟单范围内且未超额度的入场挂单。此跟随账户须空仓且无挂单。只跟随恢复后的成交，止盈止损跟随主账户价格。",
                 "The leader must be flat but may keep in-scope entry orders within the group limit. This follower must be flat with no orders. Only subsequent fills are copied, using the leader’s stop and target prices."))
             issue?.let { ReviewNote(it.message(t), c.Loss) }
         }
     }
+}
+
+@Composable
+private fun IndependentPositionWarning(t: CopyWords) {
+    ReviewNote(t("跟随账户请专用于跟单。运行期间，第三方独立开仓会自动平仓，范围外合约也适用。同合约同方向仅减掉超出跟单目标的部分。",
+        "Use dedicated followers. Independent positions opened elsewhere are closed automatically, including other contracts. Only excess size is reduced on a same-direction addition."),
+        TradingColors.Caution)
 }
 
 internal fun copyBalance(micros: Long?): String = micros?.let {
@@ -750,7 +764,8 @@ private fun CopyView.trialChoices(group: CopyGroup): List<Instrument> =
 private data class TrialSelection(val row: Instrument, val execution: Instrument)
 
 @Composable
-internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () -> Unit, confirm: (CopyTrialSetup?) -> Unit) {
+internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () -> Unit,
+                              togglePaused: (Boolean) -> Unit = {}, confirm: (CopyTrialSetup?) -> Unit) {
     val t = copyWords()
     val g = review.group
     val starting = review.action == CopyAction.START
@@ -809,13 +824,22 @@ internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () 
             CopyAction.REMOVE -> t("删除本地跟单组后，账户额度缓存、持仓和委托均保留。", "Deletes the group. Cached limits, positions and orders stay unchanged.")
             CopyAction.START -> t("主账户须空仓，可保留跟单范围内且未超额度的入场挂单。只跟随启动后的成交，不复制挂单、不补历史成交。参与跟随的账户须空仓且无挂单，已暂停的账户将跳过。",
                 "The leader must be flat but may keep in-scope entry orders within the group limit. Only subsequent fills are copied. Working orders and past fills are skipped. Active followers must be flat with no orders. Paused followers are skipped.")
-            CopyAction.ALL -> t("平掉所列合约的持仓，含已暂停账户。保留主账户入场挂单，运行中的跟单继续，后续成交仍会跟随。已暂停账户不会恢复。请核对通道回报。",
-                "Close the listed positions, including paused accounts. Leader entry orders are kept. Active followers continue on future fills. Paused followers stay paused. Check broker reports.")
-            CopyAction.FOLLOWERS -> t("将暂停整组，撤销跟随账户范围内的入场挂单并平仓，包含已暂停账户和手动交易。主账户保持不变。",
-                "Pause copying, cancel in-scope follower entries and close follower positions, including paused accounts. Leader orders and positions stay unchanged.")
+            CopyAction.ALL -> t("平掉所列账户在跟单范围内的持仓。保留主账户入场挂单，运行中的跟单继续，后续成交仍会跟随。已暂停账户不会恢复。请核对通道回报。",
+                "Close the listed positions in scope. Leader entry orders are kept. Active followers continue on future fills. Paused followers stay paused. Check broker reports.")
+            CopyAction.FOLLOWERS -> t("将暂停整组，撤销所列跟随账户范围内的入场挂单并平仓，含手动交易。主账户保持不变。",
+                "Pause copying, cancel in-scope follower entries and close the listed follower positions, including manual trades. Leader orders and positions stay unchanged.")
         }
         ReviewNote(warning, if (starting) TradingColors.Muted else TradingColors.Loss)
+        if (flatten && g.followers.any { it.paused }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Checkbox(review.includePaused, togglePaused,
+                    Modifier.testTag("copy-flatten-include-paused"))
+                Text(t("本次也处理已暂停的跟随账户，操作后仍暂停", "Include paused followers this time. They will stay paused."),
+                    color = TradingColors.Caution, style = MaterialTheme.typography.bodySmall)
+            }
+        }
         if (starting && same) {
+            IndependentPositionWarning(t)
             ReviewNote(t.stopRule(g.requireStop), if (g.requireStop) TradingColors.Muted else TradingColors.Caution)
             ReviewNote(t("新增第二条保护时，交易通道可能先撤原单再提交止盈止损组合，期间会短暂无保护。请核对回报。",
                 "Adding a second exit may briefly leave the position unprotected while the broker replaces the first order with an OCO pair. Check the reports."))
@@ -864,7 +888,7 @@ internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () 
                 inputs = members.associateWith { inputs.getValue(g.master) }
             }) { inputs = inputs + (g.master to it) }
         }
-        g.followers.forEach { follower ->
+        g.followers.filter { !flatten || review.includePaused || !it.paused }.forEach { follower ->
             DividerLine()
             CopyAccountRow(preview, follower.account, follower.symbol, follower, flatten, limit = preview.limits[g.id])
             if (starting && same) CopyRatioField(follower.account, inputs.getValue(follower.account)) {

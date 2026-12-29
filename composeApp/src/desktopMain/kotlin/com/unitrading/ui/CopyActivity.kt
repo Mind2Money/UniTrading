@@ -32,7 +32,7 @@ internal fun CopyActivity(view: CopyView, save: (CopyPreferences) -> Unit) {
     val rows = remember(view.events, view.logs, query, issues, linked) {
         val events = view.events.ifEmpty { view.logs.map { legacyCopyEvent(it, System.currentTimeMillis()) } }
         val match = linked
-        if (match != null) events.filter { it.group == match.first && it.masterFill == match.second }
+        if (match != null) events.filter { it.group == match.first && (it.masterFill == match.second || match.second in it.sources) }
         else events.filter { it.matches(query, issues) }
     }
     // A new query starts at the top. Do not request an imperative scroll during composition.
@@ -72,6 +72,26 @@ internal fun CopyActivity(view: CopyView, save: (CopyPreferences) -> Unit) {
                 Modifier.padding(bottom = 6.dp), color = c.Muted, style = type.bodySmall)
             linked?.let { match ->
                 TextButton({ linked = null }) { Text(t("主成交 ${match.second} · 返回全部", "Leader fill ${match.second} · Back")) }
+                val group = view.groups.singleOrNull { it.id == match.first }
+                val accounts = (group?.followers.orEmpty().map { it.account } + rows.mapNotNull { it.account }).distinct()
+                for (account in accounts) {
+                    val name = view.accounts.find { it.account == account }?.alias?.takeIf(String::isNotBlank) ?: account.account
+                    val receipts = rows.filter { it.account == account }
+                    val results = receipts.mapNotNull { row ->
+                        val r = row.receipt
+                        when {
+                            row.kind == CopyEventKind.SKIP -> t("未跟", "Skipped")
+                            r != null && r.cumulative == r.requested -> t("已成交", "Filled") + " ${r.requested / 100}"
+                            else -> null
+                        }
+                    }.distinct()
+                    val summary = when {
+                        results.isNotEmpty() -> results.joinToString(" / ")
+                        receipts.any { it.receipt != null } -> t("部分成交", "Partial")
+                        else -> t("暂无确认结果", "No confirmed result")
+                    }
+                    Text("$name  ·  $summary", color = c.Ink, style = type.bodySmall)
+                }
             }
             if (rows.isEmpty()) Text(t("没有符合条件的记录", "No matching events"),
                 Modifier.padding(top = 12.dp), style = type.bodyMedium, color = c.Muted)
@@ -90,7 +110,7 @@ internal fun CopyActivity(view: CopyView, save: (CopyPreferences) -> Unit) {
                     }
                 }
             }
-            e.masterFill?.takeIf { it.isNotBlank() && linked == null }?.let { id ->
+            if (linked == null) for (id in e.sources.ifEmpty { listOfNotNull(e.masterFill) }.filter { it.isNotBlank() }.distinct()) {
                 TextButton({ linked = e.group to id }, Modifier.height(32.dp), contentPadding = PaddingValues(0.dp)) {
                     Text(t("查看主成交 $id 的全部跟随结果", "All results for leader fill $id"), style = type.labelMedium)
                 }

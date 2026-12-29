@@ -42,7 +42,8 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: B
             val mini = if (open.any { !isCopyMicro(it) }) cap.miniRemaining else 0
             val micro = if (open.any { isCopyMicro(it) }) cap.microRemaining else 0
             cap.copy(remaining = if (isCopyMicro(setup.symbol)) micro else mini,
-                miniRemaining = mini, microRemaining = micro)
+                miniRemaining = mini, microRemaining = micro,
+                miniRoom = if (mini > 0) cap.miniRoom else 0, microRoom = if (micro > 0) cap.microRoom else 0)
         }
     }
     Column(Modifier.fillMaxWidth().testTag("copy-limits-${group.id}").padding(12.dp, 8.dp),
@@ -90,6 +91,7 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: B
                 if (setup.scope.size == 1 || setup.scope.none { isCopyMicro(it) }) {
                     Row(Modifier.fillMaxWidth()) {
                         LimitMetric("max", t("组上限（张）", "Limit (contracts)"), limit.max, true)
+                        LimitMetric("room", t("剩余额度", "Room"), if (isCopyMicro(setup.symbol)) limit.microRoom else limit.miniRoom)
                         LimitMetric("remaining", t("单次可开（张）", "Per order"), limit.remaining, true)
                     }
                 } else {
@@ -112,6 +114,7 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: B
                             trackColor = c.Selection)
                     }
                     LimitUnits("max", t("组上限", "Limit"), limit.miniMax, limit.microMax)
+                    LimitUnits("room", t("剩余额度", "Room"), limit.miniRoom, limit.microRoom)
                     LimitUnits("remaining", t("单次可开", "Per order"), limit.miniRemaining, limit.microRemaining)
                     limit.usageDetail?.let { detail ->
                         if (limit.miniRemaining == detail.mini.contracts)
@@ -292,6 +295,10 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
                 Text(t("$unit · 券商 $broker   手动 $cap   生效 $applied 张",
                     "$unit · Broker $broker   Manual $cap   Effective $applied"),
                     Modifier.testTag("copy-limit-breakdown"), style = MaterialTheme.typography.bodyMedium, color = c.Ink)
+            }
+            cached.probedAdditional?.let { quantity ->
+                ReviewNote(t("上次试算可新增 $quantity 张。当前可开量还会扣除挂单和在途委托，并受整组额度限制。",
+                    "Last trial allowed $quantity additional contracts. Working orders, pending requests and group limits also apply."))
             }
             cached.rms?.let { rms ->
                 ReviewNote(t("通道换算  1 Mini = ${rms.ratio} Micro，未识别比例时按 1 计算。",

@@ -52,7 +52,9 @@ internal data class CopyLegDraft(
     fun follower(t: CopyWords, paused: Boolean): CopyFollower {
         val amount = when (size) {
             CopySize.SAME -> 1.0
-            CopySize.RATIO -> value.toBigDecimalOrNull()?.toDouble()
+            CopySize.RATIO -> requireNotNull(value.toBigDecimalOrNull()?.takeIf {
+                it >= java.math.BigDecimal.ONE && it <= java.math.BigDecimal("1000000")
+            }?.toDouble()) { t("跟单倍数须为 1 至 1000000", "Enter a multiple from 1 to 1000000") }
             else -> throw IllegalArgumentException(t("请重新选择手数方式", "Choose a new sizing method"))
         }
         return CopyFollower(requireNotNull(account) { t("请选择跟随账户", "Choose a follower") }, COPY_AUTO, size,
@@ -249,8 +251,8 @@ private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, pa
             if (f.size == CopySize.RATIO) CopyNumber(t("倍数", "Multiple"), f.value,
                 Modifier.weight(1f), "$tag-value") { change(f.copy(value = it)) }
         }
-        if (f.size == CopySize.RATIO) Text(t("按主账户净仓乘倍数，向零取整。",
-            "Multiply the leader’s net position and round toward zero."), color = c.Muted, style = MaterialTheme.typography.bodySmall)
+        if (f.size == CopySize.RATIO) Text(t("倍数至少为 1。按主账户净仓乘倍数，向零取整。",
+            "Minimum 1×. Multiply the leader’s net position and round toward zero."), color = c.Muted, style = MaterialTheme.typography.bodySmall)
         if (f.max != null) {
             AlertInput(t("原跟单上限（张）", "Previous follower cap"), "$tag-max", f.max, numeric = true,
                 labelAction = {
