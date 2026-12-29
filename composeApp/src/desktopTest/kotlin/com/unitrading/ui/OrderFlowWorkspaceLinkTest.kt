@@ -92,6 +92,75 @@ class OrderFlowWorkspaceLinkTest {
             }
         }
 
+    @Test fun orderFlowPublishesBothMarginsAndRefreshesOnlyWhileItOwnsThePointer() =
+        runDesktopComposeUiTest(width = 960, height = 520) {
+            val work = ChartSyncWorkspace()
+            val link = ChartPaneSynchronization(work, "flow", ChartSyncSettings(crosshair = true))
+            val nav = FlowTime(true).apply { adopt(bars, ChartViewport(40.0, -6.0)) }
+            val cursor = FlowCursor()
+            val data = FlowView(FlowQuery(Timeframe.M5), candles = bars)
+            cursor.priceRange = FlowScale().range(9000.0, 11000.0)
+            val times = bars.map { it.timeMs }
+            setContent {
+                CompositionLocalProvider(LocalFlowSync provides link, LocalFlowTicker provides "NQH7") {
+                    TradingTheme {
+                        linkedFlowWindow(data, nav, cursor, nav.window(times, 40, maximum = 120))
+                    }
+                }
+            }
+            fun check(index: Int, price: Long?) {
+                val linked = assertNotNull(work.cursor)
+                assertEquals("flow", linked.chart)
+                assertEquals(start + step * index, linked.time)
+                assertEquals(price, linked.price)
+                assertEquals(index, linked.slotIn(bars, step, null, "MNQH7"))
+                assertNull(work.view)
+            }
+            runOnIdle {
+                cursor.point = FlowPointer("price", .5f / 40, .5f)
+                check(-4, 10000L)
+                cursor.point = FlowPointer("cvd", 38.5f / 40, .4f)
+                check(34, null)
+                cursor.point = FlowPointer("price", 39.5f / 40, .5f)
+                check(35, 10000L)
+                cursor.priceRange = FlowScale().range(9200.0, 11000.0)
+            }
+            runOnIdle {
+                check(35, 10100L)
+                nav.adopt(bars, ChartViewport(40.0, -8.0))
+            }
+            runOnIdle {
+                check(37, 10100L)
+                work.point(LinkedChartCursor("another", "MNQH7", start - 15 * step, 10000L))
+            }
+            runOnIdle {
+                val received = assertNotNull(cursor.point)
+                assertEquals(0f, received.x)
+                assertEquals(start - 15 * step, received.projectedTime)
+                assertNull(received.barIndex(FlowAxis(30)))
+                cursor.clear("price")
+                assertEquals("another", work.cursor?.chart)
+                work.clearCursor()
+            }
+            runOnIdle { assertNull(cursor.point) }
+        }
+
+    @Test fun projectedTimesLeaveSessionGapsEmptyAndDontPointAtAnEdgeCandle() {
+        val axis = FlowAxis(bars.size)
+        fun follow(time: Long, candles: List<Candle> = bars) =
+            LinkedChartCursor("other", "ESH7", time, 10000L)
+                .toFlowPointer(candles, step, "NQH7", 0, axis, null, false)
+        val future = assertNotNull(follow(start + 70 * step))
+        assertEquals("time", future.origin)
+        assertEquals(1f, future.x)
+        assertNull(future.barIndex(axis))
+        assertEquals(start + 70 * step, future.timeOn(axis, step) { error("no candle in empty space") })
+        assertNull(follow(start + 10 * step, bars.filterIndexed { i, _ -> i != 10 }))
+        val normal = assertNotNull(follow(start + step))
+        assertEquals(1, normal.barIndex(axis))
+        assertNull(normal.projectedTime)
+    }
+
     @Test fun stableBoundsFollowBreakoutsWithoutPullingTheOppositeEdge() {
         var bounds = FlowBounds(100.0, 200.0)
         var changes = 0

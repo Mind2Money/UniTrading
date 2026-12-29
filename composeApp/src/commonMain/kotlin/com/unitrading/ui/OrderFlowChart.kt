@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -41,6 +42,8 @@ internal class FlowChartActions(
     val legend: ChartChrome, val pickSide: ((Side) -> Unit)?,
 )
 internal val LocalFlowChart = compositionLocalOf<FlowChartActions?> { null }
+internal data class FlowWatermark(val visible: Boolean = true, val phone: Boolean = false)
+internal val LocalFlowWatermark = compositionLocalOf { FlowWatermark() }
 
 @Composable
 internal fun FlowDrawingTools(actions: FlowChartActions, modifier: Modifier = Modifier) {
@@ -107,8 +110,23 @@ internal fun FlowPriceSurface(
     modifier: Modifier = Modifier.fillMaxSize(), reset: () -> Unit, content: @Composable BoxScope.() -> Unit,
 ) {
     val chart = LocalFlowChart.current
+    // Only time-based price panes have an interval. Keep this independent of trading access
+    // and behind the plot content, so the watermark never claims a gesture or covers a label.
+    val watermark = LocalFlowWatermark.current
+    val surface = if (axis != null && watermark.visible) {
+        val ticker = LocalFlowTicker.current ?: spec.symbol
+        val text = LocalLanguage.current.render(chartWatermarkText(ticker, data.query.period, null, false))
+        val colors = TradingColors
+        val measure = rememberTextMeasurer(cacheSize = 2)
+        modifier.drawBehind {
+            val plot = Rect(left.toPx(), top.toPx(), size.width - right.toPx(), size.height - bottom.toPx())
+            if (plot.width > 1f && plot.height > 1f) clipRect(plot.left, plot.top, plot.right, plot.bottom) {
+                drawChartWatermark(text, plot, watermark.phone, colors, measure)
+            }
+        }
+    } else modifier
     if (chart == null || spec.executionSymbol != chart.symbol) {
-        Box(modifier, content = content)
+        Box(surface, content = content)
         return
     }
     val trades = LocalFlowTrades.current
@@ -129,7 +147,7 @@ internal fun FlowPriceSurface(
         }
         onDispose { drawings.detachOrderHandler(owner); drawings.cancelPointerGesture() }
     }
-    BoxWithConstraints(modifier.clipToBounds().testTag("flow-price-surface")) {
+    BoxWithConstraints(surface.clipToBounds().testTag("flow-price-surface")) {
         val plot = with(density) { Rect(left.toPx(), top.toPx(),
             constraints.maxWidth - right.toPx(), constraints.maxHeight - bottom.toPx()) }
         if (plot.width <= 1f || plot.height <= 1f) return@BoxWithConstraints

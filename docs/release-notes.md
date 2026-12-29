@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 普通 K 线和订单流之间的十字光标在首根 K 线之前、末根 K 线之后继续同步。时间超出另一屏的显示范围时，边缘标注时间和方向，不移动图表。留白处不生成 K 线或成交。
+- 订单流气泡图、网格和足迹图的主绘图区沿用当前布局的水印开关，显示本图品种和周期。
 - 同时打开多个云布局时，保存和重新加载只处理目标标签页及其分屏的图表视图、品种、价格轴和交易时段。切换标签页后，过期的加载结果不会覆盖当前布局。
 - 水平射线和普通射线的文字支持九宫格定位。选择「自动」可恢复原有位置。
 - 改善桌面标签页切换，点击时轻微移动鼠标也能选中标签页。拖动排序和拆窗仍然可用。
@@ -49,6 +51,8 @@
 
 ## English
 
+- Linked crosshairs between candles and order flow now follow the pointer before the first bar and beyond the last. Off-screen times appear at the chart edge with a direction arrow. The view stays in place and empty slots contain no fabricated trades or bars.
+- Bubble, grid and footprint price panes now use the current layout’s watermark setting to show their own symbol and interval.
 - Saving or reloading an open cloud layout keeps chart views, symbols, price axes and trading sessions scoped to that tab and its panes. Stale responses cannot overwrite a different active layout.
 - Position horizontal and sloped ray labels using a nine-position grid. Choose Auto to restore the original placement.
 - Desktop tabs accept clicks with slight pointer movement while retaining drag-to-reorder and drag-to-detach.

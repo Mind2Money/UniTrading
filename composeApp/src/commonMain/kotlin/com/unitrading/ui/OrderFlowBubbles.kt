@@ -242,7 +242,7 @@ internal fun BubbleChart(
                         if (legend != null) {
                             // Only the title shares a row with the statistics. OHLC can use the space below.
                             Box(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 12.dp, end = priceAxisWidth + 8.dp)) {
-                                val slot = cursor.point?.let { axis.index(it.x) } ?: shown.lastIndex
+                                val slot = cursor.point?.barIndex(axis) ?: shown.lastIndex
                                 legend(win.start + slot, (bubbleLegendWidth(chartWidth, priceAxisWidth) - 8.dp).coerceAtLeast(0.dp))
                             }
                         }
@@ -662,6 +662,8 @@ private fun BubblePlot(
     }
 }
 
+internal val FlowCursorTime = SemanticsPropertyKey<Long>("FlowCursorTime")
+
 /** One horizontal axis for the complete stack, using exactly the price pane's time transform. */
 @Composable
 private fun BubbleTimeAxis(
@@ -674,28 +676,34 @@ private fun BubbleTimeAxis(
     val measure = rememberTextMeasurer(cacheSize = 64)
     val font = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
     val inner = 1f - 2 * inset
+    fun stamp(point: FlowPointer) = point.timeOn(track, frame.millis) { bars[it].timeMs }
     Canvas(modifier.background(colors.Chart).clipToBounds().testTag("flow-study-time-axis")
+        .semantics { if (bars.isNotEmpty()) cursor.point?.let { this[FlowCursorTime] = stamp(it) } }
         .flowGestures(right = axis, bottom = timeAxisHeight,
             onZoom = { factor, x, _ -> window.zoom(factor, ((x - inset) / inner).coerceIn(0f, 1f)) },
             onValueZoom = { _, _ -> }, onPan = { dx, _, _ -> window.pan(dx / inner) }, onReset = reset)) {
         val w = size.width - axis.roundToPx()
         if (w <= 0f || bars.isEmpty()) return@Canvas
         drawLine(colors.Border, Offset.Zero, Offset(size.width, 0f), 1f)
-        fun label(i: Int, active: Boolean) {
-            val time = bars[i].timeMs
-            val long = if (active) measure.measure(com.unitrading.chart.crosshairTimeLabel(time, frame, zone.zoneId, language),
-                font, softWrap = false) else null
-            val layout = long?.takeIf { it.size.width + 8.dp.toPx() <= w }
-                ?: measure.measure(zone.flowClock(time, frame.isSeconds), font, softWrap = false)
+        fun label(time: Long, fx: Float, pointer: FlowPointer? = null) {
+            val active = pointer != null
+            val long = pointer?.let {
+                measure.measure(it.withDirection(com.unitrading.chart.crosshairTimeLabel(time, frame, zone.zoneId, language)),
+                    font, softWrap = false)
+            }
+            val layout = long?.takeIf { it.size.width + 8.dp.toPx() <= w } ?: run {
+                val short = zone.flowClock(time, frame.isSeconds)
+                measure.measure(pointer?.withDirection(short) ?: short, font, softWrap = false)
+            }
             val width = layout.size.width + 8.dp.toPx()
-            val x = w * track.x(i) - width / 2
+            val x = w * fx - width / 2
             if (!active && (x < 0f || x + width > w)) return
             val left = x.coerceIn(0f, (w - width).coerceAtLeast(0f))
             if (active) drawRect(colors.Ink, Offset(left, 0f), Size(width, size.height))
             drawText(layout, if (active) colors.Chart else colors.Muted,
                 Offset(left + 4.dp.toPx(), (size.height - layout.size.height) / 2))
         }
-        for (i in timeTicks) label(i, false)
-        cursor.point?.let { track.index(it.x) }?.let { label(it, true) }
+        for (i in timeTicks) label(bars[i].timeMs, track.x(i))
+        cursor.point?.let { label(stamp(it), it.plotX(track), it) }
     }
 }

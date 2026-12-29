@@ -97,7 +97,7 @@ internal fun FlowPanes(
                             val origin = left + (right - left) * track.left
                             drawIndicatorPanes(
                                 listOf(pane), indicators.candles, range,
-                                cursor?.point?.let { track.index(it.x) }?.let { range.first + it }
+                                cursor?.point?.barIndex(track)?.let { range.first + it }
                                     ?: readoutIndex.coerceIn(range), indicators.instrument,
                                 left, right, listOf(IndicatorPaneBounds(pane.config.id, 0f, size.height)),
                                 step, text, style, c, axisLeft, periodMs = indicators.period,

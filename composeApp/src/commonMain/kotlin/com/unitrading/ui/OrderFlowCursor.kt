@@ -15,10 +15,28 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unitrading.chart.cursorSlotX
 import kotlin.math.roundToLong
 
 // Normalized coordinates keep the panels aligned across different axes and DPI settings.
-internal data class FlowPointer(val origin: String, val x: Float, val y: Float)
+internal data class FlowPointer(val origin: String, val x: Float, val y: Float, val projectedTime: Long? = null) {
+    // An off-screen time belongs to neither the first nor the last visible candle.
+    fun barIndex(axis: FlowAxis): Int? = if (projectedTime == null) axis.index(x) else null
+    fun plotX(axis: FlowAxis): Float = if (projectedTime != null) x
+        else cursorSlotX(axis.x(axis.slot(x)), axis.step, 0f, 1f) ?: x
+    fun timeOn(axis: FlowAxis, period: Long, barTime: (Int) -> Long): Long {
+        projectedTime?.let { return it }
+        val slot = axis.slot(x)
+        val nearest = slot.coerceIn(0, axis.count - 1)
+        return barTime(nearest) + (slot - nearest) * period
+    }
+    fun withDirection(text: String) = when {
+        projectedTime == null -> text
+        x <= 0f -> "← $text"
+        x >= 1f -> "$text →"
+        else -> text
+    }
+}
 
 @Stable
 internal class FlowCursor {
@@ -34,6 +52,12 @@ internal class FlowCursor {
             local = value
             publish?.invoke(value)
         }
+    fun synchronize(incoming: FlowPointer?, otherOwner: Boolean, republish: Boolean) {
+        if (otherOwner) local = null
+        remote = incoming
+        // A stationary mouse must follow new bars, backfills, zoom and price-scale changes too.
+        if (republish) local?.let { publish?.invoke(it) }
+    }
     fun clear(origin: String) { if (local?.origin == origin) point = null }
 }
 
@@ -45,7 +69,7 @@ internal fun Modifier.flowCrosshair(
     cursor: FlowCursor?, origin: String, axis: FlowAxis?,
     left: Dp = 0.dp, right: Dp = 0.dp, top: Dp = 0.dp, bottom: Dp = 0.dp,
     leftAxis: Boolean = false, timeOnTop: Boolean = false,
-    xLabel: ((Int, Float) -> String)? = null, yLabel: ((Float) -> String)? = null,
+    xLabel: ((FlowPointer) -> String)? = null, yLabel: ((Float) -> String)? = null,
 ): Modifier {
     if (cursor == null) return this
     val c = TradingColors
@@ -94,9 +118,12 @@ internal fun Modifier.flowCrosshair(
         val y0 = top.toPx()
         val base = size.height - bottom.toPx()
         if (end <= x0 || base <= y0) return@drawWithContent
-        val index = axis?.index(point.x)
-        val fx = if (axis != null && index != null) axis.x(index) else point.x
-        val x = x0 + fx * (end - x0)
+        val fx = if (axis != null) point.plotX(axis) else point.x
+        val x = when {
+            point.projectedTime != null && fx <= 0f -> x0 + 1f
+            point.projectedTime != null && fx >= 1f -> end - 1f
+            else -> x0 + fx * (end - x0)
+        }
         val y = y0 + point.y * (base - y0)
         val color = c.Ink.copy(alpha = .67f)
         val stroke = 1.dp.toPx().coerceAtLeast(1f)
@@ -114,6 +141,6 @@ internal fun Modifier.flowCrosshair(
             drawLine(color, Offset(x0, y), Offset(end, y), stroke, pathEffect = dash)
             if (yLabel != null) badge(yLabel(point.y), if (leftAxis) x0 / 2 else (end + size.width) / 2, y)
         }
-        if (xLabel != null && (axis == null || index != null)) badge(xLabel(index ?: 0, point.x), x, if (timeOnTop) y0 * .5f else (base + size.height) * .5f)
+        if (xLabel != null) badge(point.withDirection(xLabel(point)), x, if (timeOnTop) y0 * .5f else (base + size.height) * .5f)
     }.graphicsLayer() // Retain the underlying chart when the cursor alone moves.
 }

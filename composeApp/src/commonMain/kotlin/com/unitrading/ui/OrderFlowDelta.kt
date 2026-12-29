@@ -111,7 +111,9 @@ private fun DeltaPane(
         track.index(fraction)?.let { select(bars[it].timeMs) }
     }
     BoxWithConstraints(modifier.flowCrosshair(cursor, name, track, right = axis,
-        xLabel = if (tagPrefix == "flow-bubble") null else { i, _ -> zone.flowClock(bars[i].timeMs, period < 60_000) },
+        xLabel = if (tagPrefix == "flow-bubble") null else { point ->
+            zone.flowClock(point.timeOn(track, period) { bars[it].timeMs }, period < 60_000)
+        },
         yLabel = { range.valueAt(it).toString() }).flowGestures(
         right = axis, onPaneToggle = toggle,
         onZoom = { factor, x, _ -> window.zoom(factor, plotX(x)) },
@@ -196,7 +198,7 @@ internal fun BubbleDelta(
     fun select(time: Long) { selected = if (selected == time) null else time }
     val pinned = shown.indexOfFirst { it.timeMs == selected }.takeIf { it >= 0 }
     val track = win.axis(padX)
-    val hovered by remember(cursor, track) { derivedStateOf { cursor.point?.let { track.index(it.x) } } }
+    val hovered by remember(cursor, track) { derivedStateOf { cursor.point?.barIndex(track) } }
     // A deliberate selection survives a backfill, toolbar hover and a return to the live edge.
     // Tapping the same slot again releases it and restores pointer tracking.
     val index = pinned ?: hovered ?: shown.lastIndex
@@ -255,7 +257,7 @@ internal fun DeltaChart(data: FlowView, indicators: FlowIndicators? = null, cand
         val pinned = shown.indexOfFirst { it.timeMs == time }.takeIf { it >= 0 }
         val index = pinned ?: shown.lastIndex
         val track = window.axis()
-        val hovered by remember(cursor, track) { derivedStateOf { cursor.point?.let { track.index(it.x) } } }
+        val hovered by remember(cursor, track) { derivedStateOf { cursor.point?.barIndex(track) } }
         val focus = shown[index]
         val readoutIndex = pinned ?: hovered ?: index
         val labels = (width * (track.step * shown.size) / 80.dp).toInt().coerceIn(1, shown.size)

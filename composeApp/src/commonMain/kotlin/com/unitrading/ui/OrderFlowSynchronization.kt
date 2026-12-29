@@ -59,30 +59,36 @@ internal fun linkedFlowWindow(
     val axis = visible.axis(inset)
     val tick = data.frame.contract?.instrument?.tickSize ?: 1L
     val decimals = data.frame.contract?.instrument?.priceDecimals
-    val incoming = link.remoteCursor?.toFlowPointer(bars, period, contract, visible.start, axis, cursor.priceRange, columns, decimals)
+    val remoteCursor = link.remoteCursor
+    val range = cursor.priceRange
+    val incoming = remoteCursor?.toFlowPointer(bars, period, contract, visible.start, axis, range, columns, decimals)
     SideEffect {
         cursor.publish = if (!link.settings.crosshair) null else { point ->
-            val index = point?.let { axis.index(it.x) }
-            val time = index?.let { bars.getOrNull(visible.start + it)?.timeMs }
-            if (time == null) link.workspace.clearCursor(link.chart)
+            if (point == null) link.workspace.clearCursor(link.chart)
             else {
+                val time = point.timeOn(axis, period) { bars[visible.start + it].timeMs }
                 val price = if (point.origin == "price" || point.origin == "ladder")
                     cursor.priceRange?.valueAt(point.y, tick) else null
                 link.workspace.point(LinkedChartCursor(link.chart, contract, time, price, priceDecimals = decimals))
             }
         }
-        cursor.remote = incoming
+        cursor.synchronize(incoming, remoteCursor != null,
+            link.settings.crosshair && link.workspace.cursor?.chart == link.chart)
     }
     return visible
 }
 
 internal fun LinkedChartCursor.toFlowPointer(bars: List<Candle>, period: Long, contract: String,
     start: Int, axis: FlowAxis, scale: FlowRange?, ladder: Boolean, decimals: Int? = null): FlowPointer? {
-    val slot = linkedCandleIndex(bars, time, period, false) ?: return null
-    if (slot - start !in 0 until axis.count) return null
-    val x = cursorSlotX(axis.x(slot - start), axis.step, 0f, 1f) ?: return null
+    if (axis.count == 0) return null
+    val slot = slotIn(bars, period, null, contract) ?: return null
+    val projected = slot !in bars.indices
+    if (!projected && slot - start !in 0 until axis.count) return null
+    val center = axis.x(slot - start)
+    val x = cursorSlotX(center, axis.step, 0f, 1f)
+        ?: if (projected) center.coerceIn(0f, 1f) else return null
     val y = priceFor(contract, decimals)?.let { scale?.fraction(it) }?.takeIf { it in 0f..1f }
-    return FlowPointer(if (y == null) "time" else if (ladder) "ladder" else "price", x, y ?: 0f)
+    return FlowPointer(if (y == null) "time" else if (ladder) "ladder" else "price", x, y ?: 0f, time.takeIf { projected })
 }
 
 private fun FlowWindow.aligned(nav: FlowTime, bars: List<Candle>, view: ChartViewport, range: IntRange,

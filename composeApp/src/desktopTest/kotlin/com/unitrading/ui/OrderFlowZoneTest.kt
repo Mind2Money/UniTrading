@@ -1,13 +1,20 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.ChartTimeZone
@@ -16,6 +23,8 @@ import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
 import com.unitrading.broker.marketdata.*
 import com.unitrading.broker.orderflow.OrderFlowFrame
+import com.unitrading.chart.PriceAxisSettings
+import com.unitrading.chart.drawChartWatermark
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +36,57 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class OrderFlowZoneTest {
+    @Test fun priceWatermarkMatchesOrdinaryChartInBubblesFootprintAndBubbleGrid() =
+        runDesktopComposeUiTest(width = 980, height = 720) {
+            val spec = Instrument("NQH7", "E-mini Nasdaq", "期货", 2, 25, 1_250_000)
+            val times = List(16) { 1_798_545_000_000L + it * Timeframe.M5.millis }
+            val levels = listOf(ProfileLevel(2_816_500, 1, 0, 0), ProfileLevel(2_818_700, 0, 1, 0))
+            val analysis = OrderFlowAnalysis(levels, times.map { FootprintBar(it, levels, 1, 1, 0, 0) })
+            val data = FlowView(FlowQuery(Timeframe.M5),
+                OrderFlowFrame(null, TapeStatus.LIVE, analysis, emptyList(), false, false),
+                times.map { Candle(it, 2_817_650, 2_818_700, 2_816_500, 2_817_825, 2) })
+            var mode by mutableStateOf("bubbles")
+            var enabled by mutableStateOf(false)
+            var reference by mutableStateOf<Rect?>(null)
+            setContent {
+                val phone = mode == "grid"
+                CompositionLocalProvider(LocalDensity provides Density(1f), LocalFlowTicker provides "@NQ",
+                    LocalFlowAxisSettings provides PriceAxisSettings(showCountdown = false),
+                    LocalFlowWatermark provides FlowWatermark(enabled, phone)) {
+                    TradingTheme {
+                        val colors = TradingColors
+                        val measure = rememberTextMeasurer()
+                        Box(Modifier.fillMaxSize().drawBehind {
+                            drawRect(colors.Chart)
+                            reference?.let { drawChartWatermark("@NQ · 5分钟", it, phone, colors, measure) }
+                        }) {
+                            if (mode == "bubbles") BubbleChart(data, spec, BubbleStyle(profile = false), false, false, {}, {})
+                            else Footprint(data, spec, FlowMetric.PAIR, FootprintStyle(), bubbles = mode == "grid")
+                        }
+                    }
+                }
+            }
+            fun pixels() = onRoot().captureToImage().toAwtImage().run { getRGB(0, 0, width, height, null, 0, width) }
+            for (view in listOf("bubbles", "footprint", "grid")) {
+                runOnIdle { mode = view; enabled = false; reference = null }
+                val hidden = pixels()
+                val plot = if (view == "bubbles") {
+                    val price = onNodeWithTag("flow-bubble-plot", true).fetchSemanticsNode()
+                    price.boundsInRoot.let { it.copy(right = it.right - price.config[FlowAxisWidth]) }
+                } else {
+                    val time = onNodeWithTag("flow-footprint-time", true).fetchSemanticsNode().boundsInRoot
+                    val price = onNodeWithTag("orderflow-footprint-prices", true).fetchSemanticsNode().boundsInRoot
+                    Rect(time.left, price.top, time.right, price.bottom)
+                }
+                // Compare the complete frame, including CVD, Delta, price scales and time labels.
+                runOnIdle { reference = plot }
+                val expected = pixels()
+                assertTrue(!hidden.contentEquals(expected), "Missing reference in $view")
+                runOnIdle { reference = null; enabled = true }
+                assertTrue(expected.contentEquals(pixels()), "Unexpected watermark text, bounds or layering in $view")
+            }
+        }
+
     @Test fun timeGridStaysAlignedAcrossBubbleCvdAndDeltaOnZoomAndPan() =
         runDesktopComposeUiTest(width = 1440, height = 1250) {
             val nav = FlowNavigation()

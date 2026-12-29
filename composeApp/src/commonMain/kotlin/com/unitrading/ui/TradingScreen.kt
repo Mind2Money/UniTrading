@@ -2454,6 +2454,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     CompositionLocalProvider(LocalTradingPalette provides rememberChartPalette(appearance.candleColors),
                         LocalFlowChart provides actions, LocalFlowTrades provides layer, LocalOrderFlowTimeZone provides appearance.chartTimeZone,
                         LocalFlowAxisColors provides appearance.axisColors,
+                        LocalFlowWatermark provides FlowWatermark(appearance.showChartWatermark, phoneScreen),
                         LocalFlowAxisSettings provides chartPreferences.axisForLayout(tab.id, priceAxis)) {
                         key(tab) {
                             if (paneSpec != null) {

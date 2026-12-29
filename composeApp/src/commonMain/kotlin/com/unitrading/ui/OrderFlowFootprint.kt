@@ -154,7 +154,7 @@ internal fun Footprint(
         }
         val showLegend = legend != null && data.candles.isNotEmpty() && studies.solo != FlowPane.CVD
         FootprintFrame(maxHeight, if (showLegend) legend else null, {
-            val slot = cursor.point?.let { win.axis().index(it.x) } ?: displayed.lastIndex
+            val slot = cursor.point?.barIndex(win.axis()) ?: displayed.lastIndex
             val time = displayed[slot].timeMs
             data.candles.binarySearchBy(time) { it.timeMs }
         }) {
@@ -219,8 +219,8 @@ internal fun Footprint(
                 Column(Modifier.fillMaxSize().testTag("orderflow-footprint-bars")
                     .flowCrosshair(cursor, "ladder", win.axis(), left = priceWidth, right = profile, top = header,
                         bottom = footer, leftAxis = true, timeOnTop = true,
-                        xLabel = { i, _ ->
-                            val stamp = displayed[i].timeMs
+                        xLabel = { point ->
+                            val stamp = point.timeOn(win.axis(), period) { displayed[it].timeMs }
                             if (width >= 170.dp) com.unitrading.chart.crosshairTimeLabel(stamp, data.query.period, timeZone.zoneId, language)
                             else timeZone.flowClock(stamp, period < 60_000)
                         },
@@ -734,7 +734,7 @@ internal fun VolumeProfile(data: FlowView, spec: Instrument, net: Boolean) {
                 modifier = Modifier.weight(1f).fillMaxWidth(), reset = ::reset) {
                 Column(Modifier.fillMaxSize()
                     .flowCrosshair(cursor, "profile", null, left = left, right = right, bottom = footer, leftAxis = true,
-                        xLabel = { _, fx -> volume.valueAt(1f - fx).toString() },
+                        xLabel = { volume.valueAt(1f - it.x).toString() },
                         yLabel = { spec.formatPrice(grid.range.valueAt(it, step)) })
                     .flowGestures(left = left, right = right, bottom = footer, vertical = true,
                         onValueZoom = { factor, y -> grid.range.zoom(factor, y) },

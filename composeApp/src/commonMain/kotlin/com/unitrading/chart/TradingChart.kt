@@ -65,6 +65,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clipToBounds
@@ -106,6 +107,20 @@ private sealed interface ChartPaneTarget {
 private fun List<IndicatorConfig>.hasPaneCandidate(runs: Map<String, ChartPineRun>): Boolean = any {
     it.visible && !it.volumeOnPrice && it.kind.pane == IndicatorPane.SEPARATE &&
         (it.kind != IndicatorKind.PINE || runs[it.id]?.result?.overlay != true)
+}
+
+/** Both chart types size the watermark against the price plot alone, excluding axes and studies. */
+internal fun DrawScope.drawChartWatermark(
+    watermark: String, plot: Rect, phone: Boolean, colors: TradingPalette, textMeasurer: TextMeasurer,
+) {
+    val watermarkSp = if (phone) 26f else 40f
+    val style = TextStyle(color = colors.Muted.copy(alpha = .12f), fontSize = watermarkSp.sp)
+    val full = textMeasurer.measure(watermark, style, softWrap = false, maxLines = 1)
+    val available = if (phone) plot.width * .72f else plot.width
+    val width = (available - 16.dp.toPx()).coerceAtLeast(1f)
+    val mark = if (full.size.width <= width) full else textMeasurer.measure(watermark,
+        style.copy(fontSize = (watermarkSp * width / full.size.width).coerceAtLeast(8f).sp), softWrap = false, maxLines = 1)
+    drawText(mark, topLeft = Offset((plot.left + plot.right - mark.size.width) / 2f, (plot.top + plot.bottom - mark.size.height) / 2f))
 }
 
 /** Use the same bounds and opacity for the ordinary chart and order-flow drafts. */
@@ -957,14 +972,24 @@ fun TradingChart(
      */
     val lockedTime = chrome.lockedCrosshairTime
     val remoteCursor = synchronization?.remoteCursor
+    val linkedSlot = remoteCursor?.slotIn(candles, periodMs, rangeBars, cursorContract)
+    // A time in the other pane's empty margin can be hours past this plot on a shorter
+    // interval. Keep its time and price visible without scrolling or selecting a substitute bar.
+    val projectedTime = remoteCursor?.time?.takeIf {
+        lockedTime == null && rangeBars == null && linkedSlot != null && linkedSlot !in candles.indices
+    }
+    val edge = when {
+        projectedTime == null || linkedSlot == null || linkedSlot in slots -> 0
+        linkedSlot < slots.first -> -1
+        else -> 1
+    }
     val displayedCrosshair = when {
         lockedTime != null -> {
             val exact = lockedRangeBar?.let { key -> rangeBars?.indexOfFirst { it.key == key && it.timeMs == lockedTime } }
                 ?.takeIf { it >= 0 }
             (exact ?: linkedCandleIndex(candles, lockedTime, periodMs, rangeBars != null))?.minus(range.first)
         }
-        remoteCursor != null -> remoteCursor.slotIn(candles, periodMs, rangeBars, cursorContract)
-            ?.takeIf { it in slots }?.minus(range.first)
+        remoteCursor != null -> linkedSlot?.takeIf { it in slots }?.minus(range.first)
         else -> crosshair
     }
     val displayedCursorY = when {
@@ -1074,7 +1099,8 @@ fun TradingChart(
     // Keep the canvas and its pointer handlers in their own composable lambda. Inlining the entire
     // chart, including its overlays, can exceed the JVM method size limit on desktop.
     val plotCanvas: @Composable () -> Unit = {
-        val crosshairState = displayedCrosshair?.takeIf { it in crosshairSlots }?.let { index ->
+        val crosshairState = (if (edge != 0) linkedSlot?.minus(range.first) else displayedCrosshair)
+            ?.takeIf { edge != 0 || it in crosshairSlots }?.let { index ->
             "$index@" + (displayedCursorY?.takeIf { showPricePane && it in top..plotBottom }
                 ?.let { scale.price(it, instrument.tickSize).toString() } ?: "none")
         } ?: "none"
@@ -1538,12 +1564,21 @@ fun TradingChart(
             // Reserve the measured badge before drawing ticks, so a wider weekday never cuts a tick in half.
             val cursorIndex = displayedCrosshair?.takeIf { it in crosshairSlots && drawingLayer?.showsCrosshair != false }
                 ?.let { range.first + it }
-            val cursorX = cursorIndex?.let { cursorSlotX(barX(it.toDouble()), step, left, right) }
-            val badge = if (cursorX != null && cursorIndex != null) {
-                val stamp = if (rangeBars == null) slotTime(candles, cursorIndex, periodMs) else rangeSlotTime(rangeBars, cursorIndex)
+            val cursorX = when {
+                drawingLayer?.showsCrosshair == false -> null
+                edge < 0 -> left + 1f
+                edge > 0 -> right - 1f
+                else -> cursorIndex?.let { cursorSlotX(barX(it.toDouble()), step, left, right) }
+            }
+            val badge = if (cursorX != null) {
+                val stamp = projectedTime ?: cursorIndex?.let {
+                    if (rangeBars == null) slotTime(candles, it, periodMs) else rangeSlotTime(rangeBars, it)
+                }
                 stamp?.let {
                     val full = crosshairTimeLabel(it, timeframe, chrome.chartTimeZone.zoneId, language, rangeBars != null)
-                    fun measure(s: String) = textMeasurer.measure(s, labelStyle.copy(color = colors.Surface), softWrap = false)
+                    fun measure(s: String) = textMeasurer.measure(
+                        when { edge < 0 -> "← $s"; edge > 0 -> "$s →"; else -> s },
+                        labelStyle.copy(color = colors.Surface), softWrap = false)
                     val room = plotWidth - 2 * labelPadding
                     val first = measure(full)
                     if (first.size.width <= room) first else {
@@ -1659,16 +1694,7 @@ fun TradingChart(
             pineOverlays.forEach { pane ->
                 drawPineBackground(pane.result, pane.local(range), left, right, top, plotBottom, step) { barX(it + pane.offset) }
             }
-            if (watermark != null) {
-                val watermarkSp = if (chrome.phoneContextMenu) 26f else 40f
-                val style = TextStyle(color = colors.Muted.copy(alpha = .12f), fontSize = watermarkSp.sp)
-                val full = textMeasurer.measure(watermark, style, softWrap = false, maxLines = 1)
-                val available = if (chrome.phoneContextMenu) plotWidth * .72f else plotWidth
-                val width = (available - 16.dp.toPx()).coerceAtLeast(1f)
-                val mark = if (full.size.width <= width) full else textMeasurer.measure(watermark,
-                    style.copy(fontSize = (watermarkSp * width / full.size.width).coerceAtLeast(8f).sp), softWrap = false, maxLines = 1)
-                drawText(mark, topLeft = Offset((left + right - mark.size.width) / 2f, (top + plotBottom - mark.size.height) / 2f))
-            }
+            if (watermark != null) drawChartWatermark(watermark, plotRect, chrome.phoneContextMenu, colors, textMeasurer)
             if (activeDraft != null && draftEntry != null) {
                 drawDraftZones(scale, left, plotWidth, draftEntry, activeDraft.stopLoss, activeDraft.takeProfit, colors)
             }

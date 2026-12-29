@@ -208,7 +208,9 @@ internal data class FlowAxis(val count: Int, val inset: Float = 0f, val slots: I
     val step = (1f - 2f * inset) / width.coerceAtLeast(.0001f)
     val left = inset + lead * step
     fun x(i: Int) = left + (i + .5f) * step
-    fun index(x: Float): Int? = floor((x - left) / step).toInt().takeIf { it in 0 until count }
+    // Cursor time can extend into the margins. Hit testing, studies and trading still require real bars.
+    fun slot(x: Float) = floor((x - left) / step).toInt()
+    fun index(x: Float): Int? = slot(x).takeIf { it in 0 until count }
 }
 
 /** Use the occupied width, not empty slots or the price gutter, to choose one set of
