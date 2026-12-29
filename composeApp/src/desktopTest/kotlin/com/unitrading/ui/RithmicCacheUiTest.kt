@@ -63,8 +63,11 @@ class RithmicCacheUiTest {
             store.write(rim, "Rithmic")
         }
         onNodeWithTag("open-settings").performClick()
-        onNodeWithTag("settings-search").performTextReplacement("Rithmic 缓存")
-        onNodeWithTag("settings-candle-cache-RITHMIC").assertIsDisplayed()
+        for (query in listOf("Rithmic 缓存", "Rithmic缓存", "rithmicK线缓存", "Tradovate缓存", "TDV缓存", "Rithmic cache")) {
+            onNodeWithTag("settings-search").performTextReplacement(query)
+            onNodeWithTag("settings-candle-cache-RITHMIC").assertIsDisplayed()
+            onNodeWithTag("settings-candle-cache").assertIsDisplayed()
+        }
         onNodeWithTag("settings-candle-cache").assertIsDisplayed().performClick()
         onNodeWithTag("candle-cache-provider-TRADOVATE").assertIsSelected()
         val symbol = onNodeWithTag("candle-cache-symbol-@MES")

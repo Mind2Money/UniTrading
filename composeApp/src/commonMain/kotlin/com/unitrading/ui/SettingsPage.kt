@@ -286,7 +286,7 @@ internal fun SettingsPage(
             }
             group(toolsTitle) {
                 if (onTemplates != null) feature("settings-templates", "图表模板 模版 导入 导出 template")
-                feature("settings-candle-cache", "Tradovate Rithmic 图表 K线缓存 TDV 数据 根数 上限 占用 清理 candle cache limit storage")
+                feature("settings-candle-cache", "$candleCacheAliases 数据 根数 上限 占用 清理 candle cache limit storage")
                 if (showReplayCache) feature("settings-replay-cache", "回放 K线缓存 根数 清理 replay cache")
             }
             if (notificationsAvailable) group("通知") { feature("live-pnl", "持仓盈亏通知 notifications") }
@@ -1397,6 +1397,11 @@ internal fun SettingsRow(
         } },
         modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag),
     )
+}
+
+// Search also accepts a provider and the cache name typed together, e.g. Rithmic缓存.
+private val candleCacheAliases = (CandleCacheProvider.entries.map { it.label } + "TDV").joinToString(" ") {
+    "$it 缓存 $it K线缓存 $it 图表 K线缓存 $it cache"
 }
 
 @Composable
