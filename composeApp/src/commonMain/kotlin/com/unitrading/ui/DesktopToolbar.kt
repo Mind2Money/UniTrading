@@ -28,10 +28,15 @@ internal fun ChartToolbarChip(
     trailingIcon: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
 ) {
+    if (LocalCloseChartTools.current != null) {
+        WorkspaceMenuItem(label, onClick, modifier, leadingIcon, trailingIcon, enabled)
+        return
+    }
     val framed = desktopReview || LocalTabletWorkspace.current
+    val bounded = if (LocalDesktopChartBar.current != null) modifier.widthIn(max = chartCaptionLimit()) else modifier
     AssistChip(
         onClick = onClick, label = label, enabled = enabled,
-        modifier = if (framed) modifier.height(chartToolHeight()) else modifier,
+        modifier = if (framed) bounded.height(chartToolHeight()) else bounded,
         shape = if (framed) MaterialTheme.shapes.small else AssistChipDefaults.shape,
         colors = colors, border = border, leadingIcon = leadingIcon, trailingIcon = trailingIcon,
     )
@@ -48,7 +53,8 @@ internal fun DesktopHint(label: String, content: @Composable () -> Unit) {
 
 @Composable
 internal fun DesktopToolDivider() {
-    if (desktopReview) VerticalDivider(Modifier.padding(horizontal = 2.dp).height(20.dp), color = TradingColors.Border)
+    if (LocalCloseChartTools.current != null) ChartToolDivider()
+    else if (desktopReview && LocalChartDividers.current) VerticalDivider(Modifier.padding(horizontal = 2.dp).height(20.dp), color = TradingColors.Border)
 }
 
 @Composable

@@ -2389,7 +2389,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         ChartToggle("大单明细", controls.details) { controls.details = !controls.details },
                     ) else emptyList()
                     BoxWithConstraints(modifier.testTag("flow-toolbar")) {
-                        val abbreviated = maxWidth < 415.dp
+                        val abbreviated = !nativeDesktop && maxWidth < 415.dp
                         val shown = if (abbreviated) intervals.copy(favorites = emptyList()) else intervals
                         ChartToolbar(flowInstrument, watchInstruments.ifEmpty { listOf(flowInstrument) },
                         { chooseFlowSymbol(tab, it) }, controls.period ?: timeframe, { controls.period = it }, shown, layers,
@@ -2397,14 +2397,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             tab.menu.picker = true
                         }, Modifier.fillMaxWidth(), compact = maxWidth < 300.dp,
                         additionalControls = {
-                            ChartToolbarChip(onClick = tab::toggleFocus, modifier = Modifier.testTag("flow-expand"),
-                                label = { Text(if (tab.focused) "退出全屏" else "图表全屏", maxLines = 1) },
-                                leadingIcon = { Icon(if (tab.focused) AppIcons.FullscreenExit else AppIcons.Fullscreen,
-                                    null, Modifier.size(18.dp)) },
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = toolbarSurface(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f)),
-                                    leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
+                            val title = if (tab.focused) "退出全屏" else "图表全屏"
+                            DesktopHint(title) {
+                                AdaptiveChartChip(title, onClick = tab::toggleFocus, modifier = Modifier.testTag("flow-expand"), direct = true,
+                                    label = { Text(title, maxLines = 1) },
+                                    leadingIcon = { Icon(if (tab.focused) AppIcons.FullscreenExit else AppIcons.Fullscreen,
+                                        null, Modifier.size(18.dp)) },
+                                    colors = AssistChipDefaults.assistChipColors(
+                                        containerColor = toolbarSurface(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f)),
+                                        leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
+                            }
                         }, singleRow = true)
                     }
                 }
@@ -2870,7 +2873,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (phoneScreen) {
                                 LocalCommunity.current?.takeIf { it.mobile }?.let { PhoneCommunityLayoutButton(it, workspace) }
                             } else {
-                                DesktopToolDivider()
+                                if (LocalCloseChartTools.current == null) DesktopToolDivider()
                                 ChartLayoutMenu(layoutOf(workspace), syncSettings(workspace), { changeChartSync(workspace, it) }) {
                                     selectSplitLayout(workspace, it)
                                 }
@@ -2881,7 +2884,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 if (rangeTicksFor(target) != null) ChartSession.ELECTRONIC else chartPreferences.sessionForChart(target),
                                 onSession = { value -> selectChartSession(target, value) })
                             if (desktopStyle) DesktopHint(reviewText("历史回放", "Historical replay")) {
-                                ChartToolbarChip(onClick = {
+                                AdaptiveChartChip("回放", direct = true, onClick = {
                                     val current = replayTab
                                     if (current != null) {
                                         focusManager.clearFocus(force = true)
@@ -2895,7 +2898,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                             }
                             if (desktopStyle) DesktopHint(reviewText("双击图表空白处可切换全屏", "Double-click empty chart space to toggle fullscreen")) {
-                                ChartToolbarChip(
+                                AdaptiveChartChip(if (workspaceFullscreen(workspace)) "退出全屏" else "图表全屏", direct = true,
                                     onClick = {
                                         work {
                                             if (workspace in detachedWorkspaces) {
@@ -2951,7 +2954,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     runtime.undoForChart(selected, scope)
                     Column(m) {
                         if (!immersive && (ownToolbar || !unifiedChartBar)) {
-                            sharedChartBar(workspace, Modifier.fillMaxWidth().padding(horizontal = if (phoneScreen) 0.dp else 4.dp), ownToolbar)
+                            CompositionLocalProvider(LocalDesktopChartBar provides if (nativeDesktop) DesktopChartBar.CHART else null) {
+                                sharedChartBar(workspace, Modifier.fillMaxWidth().padding(horizontal = if (phoneScreen) 0.dp else 4.dp), ownToolbar)
+                            }
                             DividerLine()
                         }
                         Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -3629,7 +3634,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val accountSelectors: @Composable () -> Unit = {
                         accountPicker(workspace, selectedId, Modifier.testTag("desktop-trade-accounts"), accountActionsReady)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (nativeDesktop && showFlatten && showAccounts) {
+                        DesktopAccountPair(flattenButtons, accountSelectors)
+                    } else Row(verticalAlignment = Alignment.CenterVertically) {
                         if (showFlatten) flattenButtons()
                         if (showFlatten && showAccounts) {
                             if (tablet) Spacer(Modifier.width(32.dp))
@@ -3801,7 +3808,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             } else if (!localDemo) ConnectionStatusControl(statusMarket, compact = true, busy, syncAction, tradingWarning)
                         }
                         Column(Modifier.fillMaxWidth().background(colors.Surface).testTag("app-toolbar")) {
-                            Row(Modifier.fillMaxWidth().heightIn(min = if (tablet || flowVisible) 44.dp else 56.dp).padding(start = 6.dp, end = 4.dp),
+                            if (nativeDesktop) DesktopChartHeader(flowVisible, chart = { area ->
+                                if (flowVisible) orderFlowToolbar(flowTab, area)
+                                else sharedChartBar(primaryWorkspace, area, true)
+                            }, accounts = {
+                                if (desktop) desktopControls(null, true, true)
+                                toolbarStatus()
+                            }) else Row(Modifier.fillMaxWidth().heightIn(min = if (tablet || flowVisible) 44.dp else 56.dp).padding(start = 6.dp, end = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 if (desktop && !desktopStyle && !tabletWorkspaces) AppLogo(22.dp)
                                 if (tablet && !chartFullscreen && !flowFocus) {
@@ -4200,17 +4213,23 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                                     if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeWindow = window
                                                 } }
                                             }.testTag("detached-account-toolbar-$id")) {
-                                            val wrapControls = maxWidth < 900.dp
-                                            Column(Modifier.fillMaxWidth()) {
-                                                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically) {
-                                                    if (childFlow != null) orderFlowToolbar(childFlow, Modifier.weight(1f))
-                                                    else sharedChartBar(id, Modifier.weight(1f), true)
-                                                    if (!wrapControls) desktopControls(accountWorkspace, true, true)
-                                                }
-                                                if (wrapControls) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                                                    .padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    desktopControls(accountWorkspace, true, true)
+                                            if (nativeDesktop) DesktopChartHeader(childFlow != null, chart = { area ->
+                                                if (childFlow != null) orderFlowToolbar(childFlow, area)
+                                                else sharedChartBar(id, area, true)
+                                            }, accounts = { desktopControls(accountWorkspace, true, true) })
+                                            else {
+                                                val wrapControls = maxWidth < 900.dp
+                                                Column(Modifier.fillMaxWidth()) {
+                                                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically) {
+                                                        if (childFlow != null) orderFlowToolbar(childFlow, Modifier.weight(1f))
+                                                        else sharedChartBar(id, Modifier.weight(1f), true)
+                                                        if (!wrapControls) desktopControls(accountWorkspace, true, true)
+                                                    }
+                                                    if (wrapControls) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                                        .padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        desktopControls(accountWorkspace, true, true)
+                                                    }
                                                 }
                                             }
                                         }

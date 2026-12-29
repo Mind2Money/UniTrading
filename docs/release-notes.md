@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 桌面普通图表和订单流的顶部工具栏随窗口宽度调整。标准和舒适模式都优先保留平仓与账户按钮。窗口较窄时，可从周期下拉菜单和「更多图表工具」使用收起的功能。
 - 修复同一窗口内分屏图表的十字光标同步。光标移入时间图表两侧的留白后仍能联动，新 K 线到来或价格轴自动缩放时，其他分屏会跟随更新。平板切换分屏后拖动图表，不再残留上一次点按的光标。
 - 桌面端的跨账户交易功能统一命名为「复制」，同步更新面板、设置、日志和帮助文档。复制规则与交易流程保持不变。
 - 桌面和平板的订单流模板可以按品种自动加载，换月继续使用同一品种的设置。统一菜单层级、选中提示和触控样式。
@@ -27,6 +28,7 @@
 
 ## English
 
+- Desktop chart and order flow toolbars now adapt to the window width in both standard and comfortable modes. Account and flatten controls stay accessible. On narrow windows, use the interval picker and More chart tools to reach the remaining shortcuts.
 - Fixed crosshair synchronization across split charts in the same window. Time-based charts stay linked in the margins and update when a new bar arrives or the price axis rescales. On tablets, panning after switching panes clears the previous tap.
 - The Chinese desktop interface now labels copy trading as “复制” across panels, settings, logs and help. Copy rules and trade execution are unchanged.
 - Desktop and tablet order flow templates follow the product across contract rolls. Improved menu hierarchy, selection feedback and touch controls.

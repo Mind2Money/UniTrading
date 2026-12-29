@@ -113,7 +113,7 @@ internal fun ChartLayoutMenu(
     val colors = MaterialTheme.colorScheme
     Box {
         DesktopHint(reviewText("分屏与多图同步", "Split charts and sync")) {
-            ChartToolbarChip(onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
+            AdaptiveChartChip(reviewText("分屏", "Split"), onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
                 label = { Text(if (desktopReview) reviewText("分屏", "Split") else "布局", maxLines = 1) },
                 leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(16.dp)) },
                 colors = AssistChipDefaults.assistChipColors(containerColor = toolbarSurface(colors.surfaceContainerHigh.copy(alpha = .94f)),
