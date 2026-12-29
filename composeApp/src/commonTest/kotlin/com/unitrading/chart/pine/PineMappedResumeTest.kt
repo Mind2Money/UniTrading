@@ -285,4 +285,20 @@ class PineMappedResumeTest {
         assertEquals(601L, next.executionMetrics?.chartBars)
     }
 
+    @Test fun offsetMarksAndHistoricalSideEffectsCannotReuseAnOldRightEdge() {
+        val fixed = five.take(118)
+        for (extra in listOf("barcolor(color.red, offset=3)", "bgcolor(color.blue, 3)",
+            "if barstate.islast\n    log.info(\"edge\")")) {
+            val code = script("plot(request.security(\"\", \"5\", close, calc_bars_count=90))\n" + extra)
+            val cached = session(code)
+            cached.update(minutes.take(600), true, false, context(fixed, 600 * 60_000L))
+            val ctx = context(fixed, 601 * 60_000L)
+            val chart = minutes.take(601)
+            val actual = assertNotNull(cached.update(chart, true, false, ctx))
+            val expected = assertNotNull(session(code).update(chart, true, false, context(fixed, 601 * 60_000L)))
+            same(expected, actual)
+            assertEquals(expected.barColors[600], actual.barColors[600])
+            assertEquals(601L, ctx.executionMetrics?.chartBars)
+        }
+    }
 }

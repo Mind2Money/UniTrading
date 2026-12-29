@@ -1,5 +1,13 @@
 package com.unitrading.chart.pine
 
+// A historical snapshot cannot replay side effects or fix a mark whose offset
+// pointed beyond the old right edge. Include positional and named offsets.
+internal fun pineRequiresFreshHistory(name: String, args: List<String>): Boolean = when (name) {
+    "alert", "math.random" -> true
+    "barcolor", "bgcolor", "plotshape", "plotchar", "plotarrow" -> "offset" in args
+    else -> name.startsWith("log.")
+}
+
 /** Qualifier strength follows Pine's const < input < simple < series hierarchy. */
 internal enum class Qualifier { CONST, INPUT, SIMPLE, SERIES }
 private data class Qualification(
@@ -882,6 +890,10 @@ internal class PineTypeChecker(
             report("dynamic_requests=false 时，条件和循环作用域不能调用行情请求", call.line)
         val reachable = checking && "/definition:" !in scope.path
         if (reachable) {
+            // Ordinary builtins usually use boundArguments directly. Keep these
+            // sites visible to the chart's history-resume eligibility check too.
+            if (resolved == null && pineRequiresFreshHistory(call.name, names))
+                callBindings["${scope.path}:${source.id}"] = PineResolvedCall(call.name, names)
             if (call.name == "matrix.row") usesMatrixRows = true
             if (drawingLine == null && call.name in pineDrawingConstructors) drawingLine = call.line
         }

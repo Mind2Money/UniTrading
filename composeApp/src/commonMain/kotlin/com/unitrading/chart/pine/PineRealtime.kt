@@ -82,8 +82,7 @@ internal class PineRealtimeSession(
     private val canCheckpoint by lazy(LazyThreadSafetyMode.NONE) {
         executionFrame == null && !usesFootprint && !script.usesWallClock && !script.program.usesRightEdge &&
             !script.usesChartViewport && !script.hasManyDeclarations &&
-            script.callBindings.values.none { it.name.startsWith("log.") || it.name.startsWith("request.") ||
-                it.name == "math.random" || it.name == "alert" }
+            script.callBindings.values.none { it.name.startsWith("request.") || pineRequiresFreshHistory(it.name, it.arguments) }
     }
 
     val usesTargets get() = script.securityTypes.isNotEmpty()
@@ -111,7 +110,7 @@ internal class PineRealtimeSession(
     private val canResumeLimited by lazy(LazyThreadSafetyMode.NONE) {
         script.usesRequestBarLimit && script.dynamicRequests && !strictRequests && executionFrame == null &&
             !usesFootprint && !script.usesWallClock && !script.program.usesRightEdge && !script.usesChartViewport &&
-            script.callBindings.values.none { it.name.startsWith("log.") || it.name == "math.random" || it.name == "alert" }
+            script.callBindings.values.none { pineRequiresFreshHistory(it.name, it.arguments) }
     }
 
     private val canRepair get() = canCheckpoint && (!usesTargets || mappedFrames.isNotEmpty())
@@ -581,7 +580,7 @@ internal class PineRealtimeSession(
             // The old last-confirmed-history candle and the old right edge both
             // change meaning on append. Re-evaluate them from the preceding snapshot.
             if (limited && saved == null && index == sample.size - 2) {
-                val fixed = security?.fixedFeeds()
+                val fixed = security.fixedFeeds()
                 if (fixed != null) {
                     val prefix = runtime
                     runtime = prefix.checkpoint(sample, security, windows)
