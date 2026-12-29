@@ -84,6 +84,131 @@ class RithmicIntradayTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun quickReplayAtThreeSecondsPaintsOneJoinedMinuteWithoutAPartialFlash() = runTest {
+        val clock = { start + 3_000L + testScheduler.currentTime }
+        val server = FakeRithmicServer().apply {
+            silentTimeReplay = { it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND }
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND)
+                    List(4) { i -> Candle(start + i * 1_000L, 550000, 550125, 549900, 550025, 2) }
+                else emptyList()
+            }
+        }
+        val b = client(server, clock)
+        b.connect(); b.watch(symbol, Timeframe.M1); runCurrent()
+        advanceTimeBy(100)
+        server.print(clock(), 5500.25, 2); runCurrent()
+        fun reads() = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).filter { it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND }
+        advanceTimeBy(899); runCurrent()
+        assertTrue(reads().isEmpty())
+        advanceTimeBy(1); runCurrent()
+        assertEquals(start / 1_000, reads().single().long(Rf.START_INDEX))
+        assertEquals(start / 1_000 + 4, reads().single().long(Rf.FINISH_INDEX))
+        advanceTimeBy(20)
+        server.print(clock(), 5502.0, 3); runCurrent()
+        assertTrue(b.minutePreviews.value.isEmpty())
+        assertTrue(b.history(symbol, Timeframe.M1).isEmpty())
+        advanceTimeBy(80)
+        server.silentTimeReplay = null
+        server.finishHeldReplays(); runCurrent()
+        assertEquals(1_100L, testScheduler.currentTime)
+        assertEquals(Candle(start, 550000, 550200, 549900, 550200, 11), b.history(symbol, Timeframe.M1).single())
+        advanceTimeBy(1_000); runCurrent()
+        assertTrue(b.minutePreviews.value.isEmpty())
+        assertEquals(1, reads().size)
+        b.disconnect(); runCurrent()
+    }
+
+    @Test fun firstPrintAtThreeSecondsPaintsAfterTheShortWaitWhileHistoryIsDelayed() = runTest {
+        val clock = { start + 3_000L + testScheduler.currentTime }
+        var reads = 0
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                if (request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND && ++reads == 4)
+                    List(4) { i -> Candle(start + i * 1_000L, 550000, 550125, 549900, 550025, 2) }
+                else emptyList()
+            }
+            tickRows = { emptyList() }
+        }
+        val b = client(server, clock)
+        b.connect(); b.watch(symbol, Timeframe.M1); runCurrent()
+        server.print(clock(), 5700.0, 90, snapshot = true); runCurrent()
+        assertTrue(b.minutePreviews.value.isEmpty())
+        advanceTimeBy(100)
+        server.print(clock(), 5500.25, 2); runCurrent()
+        advanceTimeBy(1_399); runCurrent()
+        assertTrue(b.minutePreviews.value.isEmpty())
+        advanceTimeBy(1); runCurrent()
+        assertEquals(Candle(start, 550025, 550025, 550025, 550025, 2), b.minutePreviews.value[symbol])
+        assertTrue(b.history(symbol, Timeframe.M1).isEmpty())
+        server.print(clock(), 5502.0, 3); runCurrent()
+        advanceTimeBy(4_000); runCurrent()
+        assertEquals(3, reads)
+        assertEquals(Candle(start, 550025, 550200, 550025, 550200, 5), b.minutePreviews.value[symbol])
+        assertTrue(b.history(symbol, Timeframe.M1).isEmpty())
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(4, reads)
+        assertTrue(b.minutePreviews.value.isEmpty())
+        // The 03.100 print is already owned by second replay. Only 04.500 is appended.
+        assertEquals(Candle(start, 550000, 550200, 549900, 550200, 11), b.history(symbol, Timeframe.M1).single())
+        b.disconnect(); runCurrent()
+    }
+
+    @Test fun emptyReplayKeepsPreviewOutOfHistoryUntilTheNativeClose() = runTest {
+        val clock = { start + 3_000L + testScheduler.currentTime }
+        val server = FakeRithmicServer().apply { replayOverride = { emptyList() }; tickRows = { emptyList() } }
+        val b = client(server, clock)
+        b.connect(); b.watch(symbol, Timeframe.M1); runCurrent()
+        advanceTimeBy(500)
+        server.print(clock(), 5501.0, 2); runCurrent()
+        advanceTimeBy(55_000)
+        server.print(clock(), 5500.25, 3); runCurrent()
+        assertEquals(Candle(start, 550100, 550100, 550025, 550025, 5), b.minutePreviews.value[symbol])
+        assertTrue(b.history(symbol, Timeframe.M1).isEmpty())
+        advanceTimeBy(1_500)
+        server.minute(start, 5505.0, 41); runCurrent()
+        assertTrue(b.minutePreviews.value.isEmpty())
+        assertEquals(Candle(start, 550000, 550500, 549900, 550025, 41), b.history(symbol, Timeframe.M1).single())
+        b.disconnect(); runCurrent()
+    }
+
+    @Test fun previewFollowsTheActualWatchAndIsDiscardedAtRollover() = runTest {
+        var clock = start + 3_000L
+        val server = FakeRithmicServer().apply { replayOverride = { emptyList() } }
+        val b = client(server) { clock }
+        b.connect(); b.searchInstruments("@MES")
+        b.watchQuotes(setOf(symbol)); runCurrent()
+        clock += 200
+        server.print(clock, 5501.0, 2); runCurrent()
+        assertTrue(b.minutePreviews.value.isEmpty())
+        clock = start + 4_600L
+        b.watch("@MES", Timeframe.M1); runCurrent()
+        assertEquals(setOf("@MES"), b.minutePreviews.value.keys)
+        b.watch(symbol, Timeframe.M5); runCurrent()
+        assertTrue(b.minutePreviews.value.isEmpty())
+        assertTrue(b.history(symbol, Timeframe.M5).isEmpty())
+        b.watch(symbol, Timeframe.M1); runCurrent()
+        assertEquals(setOf(symbol), b.minutePreviews.value.keys)
+        clock = start + 60_200L
+        server.print(clock, 5498.0, 7); runCurrent()
+        assertTrue(b.minutePreviews.value.isEmpty())
+        assertEquals(Candle(start + 60_000L, 549800, 549800, 549800, 549800, 7),
+            b.history(symbol, Timeframe.M1).single())
+        b.disconnect(); runCurrent()
+    }
+
+    @Test fun disconnectDropsThePartialMinute() = runTest {
+        val server = FakeRithmicServer().apply { replayOverride = { emptyList() } }
+        val b = client(server) { start + 3_000 + testScheduler.currentTime }
+        b.connect(); b.watch(symbol, Timeframe.M1); runCurrent()
+        server.print(start + 3_000, 5501.0, 2); runCurrent()
+        advanceTimeBy(1_500); runCurrent()
+        assertNotNull(b.minutePreviews.value[symbol])
+        b.disconnect(); runCurrent()
+        assertTrue(b.minutePreviews.value.isEmpty())
+        assertTrue(b.history(symbol, Timeframe.M1).isEmpty())
+    }
+
     @Test fun firstOpenAt23SecondsReplaysOnlyThePrefixOnceAcrossWindows() = runTest {
         val clock = { start + 23_200L + testScheduler.currentTime }
         val server = FakeRithmicServer().apply {

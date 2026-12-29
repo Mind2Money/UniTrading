@@ -168,6 +168,9 @@ class RithmicBroker(
     private val nativeClosedStarts = mutableMapOf<Pair<String, Timeframe>, MutableSet<Long>>()
     /** An intraday stream is live only after its current bar has a verified prefix. */
     private val joiningBars = mutableMapOf<Pair<String, Timeframe>, FormingBarBootstrap>()
+    private val mutableMinutePreviews = MutableStateFlow(emptyMap<String, Candle>())
+    /** Only for painting the first minute while the history plant is catching up. */
+    val minutePreviews = mutableMinutePreviews.asStateFlow()
     private val joiningJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
     private val verifiedStreams = mutableSetOf<Pair<String, Timeframe>>()
     private val rangeTargets = MutableStateFlow(emptySet<RangeSeries>())
@@ -1815,12 +1818,27 @@ class RithmicBroker(
     private fun historySessionIsCurrent(plant: RithmicPlant, generation: Long) =
         !stopped && marketReady && historyPlant === plant && marketGeneration == generation
 
+    /** Caller holds the lock. Keep this out of both market snapshots and chart history. */
+    private fun previewMinute(series: Pair<String, Timeframe>, candle: Candle?) {
+        if (series.second != Timeframe.M1) return
+        val symbol = series.first
+        val old = mutableMinutePreviews.value
+        val next = candle?.takeIf { it.timeMs == joiningBars[series]?.fast?.start }
+        if (old[symbol] != next) mutableMinutePreviews.value =
+            if (next == null) old - symbol else old + (symbol to next)
+    }
+
+    private fun finishJoin(series: Pair<String, Timeframe>) {
+        joiningBars.remove(series)
+        previewMinute(series, null)
+    }
+
     /** Caller holds the broker lock. Live coverage ends on a disconnect or unsubscribe. */
     private fun invalidateChartStream(series: Pair<String, Timeframe>) {
         chartIssues.value -= series
         completedChartReplays.remove(series)
         joiningJobs.remove(series)?.cancel()
-        joiningBars.remove(series)
+        finishJoin(series)
         verifiedStreams.remove(series)
         closedReplayJobs.remove(series)?.cancel()
         lastProjectionCheck.remove(series)
@@ -1844,7 +1862,7 @@ class RithmicBroker(
         val active = bars.filterNot { it.timeMs in closed }
         val base = history[series].orEmpty().filter { it.timeMs < from || it.timeMs in closed }
         updateTimeHistory(series, mergeBars(base, active))
-        joiningBars.remove(series)
+        finishJoin(series)
         joiningJobs.remove(series)
         verifiedStreams.add(series)
         regular.sourceChanged(series, history[series].orEmpty())
@@ -1892,6 +1910,7 @@ class RithmicBroker(
             val bar = result.candle ?: continue
             val current = history[series].orEmpty()
             if (frame == Timeframe.M1 && result.confirmed) {
+                if (joiningBars[series]?.fast?.start == start) previewMinute(series, null)
                 val closed = nativeClosedStarts.getOrPut(series) { mutableSetOf() }
                 closed.add(start)
                 closed.removeAll { it < (current.firstOrNull()?.timeMs ?: start) }
@@ -1942,7 +1961,12 @@ class RithmicBroker(
                     if (!active()) return
                     (historyPlant ?: return) to (specs[contract] ?: return)
                 }
-                val overlap = lock.withLock { source.recent(now()).filter { it.timeMs >= cutoff } }
+                if (series.second == Timeframe.M1 && !source.firstLive.isCompleted)
+                    withTimeoutOrNull(300L) { source.firstLive.await() }
+                val overlap = lock.withLock {
+                    if (!active()) return
+                    source.recent(now()).filter { it.timeMs >= cutoff }
+                }
                 val witness = overlap.firstOrNull() ?: return
                 val parts = withContext(HistoryRequestContext { historyPriority(series, false) } +
                     RithmicRead(ApiSource.GAP, retry = attemptedTicks)) {
@@ -1989,10 +2013,20 @@ class RithmicBroker(
         }
 
         // A silent seconds request must not consume the remaining minute's recovery budget.
-        delay((cutoff + 1_000L - now()).coerceAtLeast(0L))
+        // For M1 the subscription second is closed at cutoff. Start its replay immediately.
+        val firstRead = if (series.second == Timeframe.M1) cutoff else cutoff + 1_000L
+        delay((firstRead - now()).coerceAtLeast(0L))
         for (attempt in 0..3) {
             if (attempt == 3) {
                 val fallbackAt = bootstrap.fallback.boundary + 1_000L
+                // A busy history plant can trail all three fast reads. Give it one bounded
+                // catch-up read if there is a live overlap and enough time left in this minute.
+                if (series.second == Timeframe.M1 && source.firstLive.isCompleted && now() + 10_000L < fallbackAt) {
+                    delay(5_000L)
+                    try { if (withTimeoutOrNull(5_000L) { recover(true) } == true) return }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { /* Keep the close fallback. */ }
+                }
                 // A quiet contract may first trade long after the fast attempts finished. Retry
                 // once on that evidence instead of polling seconds until the next minute.
                 if (!source.firstLive.isCompleted && now() < fallbackAt &&
@@ -2003,6 +2037,7 @@ class RithmicBroker(
                     catch (_: Exception) { /* Fall back to completed minutes below. */ }
                 }
                 delay((fallbackAt - now()).coerceAtLeast(0L))
+                lock.withLock { if (active()) previewMinute(series, null) }
             }
             val done = try {
                 withTimeoutOrNull(5_000L) { recover(attempt < 3) } == true
@@ -2063,7 +2098,7 @@ class RithmicBroker(
                 val bars = join.finish(prefix, expectedLast) ?: return@withLock false
                 val joined = bars.filterNot { it.timeMs in nativeClosedStarts[series].orEmpty() }
                 updateTimeHistory(series, mergeBars(history[series].orEmpty(), joined))
-                joiningBars.remove(series)
+                finishJoin(series)
                 joiningJobs.remove(series)
                 verifiedStreams.add(series)
                 regular.sourceChanged(series, history[series].orEmpty())
@@ -2155,9 +2190,21 @@ class RithmicBroker(
                 val at = now()
                 val local = intraday[execution]?.takeIf { timeframe.localIntraday() }
                 if (local != null && attachLocal(series, local, at)) null
-                else FormingBarBootstrap(timeframe, at).also {
+                else FormingBarBootstrap(timeframe, at).also { bootstrap ->
                     updateTimeHistory(series, completedBars(series, history[series].orEmpty(), at))
-                    joiningBars[series] = it
+                    joiningBars[series] = bootstrap
+                    if (timeframe == Timeframe.M1 && local != null) {
+                        // The first print can be the only one. Release it even if the history
+                        // socket stalls and there is no further tick to trigger a repaint.
+                        if (at >= local.previewAfter) previewMinute(series, local.previewAt(at))
+                        else scope.launch {
+                            delay((local.previewAfter - now()).coerceAtLeast(0L))
+                            lock.withLock {
+                                if (joiningBars[series] === bootstrap && intraday[execution] === local && marketReady)
+                                    previewMinute(series, local.previewAt(now()))
+                            }
+                        }
+                    }
                     publish()
                 }
             }
@@ -2829,11 +2876,12 @@ class RithmicBroker(
         val bootstrap = joiningBars[series]
         if (bootstrap != null) {
             if (start < bootstrap.fast.boundary) {
+                if (frame == Timeframe.M1) previewMinute(series, local?.previewAt(now()))
                 if (!frame.localIntraday()) bootstrap.trade(trade.timeMs, trade.price, trade.size)
                 return false
             }
             // This bucket was subscribed from the start, even if recovery of the previous one failed.
-            joiningBars.remove(series)
+            finishJoin(series)
             joiningJobs.remove(series)?.cancel()
             verifiedStreams.add(series)
         }

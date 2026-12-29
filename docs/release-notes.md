@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 首次打开 Rithmic 1 分钟图时，订阅所在秒结束就回补开头的成交，优先合成后一次显示。回补较慢时先画出已收到的真实成交，补齐后整根替换。临时值仅用于显示。
 - Rithmic 合成分钟线会记住已核对的收线，切换周期和重启后只复核未确认或有变化的部分。日线按 CME 交易时段处理提前收市、跨日暂停和周末复市，保留 Rithmic 返回的交易日期。修复休市日空记录可能导致整页日线加载失败的问题。
 - 修复 Rithmic 从 1 分钟切到 5 分钟等周期后，已收线的开盘价、最高价、最低价或成交量可能仍显示合成值的问题。图表先显示本地数据，再用对应周期的原生 K 线校准。迟到的分钟数据不会覆盖已校准的 K 线。
 - Rithmic 图表在本机保存已确认的 K 线，重开时先显示历史，再补缺口。设置中的「图表 K 线缓存」同时显示 Tradovate 和 Rithmic 各自的根数上限。点选任一家即可调整上限、查看占用和清理缓存。桌面端导出的 API 日志增加 Rithmic 缓存命中与回补统计。
@@ -10,6 +11,7 @@
 
 ## English
 
+- Rithmic 1-minute charts request the missing opening trades as soon as the subscription second ends. A fast replay produces one complete first candle. If replay lags, the chart previews actual trades until the complete candle replaces it. Preview values are for display only.
 - Rithmic charts remember verified minute-based closes across interval changes and restarts. Only missing or changed bars need another check. Daily charts follow CME early closes, breaks and weekend reopens while preserving Rithmic's own trade dates. Empty holiday records no longer block a full daily page.
 - Fixed Rithmic charts keeping incorrect prices or volume after switching from 1-minute to 5-minute or other locally aggregated intervals. Charts display local data first and reconcile closed bars with the requested interval. Late minute updates no longer overwrite a verified close.
 - Rithmic charts restore confirmed candles locally and backfill gaps on demand. Chart candle cache settings now show the Tradovate and Rithmic limits together. Select either provider to change its limit, inspect storage or clear cached symbols. The desktop API log includes Rithmic cache hits and replay request counts.

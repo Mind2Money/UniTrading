@@ -52,9 +52,15 @@ internal data class LocalBucket(val candle: Candle?, val confirmed: Boolean)
  * The broker lock protects all access. The replay mutex serializes only cold prefix requests,
  * never tick intake. No synthetic prices are inserted for known quiet seconds or minutes.
  */
-internal class RithmicIntraday(subscribedAt: Long) {
+internal class RithmicIntraday(private val subscribedAt: Long) {
     val replay = Mutex()
     val liveFrom = barStart(subscribedAt, ONE_SECOND) + 1_000L
+    private val firstMinute = barStart(subscribedAt, Timeframe.M1)
+    // Paint only. Never seed the verified rings, replay witnesses or later frames from this value.
+    private var minutePreview: Candle? = null
+    // Allow a fast response to paint the complete minute first. At :59 there is no time to join.
+    val previewAfter = if (liveFrom == firstMinute + Timeframe.M1.millis) subscribedAt else liveFrom + 500L
+    fun previewAt(at: Long) = minutePreview?.takeIf { at in previewAfter until firstMinute + Timeframe.M1.millis }
     private var secondsFrom = liveFrom
     private val seconds = IntradayRing(1_000L, 3_600)
     private val minutes = IntradayRing(60_000L, 10_000)
@@ -75,6 +81,13 @@ internal class RithmicIntraday(subscribedAt: Long) {
         while (tape.isNotEmpty() && (tape.size >= ORDER_FLOW_TRADE_LIMIT ||
                 tape.first().timeMs <= tick.timeMs - 120_000L)) tape.removeFirst()
         tape.addLast(tick)
+        if (tick.timeMs >= firstMinute + Timeframe.M1.millis) {
+            minutePreview = null
+        } else if (tick.timeMs >= subscribedAt && secondsFrom > firstMinute && official[firstMinute] == null) {
+            val p = tick.price
+            val print = Candle(firstMinute, p, p, p, p, tick.size.takeIf { it > 0 })
+            minutePreview = minutePreview?.addLater(print) ?: print
+        }
         // The partial subscription second is owned entirely by replay.
         if (tick.timeMs < liveFrom) return
         firstLive.complete(Unit)
@@ -112,6 +125,7 @@ internal class RithmicIntraday(subscribedAt: Long) {
         }
         prefixes.clear()
         secondsFrom = start
+        minutePreview = null
         if (official[start] == null) {
             var minute: Candle? = null
             for (time in start until start + 60_000L step 1_000L) {
@@ -126,6 +140,7 @@ internal class RithmicIntraday(subscribedAt: Long) {
     fun close(bar: Candle, replace: Boolean = true) {
         if (bar.timeMs % 60_000L != 0L || !replace && official[bar.timeMs] != null) return
         prefixes.clear()
+        if (bar.timeMs == firstMinute) minutePreview = null
         official.put(bar)
         minutes.put(bar)
     }
