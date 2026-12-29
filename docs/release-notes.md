@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复同一窗口内分屏图表的十字光标同步。光标移入时间图表两侧的留白后仍能联动，新 K 线到来或价格轴自动缩放时，其他分屏会跟随更新。平板切换分屏后拖动图表，不再残留上一次点按的光标。
 - 桌面端的跨账户交易功能统一命名为「复制」，同步更新面板、设置、日志和帮助文档。复制规则与交易流程保持不变。
 - 桌面和平板的订单流模板可以按品种自动加载，换月继续使用同一品种的设置。统一菜单层级、选中提示和触控样式。
 - 登录后新增 Rithmic 品种时，若只收到最近的成交，订单流会自动重查早段。设置里可从开盘重新回补、管理本地模板和输入自定义手数。主图双击只切换窗格，持仓、止盈和止损价格跟随普通图表显示在价格轴上。
@@ -26,6 +27,7 @@
 
 ## English
 
+- Fixed crosshair synchronization across split charts in the same window. Time-based charts stay linked in the margins and update when a new bar arrives or the price axis rescales. On tablets, panning after switching panes clears the previous tap.
 - The Chinese desktop interface now labels copy trading as “复制” across panels, settings, logs and help. Copy rules and trade execution are unchanged.
 - Desktop and tablet order flow templates follow the product across contract rolls. Improved menu hierarchy, selection feedback and touch controls.
 - Order flow rechecks missing early trades when a newly added Rithmic symbol returns only recent prints. Reload from the open, save local templates and enter custom volume thresholds in settings. Double-clicking the price pane keeps the workspace visible. Positions and exits use the regular chart’s axis labels.

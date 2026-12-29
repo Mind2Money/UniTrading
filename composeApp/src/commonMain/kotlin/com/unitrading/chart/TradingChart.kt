@@ -855,14 +855,19 @@ fun TradingChart(
      */
     fun visibleIndex(x: Float, view: ChartViewport = currentViewport): Int =
         view.slotAt(((x - left) / plotWidth).toDouble(), currentTotal) - view.range(currentTotal).first
+    val cursorContract = instrument.executionSymbol ?: instrument.symbol
     val publishCursor by rememberUpdatedState<(Int?, Float?, ChartViewport) -> Unit>({ index, y, view ->
         if (synchronization?.settings?.crosshair == true) {
             val slot = index?.let { view.range(candles.size).first + it }
-            val bar = slot?.let(candles::getOrNull)
+            // Publish exactly the time shown by this pane's badge, including its empty margins.
+            val time = slot?.let {
+                if (rangeBars == null) slotTime(candles, it, periodMs) else rangeSlotTime(rangeBars, it)
+            }
             val work = synchronization.workspace
-            if (bar == null) work.clearCursor(synchronization.chart)
-            else work.point(LinkedChartCursor(synchronization.chart, instrument.symbol, bar.timeMs,
-                y?.takeIf { showPricePane && it in top..plotBottom }?.let { currentScale.price(it, instrument.tickSize) }))
+            if (slot == null || time == null) work.clearCursor(synchronization.chart)
+            else work.point(LinkedChartCursor(synchronization.chart, cursorContract, time,
+                y?.takeIf { showPricePane && it in top..plotBottom }?.let { currentScale.price(it, instrument.tickSize) },
+                rangeBars?.getOrNull(slot)?.key))
         }
     })
     fun pointAt(index: Int?, y: Float?, view: ChartViewport = currentViewport) {
@@ -897,6 +902,18 @@ fun TradingChart(
     }
     /** The first and last slot the crosshair can stand on, counted like [visibleIndex]. */
     val crosshairSlots = plotViewport.slots(candles.size).let { (it.first - range.first)..(it.last - range.first) }
+    // A stationary pointer can acquire a new time or price after a bar closes, a history
+    // page arrives or auto-scale changes. Only the pane owning the pointer may republish.
+    if (synchronization?.settings?.crosshair == true) SideEffect {
+        val owner = synchronization.workspace.cursor?.chart
+        if (owner == synchronization.chart) {
+            publishCursor(crosshair?.takeIf { it in crosshairSlots }, crosshairY, plotViewport)
+        } else if (owner != null && crosshair != null) {
+            // A previous tap must not reappear when the new owner leaves the chart.
+            crosshair = null
+            crosshairY = null
+        }
+    }
     /**
      * The bar the legend and the pane titles read: the one under the crosshair, the nearest one while the crosshair stands
      * past either end of the bars, the newest without a crosshair.
@@ -909,12 +926,13 @@ fun TradingChart(
                 ?.takeIf { it >= 0 }
             (exact ?: linkedCandleIndex(candles, lockedTime, periodMs, rangeBars != null))?.minus(range.first)
         }
-        remoteCursor != null -> linkedCandleIndex(candles, remoteCursor.time, periodMs, rangeBars != null)?.minus(range.first)
+        remoteCursor != null -> remoteCursor.slotIn(candles, periodMs, rangeBars, cursorContract)
+            ?.takeIf { it in slots }?.minus(range.first)
         else -> crosshair
     }
     val displayedCursorY = when {
         lockedTime != null -> null
-        remoteCursor != null -> remoteCursor.price?.takeIf { showPricePane && remoteCursor.symbol == instrument.symbol }
+        remoteCursor != null -> remoteCursor.price?.takeIf { showPricePane && remoteCursor.symbol == cursorContract }
             ?.let(scale::y)?.takeIf { it in top..plotBottom }
         else -> crosshairY
     }
@@ -1483,7 +1501,7 @@ fun TradingChart(
             // Reserve the measured badge before drawing ticks, so a wider weekday never cuts a tick in half.
             val cursorIndex = displayedCrosshair?.takeIf { it in crosshairSlots && drawingLayer?.showsCrosshair != false }
                 ?.let { range.first + it }
-            val cursorX = cursorIndex?.let { barX(it.toDouble()) }?.takeIf { it in left..right }
+            val cursorX = cursorIndex?.let { cursorSlotX(barX(it.toDouble()), step, left, right) }
             val badge = if (cursorX != null && cursorIndex != null) {
                 val stamp = if (rangeBars == null) slotTime(candles, cursorIndex, periodMs) else rangeSlotTime(rangeBars, cursorIndex)
                 stamp?.let {
