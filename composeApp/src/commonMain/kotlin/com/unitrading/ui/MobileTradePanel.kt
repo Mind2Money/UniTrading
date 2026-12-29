@@ -1,6 +1,5 @@
 package com.unitrading.ui
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -13,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.unitrading.app.TicketTerms
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -65,8 +65,20 @@ internal enum class MobileOrderPanelState { CLOSED, EDITING, MINIMIZED }
 /** Per-symbol session retained while browsing other charts within the same account. */
 internal class MobileOrderSession(instrument: Instrument) {
     var editor: TicketEditor? = null
-    val draft = mutableStateOf(OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10"))
+    private val initialDraft = OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10")
+    val draft = mutableStateOf(initialDraft)
     val panelState = mutableStateOf(MobileOrderPanelState.CLOSED)
+    val previewVisible = mutableStateOf(false)
+
+    // The acknowledgement can arrive after the user has moved to a different chart or
+    // edited this ticket. Only consume the exact revision submitted from this session.
+    fun startNextTicket(submitted: OrderDraft, source: TicketEditor, terms: TicketTerms) {
+        if (editor !== source || draft.value !== submitted || source.terms !== terms) return
+        draft.value = initialDraft
+        source.lastRisk = ""
+        source.terms = source.initialTerms()
+        previewVisible.value = true
+    }
 }
 
 /**
@@ -115,7 +127,7 @@ internal fun MobileOrderSheet(
     modifier: Modifier = Modifier, busy: Boolean = false, skipConfirmation: Boolean = false,
     onHidden: () -> Unit = {},
     brackets: AccountBrackets = AccountBrackets(), calculatedLots: Long? = null, accountName: String? = null,
-    reduction: Boolean = false,
+    reduction: Boolean = false, identity: PhoneOrderIdentity? = null,
     content: @Composable ColumnScope.() -> Unit, body: @Composable () -> Unit,
 ) {
     // The chart always occupies the same composition slot, including when the sheet is closed.
@@ -124,7 +136,7 @@ internal fun MobileOrderSheet(
         MobileTicketTypography {
             MobileOrderSheetSurface(
                 instrument, quote, capabilities, draft, onDraft, panelState, onStateChange, onClose, onSubmit, canSubmit,
-                Modifier.matchParentSize(), busy, skipConfirmation, onHidden, brackets, calculatedLots, accountName, reduction, content)
+                Modifier.matchParentSize(), busy, skipConfirmation, onHidden, brackets, calculatedLots, accountName, reduction, identity, content)
         }
     }
 }
@@ -136,7 +148,7 @@ private fun MobileOrderSheetSurface(
     draft: OrderDraft, onDraft: (OrderDraft) -> Unit,
     panelState: MobileOrderPanelState, onStateChange: (MobileOrderPanelState) -> Unit,
     onClose: () -> Unit, onSubmit: () -> Unit, canSubmit: Boolean, modifier: Modifier, busy: Boolean, skipConfirmation: Boolean,
-    onHidden: () -> Unit, brackets: AccountBrackets, calculatedLots: Long?, accountName: String?, reduction: Boolean,
+    onHidden: () -> Unit, brackets: AccountBrackets, calculatedLots: Long?, accountName: String?, reduction: Boolean, identity: PhoneOrderIdentity?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val language = LocalLanguage.current
@@ -217,26 +229,18 @@ private fun MobileOrderSheetSurface(
                             MobileOrderPanelState.EDITING -> "已展开"
                         })
                     }) {
-                    Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 16.dp, end = 4.dp)
-                        .then(if (compact) Modifier.testTag("minimized-order") else Modifier),
+                    if (compact) CompactOrderHeader(instrument, quote, draft, onDraft, brackets, calculatedLots,
+                        accountName.orEmpty(), identity, busy, skipConfirmation, canSubmit && !busy && panelState != MobileOrderPanelState.CLOSED,
+                        onSubmit, reduction, onClose) { onStateChange(MobileOrderPanelState.EDITING) }
+                    else Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 16.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).fillMaxHeight().clip(MaterialTheme.shapes.small)
-                            .clickable(role = Role.Button) { onStateChange(MobileOrderPanelState.EDITING) }
-                            .testTag("restore-order").semantics { contentDescription = language.render("展开下单面板") }, verticalArrangement = Arrangement.Center) {
+                        Column(Modifier.weight(1f).fillMaxHeight().testTag("restore-order").semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.Center) {
                             androidx.compose.material3.Text(instrument.symbol, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (compact) "${compactQuantity(instrument, draft, brackets, calculatedLots)} ${instrument.quantityUnit} · ${draft.side.label()}" else
-                                accountName ?: quote?.let { "${instrument.formatPrice(it.bid)} / ${instrument.formatPrice(it.ask)}" } ?: "—",
+                            Text(accountName ?: quote?.let { "${instrument.formatPrice(it.bid)} / ${instrument.formatPrice(it.ask)}" } ?: "—",
                                 style = MaterialTheme.typography.labelSmall, color = colors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        // A fixed action slot avoids moving/truncating the symbol when controls change.
-                        Crossfade(compact, Modifier.width(144.dp).height(48.dp), animationSpec = tween(120), label = "order-header") { collapsed ->
-                            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                                if (collapsed) CompactOrderActions(instrument, quote, draft, onDraft, brackets, busy, skipConfirmation,
-                                    canSubmit && !busy && panelState != MobileOrderPanelState.CLOSED, onSubmit, reduction)
-                                else ActionIcon(AppIcons.ExpandMore, "最小化下单面板", "minimize-order", enabled = panelState != MobileOrderPanelState.CLOSED) {
-                                    onStateChange(MobileOrderPanelState.MINIMIZED)
-                                }
-                            }
+                        ActionIcon(AppIcons.ExpandMore, "最小化下单面板", "minimize-order", enabled = panelState != MobileOrderPanelState.CLOSED) {
+                            onStateChange(MobileOrderPanelState.MINIMIZED)
                         }
                         ActionIcon(AppIcons.Close, "关闭并放弃本次下单", "close-order", enabled = !busy, onClick = onClose)
                     }
@@ -252,9 +256,9 @@ private fun MobileOrderSheetSurface(
 }
 
 /** The sheet's peek: its drag handle, the summary row and the order type strip. */
-internal val MobileOrderPeekHeight = 112.dp
-/** The minimized dock: the same two rows under a divider, with no handle. */
-internal val MobileOrderDockPeekHeight = 97.dp
+internal val MobileOrderPeekHeight = 166.dp
+/** The minimized dock: the same three rows under a divider, with no handle. */
+internal val MobileOrderDockPeekHeight = 151.dp
 internal val MobileTradeBarHeight = 68.dp
 
 internal class MobileChartDock(rail: Boolean, phone: Boolean, denseLandscape: Boolean) {
@@ -363,7 +367,7 @@ internal fun MobileOrderDock(
     dockLeft: Boolean = false,
     brackets: AccountBrackets = AccountBrackets(),
     calculatedLots: Long? = null,
-    reduction: Boolean = false,
+    reduction: Boolean = false, identity: PhoneOrderIdentity? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) = MobileTicketTypography {
     val language = LocalLanguage.current
@@ -392,7 +396,8 @@ internal fun MobileOrderDock(
                         Box(Modifier.size(34.dp).background(colors.Selection, MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
                             Icon(if (dockLeft) AppIcons.ChevronRight else AppIcons.ChevronLeft, "展开下单面板", tint = colors.Accent)
                         }
-                        Text("订单", style = MaterialTheme.typography.labelMedium, color = colors.Accent)
+                        Text(instrument.executionLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1, color = colors.Accent)
+                        identity?.let { Text(it.tail, maxLines = 1, style = MaterialTheme.typography.labelSmall, color = colors.Muted) }
                         Text("${compactQuantity(instrument, draft, brackets, calculatedLots)} ${instrument.quantityUnit}",
                             style = MaterialTheme.typography.labelSmall, color = colors.Accent)
                     }
@@ -416,23 +421,16 @@ internal fun MobileOrderDock(
                 }
             } else {
                 DividerLine()
-                Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 12.dp, end = 4.dp)
-                    .then(if (collapsed) Modifier.testTag("minimized-order") else Modifier),
+                if (collapsed) CompactOrderHeader(instrument, quote, draft, onDraft, brackets, calculatedLots, accountName, identity,
+                    busy, skipConfirmation, canSubmit && !busy, onSubmit, reduction, onClose) { onStateChange(MobileOrderPanelState.EDITING) }
+                else Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 12.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).fillMaxHeight()
-                        .then(if (collapsed) Modifier.clip(MaterialTheme.shapes.small)
-                            .clickable(role = Role.Button) { onStateChange(MobileOrderPanelState.EDITING) }
-                            .testTag("restore-order").semantics { contentDescription = language.render("展开下单面板") }
-                        else Modifier), verticalArrangement = Arrangement.Center) {
-                        // The docked form has no line for the two codes, so the title names the chart's code with the contract
-                        // that trades, or with why there is none yet.
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                         Text(if (instrument.isContinuous) "${instrument.symbol} · ${instrument.executionLabel}" else instrument.symbol,
                             Modifier.testTag("order-dock-title"), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (collapsed) "${compactQuantity(instrument, draft, brackets, calculatedLots)} ${instrument.quantityUnit} · ${draft.side.label()}" else accountName,
-                            style = MaterialTheme.typography.labelSmall, color = colors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(accountName, style = MaterialTheme.typography.labelSmall, color = colors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (collapsed) CompactOrderActions(instrument, quote, draft, onDraft, brackets, busy, skipConfirmation, canSubmit && !busy, onSubmit, reduction)
-                    else ActionIcon(AppIcons.ExpandMore, "最小化下单面板", "minimize-order", onClick = ::setMinimized)
+                    ActionIcon(AppIcons.ExpandMore, "最小化下单面板", "minimize-order", onClick = ::setMinimized)
                     ActionIcon(AppIcons.Close, "关闭并放弃本次下单", "close-order", enabled = !busy, onClick = onClose)
                 }
                 MobileOrderTypes(instrument, quote, capabilities, draft, onDraft, !busy, showSide = collapsed)
@@ -455,13 +453,61 @@ internal fun MobileOrderDock(
 private fun compactQuantity(instrument: Instrument, draft: OrderDraft, brackets: AccountBrackets, calculatedLots: Long?) =
     if (brackets.sizingRisk == null) draft.quantity else calculatedLots?.let(instrument::formatQuantity) ?: "—"
 
+internal data class PhoneOrderIdentity(val environment: BrokerEnvironment, val accountId: String) {
+    val tail get() = accountId.substringAfterLast(':').takeLast(4)
+    val channel get() = when (environment) {
+        BrokerEnvironment.REMOTE_DEMO, BrokerEnvironment.LIVE -> "TDV"
+        BrokerEnvironment.RITHMIC_LIVE, BrokerEnvironment.RITHMIC_PAPER, BrokerEnvironment.RITHMIC_TEST -> "Rithmic"
+        BrokerEnvironment.HYPERPROP -> "Hyperprop"
+        BrokerEnvironment.LOCAL_DEMO -> "Demo"
+    }
+}
+
+@Composable
+private fun CompactOrderHeader(
+    instrument: Instrument, quote: Quote?, draft: OrderDraft, onDraft: (OrderDraft) -> Unit, brackets: AccountBrackets,
+    calculatedLots: Long?, alias: String, identity: PhoneOrderIdentity?, busy: Boolean, skipConfirmation: Boolean,
+    submitEnabled: Boolean, onSubmit: () -> Unit, reduction: Boolean, onClose: () -> Unit, restore: () -> Unit,
+) {
+    val colors = TradingColors
+    val qty = compactQuantity(instrument, draft, brackets, calculatedLots)
+    val code = if (instrument.isContinuous) instrument.executionLabel else instrument.symbol
+    Column(Modifier.fillMaxWidth().height(102.dp).testTag("minimized-order")) {
+        Row(Modifier.fillMaxWidth().height(52.dp).padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            ActionIcon(AppIcons.Close, "关闭并放弃本次下单", "close-order", enabled = !busy, onClick = onClose)
+            Column(Modifier.weight(1f).fillMaxHeight().testTag("restore-order")
+                .clickable(role = Role.Button, onClickLabel = reviewText("展开下单面板", "Expand ticket"), onClick = restore),
+                verticalArrangement = Arrangement.Center) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (identity != null) {
+                        val live = identity.environment.live
+                        Text(if (live) reviewText("实盘", "Live") else reviewText("模拟", "Demo"),
+                            color = if (live) colors.Loss else colors.Accent, style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(alias, Modifier.weight(1f, fill = false).testTag("compact-account"), style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    identity?.let { Text(" · ${it.tail} · ${it.channel}", color = colors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                }
+                Text("$code · ${draft.side.label()} $qty ${instrument.quantityUnit}", Modifier.testTag("order-dock-title"),
+                    style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(AppIcons.ExpandMore, "展开下单面板", tint = colors.Accent,
+                modifier = Modifier.size(48.dp).clickable(onClick = restore).padding(12.dp))
+        }
+        Row(Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            CompactOrderActions(instrument, quote, draft, onDraft, brackets, busy, skipConfirmation, submitEnabled, onSubmit, reduction)
+        }
+    }
+}
+
 /**
  * What a minimized ticket keeps beside its summary, in the sheet's peek and in the dock alike: the stop loss and take
- * profit switches and the submit arrow. A protection that the account's cash brackets or loss-based sizing decide shows
+ * profit switches and the explicit review or send action. A protection that the account's cash brackets or loss-based sizing decide shows
  * what will be sent and cannot be switched here; on a [reduction], which goes without them, it shows as off.
  */
 @Composable
-private fun CompactOrderActions(
+private fun RowScope.CompactOrderActions(
     instrument: Instrument, quote: Quote?, draft: OrderDraft, onDraft: (OrderDraft) -> Unit, brackets: AccountBrackets,
     busy: Boolean, skipConfirmation: Boolean, submitEnabled: Boolean, onSubmit: () -> Unit, reduction: Boolean = false,
 ) {
@@ -495,9 +541,14 @@ private fun CompactOrderActions(
             }
         }
     }
-    ActionIcon(AppIcons.Send, if (skipConfirmation) "立即下单" else "检查并下单", "compact-submit-order", enabled = submitEnabled,
-        tint = if (submitEnabled) (if (draft.side == Side.BUY) colors.Up else colors.Down) else colors.Muted.copy(alpha = .4f)) {
-        focus.clearFocus(); onSubmit()
+    Spacer(Modifier.width(10.dp))
+    val action = if (skipConfirmation) reviewText("立即", "Send ") else reviewText("检查", "Review ")
+    val side = if (draft.side == Side.BUY) reviewText("买入", "buy") else reviewText("卖出", "sell")
+    Button({ focus.clearFocus(); onSubmit() }, Modifier.weight(1f).height(48.dp).testTag("compact-submit-order"),
+        enabled = submitEnabled, shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(horizontal = 4.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = if (draft.side == Side.BUY) colors.UpText else colors.DownText,
+            contentColor = contentOn(if (draft.side == Side.BUY) colors.UpText else colors.DownText))) {
+        Text(action + side, maxLines = 1, style = MaterialTheme.typography.labelLarge)
     }
 }
 

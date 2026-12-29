@@ -12,6 +12,198 @@ private fun credentials(environment: RithmicEnvironment = RithmicEnvironment.TES
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicBrokerTest {
+    @Test fun optionalCopyEntryUsesPlainMarketOrTargetOnlyBracket() = runTest {
+        for (tp in listOf(null, 551000L)) {
+            val server = FakeRithmicServer()
+            val account = ready(server).openSession("ACC1")
+            val result = withContext(CopyOrderOrigin + CopyWriteFence { true }) {
+                account.placeOrder("optional", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100, takeProfit = tp))
+            }
+            assertTrue(result.accepted, result.message)
+            val sent = server.requests(if (tp == null) Rt.REQUEST_NEW_ORDER else Rt.REQUEST_BRACKET_ORDER).single()
+            assertEquals(RithmicEnums.PLACEMENT_AUTO, sent.int(Rf.MANUAL_OR_AUTO))
+            assertEquals(RithmicEnums.PRICE_MARKET, sent.int(Rf.PRICE_TYPE))
+            assertNull(sent.int(Rf.STOP_TICKS))
+            assertEquals(if (tp == null) null else 2, sent.int(Rf.BRACKET_TYPE))
+        }
+    }
+
+    @Test fun copyRemovalNeedsCancelledProtectionOnTheCorrectAccountAndSymbol() = runTest {
+        val server = FakeRithmicServer().apply {
+            positions += positionRow(1, 5500.0)
+            openOrders += taggedStop("S1")
+        }
+        val broker = ready(server)
+        suspend fun cancelled() = broker.copyProtectionCancelled("ACC1", "MESZ6", "S1")
+        assertFalse(cancelled())
+        server.notifyOrder("S1", "cancelled") { string(Rf.COMPLETION_REASON, "Cancelled") }
+        runCurrent()
+        assertTrue(cancelled())
+        assertFalse(broker.copyProtectionCancelled("ACC2", "MESZ6", "S1"))
+        assertFalse(broker.copyProtectionCancelled("ACC1", "MESH7", "S1"))
+        server.fill("S1", "F9", RithmicEnums.SELL, 1, 5490.0, priceType = RithmicEnums.PRICE_STOP_MARKET)
+        runCurrent()
+        assertFalse(cancelled())
+    }
+
+    @Test fun copyCanExpandOnlyMatchedFullCoverageAfterBothFillAndPnl() = runTest {
+        val server = FakeRithmicServer().apply {
+            positions += positionRow(2, 5500.0)
+            openOrders += limitEntry("S", RithmicEnums.SELL, 2, 5490.0, originalBasket = "E", priceType = RithmicEnums.PRICE_STOP_MARKET)
+            openOrders += limitEntry("T", RithmicEnums.SELL, 2, 5510.0, originalBasket = "E")
+        }
+        val broker = ready(server)
+        val account = broker.openSession("ACC1")
+        val before = account.state.value
+        val request = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
+        val receipt = withContext(CopyOrderOrigin) { account.placeOrder("copy-add", request) }
+        assertTrue(receipt.accepted, receipt.message)
+        val id = assertNotNull(receipt.entityId)
+        suspend fun confirm() = broker.confirmCopiedGrowth("ACC1", before, "MESZ6", id)
+        server.position(3, 5500.0)
+        runCurrent()
+        assertFalse(confirm(), "PnL alone is not proof of a copied increase")
+        server.fill(id, "new-fill", RithmicEnums.BUY, 1, 5500.0)
+        runCurrent()
+        assertFalse(broker.confirmCopiedGrowth("ACC1", before, "MESZ6", "foreign"))
+        assertTrue(confirm())
+        assertFalse(confirm(), "same basket and cumulative fill cannot enqueue another resize")
+        advanceTimeBy(500)
+        runCurrent()
+        val stop = server.requests(Rt.REQUEST_MODIFY_ORDER).single()
+        assertEquals("S", stop.str(Rf.BASKET_ID))
+        assertEquals(3, stop.int(Rf.QUANTITY))
+        assertEquals(RithmicEnums.PLACEMENT_AUTO, stop.int(Rf.MANUAL_OR_AUTO))
+        server.notifyOrder("S", "modified") { int32(Rf.QUANTITY, 3); int64(Rf.QUANTITY_64, 3) }
+        advanceTimeBy(500)
+        runCurrent()
+        val target = server.requests(Rt.REQUEST_MODIFY_ORDER).last()
+        assertEquals("T", target.str(Rf.BASKET_ID))
+        assertEquals(3, target.int(Rf.QUANTITY))
+        server.notifyOrder("T", "modified") { int32(Rf.QUANTITY, 3); int64(Rf.QUANTITY_64, 3) }
+        advanceTimeBy(500)
+        runCurrent()
+        assertTrue(account.state.value.positions.single().protectionEditable)
+        assertEquals(2, server.requests(Rt.REQUEST_MODIFY_ORDER).size)
+    }
+
+    @Test fun partialCopyAddsExpandProtectionBeforeTheLastFillAndRespectPause() = runTest {
+        val server = FakeRithmicServer().apply {
+            positions += positionRow(1, 5500.0)
+            openOrders += limitEntry("S", RithmicEnums.SELL, 1, 5490.0, originalBasket = "E", priceType = RithmicEnums.PRICE_STOP_MARKET)
+        }
+        val broker = ready(server)
+        val account = broker.openSession("ACC1")
+        val before = account.state.value
+        val receipt = withContext(CopyOrderOrigin) {
+            account.placeOrder("add-three", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 300))
+        }
+        val id = assertNotNull(receipt.entityId)
+        var active = true
+        for (n in 2..4) {
+            server.fill(id, "copy-fill-$n", RithmicEnums.BUY, 1, 5500.0)
+            server.position(n, 5500.0)
+            runCurrent()
+            assertTrue(broker.confirmCopiedGrowth("ACC1", before, "MESZ6", id, CopyWriteFence { active }))
+            if (n == 4) active = false
+            advanceTimeBy(500)
+            runCurrent()
+            val edits = server.requests(Rt.REQUEST_MODIFY_ORDER)
+            if (active) {
+                assertEquals(n - 1, edits.size)
+                assertEquals(n, edits.last().int(Rf.QUANTITY))
+                server.notifyOrder("S", "modified") { int32(Rf.QUANTITY, n); int64(Rf.QUANTITY_64, n.toLong()) }
+                advanceTimeBy(500)
+                runCurrent()
+            } else assertEquals(2, edits.size)
+        }
+    }
+
+    @Test fun withdrawnCopyCloseDoesNotReachThePlant() = runTest {
+        val server = FakeRithmicServer().apply { positions += positionRow(1, 5500.0) }
+        val account = ready(server).openSession("ACC1")
+        val result = withContext(CopyOrderOrigin + CopyWriteFence { false }) {
+            account.closePosition("paused-copy", account.state.value.positions.single().id)
+        }
+        assertEquals(CommandOutcome.NOT_SENT, result.outcome)
+        assertTrue(server.requests(Rt.REQUEST_EXIT_POSITION).isEmpty())
+    }
+
+    @Test fun manualBasketCannotAuthorizeCopyGrowth() = runTest {
+        val server = FakeRithmicServer().apply {
+            positions += positionRow(2, 5500.0)
+            openOrders += limitEntry("S", RithmicEnums.SELL, 2, 5490.0, originalBasket = "E", priceType = RithmicEnums.PRICE_STOP_MARKET)
+        }
+        val broker = ready(server)
+        val account = broker.openSession("ACC1")
+        val before = account.state.value
+        val receipt = account.placeOrder("manual-add", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100))
+        val id = assertNotNull(receipt.entityId)
+        server.fill(id, "manual-fill", RithmicEnums.BUY, 1, 5500.0)
+        server.position(3, 5500.0)
+        runCurrent()
+        assertFalse(broker.confirmCopiedGrowth("ACC1", before, "MESZ6", id))
+        advanceTimeBy(1000)
+        runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_MODIFY_ORDER).isEmpty())
+    }
+
+    @Test fun copyFenceStopsThePlantBeforeSendAndLeavesNoPendingWrite() = runTest {
+        val server = FakeRithmicServer()
+        val broker = ready(server)
+        val session = broker.openSession("ACC1")
+        val order = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
+        val result = withContext(CopyOrderOrigin + CopyWriteFence { false }) {
+            session.placeOrder("copy-stale", order)
+        }
+        assertEquals(CommandOutcome.NOT_SENT, result.outcome)
+        assertTrue(server.requests(Rt.REQUEST_NEW_ORDER).isEmpty())
+        assertTrue(broker.market.value.tradingReady)
+        assertTrue(session.placeOrder("manual-next", order).accepted)
+        assertEquals(RithmicEnums.PLACEMENT_MANUAL, server.requests(Rt.REQUEST_NEW_ORDER).single().int(Rf.MANUAL_OR_AUTO))
+    }
+
+    @Test fun copyMarksTheBracketAndPreservesTheBasketId() = runTest {
+        val server = FakeRithmicServer()
+        val session = ready(server).openSession("ACC1")
+        val order = OrderRequest("MESZ6", Side.BUY, OrderKind.LIMIT, 200, 549900, 549500, 550500)
+        val result = withContext(CopyOrderOrigin + CopyWriteFence { true }) { session.placeOrder("copy-entry", order) }
+        assertTrue(result.accepted, result.message)
+        assertEquals("B1", result.entityId)
+        assertEquals(result, withContext(CopyOrderOrigin + CopyWriteFence { true }) { session.placeOrder("copy-entry", order) })
+        assertEquals(RithmicEnums.PLACEMENT_AUTO, server.requests(Rt.REQUEST_BRACKET_ORDER).single().int(Rf.MANUAL_OR_AUTO))
+    }
+
+    @Test fun copyRepriceDoesNotChangeTheNextManualCancelOnTheSameAccount() = runTest {
+        val server = FakeRithmicServer().apply { openOrders += limitEntry("E1", RithmicEnums.BUY, 1, 5490.0) }
+        val session = ready(server).openSession("ACC1")
+        val order = session.state.value.orders.single()
+        val changed = withContext(CopyOrderOrigin) { session.modifyOrder("copy-edit", "E1", order.version, 549100) }
+        assertTrue(changed.accepted, changed.message)
+        assertEquals(RithmicEnums.PLACEMENT_AUTO, server.requests(Rt.REQUEST_MODIFY_ORDER).single().int(Rf.MANUAL_OR_AUTO))
+        server.notifyOrder("E1", "modified") { double(Rf.PRICE, 5491.0) }
+        runCurrent()
+        assertTrue(session.cancelOrder("manual-cancel", "E1").accepted)
+        assertEquals(RithmicEnums.PLACEMENT_MANUAL, server.requests(Rt.REQUEST_CANCEL_ORDER).single().int(Rf.MANUAL_OR_AUTO))
+    }
+
+    @Test fun copyMarksBothOcoLegs() = runTest {
+        val server = FakeRithmicServer().apply { positions += positionRow(1, 5500.0) }
+        val session = ready(server).openSession("ACC1")
+        val p = session.state.value.positions.single()
+        val result = withContext(CopyOrderOrigin) { session.modifyProtection("copy-protect", p.id, p.version, 549000, 551000) }
+        assertTrue(result.accepted, result.message)
+        assertEquals(List(2) { RithmicEnums.PLACEMENT_AUTO }, server.requests(Rt.REQUEST_OCO_ORDER).single().ints(Rf.MANUAL_OR_AUTO))
+    }
+
+    @Test fun copyLiquidationIsAutomated() = runTest {
+        val server = FakeRithmicServer().apply { positions += positionRow(1, 5500.0) }
+        val session = ready(server).openSession("ACC1")
+        val result = withContext(CopyOrderOrigin) { session.closePosition("copy-close", session.state.value.positions.single().id) }
+        assertTrue(result.accepted, result.message)
+        assertEquals(RithmicEnums.PLACEMENT_AUTO, server.requests(Rt.REQUEST_EXIT_POSITION).single().int(Rf.MANUAL_OR_AUTO))
+    }
+
     @Test fun sameSideReductionShrinksBracketInSequenceWithoutRepeatingNativeEdits() = runTest {
         val server = FakeRithmicServer().apply {
             positions += positionRow(5,5500.0)
@@ -120,6 +312,49 @@ class RithmicBrokerTest {
             capture("second tick", broker, clock())
         } finally {
             broker.disconnect(); runCurrent()
+        }
+    }
+
+    @Test fun cmeRevisionRegroupsExistingRithmicBarsDuringSilenceWithoutResubscribing() = runTest {
+        val original = CmeTradingCalendars.snapshots.value
+        val symbol = "MESZ6"
+        val fourHours = Timeframe.ofMinutes(240)
+        val hour = Timeframe.H1.millis
+        val open = Instant.parse("2026-12-01T23:00:00Z").toEpochMilliseconds()
+        val source = (0..3).map { Candle(open + it * hour, 550000, 550100, 549900, 550050, 10) }
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request ->
+                val from = request.int(Rf.START_INDEX)!!.toLong() * 1_000L
+                val until = request.int(Rf.FINISH_INDEX)!!.toLong() * 1_000L
+                source.filter { it.timeMs + hour in from..until }
+            }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { open + 5 * hour })
+        try {
+            broker.connect()
+            broker.watchAll(listOf(symbol to fourHours, symbol to Timeframe.H1))
+            runCurrent()
+            assertEquals(40L, broker.history(symbol, fourHours).last().volume)
+            val requests = server.requests(Rt.REQUEST_TIME_BAR_UPDATE).size
+            // Test a change from a 17:00 to an 18:00 CT opening on the same chart.
+            val products = """["CME:ES","CME:MES","CME:NQ","CME:MNQ","CME:RTY","CME:M2K","CME:6A","CME:6B","CME:6C","CME:6E","CME:6J","CME:6N","CME:6S","CBOT:YM","CBOT:MYM","CBOT:ZC","CBOT:ZN","NYMEX:CL","NYMEX:QM","NYMEX:MCL","COMEX:GC","COMEX:MGC","COMEX:SI","COMEX:SIL"]"""
+            val days = (0..150).mapNotNull { i ->
+                if (i % 7 >= 5) return@mapNotNull null
+                val midnight = Instant.parse("2026-08-31T00:00:00Z").toEpochMilliseconds() + i * 86_400_000L
+                val label = Instant.fromEpochMilliseconds(midnight).toString().take(10).replace("-", "")
+                "[$label,$midnight,${midnight + 22 * hour}]"
+            }
+            CmeTradingCalendars.install(CmeTradingCalendars.parse("b".repeat(64),
+                """{"schema":1,"groups":[{"products":$products,"days":$days}]}"""))
+            advanceTimeBy(1500)
+            runCurrent()
+            assertEquals(open + hour, broker.history(symbol, fourHours).last().timeMs)
+            assertEquals(30L, broker.history(symbol, fourHours).last().volume)
+            assertEquals(4, broker.history(symbol, Timeframe.H1).size)
+            assertEquals(requests, server.requests(Rt.REQUEST_TIME_BAR_UPDATE).size)
+        } finally {
+            CmeTradingCalendars.install(original)
+            broker.disconnect()
         }
     }
 

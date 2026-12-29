@@ -12,7 +12,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,18 +62,17 @@ internal fun LandscapeChartRail(
         }
         DropdownMenu(expanded, { expanded = false }, modifier = Modifier.width(316.dp).testTag("landscape-more"),
             shape = RoundedCornerShape(16.dp), containerColor = TradingColors.Surface) {
-            @Composable fun RowScope.option(label: String, tag: String, icon: ImageVector?, action: () -> Unit) {
+            @Composable fun RowScope.option(label: String, tag: String, icon: ImageVector, action: () -> Unit) {
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).testTag(tag)
                     .clickable(role = Role.Button) { expanded = false; action() }.padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (icon != null) Icon(icon, null, Modifier.size(21.dp), tint = scheme.primary)
-                    else Text("ƒx", fontStyle = FontStyle.Italic, color = scheme.primary, lineHeight = 21.sp)
+                    Icon(icon, null, Modifier.size(21.dp), tint = scheme.primary)
                     Text(label, fontSize = 12.sp, maxLines = 1)
                 }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
                 option(if (left) "右手模式" else "左手模式", "landscape-hand", AppIcons.Sync, onHand)
-                option("指标", "open-indicators", null, onIndicators)
+                option("指标", "open-indicators", WorkspaceIcons.indicators, onIndicators)
                 option("绘图", "toggle-chart-drawings", AppIcons.Edit, onDraw)
                 option("警报", "open-alerts", AppIcons.Notifications, onAlerts)
             }

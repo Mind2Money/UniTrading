@@ -190,7 +190,9 @@ private fun TemplateSheet(
     val name = input.trim()
     val colors = TradingColors
     LaunchedEffect(templates,tool) { load() }
-    Surface(Modifier.widthIn(max = 408.dp).fillMaxWidth().testTag("drawing-template-list"),
+    val tablet = com.unitrading.ui.LocalTabletWorkspace.current
+    val bounds = if (tablet) Modifier.safeDrawingPadding().imePadding().padding(12.dp) else Modifier
+    Surface(bounds.widthIn(max = if (tablet) 512.dp else 408.dp).fillMaxWidth().testTag("drawing-template-list"),
         color = colors.Surface, shape = MaterialTheme.shapes.large) {
         val scroll = rememberScrollState()
         LaunchedEffect(pending) { if (pending != null) scroll.scrollTo(0) }
@@ -318,10 +320,12 @@ internal fun DrawingTemplateMenu(drawings: ChartDrawings, draft: Drawing, valid:
         if (open) {
             var refresh by remember { mutableIntStateOf(0) }
             val epoch = remember(remote,refresh) { remote?.session?.invoke() }
-            DropdownMenu(true,{ open = false },Modifier.width(258.dp).heightIn(max = 444.dp).testTag("drawing-template-menu"),
+            val tablet = com.unitrading.ui.LocalTabletWorkspace.current
+            DropdownMenu(true,{ open = false },Modifier.width(if (tablet) 316.dp else 258.dp)
+                .heightIn(max = if (tablet) com.unitrading.ui.tabletMenuHeight() else 444.dp).testTag("drawing-template-menu"),
                 containerColor = colors.Surface) {
                 @Composable fun action(name: String,tag: String,icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = true, run: () -> Unit) {
-                    DropdownMenuItem({ Text(name) },{ open = false; run() }, Modifier.height(38.dp).testTag(tag),
+                    DropdownMenuItem({ Text(name) },{ open = false; run() }, Modifier.height(if (tablet) 48.dp else 38.dp).testTag(tag),
                         leadingIcon = { Icon(icon,null,Modifier.size(17.dp)) },enabled = enabled)
                 }
                 action(t("保存为…","Save as…"),"template-save-as",AppIcons.Add,valid) { manage = (epoch != null) to "" }
@@ -359,7 +363,7 @@ internal fun DrawingTemplateMenu(drawings: ChartDrawings, draft: Drawing, valid:
                                 },{
                                     if (cloud && remote?.session?.invoke() != epoch) refresh++
                                     else { open = false; onApply(item.key,item.value) }
-                                },Modifier.weight(1f).height(39.dp).testTag("template-quick-$cloud-$i"),
+                                },Modifier.weight(1f).height(if (tablet) 48.dp else 39.dp).testTag("template-quick-$cloud-$i"),
                                     leadingIcon = {
                                         val style = item.value.style
                                         com.unitrading.ui.LineSample(Modifier.width(25.dp),com.unitrading.chart.IndicatorLinePattern.valueOf(style.dash.name),

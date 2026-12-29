@@ -17,6 +17,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Test
 import kotlin.test.*
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
@@ -137,6 +138,195 @@ class AccountRiskTest {
     private val exitStop = sell.copy(kind = OrderKind.STOP, lotsHundredths = 200, entryPrice = 548_000)
     private val exitTarget = sell.copy(kind = OrderKind.LIMIT, lotsHundredths = 200, entryPrice = 552_000)
     private val stillAllowed = "；仍可平仓、撤单、收紧止损或挂减仓单。"
+
+    private fun RiskFixture.balanceAndLots(lots: Long, changeMicros: Long = 0, id: String = "100") {
+        val state = snapshots.getValue(id)
+        val balance = state.value.balanceMicros + changeMicros
+        state.value = state.value.copy(balanceMicros = balance, equityMicros = balance,
+            positions = if (lots == 0L) emptyList() else listOf(riskPosition(Side.BUY, lots, stop = 548_000)))
+    }
+
+    @Test fun thresholdsAcceptCentsAndOldCooldownSettingsStillLoad() {
+        assertEquals(100_000_000L, cooldownAmount("100"))
+        assertEquals(99_990_000L, cooldownAmount("99.99"))
+        assertEquals(0L, cooldownAmount("0.00"))
+        for (invalid in listOf("", "100.005", "-1", "1000000000")) assertNull(cooldownAmount(invalid))
+        val old = Json.decodeFromString(LossCooldown.serializer(),
+            """{"minutes":10,"hard":true,"enabledAtMs":1,"lossAtMs":1000,"lossId":"old","lastCloseMs":1000,"alreadyClosed":["prior"]}""")
+        assertEquals(0L, old.minLossMicros)
+        assertEquals(540_000L, old.remainingMs(61_000))
+    }
+
+    @Test fun aCooldownMeasuresEachReductionAgainstThePrecedingBalance() = runTest {
+        val broker = RiskFixture()
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        broker.balanceAndLots(100)
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = true, minLossMicros = 100_000_000L))
+        val state = broker.snapshots.getValue("100")
+        state.value = state.value.copy(equityMicros = state.value.balanceMicros - 200_000_000L)
+        assertTrue(session.placeOrder("floating-loss", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(0, 400_000_000)
+        assertTrue(session.placeOrder("after-win", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(500, -100_000_000)
+        assertTrue(session.placeOrder("balance-drop-on-entry", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(400, -50_000_000)
+        assertTrue(session.placeOrder("small", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(300, -99_990_000)
+        assertTrue(session.placeOrder("separate-losses", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(200, -100_000_000)
+        assertTrue(state.value.balanceMicros > 25_000_000_000L)
+        assertFalse(session.placeOrder("exact-threshold", broker.request).accepted)
+        assertEquals(600_000L, risk.cooldownRemainingMs(broker, "100"))
+        broker.clock.time += 3.minutes
+        broker.balanceAndLots(100, -99_990_000)
+        assertFalse(session.placeOrder("minor", broker.request).accepted)
+        assertEquals(420_000L, risk.cooldownRemainingMs(broker, "100"))
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(0, -100_010_000)
+        assertFalse(session.placeOrder("larger", broker.request).accepted)
+        assertEquals(600_000L, risk.cooldownRemainingMs(broker, "100"))
+    }
+
+    @Test fun aTemporaryCashFallbackAndAnUnrelatedBalanceChangeCannotTripTheTimer() = runTest {
+        val broker = RiskFixture()
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        val state = broker.snapshots.getValue("100")
+        broker.balanceAndLots(200)
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = false, minLossMicros = 100_000_000L))
+        val before = state.value.balanceMicros
+        broker.balanceAndLots(100, -500_000_000)
+        state.value = state.value.copy(balanceConfirmed = false)
+        assertTrue(session.placeOrder("temporary-fallback", broker.request).accepted)
+        state.value = state.value.copy(balanceMicros = before - 99_000_000L, balanceConfirmed = true)
+        assertTrue(session.placeOrder("confirmed-small", broker.request).accepted)
+        broker.balanceAndLots(100, -200_000_000)
+        assertTrue(session.placeOrder("no-close", broker.request).accepted)
+        broker.balanceAndLots(0, -100_000_000)
+        state.value = state.value.copy(balanceConfirmed = false)
+        assertTrue(session.placeOrder("pending-confirmation", broker.request).accepted)
+        state.value = state.value.copy(balanceConfirmed = true)
+        assertFalse(session.placeOrder("confirmed", broker.request).accepted)
+    }
+
+    @Test fun rithmicCashFirstRequiresAFollowingReduction() = runTest {
+        val broker = RiskFixture(login = "rithmic-test", tradingDayPnl = false)
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        broker.balanceAndLots(200)
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = true, minLossMicros = 100_000_000L))
+        broker.balanceAndLots(200, -100_000_000)
+        assertTrue(session.placeOrder("cash-only", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(100)
+        assertTrue(session.placeOrder("unrelated", broker.request).accepted)
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(100, -100_000_000)
+        assertTrue(session.placeOrder("account-update-first", broker.request).accepted)
+        broker.clock.time += 200.milliseconds
+        broker.balanceAndLots(0)
+        assertFalse(session.placeOrder("position-update-second", broker.request).accepted)
+    }
+
+    @Test fun aHardCooldownIsCheckedBeforeEditsAndSurvivesRestartOnlyUntilExpiry() = runTest {
+        val broker = RiskFixture()
+        val store = MemorySnapshotStore()
+        val risk = controller(store, broker.clock)
+        broker.balanceAndLots(100)
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = true, minLossMicros = 100_000_000L))
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(0, -100_000_000)
+        // A settings edit can beat the monitor to the first post-close snapshot.
+        assertNotNull(risk.configureCooldown(broker, "100", 10, hard = true, minLossMicros = 200_000_000L))
+        assertTrue(risk.guard(broker, broker.openSession("200")).placeOrder("other", broker.request).accepted)
+        broker.clock.time += 599_999.milliseconds
+        val restored = controller(store, broker.clock)
+        val session = restored.guard(broker, broker.openSession("100"))
+        assertEquals(100_000_000L, restored.rule(broker, "100").cooldown?.minLossMicros)
+        assertEquals(1L, restored.cooldownRemainingMs(broker, "100"))
+        assertNotNull(restored.configureCooldown(broker, "100", 1, hard = false))
+        assertNotNull(restored.configureCooldown(broker, "100", null, hard = false))
+        assertFalse(session.placeOrder("too-soon", broker.request).accepted)
+        broker.clock.time += 1.milliseconds
+        assertTrue(session.placeOrder("expired", broker.request).accepted)
+        assertNull(restored.configureCooldown(broker, "100", null, hard = false))
+    }
+
+    @Test fun softCooldownCanBeResizedWithoutBlockingExitsOrTighterStops() = runTest {
+        val broker = RiskFixture()
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        broker.balanceAndLots(300)
+        assertNotNull(risk.configureCooldown(broker, "100", 0, hard = false))
+        assertNotNull(risk.configureCooldown(broker, "100", 10_081, hard = false))
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = false, minLossMicros = 100_000_000L))
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(200, -150_000_000)
+        assertFalse(session.placeOrder("add", broker.request).accepted)
+        assertFalse(session.placeOrder("reverse", sell.copy(lotsHundredths = 300)).accepted)
+        assertFalse(session.modifyProtection("loosen", "held", 1, 547_000, null).accepted)
+        assertTrue(session.modifyProtection("tighten", "held", 1, 549_000, null).accepted)
+        assertTrue(session.placeOrder("reduce", sell).accepted)
+        broker.clock.time += 3.minutes
+        assertNull(risk.configureCooldown(broker, "100", 5, hard = false, minLossMicros = 100_000_000L))
+        assertEquals(120_000L, risk.cooldownRemainingMs(broker, "100"))
+        assertTrue(session.closePosition("close", "held").accepted)
+        assertNull(risk.configureCooldown(broker, "100", null, hard = false))
+        assertTrue(session.placeOrder("disabled", broker.request).accepted)
+    }
+
+    @Test fun aCooldownDoesNotMaskTheDailyLossThreshold() = runTest {
+        val broker = RiskFixture()
+        val risk = controller(clock = broker.clock)
+        val session = risk.guard(broker, broker.openSession("100"))
+        broker.balanceAndLots(100)
+        assertNull(risk.configureCooldown(broker, "100", 10, hard = false))
+        assertNull(risk.configure(broker, "100", RiskLimits(100_000_000)))
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(0, -150_000_000)
+        broker.pnl("100", -150_000_000)
+        assertFalse(session.placeOrder("both", broker.request).accepted)
+        assertEquals(600_000L, risk.cooldownRemainingMs(broker, "100"))
+        assertNotNull(trigger(risk, broker, "100"))
+        broker.clock.time += 10.minutes
+        broker.pnl("100", 0)
+        assertFalse(session.placeOrder("daily-lock", broker.request).accepted)
+    }
+
+    @Test fun theMonitorMatchesADelayedBalanceOnceWithoutRefreshingDailyPnl() = runTest {
+        val broker = RiskFixture(tradingDayPnl = false)
+        val store = MemorySnapshotStore()
+        val risk = controller(store, broker.clock)
+        val refreshed = mutableListOf<String>()
+        broker.onRefresh = { refreshed += it }
+        broker.balanceAndLots(100, id = "200")
+        assertNull(risk.configureCooldown(broker, "200", 10, hard = true, minLossMicros = 100_000_000L))
+        val monitor = backgroundScope.launch { risk.monitor(BrokerRegistry(listOf(broker))) }
+        testScheduler.runCurrent()
+        broker.clock.time += 1.minutes
+        broker.balanceAndLots(0, id = "200")
+        testScheduler.runCurrent()
+        broker.clock.time += 2_000.milliseconds
+        advanceTimeBy(2_000)
+        broker.balanceAndLots(0, -100_000_000, "200")
+        testScheduler.runCurrent()
+        val remaining = risk.cooldownRemainingMs(broker, "200")
+        assertTrue(remaining in 598_000L..600_000L)
+        broker.clock.time += 1.minutes
+        val state = broker.snapshots.getValue("200")
+        state.value = state.value.copy(equityMicros = state.value.balanceMicros - 10_000_000L)
+        testScheduler.runCurrent()
+        monitor.cancelAndJoin()
+        assertEquals(remaining - 60_000L, controller(store, broker.clock).cooldownRemainingMs(broker, "200"))
+        assertTrue(refreshed.isEmpty())
+        assertTrue(broker.events.isEmpty())
+    }
 
     @Test fun thresholdLatchesBeforeOrderAndSurvivesRestartUntilNewBrokerDay() = runTest {
         val broker = RiskFixture()

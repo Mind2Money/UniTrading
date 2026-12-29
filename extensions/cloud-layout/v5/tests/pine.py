@@ -3,6 +3,7 @@ import ast, json, secrets, sys, tempfile, time, types, unittest
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(root))
 if '--offline' in sys.argv:
     sys.argv.remove('--offline')
     # Run the original SQLite schema, auth, rate limiting and handlers. Stub only the HTTP boundary.
@@ -22,7 +23,6 @@ if '--offline' in sys.argv:
         s.request=types.SimpleNamespace(get_data=lambda:data,headers=headers,remote_addr='local',content_length=len(data))
         return s.handle(op)
 else:
-    sys.path.insert(0,str(root))
     import service as s
     def post(op,headers,data):
         return s.app.test_client().post('/ut/v1/'+op,headers=headers,data=data)

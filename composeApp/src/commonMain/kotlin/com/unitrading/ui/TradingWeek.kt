@@ -47,6 +47,10 @@ internal fun tradingSessionAtOrBefore(symbol: String, at: Long, regular: Boolean
     calendar: List<CmeElectronicSession>): CmeElectronicSession? {
     val zone = TimeZone.of("America/Chicago")
     val local = Instant.fromEpochMilliseconds(at).toLocalDateTime(zone)
+    val published = com.unitrading.broker.CmeTradingCalendars.schedule(symbol)
+    if (!regular) published?.dayAtOrBefore(at)?.let { day ->
+        return day.intervals.lastOrNull { it.openMs <= at }
+    }
     val first = calendar.firstOrNull()?.openMs
     val last = calendar.lastOrNull()?.closeMs
     if (!regular && first != null && last != null && at in first until last)
@@ -66,6 +70,7 @@ internal fun tradingSessionAtOrBefore(symbol: String, at: Long, regular: Boolean
             day.sessionAt(open) ?: day.nextOpenOrEnd(open).takeIf { it < day.dayEnd }?.let(day::sessionAt)
         } else pineCmeSessionAt(symbol, open)
         if (hours == null || hours.openMs > at) continue
+        if (!regular && published?.covers(hours.openMs) == true) return hours
         val actual = calendar.lastOrNull { it.openMs < hours.closeMs && it.closeMs > hours.openMs }
         if (actual != null) {
             val start = if (regular) maxOf(hours.openMs, actual.openMs) else actual.openMs

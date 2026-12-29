@@ -28,6 +28,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import com.unitrading.ui.DesktopTitleBarSlot
+import com.unitrading.ui.CopyDock
+import com.unitrading.ui.LocalCopyDock
+import com.unitrading.ui.DesktopCopyPanel
+import com.unitrading.ui.DesktopCopyRail
+import com.unitrading.ui.CopyExitDialog
+import com.unitrading.ui.CopyAlarmEffect
+import com.unitrading.app.CopyController
 import com.unitrading.ui.LocalReplayExitGuard
 import com.unitrading.ui.ReplayExitGuard
 import com.unitrading.ui.LocalDesktopTitleBarSlot
@@ -154,7 +161,7 @@ private fun desktopApplication(args: Array<String>) = application {
     val runtime = remember {
         if (localDemo) TradingRuntime(workspaceStore, alertPlatform = alerts, includeDemoBrokers = true, chartCacheBars = 10_000, chartCacheMaximum = 100_000, automaticHistoryLimit = 10_000).also {
             // The demo keeps its state in memory, so its runtime trims nothing on disk; the trades normal runs cached
-            // still leave the data folder after 30 days.
+            // still leave the data folder after six months.
             AnalyticsTradeCache(DesktopSnapshotStore()).pruneInBackground()
         }
         else {
@@ -196,11 +203,16 @@ private fun desktopApplication(args: Array<String>) = application {
     }
     // One activation per OS user, shared by both modes; the local demo is gated like the real terminal.
     val license = remember { LicenseController(DesktopCredentialStore(fileName = DesktopCredentialStore.LICENSE_FILE)) }
+    if (!localDemo) LaunchedEffect(license) {
+        com.unitrading.cloud.syncCmeCalendar(license, defaultDataDirectory().toFile())
+    }
     val scope = rememberCoroutineScope()
     var inTray by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
     var exitError by remember { mutableStateOf<String?>(null) }
     val replayExit = remember { ReplayExitGuard() }
+    var copyController by remember { mutableStateOf<CopyController?>(null) }
+    var confirmCopyExit by remember { mutableStateOf(false) }
     fun finishClose() {
         if (closing) return
         exitError = null
@@ -222,12 +234,20 @@ private fun desktopApplication(args: Array<String>) = application {
         }
     }
     val windowState = rememberWindowState(width = 1440.dp, height = 940.dp)
-    fun requestClose() {
-        val replay = replayExit.tab
-        if (replay == null) finishClose() else {
+    fun checkCopyBeforeExit() {
+        if (copyController?.state?.value?.active.isNullOrEmpty()) finishClose()
+        else {
             inTray = false
             windowState.isMinimized = false
-            replay.requestClose(::finishClose)
+            confirmCopyExit = true
+        }
+    }
+    fun requestClose() {
+        val replay = replayExit.tab
+        if (replay == null) checkCopyBeforeExit() else {
+            inTray = false
+            windowState.isMinimized = false
+            replay.requestClose(::checkCopyBeforeExit)
         }
     }
     LaunchedEffect(updateTarget) { updateTarget?.exit = { withContext(Dispatchers.Main) { requestClose() } } }
@@ -250,12 +270,11 @@ private fun desktopApplication(args: Array<String>) = application {
             Separator()
             Item(style.labels[2], onClick = ::requestClose)
         }
-        if (windows) LaunchedEffect(windowTitle, style) {
-            // Compose attaches its AWT popup during composition. Update it on the
-            // next event loop turn, including after an in-app language change.
-            java.awt.EventQueue.invokeLater {
-                java.awt.SystemTray.getSystemTray().trayIcons.firstOrNull { it.toolTip == windowTitle }
-                    ?.popupMenu?.let { applyTrayFont(it, style.font) }
+        if (windows && style.usesChineseFont) {
+            val actions by rememberUpdatedState(listOf<() -> Unit>(::restore, { inTray = true }, ::requestClose))
+            DisposableEffect(windowTitle, style) {
+                val popup = WindowsTrayPopup(windowTitle, style) { index -> actions[index]() }
+                onDispose { popup.close() }
             }
         }
     }
@@ -269,7 +288,30 @@ private fun desktopApplication(args: Array<String>) = application {
                     })
                 }
                 LicenseGate(license, runtime.theme, runtime.tradingPreferences) {
+                    val copy = remember(runtime) { CopyController(runtime, workspaceStore) }
+                    DisposableEffect(copy) {
+                        copyController = copy
+                        onDispose {
+                            copyController = null
+                            copy.close()
+                        }
+                    }
+                    if (trayAvailable) CopyAlarmEffect(copy) { message ->
+                        tray.sendNotification(Notification("UniTrading · Copy", message))
+                    }
+                    val copyDock = remember(copy) {
+                        CopyDock(rail = { open, toggle -> DesktopCopyRail(copy, open, toggle) },
+                            panel = { close -> DesktopCopyPanel(copy, close) })
+                    }
                     CompositionLocalProvider(com.unitrading.ui.LocalCommunity provides community?.actions,
+                        LocalCopyDock provides copyDock,
+                        com.unitrading.ui.LocalRiskMembership provides { broker, account ->
+                            com.unitrading.ui.DesktopRiskMembership(copy.state.collectAsState().value, broker, account)
+                        },
+                        com.unitrading.ui.LocalTicketRole provides { broker, account ->
+                            com.unitrading.ui.ticketRole(copy, broker, account)
+                        },
+                        com.unitrading.ui.LocalCopyExportRow provides { com.unitrading.ui.DesktopCopyExportRow({ copy.state.value.logs }) },
                         com.unitrading.ui.LocalApiExportRow provides { com.unitrading.ui.DesktopApiExportRow() }) {
                         TradingScreen(runtime, login, updates = updates)
                     }
@@ -285,6 +327,16 @@ private fun desktopApplication(args: Array<String>) = application {
                     }
                 }
             } else content()
+            if (confirmCopyExit) {
+                val theme by runtime.theme.settings.collectAsState()
+                TradingTheme(theme) {
+                    CopyExitDialog(onDismiss = { confirmCopyExit = false }) {
+                        confirmCopyExit = false
+                        copyController?.let { copy -> copy.state.value.active.forEach(copy::pause) }
+                        finishClose()
+                    }
+                }
+            }
             exitError?.let { error -> TradingFormDialog(onDismissRequest = { exitError = null },
                 title = { Text("无法退出") }, text = { Text(error) },
                 confirmButton = { DialogActionButton(onClick = ::requestClose, modifier = Modifier.testTag("retry-workspace-exit")) { Text("重试") } },

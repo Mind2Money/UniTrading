@@ -162,11 +162,41 @@ class RithmicMappingTest {
         assertEquals(listOf<Long?>(null, null), trades.map { it.netPnlMicros })
     }
 
+    @Test fun evidenceKeepsWholeFillSizesAndOpaqueIdsWhenOneOrderFillsTwice() {
+        val fills = listOf(
+            fill("open-1-a", "basket-a", Side.SELL, 3, 102.0, 10),
+            fill("close-1-b", "basket-b", Side.BUY, 1, 100.0, 20),
+            fill("close-2-b", "basket-b", Side.BUY, 2, 101.0, 30),
+        )
+        assertTrue(pairFills(fills.take(1), emptyMap(), mes, 100_000, "p", -3).isEmpty())
+        val trades = pairFills(fills, emptyMap(), mes, 100_000, "p", 0)
+        val legs = trades.map { assertNotNull(it.evidence) }
+        assertEquals(listOf(100L, 200L), trades.map { it.lotsHundredths })
+        assertEquals(listOf(200_000L, 400_000L), trades.map { it.feesMicros!! })
+        assertEquals(listOf("close-1-b", "close-2-b"), legs.map { it.second.id })
+        assertEquals(listOf(100L, 200L), legs.map { it.second.lotsHundredths })
+        assertTrue(legs.all { it.source == TradeMatch.RITHMIC_FIFO && it.second.orderId == "basket-b" })
+        assertTrue(legs.all { it.first == Execution("open-1-a", "MESZ6", Side.SELL, 300, 10200, 10, "basket-a") })
+    }
+
+    @Test fun anUnrepresentableSourceSizeCannotDiscardASmallerValidClose() {
+        val fills = listOf(fill("f1", "A", Side.BUY, Long.MAX_VALUE, 100.0, 10), fill("f2", "B", Side.SELL, 1, 101.0, 20))
+        val trade = pairFills(fills, emptyMap(), mes, null, "p", Long.MAX_VALUE - 1).single()
+        assertEquals(100L, trade.lotsHundredths)
+        assertNull(trade.evidence)
+    }
+
     @Test fun aBracketChildClosesItsOwnEntryBeforeOlderLots() {
         val fills = listOf(fill("1", "OLD", Side.BUY, 1, 100.0, 10), fill("2", "NEW", Side.BUY, 1, 110.0, 20), fill("3", "T", Side.SELL, 1, 112.0, 30))
         val trade = pairFills(fills, mapOf("T" to child("T", "NEW", RithmicEnums.PRICE_LIMIT)), mes, null, "p", 1).single()
         assertEquals(11000, trade.entryPrice)
         assertEquals("止盈", trade.reason)
+        val evidence = assertNotNull(trade.evidence)
+        assertEquals(TradeMatch.RITHMIC_BRACKET, evidence.source)
+        assertEquals("NEW", evidence.first.orderId)
+        assertEquals("T", evidence.second.orderId)
+        assertEquals("2", evidence.first.id)
+        assertEquals("3", evidence.second.id)
     }
 
     @Test fun aTriggeredStopChildIsLabelledAStop() {

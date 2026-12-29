@@ -75,7 +75,11 @@ class TradovateLoginActivity : TradovateLoginWindow() {
             }
         }
         page.open(runtime)
-        browser = GeckoView(this).apply { importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES; setSession(page) }.also(::addBrowser)
+        browser = GeckoView(this).apply {
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            setAutofillEnabled(true)
+            setSession(page)
+        }.also(::addBrowser)
         showStatus("Tradovate ${environment.wire} · 正在启动内置浏览器…")
         val messages = object : WebExtension.MessageDelegate {
             override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {

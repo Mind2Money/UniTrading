@@ -46,12 +46,16 @@ private val alertSortIcon by lazy {
 }
 
 @Composable
-internal fun AlertDockFrame(modifier: Modifier, content: @Composable () -> Unit) {
+internal fun AlertDockFrame(modifier: Modifier, content: @Composable () -> Unit) =
+    SlidingDockFrame(modifier, "desktop-alerts", content)
+
+@Composable
+internal fun SlidingDockFrame(modifier: Modifier, tag: String, content: @Composable () -> Unit) {
     val slide = remember { Animatable(1f) }
     LaunchedEffect(Unit) { slide.animateTo(0f, tween(165)) }
     Box(modifier.clipToBounds()) {
         Surface(Modifier.fillMaxSize().graphicsLayer { translationX = size.width * slide.value }
-            .testTag("desktop-alerts"), color = TradingColors.Surface, content = content)
+            .testTag(tag), color = TradingColors.Surface, content = content)
     }
 }
 
@@ -116,6 +120,7 @@ internal fun AlertPanelList(
                 tab(false, "警报", book.rules.size)
                 tab(true, reviewText("日志", "Log"), book.history.size)
             }
+            if (!phone) HelpShortcut(if (history) "12-07" else "12-01", "help-alerts", toolSize, "警报帮助")
             ActionIcon(AppIcons.Close, "关闭", "alert-close", Modifier.size(toolSize), iconSize = 18.dp, onClick = dismiss)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
@@ -123,7 +128,7 @@ internal fun AlertPanelList(
             if (history) {
                 Text(reviewText("触发记录", "Alert events"), Modifier.weight(1f).padding(start = 6.dp), color = c.Muted, fontSize = 12.sp)
             } else {
-                if (!phone) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize), tint = c.Accent, iconSize = 22.dp, onClick = add)
+                if (!phone && (book.rules.isNotEmpty() || input.isNotBlank())) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize), tint = c.Accent, iconSize = 22.dp, onClick = add)
                 Text(symbol, Modifier.weight(1f).padding(start = if (phone) 6.dp else 0.dp),
                     color = c.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -145,7 +150,7 @@ internal fun AlertPanelList(
             } else if (book.history.isNotEmpty() && input.isBlank()) {
                 ActionIcon(AppIcons.DeleteSweep, reviewText("清空日志", "Clear log"), "alert-clear", Modifier.size(toolSize), iconSize = 19.dp) { remove("") }
             }
-            ActionIcon(AppIcons.Tune, "通知渠道", "alert-settings", Modifier.size(toolSize), iconSize = 19.dp, onClick = channels)
+            ActionIcon(WorkspaceIcons.channels, "通知渠道", "alert-settings", Modifier.size(toolSize), iconSize = 19.dp, onClick = channels)
             if (phone && !history) ActionIcon(AppIcons.Add, "新建警报", "alert-new", Modifier.size(toolSize),
                 tint = c.Accent, iconSize = 24.dp, onClick = add)
         }
@@ -164,7 +169,7 @@ internal fun AlertPanelList(
         if (if (history) days.isEmpty() else rules.isEmpty()) {
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 15.dp), contentAlignment = Alignment.Center) {
                 if (input.isNotBlank()) Text(reviewText("没有匹配的结果", "No matches"), color = c.Muted)
-                else AlertEmptyState(history, maxHeight < 280.dp, add, showCreate = false)
+                else AlertEmptyState(history, maxHeight < 280.dp, add, showCreate = !phone, currentSymbol = symbol)
             }
         } else if (history) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("alert-events"), state = logState) {
@@ -228,7 +233,7 @@ internal fun AlertPanelList(
                                 TextButton({ remove(rule.id) }, Modifier.testTag("alert-delete-${rule.id}")) {
                                     Text("删除", color = c.Loss)
                                 }
-                                ActionIcon(AppIcons.Layers, "复制警报", "alert-duplicate-${rule.id}", Modifier.size(44.dp),
+                                ActionIcon(WorkspaceIcons.copy, "复制警报", "alert-duplicate-${rule.id}", Modifier.size(44.dp),
                                     iconSize = 18.dp) { edit(rule.fresh()) }
                                 if (rule.drawing == null) {
                                     val saved = rule.id == savedTemplate
@@ -247,7 +252,7 @@ internal fun AlertPanelList(
                                 scope.launch { controller.toggle(rule.id) }
                             }
                             ActionIcon(AppIcons.Edit, "编辑", "alert-edit-${rule.id}", button, iconSize = 16.dp) { edit(rule) }
-                            ActionIcon(AppIcons.Layers, "复制警报", "alert-duplicate-${rule.id}", button, iconSize = 17.dp) { edit(rule.fresh()) }
+                            ActionIcon(WorkspaceIcons.copy, "复制警报", "alert-duplicate-${rule.id}", button, iconSize = 17.dp) { edit(rule.fresh()) }
                             if (rule.drawing == null) {
                                 val saved = rule.id == savedTemplate
                                 ActionIcon(if (saved) AppIcons.Check else AppIcons.Folder, if (saved) "模板已保存" else "存为模板",

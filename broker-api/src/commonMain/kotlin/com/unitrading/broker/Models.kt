@@ -306,11 +306,23 @@ data class ClosedTrade(
     val grossPnlMicros: Long? = null,
     val feesMicros: Long? = null,
     val directionKnown: Boolean = true,
+    /** Optional for old cache rows and providers without a verified pair. */
+    val evidence: TradeEvidence? = null,
 )
+/** Original executions retain their full sizes. ClosedTrade.lotsHundredths is this match's allocation.
+ * When directionKnown is false the two legs are buy and sell, not a claim about entry order. */
+@Serializable
+data class TradeEvidence(val first: Execution, val second: Execution, val source: TradeMatch)
+@Serializable
+enum class TradeMatch { TDV_PAIR, RITHMIC_BRACKET, RITHMIC_FIFO, STATEMENT }
 @Serializable
 data class ActivityEvent(val timeMs: Long, val message: String)
 @Serializable
-data class Execution(val id: String, val symbol: String, val side: Side, val lotsHundredths: Long, val price: Long, val timeMs: Long, val orderId: String)
+data class Execution(val id: String, val symbol: String, val side: Side, val lotsHundredths: Long, val price: Long, val timeMs: Long, val orderId: String,
+    /** False for raw fills whose action the broker did not identify. */
+    val sideKnown: Boolean = true,
+    /** Explicit ISO trading date from the broker, never inferred from UTC fill time. */
+    val tradingDay: String? = null)
 @Serializable
 data class DailyPnl(
     val totalMicros: Long,
@@ -343,6 +355,8 @@ data class AccountSnapshot(
     val orderCapacityRevision: String? = null,
     /** A broker row lacking a price or instrument must not make the account appear flat for post-close cleanup. */
     val holdingsComplete: Boolean = true,
+    /** False when balanceMicros is only a display fallback pending the broker's account balance update. */
+    @kotlinx.serialization.Transient val balanceConfirmed: Boolean = true,
 ) {
     val freeMarginMicros: Long get() = equityMicros - marginMicros
     val floatingPnlMicros: Long get() = equityMicros - balanceMicros

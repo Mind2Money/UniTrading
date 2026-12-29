@@ -20,6 +20,84 @@
 - Pine indicators can read optional company metadata, corporate events, exchange rates, economic and financial series, Quandl and Pine Seeds snapshots. Missing data returns a missing value or raises a diagnostic according to the request options.
 - Added Renko, Kagi, Line Break and Point & Figure ticker constructors. Reading prices requires the matching chart feed. A missing issuer event on a futures contract no longer interrupts VWAP.
 
+# v2.1.0
+
+## 简体中文
+
+本次更新增加了桌面本地COPY，优化整体UI，修复部分设备无法保存TDV账户密码BUG，新增帮助文档，新增交易日历服务端支持，优化交易分析，优化下单界面，新增子账户亏损冷静期。
+
+### 桌面本地跟单 · 测试功能
+
+- 在右侧「跟单」中建立跟单组。TDV 和 Rithmic 支持同通道或跨通道跟随，可按相同手数或倍数跟随。**目前请仅使用模拟或测试账户。**
+- 只跟随主账户确认后的新成交。主账户挂出、修改或撤销入场委托时不会复制该委托，也不会补跟历史成交。
+- 可多选到期合约和已绑定的连续合约。连续合约按当前绑定月份执行，同一合约只跟一次。绑定发生变化时请重新核对选约。各合约共用组额度，面板会列出持仓、挂单、在途和剩余额度。
+- 新组默认允许无止损成交，也可开启「必须设置止损才跟单」。支持开仓后设置、修改或撤销止盈止损。加减仓后会核对保护单剩余数量与净仓是否一致。单项保护切换为双项保护时可能短暂无保护，请检查实际委托。
+- 多组运行时可直接选择主账户。当前已是主账户时直接打开对应组。主从账户可以在「持仓对照」中切换，下方「订单详情」同时显示本组各合约的仓位、均价、止损、止盈和挂单。
+- 主账户手动平仓遇到回执不明时，先核对持仓、成交和剩余委托。核实已平仓后继续跟随。结果仍不确定时暂停相关跟随，不重复发单。
+- 跟随账户先触发止盈或止损时，该合约暂停跟随，不自动补开。「核对并恢复」按跟随账户和合约分别检查。空仓、无残留挂单、无未决委托且数据完整的合约可恢复。主账户尚有本轮持仓时，须等本轮结束后再跟随新开仓。手动暂停的组或账户保持暂停。
+- 面板内可打开「交易指南」。从「设置 → 更多」可导出最近 250 条本机跟单日志。
+
+### 下单、持仓与风控
+
+- 点击下单入口或订单编辑区即可在图表预览。可在图上拖动 SL，或在面板里拖动止损条。使用盈亏比止盈时，市价单拖动期间以开始拖动时的报价为参考，松手后按最新报价重算。拖动预览只修改草稿。
+- 新开仓委托受理后立即显示下一笔默认预览，清除上一笔指定的止损止盈价格。拒单或回执不明时保留草稿，便于核对。
+- 桌面交易面板分为持仓、挂单、成交和平仓记录。支持搜索合约、筛选方向、自选显示列和查看小计。资金栏精简为一行，点开详情可查看回撤、保证金和账户快照。本地模拟账户可按数量部分平仓。
+- 子账户风控统一放在「设置 → 交易与风控」内。可选的「亏损后冷静期」默认关闭，按减仓或平仓后确认的余额降幅判断。冷静期间仍可撤单、平仓和收紧止损，已有挂单不会自动撤销。
+
+### 图表、行情与工作区
+
+- 时间周期和 Range K 改用网格选择。时间周期可以筛选收藏，Range K 按当前品种换算跳数与点数。图表开休市卡片显示交易时段和倒计时。
+- 跟单开平仓和拖动保护线不再自动改变价格轴范围。TDV 交易结果提示改为浮层，避免提示出现或消失时挤动图表。需要找回视野外的交易线时可重置图表。
+- 软件激活后自动同步 24 个 CME Group 期货品种的电子交易日历，无需登录社区。支持提前收盘和分段交易。改进 Rithmic 休市时的历史行情读取，遇到历史服务不可用时可在图表重试。
+- 绘图工具条可拖动并记住位置。支持组合图形、对象树文件夹、矩形预设和图上文字编辑。「图表可见性」可分别隐藏绘图、指标、持仓、交易记录与警报。隐藏警报标记不会关闭规则或通知。
+- 桌面可选三档界面密度并调整右侧导航。优化行情栏、布局管理、主图放大和价格轴缩放，修复 Windows 托盘菜单中文显示问题。
+
+### 分析、社区与帮助
+
+- 桌面和平板按 CME 平仓交易日汇总已确认的交易，新增绩效分布、交易日历和数据核对。可按需补查缺失记录或预览并导入标准 CSV 对账单。本机分析记录保留 6 个日历月。
+- 登录社区后，私人云端可同步上月及当月符合条件的平仓记录和交易日历，仅本人可见。可在「分析 → 数据核对」按子账户暂停或清除云端记录。
+- 社区支持品种筛选、草稿、引用和个人主页。桌面可从交易历史生成单笔复盘、多笔复盘或每日战报，确认后才上传，初始仅自己可见。新增指标使用说明、版本关联和评分。
+- 桌面和平板新增可搜索的离线帮助中心。桌面按 F1 可快速搜索，已绑定的 F1 交易快捷键优先。
+
+### 平板与手机
+
+- 平板支持多标签、布局模板和自适应侧栏。横屏从右侧下单，竖屏从底部下单，旋转时保留编辑内容。调整设置、警报、回放、指标和绘图菜单尺寸。
+- 手机优化竖屏导航与横屏侧栏，收起订单区后仍能核对账户、合约和数量。Windows 和 Android 的 TDV 登录成功后可保留窗口 5 秒，方便确认保存密码，也可立即返回。
+
+### 升级前请留意
+
+- 本地跟单仅限桌面。使用旧版合约转换、固定手数、固定风险或独立保护等配置的组，请重新核对并保存。暂停跟单或退出软件不会自动撤单或平仓。
+- 普通图表与回放的分屏布局默认只同步十字线，需要时可手动开启时间同步。绘图保留当前内容、撤销和重做，停止保存独立历史版本。
+
+## English
+
+### Desktop copy trading · Testing only
+
+- Create groups across Tradovate and Rithmic accounts, using the same quantity or a multiplier. **Use simulation or test accounts only.** Copying follows newly confirmed fills. It does not replicate working entry orders or replay earlier fills.
+- Select multiple dated or mapped continuous contracts. Trades use the currently mapped delivery month. Recheck changed mappings. The group shares a limit across positions, working orders and orders in flight.
+- New groups allow fills without a stop by default. A stop can be required. Stops and targets can be added, edited or canceled after entry. Remaining protective quantities are checked against the net position after changes. Replacing a single protective order with a pair may briefly leave a position unprotected.
+- Switch between leaders and followers from the position comparison. Order details keep all contracts in view. A manual leader close with an uncertain response is reconciled before pausing. Unresolved closes are never sent again automatically.
+- A follower that exits first through a stop or target pauses for that contract without automatically reopening. Check & resume can clear a verified flat follower contract with complete data and no outstanding orders. If the leader still holds that position, copying waits for the next cycle. Manual pauses remain in place. The built-in guide and the latest 250 local log entries are available.
+
+### Trading, charts and risk
+
+- Drag a stop in the desktop chart preview or ticket. A market order with a reward-to-risk target uses a stable quote while dragging and recalculates on release. An accepted entry opens a fresh draft. Rejections and uncertain responses preserve the current one.
+- Search and filter positions, working orders, fills and closed trades. Expand the compact funds bar for more details. Local simulation supports partial closes.
+- Find subaccount controls under Trading & risk. The optional cooldown uses confirmed balance drops after reductions or closes. It starts disabled and leaves cancellations, exits and tighter stops available.
+- Choose time or Range bars from a grid. Preview tick distances, filter favorites and check session countdowns. Trade lines and temporary notices no longer shift the desktop chart during common trading actions.
+- Activation enables calendar updates for 24 CME Group futures products, including early closes and split sessions. Rithmic can retry historical data separately. Drawing groups, rectangle presets, on-chart text editing, independent visibility controls and desktop density settings are available.
+
+### Analytics, community and mobile
+
+- Desktop and tablet analytics group confirmed closes by CME trading day. Inspect gaps, backfill supported history or preview a CSV import. Local analytics retain six calendar months. Private sync covers the current and previous months after community sign-in.
+- Create reviews from trading history and confirm before upload. Reviews start private. New community and private sync features require a compatible server. Search offline help on desktop and tablet.
+- Tablets gain tabs, layout templates and a side or bottom ticket that retains edits across rotation. Phones get revised navigation and a clearer minimized ticket. Tradovate on Windows and Android allows time to confirm password saving after sign-in.
+
+### Before upgrading
+
+- Review groups using legacy sizing, conversion or independent protection rules. Pausing or exiting does not cancel orders or close positions. Copy trading is desktop only.
+- Split charts sync the crosshair by default. Time sync is optional. Current drawings and undo/redo remain available, but separate drawing history is retired. Check local imports before clearing saved sign-ins.
+
 # v2.0.0
 
 ## 简体中文

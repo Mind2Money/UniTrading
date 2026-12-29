@@ -161,6 +161,11 @@ internal fun parseOrderNotification(data: ProtoMessage, previous: RithmicOrder?,
 
 internal data class RithmicFill(val id: String, val basketId: String, val accountId: String, val symbol: String, val side: Side, val quantity: Long, val price: Double, val timeMs: Long)
 
+private fun RithmicFill.evidenceLeg(units: Long): Execution? {
+    if (quantity !in 1L..Long.MAX_VALUE / 100) return null
+    return Execution(id, symbol, side, quantity * 100, units, timeMs, basketId)
+}
+
 internal fun parseFill(data: ProtoMessage, fallbackTime: Long): RithmicFill? {
     val id = data.str(Rf.FILL_ID)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val basket = data.str(Rf.BASKET_ID)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -195,8 +200,17 @@ internal fun pairFills(fills: List<RithmicFill>, orders: Map<String, RithmicOrde
             val gross = grossPnl(spec.instrument, lot.fill.side, lotsHundredths, entry, exit)
             val fees = commissionMicros?.let { checkedMultiply(checkedMultiply(it, 2), quantity) }
             val reason = when { order?.isProtectionLeg != true -> "平仓"; order.isStop -> "止损"; else -> "止盈" }
+            val first = lot.fill.evidenceLeg(entry)
+            val second = fill.evidenceLeg(exit)
+            // Only the named basket is a direct bracket match. Any excess follows the existing FIFO rule.
+            val evidence = when {
+                first == null || second == null -> null
+                lot.fill.basketId != entryBasket -> TradeEvidence(first, second, TradeMatch.RITHMIC_FIFO)
+                order.accountId == fill.accountId && order.symbol == fill.symbol -> TradeEvidence(first, second, TradeMatch.RITHMIC_BRACKET)
+                else -> null
+            }
             trades += ClosedTrade("fill-${lot.fill.id}-${fill.id}", positionId, fill.symbol, lot.fill.side, lotsHundredths, entry, exit,
-                lot.fill.timeMs, fill.timeMs, fees?.let { checkedAdd(gross, -it) }, reason, gross, fees)
+                lot.fill.timeMs, fill.timeMs, fees?.let { checkedAdd(gross, -it) }, reason, gross, fees, evidence = evidence)
             lot.open -= quantity
             left -= quantity
         }

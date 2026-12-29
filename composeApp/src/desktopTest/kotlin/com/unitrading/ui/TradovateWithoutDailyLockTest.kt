@@ -125,6 +125,18 @@ class TradovateWithoutDailyLockTest {
         noWrites()
     }
 
+    @Test fun cooldownAloneNeverEnablesDailyRulesOrStartsBalanceTraffic() = checkRig {
+        assertNull(risk.configureCooldown(b, "100", 10, hard = true))
+        tick(130000)
+        val restored = AccountRiskController(store, clock, StandardTestDispatcher(t.testScheduler))
+        assertEquals(10, restored.rule(b, "100").cooldown?.minutes)
+        assertNull(restored.rule(b, "100").limits)
+        assertNull(restored.rule(b, "100").trigger)
+        assertNull(restored.restriction(b, session))
+        assertTrue(reads.isEmpty())
+        noWrites()
+    }
+
     @Test fun cleanInstallWithPositionDoesNotPoll() = checkRig(legacy = false) {
         hold(1); tick(190000)
         assertEquals(1, reads.size)

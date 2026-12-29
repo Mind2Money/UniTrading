@@ -43,7 +43,7 @@ class TradovateBroker(
     private val verifiedFillFeeItemsHost: String? = null,
     private val budgets: TradovateRequestBudgets = TradovateRequestBudgets.shared,
     private val budgetStore: ApiBudgetStore? = null,
-) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ContinuousContractBinding {
+) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ContinuousContractBinding, AnalyticsHistoryProvider {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
         if (credentials.environment == TradovateEnvironment.DEMO) BrokerEnvironment.REMOTE_DEMO else BrokerEnvironment.LIVE)
@@ -150,6 +150,9 @@ class TradovateBroker(
     private var deferredQuoteRoute: String? = null
     private val recoveringQuoteNames = mutableSetOf<String>()
     private val dailyMatchRoutes = setOf("md/getChart", "tradingSession/ldeps", "contractMaturity/deps", "contract/ldeps")
+    private fun needsMatchRoute(symbol: String, path: String): Boolean =
+        path in dailyMatchRoutes && (path != "tradingSession/ldeps" || CmeTradingCalendars.schedule(symbol)?.covers(now()) != true)
+
     // Cancellable per-symbol reviews keep the currently usable route while evidence is fetched.
     private val dailyMatchGenerations = mutableMapOf<String, Long>()
     private val realTimeQuoteSymbols = mutableSetOf<String>()
@@ -879,7 +882,7 @@ class TradovateBroker(
                     val state = matchAttempts[alias] ?: return@firstOrNull false
                     val at = state.retryAt ?: return@firstOrNull false
                     apiBudget.elapsedMs() >= at && state.route !in holds &&
-                        holds.keys.none { it in dailyMatchRoutes } && continuousRoutes[alias]?.spec?.tradeSymbol == null
+                        holds.keys.none { needsMatchRoute(alias, it) } && continuousRoutes[alias]?.spec?.tradeSymbol == null
                 }
                 // Release one current symbol per maintenance tick. The usual
                 // symbol mutex and foreground-aware daily slots own the work.
@@ -1048,7 +1051,7 @@ class TradovateBroker(
             val generation = lock.withLock {
                 if (!needsContinuousCheck(symbol, force)) return
                 if (usesContinuousPriceMatching(symbol)) {
-                    val wait = apiUsage.value.routeWaitMs.keys.firstOrNull { it in dailyMatchRoutes }
+                    val wait = apiUsage.value.routeWaitMs.keys.firstOrNull { needsMatchRoute(symbol, it) }
                     if (wait != null || apiBudget.paused()) {
                         val route = continuousRoutes[symbol] ?: return
                         recordMatchPause(symbol, route, wait ?: "login")
@@ -1084,7 +1087,10 @@ class TradovateBroker(
         if (usesContinuousPriceMatching(symbol)) {
             // A local hold is not a completed login check. Do not consume the single
             // attempt or fetch metadata while a required route cannot be sent.
-            return (matchAttempts[symbol]?.phase ?: MatchPhase.NEW) == MatchPhase.NEW
+            val attempt = matchAttempts[symbol] ?: return true
+            return attempt.phase == MatchPhase.NEW || (attempt.phase == MatchPhase.INCOMPLETE &&
+                attempt.retryOnPublication && route.spec.tradeSymbol == null &&
+                CmeTradingCalendars.schedule(symbol)?.covers(now()) == true)
         }
         val time = now()
         if (time < route.validUntil && route.checkedAt?.let { time >= it } == true) return false
@@ -1214,11 +1220,13 @@ class TradovateBroker(
     private suspend fun resolveDailyFingerprintMatch(symbol: String, generation: Long) {
         val socket = marketSocket ?: return
         val route = lock.withLock { continuousRoutes[symbol] } ?: return
+        CmeTradingCalendars.awaitInitialCalendar(symbol, now())
         lock.withLock {
+            if (marketSocket !== socket || !marketReady || stopped) return
             val current = continuousRoutes[symbol] ?: return
             if ((dailyMatchGenerations[symbol] ?: 0L) != generation || current.productId != route.productId) return
             // Another product can receive a ticket while this one waits for a resolution slot.
-            val limited = apiUsage.value.routeWaitMs.keys.firstOrNull { it in dailyMatchRoutes }
+            val limited = apiUsage.value.routeWaitMs.keys.firstOrNull { needsMatchRoute(symbol, it) }
             if (limited != null || apiBudget.paused()) {
                 recordMatchPause(symbol, current, limited ?: "login")
                 return
@@ -1227,20 +1235,29 @@ class TradovateBroker(
                 tradeSymbolStatus = "正在比较上一交易日收盘价与成交量")))
             rebuild()
         }
+        var published: List<CompletedSession>? = null
+        var attemptedCalendar = false
+        var readingDaily = false
         try {
             val (matched, validUntil, hours) = withTimeoutOrNull(120_000) {
                 val months = matchingMonths(symbol, route.productId)
                 if ("md/getChart" in apiUsage.value.routeWaitMs)
                     throw TradovateRemoteException(PENALTY_STATUS, "日线接口冷却中").also { it.unsentRoute = "md/getChart" }
                 val ids = months.map(MatchingMonth::maturityId)
-                val rows = calendarReads.read(socket to ids.sorted()) {
+                attemptedCalendar = true
+                published = publishedCompletedSessions(symbol, now())
+                // The publication covers the entire product. Do not ask the broker for
+                // three independent holiday calendars, or use them to fill a known break.
+                val rows = if (published != null) emptyList() else calendarReads.read(socket to ids.sorted()) {
                     (rest("GET", "tradingSession/ldeps?masterids=${ids.joinToString(",")}") as? JsonArray
                         ?: error("交易时段不可用")).map { it.jsonObject }
                 }
                 val checkedAt = now()
-                val sessions = ids.map { completedSessions(rows, it, checkedAt) }
+                if (published == null) published = publishedCompletedSessions(symbol, checkedAt)
+                val sessions = published?.let { listOf(it) } ?: ids.map { completedSessions(rows, it, checkedAt) }
                 val first = sessions.firstOrNull().orEmpty()
-                require(first.isNotEmpty() && sessions.all { it.firstOrNull()?.day == first.first().day }) { "候选月份的完整交易日不一致" }
+                require(first.isNotEmpty()) { "缺少上一完整交易日" }
+                require(sessions.all { it.firstOrNull()?.day == first.first().day }) { "候选月份的完整交易日不一致" }
                 val dates = first.mapIndexed { index, session ->
                     val onDay = sessions.mapNotNull { it.getOrNull(index) }
                     session.copy(validUntil = onDay.minOf { it.validUntil },
@@ -1281,6 +1298,7 @@ class TradovateBroker(
                     require(!breakingTie || series.values.none { it == null }) { "无法用前一交易日区分候选月份" }
                     matchingDailyFingerprints(official, series)
                 }
+                readingDaily = true
                 var names = read(dates.first(), months.mapTo(linkedSetOf(), MatchingMonth::symbol))
                 if (names.isEmpty()) throw NoUniqueMonth()
                 if (names.size > 1) {
@@ -1288,11 +1306,12 @@ class TradovateBroker(
                     names = read(dates[1], names, breakingTie = true)
                 }
                 val name = names.singleOrNull() ?: throw NoUniqueMonth()
+                readingDaily = false
                 check(marketSocket === socket && marketReady && now() < dates.first().validUntil) { "核对期间交易时段或行情连接已变化" }
                 val matched = months.single { it.symbol == name }
-                // completedSessions already validated the exchange dates, ordering and non-overlap.
-                // Keep a bounded display window. Never use it to authorize trading or extend the route.
-                val hours = rows.asSequence().filter { it.long("contractMaturityId") == matched.maturityId }
+                // Only retain actual fallback rows. CME is read from the shared snapshot
+                // so changing its revision cannot leave stale display hours on a route.
+                val hours = if (published != null) emptyList() else rows.asSequence().filter { it.long("contractMaturityId") == matched.maturityId }
                     .mapNotNull { row ->
                         val start = row.str("startTime")?.let(::timestamp) ?: return@mapNotNull null
                         val end = row.str("endTime")?.let(::timestamp) ?: return@mapNotNull null
@@ -1308,12 +1327,16 @@ class TradovateBroker(
                         (dailyMatchGenerations[symbol] ?: 0L) != generation) return
                     val target = requireNotNull(contractSpecs[matched.id]?.takeIf { it.symbol == matched.symbol }) { "匹配月份的合约规格已变化" }
                     val checkedAt = now()
-                    check(checkedAt < validUntil) { "核对期间交易时段已变化" }
+                    check(checkedAt < validUntil && publishedCompletedSessions(symbol, checkedAt) == published) {
+                        "核对期间交易时段已变化"
+                    }
                     require(checkedAt < matched.expiry) { "匹配月份已到期" }
-                    displaySessions = displaySessions.filterValues { list ->
-                        list.isNotEmpty() && list.last().closeMs >= checkedAt - 7 * 86_400_000L
-                    } + (matched.symbol to hours)
-                    bindContinuousRoute(symbol, current, matched, target, checkedAt, "昨日收盘价与成交量匹配（非券商确认）")
+                    displaySessions = displaySessions.filter { (name, list) ->
+                        name != matched.symbol && list.isNotEmpty() && list.last().closeMs >= checkedAt - 7 * 86_400_000L
+                    }
+                    if (hours.isNotEmpty()) displaySessions = displaySessions + (matched.symbol to hours)
+                    bindContinuousRoute(symbol, current, matched, target, checkedAt,
+                        if (published == null) "昨日收盘价与成交量匹配（非券商确认）" else "CME 交易日收盘价与成交量匹配（非券商确认）")
                 }
             }
             syncWatchQuotes()
@@ -1333,7 +1356,9 @@ class TradovateBroker(
                 else -> MatchPhase.INCOMPLETE
             }
             dailyMatchFailed(symbol, generation, socket, route.productId, phase, path, offline,
-                refused = remote?.limitedRoute != null || remote?.status == 429)
+                refused = remote?.limitedRoute != null || remote?.status == 429,
+                retryOnPublication = attemptedCalendar && (published == null || published != publishedCompletedSessions(symbol, now())),
+                cmeDaily = readingDaily && published != null)
         }
     }
 
@@ -1375,7 +1400,8 @@ class TradovateBroker(
     }
 
     private suspend fun dailyMatchFailed(symbol: String, generation: Long, socket: TradovateSocket, productId: Long,
-        phase: MatchPhase, path: String? = null, offline: Boolean = false, refused: Boolean = false) {
+        phase: MatchPhase, path: String? = null, offline: Boolean = false, refused: Boolean = false,
+        retryOnPublication: Boolean = false, cmeDaily: Boolean = false) {
         lock.withLock {
             val current = continuousRoutes[symbol] ?: return
             if (marketSocket !== socket || !marketReady || stopped || current.productId != productId ||
@@ -1390,9 +1416,11 @@ class TradovateBroker(
                 MatchPhase.NETWORK -> if (offline) "offline" else if (recover) "网络暂时失败，稍后重试一次" else "网络失败，请手动更新"
                 MatchPhase.PERMISSION -> "行情权限不足，请核对订阅权限"
                 MatchPhase.AMBIGUOUS -> "收盘价和成交量无法唯一匹配，请手动确认月份"
-                else -> "缺少完整交易日历或日线数据，请手动更新"
+                else -> if (cmeDaily) "已使用 CME 日历，TDV 日线核对未完成，请手动更新"
+                    else "缺少完整交易日历或日线数据，请手动更新"
             }
-            matchAttempts[symbol] = MatchAttempt(phase, retryAt = if (recover) apiBudget.elapsedMs() + 3000 else null)
+            matchAttempts[symbol] = MatchAttempt(phase, retryAt = if (recover) apiBudget.elapsedMs() + 3000 else null,
+                retryOnPublication = retryOnPublication && current.spec.tradeSymbol == null)
             val status = if (current.spec.tradeSymbol != null && now() < current.validUntil) "日线核对未完成，保留当前月份：$reason"
                 else "月份待确认：$reason"
             continuousRoutes = continuousRoutes + (symbol to current.copy(spec = current.spec.copy(tradeSymbolStatus = status)))
@@ -1693,7 +1721,7 @@ class TradovateBroker(
         if (financials.remove(id) != null) balanceCount(BalanceMetric.InvalidatedAccounts)
         // A view may still hold the old session after it disappears from the catalog.
         accountFlows[id.toString()]?.let { flow ->
-            flow.value = flow.value.copy(balanceKnown = false, equityKnown = false, marginKnown = false,
+            flow.value = flow.value.copy(balanceKnown = false, balanceConfirmed = false, equityKnown = false, marginKnown = false,
                 equityEstimated = false, dailyPnl = null, drawdown = null)
         }
         balanceStatus()
@@ -2020,6 +2048,48 @@ class TradovateBroker(
                     if (cancellation !is TimeoutCancellationException) flight.task.join()
                 }
             }
+        }
+    }
+
+    // Optional analytics reads never call synchronizeAccount, publish to account flows, or
+    // write into the live entity book. Each queue hand-off rechecks this login's generation.
+    private val analyticsReadLock = Mutex()
+    private val analyticsFeePolicy = FeeReadPolicy()
+
+    override suspend fun analyticsHistory(accountId: String, symbol: String?, fromMs: Long, untilMs: Long): HistoryBatch {
+        fun empty(gap: HistoryGap) = HistoryBatch(fromMs, untilMs, gap = gap)
+        val owner = accountId.toLongOrNull()?.takeIf { it > 0 && it.toString() == accountId }
+            ?: return empty(HistoryGap.NO_PERMISSION)
+        if (untilMs <= fromMs || symbol?.isBlank() == true) return empty(HistoryGap.UNAVAILABLE)
+        if (!analyticsReadLock.tryLock()) return empty(HistoryGap.PARTIAL)
+        try {
+            // Prefer the existing hydration worker's result over duplicate items/fee requests.
+            lock.withLock {
+                if (!connected || stopped || synchronizing) return empty(HistoryGap.UNAVAILABLE)
+                if (!authorizedFeeOwner(owner)) return empty(HistoryGap.NO_PERMISSION)
+                historyDetailsJob
+            }?.join()
+            val source = lock.withLock {
+                if (!connected || stopped || synchronizing) return empty(HistoryGap.UNAVAILABLE)
+                if (!authorizedFeeOwner(owner)) return empty(HistoryGap.NO_PERMISSION)
+                if (apiBudget.paused() || !apiBudget.permits(BudgetWork.HISTORY_DETAILS)) return empty(HistoryGap.RATE_LIMIT)
+                TdvHistorySource(historyGeneration, historyDetailsRevision, credentials.hosts.api, feeEndpoint(),
+                    book, contractSpecs.toMap(), fillFees.toMap())
+            }
+            fun current() = connected && !stopped && !synchronizing && source.generation == historyGeneration &&
+                source.revision == historyDetailsRevision && source.host == credentials.hosts.api && authorizedFeeOwner(owner)
+            val batch = source.read(owner, symbol, fromMs, untilMs, analyticsFeePolicy, now) { path ->
+                if (apiBudget.pressure >= ApiPressure.YELLOW) delay(1_000)
+                val fee = path.startsWith("fillFee/")
+                rest("GET", path, source = ApiSource.TRADE_HISTORY, eligible = {
+                    current() && !apiBudget.paused() &&
+                        apiBudget.permits(if (fee) BudgetWork.FEE else BudgetWork.HISTORY_DETAILS) &&
+                        (!fee || (feeReads.allowed(source.endpoint, now()) && feeFlight == null))
+                })
+            }
+            return lock.withLock { if (current()) batch else empty(HistoryGap.PARTIAL) }
+        } finally {
+            analyticsReadLock.unlock()
         }
     }
 
@@ -3139,7 +3209,7 @@ class TradovateBroker(
             if (source.sourceSymbol != native.sourceSymbol || source.load.extended || native.load.extended ||
                 !source.load.complete || !native.load.complete || source.load.failed || native.load.failed) continue
             if (delivery(symbol) == null || source.load.candles.lastOrNull()?.let { now() - it.timeMs in -5_000L..120_000L } != true) continue
-            val projection = IntradayProjection.attach(key.second, native.load.candles, source.load.candles, chartCacheBars) ?: continue
+            val projection = IntradayProjection.attach(key.second, native.load.candles, source.load.candles, chartCacheBars, key.first) ?: continue
             val tail = LocalTail(source.load, projection, continuousRoutes[symbol]?.spec?.tradeSymbol)
             minuteTails[key] = tail
             history = history + (key to projection.bars)
@@ -4489,11 +4559,13 @@ class TradovateBroker(
                 val spec = contractSpecs[f.long("contractId")] ?: return@mapNotNull null
                 Execution(f.long("id")?.toString() ?: return@mapNotNull null, spec.symbol, if (f.str("action") == "Buy") Side.BUY else Side.SELL,
                     (f.long("qty") ?: return@mapNotNull null) * 100, f.priceValue("price") ?: return@mapNotNull null,
-                    f.str("timestamp")?.let(::timestamp) ?: return@mapNotNull null, f.long("orderId").toString())
+                    f.str("timestamp")?.let(::timestamp) ?: return@mapNotNull null, f.long("orderId").toString(),
+                    sideKnown = f.str("action") == "Buy" || f.str("action") == "Sell", tradingDay = f.fillTradeDate())
             }.sortedBy { it.timeMs }
             val finance = financials[aid]?.values
             val cash = latestUsdCashBalance(aid)
-            val balance = finance?.moneyValue("totalCashValue") ?: cash?.moneyValue("amount")
+            val confirmedBalance = finance?.moneyValue("totalCashValue")
+            val balance = confirmedBalance ?: cash?.moneyValue("amount")
             val pnlKnown = positions.size == rawPositions.size && positions.all { fresh(quotes[it.symbol]) }
             val floating = if (pnlKnown) runCatching { positions.sumOf { p -> positionPnl(contractSpecs.values.first { it.symbol == p.symbol }, p, quotes.getValue(p.symbol)) } }.getOrNull() else null
             val estimatedEquity = if (balance != null && floating != null) checkedAdd(balance, floating) else null
@@ -4505,7 +4577,8 @@ class TradovateBroker(
                 trades = pairedTrades(book, aid, contractSpecs, fillFees), events = localEvents[account.id] ?: emptyList(), executions = fills,
                 balanceKnown = balance != null, equityKnown = equity != null, marginKnown = margin != null, equityEstimated = estimatedEquity != null && positions.isNotEmpty(),
                 dailyPnl = financials[aid]?.dailyPnl, drawdown = drawdown,
-                holdingsComplete = positions.size == rawPositions.size && pending.size == active.size)
+                holdingsComplete = positions.size == rawPositions.size && pending.size == active.size,
+                balanceConfirmed = confirmedBalance != null)
             nextFlows.getOrPut(account.id) { MutableStateFlow(snapshot) }.value = snapshot
         }
         incompleteAccounts = incomplete.toSet()
@@ -5182,6 +5255,46 @@ class TradovateBroker(
         }
     }
 
+    /** Local observation only. Does not create a second quote subscription. */
+    suspend fun copyQuoteReady(symbol: String): Boolean = lock.withLock {
+        symbol in subscribedQuotes && fresh(quotes[symbol])
+    }
+
+    /** Copy only. The caller has already matched this protective leg to the position.
+     * An absent row or a fill is never permission to remove another account's protection. */
+    suspend fun copyProtectionCancelled(accountId: String, symbol: String, orderId: String): Boolean = lock.withLock {
+        val id = orderId.toLongOrNull() ?: return@withLock false
+        val row = book.item("order", id) ?: return@withLock false
+        val contract = row.long("contractId") ?: return@withLock false
+        row.long("accountId")?.toString() == accountId && contractSpecs[contract]?.symbol == symbol &&
+            row.str("ordStatus") in setOf("Canceled", "Cancelled") && (row.long("cumQty") ?: 0L) == 0L &&
+            book.list("fill").none { it.long("orderId") == id && it.bool("active") != false }
+    }
+
+    /** A missing working row alone is not an acknowledgement of cancellation. */
+    suspend fun copyTerminalLots(accountId: String, symbol: String, orderId: String): Long? = lock.withLock {
+        val id = orderId.toLongOrNull() ?: return@withLock null
+        val row = book.item("order", id) ?: return@withLock null
+        val contract = row.long("contractId") ?: return@withLock null
+        if (row.long("accountId")?.toString() != accountId || contractSpecs[contract]?.symbol != symbol ||
+            row.str("ordStatus") !in setOf("Canceled", "Cancelled", "Rejected", "Expired", "Filled", "Completed"))
+            return@withLock null
+        val qty = book.orderVersion(id)?.long("orderQty")?.takeIf { it > 0L } ?: return@withLock null
+        var actual = 0L
+        for (fill in book.list("fill")) {
+            if (fill.long("orderId") != id || fill.bool("active") == false) continue
+            if (fill.long("contractId") != contract) return@withLock null
+            val lots = fill.long("qty") ?: return@withLock null
+            if (lots <= 0L || lots > qty - actual) return@withLock null
+            actual += lots
+        }
+        // A missing cumulative field on a cancellation can precede a late fill.
+        val reported = row.long("cumQty")
+        if ((reported ?: qty) != actual || actual > Long.MAX_VALUE / 100 ||
+            (actual < qty && row.str("ordStatus") in setOf("Completed", "Filled"))) return@withLock null
+        actual * 100L
+    }
+
     override fun openSession(accountId: String): AccountSession {
         val info = accounts.firstOrNull { it.id == accountId } ?: error("当前授权中没有该账户")
         val flow = accountFlows.getValue(accountId)
@@ -5669,7 +5782,7 @@ class TradovateBroker(
             // publish() marks the market busy for this very command. Require it
             // to be the only pending write and revalidate inside both REST gates.
             val review = currentCoroutineContext()[ReviewedCapacity]?.takeIf { kind == "place" }
-            val gate: (() -> Boolean)? = if (resize != null) ({
+            val brokerGate: (() -> Boolean)? = if (resize != null) ({
                 queuedWrite == key && canResize(account) && protectionResizer.valid(resize)
             }) else review?.let { checked ->
                 {
@@ -5680,7 +5793,15 @@ class TradovateBroker(
                         queuedWrite == key && currentCapacity(record.context, placing = true)
                 }
             }
-            val response = rest("POST", route, body, eligible = gate, onSend = ::registerWrite).jsonObject
+            val copyFence = currentCoroutineContext()[CopyWriteFence]
+            val gate = if (copyFence == null) brokerGate else ({
+                canResize(account) && marketReady && queuedWrite == key && brokerGate?.invoke() != false && copyFence.allowsSend(kind)
+            })
+            // Mark every follower write here, including the cancel and replacement of an OCO.
+            // Leave manual requests and native automatic resizing untouched.
+            val outgoing = if (currentCoroutineContext()[CopyOrderOrigin.Key] == null) body
+                else JsonObject(body + ("isAutomated" to JsonPrimitive(true)))
+            val response = rest("POST", route, outgoing, eligible = gate, onSend = ::registerWrite).jsonObject
             // dispatchRest has already rejected tickets on every write route.
             // Malformed or contradictory acknowledgements must keep the duplicate guard.
             val malformed = listOf("errorCode", "errorText", "failureReason", "failureText").any {

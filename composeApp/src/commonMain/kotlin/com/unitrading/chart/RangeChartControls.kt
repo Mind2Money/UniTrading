@@ -17,15 +17,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.unitrading.broker.BrokerEnvironment
-import com.unitrading.broker.MAX_RANGE_TICKS
 import com.unitrading.broker.RangeChartFeed
 import com.unitrading.broker.RangeChartSnapshot
 import com.unitrading.broker.RangeSeries
 import com.unitrading.broker.formatFixed
-import com.unitrading.app.ChartPreferences
-import com.unitrading.ui.ActionIcon
-import com.unitrading.ui.AppIcons
-import com.unitrading.ui.TradingColors
 
 data class RangeIntervalOptions(
     val ticks: Int?,
@@ -34,43 +29,6 @@ data class RangeIntervalOptions(
     val custom: List<Int> = emptyList(),
     val onRemove: (Int) -> Unit = {},
 )
-
-private val rangePresets = ChartPreferences.RANGE_PRESETS
-
-@Composable
-internal fun RangeIntervalSection(options: RangeIntervalOptions, closeMenu: () -> Unit) {
-    var input by remember(options.ticks) { mutableStateOf(options.ticks?.toString().orEmpty()) }
-    val value = input.toIntOrNull()?.takeIf { it in 1..MAX_RANGE_TICKS }
-    fun select(ticks: Int) { closeMenu(); options.onSelect(ticks) }
-    DropdownMenuItem(text = { Text("Range 行情诊断") }, onClick = { closeMenu(); options.onDiagnostics() },
-        modifier = Modifier.testTag("range-diagnostics"))
-    Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("添加自定义 Range", style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MenuTextField(input, { next -> if (next.length <= 5 && next.all { it in '0'..'9' }) input = next },
-                "数量", "range-custom-ticks", Modifier.weight(1f))
-            TextButton({ value?.let(::select) }, Modifier.testTag("range-apply-custom"), enabled = value != null) { Text("应用") }
-        }
-    }
-    Text("Range · 最小价格跳动", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
-        style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
-    val listed = (rangePresets + options.custom + listOfNotNull(options.ticks)).distinct().sorted()
-    for (ticks in listed) {
-        val current = options.ticks == ticks
-        DropdownMenuItem(
-            text = { Text("${ticks}r", style = if (current) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
-                color = if (current) TradingColors.Accent else TradingColors.Ink) },
-            onClick = { select(ticks) },
-            trailingIcon = if (ticks in options.custom && ticks !in rangePresets) ({
-                ActionIcon(AppIcons.Close, "移除", "range-remove-$ticks", Modifier.size(36.dp), iconSize = 16.dp) {
-                    options.onRemove(ticks)
-                }
-            }) else null,
-            modifier = Modifier.testTag("range-option-$ticks"),
-        )
-    }
-    HorizontalDivider()
-}
 
 /** The provider clock is displayed verbatim to the available precision, in the chart's time zone. */
 internal fun rangeDateTime(timeMs: Long, zoneId: String): String {

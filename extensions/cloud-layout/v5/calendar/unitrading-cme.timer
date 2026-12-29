@@ -1,0 +1,11 @@
+[Unit]
+Description=Check UniTrading CME session schedules
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:15:00 UTC
+RandomizedDelaySec=600
+Persistent=true
+Unit=unitrading-cme.service
+
+[Install]
+WantedBy=timers.target

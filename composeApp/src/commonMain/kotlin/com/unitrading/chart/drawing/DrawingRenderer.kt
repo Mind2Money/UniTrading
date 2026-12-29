@@ -23,6 +23,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -61,7 +64,7 @@ private fun DrawScope.drawTextPart(part: TextPart, measurer: TextMeasurer) {
     fun paint() {
         part.background?.let { drawRoundRect(it, part.box.topLeft, part.box.size, CornerRadius(part.corner)) }
         part.border?.let { drawRoundRect(it, part.box.topLeft, part.box.size, CornerRadius(part.corner), style = Stroke(1f * density)) }
-        drawText(layout, topLeft = Offset(part.box.left + part.padding, part.box.top + part.padding))
+        drawText(layout, color = part.color, topLeft = Offset(part.box.left + part.padding, part.box.top + part.padding))
     }
     if (part.angle != 0f) rotate(part.angle, part.box.center) { paint() } else paint()
 }
@@ -89,6 +92,9 @@ internal class DrawingFrame(
     val draft: DrawingScene?,
     val zoomBox: Rect?,
     val demoStrokes: List<DemoStroke>,
+    val selectedIds: Set<String> = emptySet(),
+    val placement: List<DrawingScene> = emptyList(),
+    val hint: TextPart? = null,
 )
 
 /** Paint a single object so it can be ordered together with candles and indicators. */
@@ -107,13 +113,15 @@ internal fun DrawScope.drawDrawingScene(scene: DrawingScene, frame: DrawingFrame
 /** Temporary placement and editing controls stay accessible above the objects. */
 internal fun DrawScope.drawDrawingControls(frame: DrawingFrame, plot: Rect, measurer: TextMeasurer, chartColor: Color) {
     frame.draft?.let { drawDrawingScene(it, frame, plot, measurer) }
+    frame.placement.forEach { drawDrawingScene(it, frame, plot, measurer) }
     clipRect(plot.left, plot.top, plot.right, plot.bottom) {
         frame.scenes.forEach { scene ->
-            val selected = scene.drawing.id == frame.selectedId
+            val selected = scene.drawing.id == frame.selectedId || scene.drawing.id in frame.selectedIds
             val hovered = scene.drawing.id == frame.hoveredId
             if (selected || hovered) drawHandles(scene, chartColor, colorOf(scene.drawing.style.color).let { if (it.alpha < .5f) it.copy(alpha = 1f) else it }, hovered && !selected)
         }
         frame.draft?.let { drawHandles(it, chartColor, colorOf(it.drawing.style.color), false) }
+        frame.hint?.let { drawTextPart(it, measurer) }
         frame.zoomBox?.let { box ->
             drawRect(Color(0xFF2962FF).copy(alpha = .15f), box.topLeft, box.size)
             drawRect(Color(0xFF2962FF), box.topLeft, box.size, style = Stroke(1f * density))
@@ -210,15 +218,27 @@ internal fun insidePolygon(point: Offset, polygon: List<Offset>): Boolean {
     return inside
 }
 
+/** Undo the rotation used by drawTextPart before comparing with the label's unrotated box. */
+internal fun TextPart.containsLabel(point: Offset, tolerance: Float): Boolean {
+    if (angle == 0f) return box.inflate(tolerance).contains(point)
+    val delta = point - box.center
+    val radians = -angle * PI / 180
+    val c = cos(radians).toFloat()
+    val s = sin(radians).toFloat()
+    val local = Offset(delta.x * c - delta.y * s, delta.x * s + delta.y * c)
+    return box.inflate(tolerance).contains(box.center + local)
+}
+
 /** Whether [point] touches a clickable part of [scene], within [tolerance] pixels of its strokes. */
 internal fun DrawingScene.hits(point: Offset, tolerance: Float): Boolean = parts.any { part ->
     part.hit && when (part) {
         is PolyPart -> {
             val strokeHit = part.stroke != null && part.points.zipWithNext().any { (a, b) -> distanceToSegment(point, a, b) <= tolerance + part.stroke.width / 2 } ||
                 part.stroke != null && part.closed && part.points.size >= 2 && distanceToSegment(point, part.points.last(), part.points.first()) <= tolerance + part.stroke.width / 2
-            strokeHit || part.fill != null && part.points.size >= 3 && insidePolygon(point, part.points)
+            strokeHit || (!drawing.tool.shapeCaption && drawing.tool != DrawingTool.TRIANGLE &&
+                drawing.tool != DrawingTool.POLYLINE && part.fill != null && part.points.size >= 3 && insidePolygon(point, part.points))
         }
-        is TextPart -> part.box.inflate(tolerance).contains(point)
+        is TextPart -> part.containsLabel(point, tolerance)
         is ImagePart -> part.box.inflate(tolerance).contains(point)
     }
 }

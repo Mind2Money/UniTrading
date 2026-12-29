@@ -98,6 +98,9 @@ internal class AlertController(
     private var settingsVersion = 0L
     private val demand = MutableStateFlow<ChartDemand?>(null)
     private val seriesDemand = MutableStateFlow<SeriesDemand?>(null)
+    // A follower can use a login other than the currently visible chart. Desktop only sets
+    // this extra quote demand. The chart and alert paths remain the sole subscription owner.
+    private val copyDemand = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     private val cursors = mutableMapOf<String, Cursor>()
     private val pineFrames = MutableStateFlow<Map<String, Set<Timeframe>>>(emptyMap())
     private val openWindows = mutableMapOf<String, Long>()
@@ -127,6 +130,10 @@ internal class AlertController(
         private set
     private var http: AlertHttp? = null
     private fun httpClient(): AlertPost = post ?: http ?: AlertHttp().also { http = it }
+
+    fun setCopyDemand(symbolsByFeedId: Map<String, Set<String>>) {
+        copyDemand.value = symbolsByFeedId.mapValues { it.value.toSet() }
+    }
 
     fun chartQuotes(feed: BrokerPlugin, symbols: Set<String>) { demand.value = ChartDemand(feed, symbols) }
     fun clearChartQuotes(feed: BrokerPlugin) { if (demand.value?.feed === feed) demand.value = null }
@@ -568,10 +575,10 @@ internal class AlertController(
             }
         }.distinctUntilChanged()
         try {
-            combine(registry.state, requests, demand, seriesDemand) { plugins, rules, chart, bars ->
-                Triple(plugins.map { it.chartFeed }.distinct(), rules, chart to bars)
-            }.collect { (feeds, rules, demandPair) ->
-                val (chart, bars) = demandPair
+            combine(registry.state, requests, demand, seriesDemand, copyDemand) { plugins, rules, chart, bars, copy ->
+                Triple(plugins.map { it.chartFeed }.distinct(), rules, Triple(chart, bars, copy))
+            }.collect { (feeds, rules, demands) ->
+                val (chart, bars, copy) = demands
                 for (feed in series.keys.toList()) if (feed !in feeds) {
                     series.remove(feed)
                     feed.watchAllWithExtendedHistory(emptyList(), emptySet())
@@ -602,7 +609,8 @@ internal class AlertController(
                         else feed.watchAllWithExtendedHistory(required, next.extended)
                         series[feed] = next
                     }
-                    val symbols = chart?.takeIf { it.feed === feed }?.symbols.orEmpty() + alerts
+                    val normal = chart?.takeIf { it.feed === feed }?.symbols.orEmpty() + alerts
+                    val symbols = copy[feed.descriptor.id]?.let { normal + it } ?: normal
                     if (watched[feed].orEmpty() != symbols) {
                         feed.watchQuotes(symbols)
                         watched[feed] = symbols

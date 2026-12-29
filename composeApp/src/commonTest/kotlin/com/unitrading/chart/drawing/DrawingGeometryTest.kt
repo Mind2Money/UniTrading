@@ -179,10 +179,36 @@ class DrawingGeometryTest {
         assertTrue(line.hits(middle + Offset(0f, 3f), 4f))
         assertFalse(line.hits(middle + Offset(0f, 30f), 4f))
         val rect = buildScene(newDrawing(DrawingTool.RECTANGLE, "r", listOf(DrawingPoint(c.timeAt(10.0), 39_000.0), DrawingPoint(c.timeAt(30.0), 40_000.0))), ctx)
-        assertTrue(rect.hits(at(20, 39_500), 4f), "a filled shape is grabbable inside")
+        assertFalse(rect.hits(at(20, 39_500), 4f), "the filled rectangle leaves the plot draggable")
+        assertTrue(rect.hits(at(10, 39_500), 4f), "the closing edge can be grabbed")
+        assertTrue(rect.hits(at(30, 39_500), 4f))
+        assertTrue(rect.hits(at(20, 39_000), 4f))
+        assertTrue(rect.hits(at(20, 40_000) + Offset(0f, 3f), 4f))
         assertFalse(rect.hits(at(40, 39_500), 4f))
         assertEquals(rect.handles[0], rect.handleAt(at(10, 39_000) + Offset(3f, 0f), 6f))
         assertNull(rect.handleAt(at(20, 39_500), 6f))
+    }
+
+    @Test fun rectangleCaptionStaysOnScreenAndLetsThePointerThrough() {
+        val wide = newDrawing(DrawingTool.RECTANGLE, "r", listOf(
+            DrawingPoint(c.timeAt(80.0), 41_000.0), DrawingPoint(c.timeAt(-300.0), 39_000.0),
+        )).copy(text = "观察区\nZone", style = DrawingStyle(color = "#00000000", fill = "#000000", showMiddle = true))
+        val scene = buildScene(wide, ctx)
+        val caption = scene.parts.filterIsInstance<TextPart>().single()
+        assertEquals(wide.text, caption.text)
+        assertTrue(scene.captionAt(caption.box.center, ctx.density))
+        assertFalse(scene.captionAt(caption.box.center + Offset(0f, 60f), ctx.density))
+        assertEquals((c.plot.left + c.xOfIndex(80.0)) / 2, caption.box.center.x, .01f)
+        assertEquals(1f, caption.color.alpha)
+        assertNotEquals(ctx.chart, caption.color)
+        assertFalse(scene.hits(caption.box.center, 8f), "neither caption nor middle line grabs the chart")
+        assertTrue(scene.parts.filterIsInstance<PolyPart>().any { it.fill != null })
+        val custom = wide.copy(style = wide.style.copy(textColor = "#FEDCBA", extendRight = true))
+        val label = buildScene(custom, ctx).parts.filterIsInstance<TextPart>().single()
+        assertEquals(colorOf("#FEDCBA"), label.color)
+        assertEquals(c.plot.center.x, label.box.center.x, .01f)
+        val offscreen = wide.copy(points = wide.points.map { it.copy(price = 43_000.0) })
+        assertTrue(buildScene(offscreen, ctx).parts.none { it is TextPart })
     }
 
     @Test fun rectangleHandlesEditOneSideAtATime() {

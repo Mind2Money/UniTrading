@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unitrading.app.DesktopDensity
 import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
@@ -121,8 +122,9 @@ class ProtectionUiTest {
         if (finishGuide) runBlocking { runtime.tradingPreferences.finishGuide(com.unitrading.app.InterfaceGuide.WORKSPACE) }
         if (skipConfirmation) runBlocking { assertTrue(runtime.tradingPreferences.setSkipConfirmation(true)) }
         compose.setContent { CompositionLocalProvider(LocalDensity provides Density(.6f)) { TradingScreen(runtime) } }
-        compose.onNodeWithTag("quick-login-picker").performClick()
+        compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
+        compose.onNodeWithTag("quick-account-100").performClick()
     }
     private fun chart() = compose.onNodeWithTag("trading-chart")
     private fun chartState() = chart().fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
@@ -200,23 +202,24 @@ class ProtectionUiTest {
         val broker = OfflineProtectionBroker()
         render(broker)
         compose.onNodeWithTag("trade-terminal").performScrollToKey("position-100:200")
+        compose.onNodeWithTag("terminal-expand-100:200").performClick()
+        compose.onNodeWithTag("trade-terminal").performScrollToNode(hasTestTag("terminal-details-100:200"))
         for ((id, label) in listOf("701" to "TP 止盈", "702" to "SL 止损")) {
-            // The clickable position row merges its text for screen readers, so the chips are only separate in the unmerged tree.
-            compose.onNode(hasTestTag("pending-order-$id") and hasAnyAncestor(hasTestTag("position-100:200")), useUnmergedTree = true).assertExists()
+            compose.onNode(hasTestTag("pending-order-$id") and hasAnyAncestor(hasTestTag("terminal-details-100:200")), useUnmergedTree = true).assertExists()
             compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("order-role-$id")), useUnmergedTree = true).assertExists()
         }
         compose.onNodeWithText("毛 +100.00 USD").assertExists()
         compose.onNodeWithText("毛 -50.00 USD").assertExists()
-        if (compose.onAllNodesWithTag("desktop-trade-tab-ORDERS").fetchSemanticsNodes().isNotEmpty())
-            compose.onNodeWithTag("desktop-trade-tab-ORDERS").performClick()
-        compose.onNodeWithTag("trade-terminal").performScrollToKey("section-orders")
-        compose.onNode(hasText("挂单 0") and hasAnyAncestor(hasTestTag("terminal-section-orders"))).assertExists()
-        if (compose.onAllNodesWithTag("desktop-trade-tab-POSITIONS").fetchSemanticsNodes().isNotEmpty())
-            compose.onNodeWithTag("desktop-trade-tab-POSITIONS").performClick()
-        compose.onNodeWithTag("trade-terminal").performScrollToKey("position-100:200")
-        compose.onNodeWithTag("cancel-order-702").performClick()
+        compose.onNodeWithTag("desktop-trade-tab-ORDERS").performClick().assertTextContains("0")
+        compose.onNodeWithTag("terminal-section-orders").assertExists()
+        compose.onNodeWithTag("pending-order-702").assertDoesNotExist()
+        compose.onNodeWithTag("desktop-trade-tab-POSITIONS").performClick()
+        compose.onNodeWithTag("terminal-expand-100:200").performClick()
+        compose.onNodeWithTag("trade-terminal").performScrollToNode(hasTestTag("cancel-order-702"))
+        compose.onNodeWithTag("cancel-order-702").performScrollTo().performClick()
         compose.onNodeWithTag("confirm-action").assertExists()
         compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithTag("trade-terminal").performScrollToKey("position-100:200")
         compose.onNodeWithTag("protect-position-100:200").performClick()
         compose.onNodeWithTag("protection-dialog").assertExists()
         compose.onNodeWithTag("pending-entry-dialog").assertDoesNotExist()
@@ -239,6 +242,9 @@ class ProtectionUiTest {
         compose.onNodeWithTag("confirm-protection").performClick()
         compose.waitUntil(5000) { broker.protectionCalls == 1 }
         assertEquals(0, broker.entryCalls)
+        compose.waitForIdle()
+        assertEquals(bounds, chart.fetchSemanticsNode().size)
+        assertEquals(scale, chart.chartAxis(.6f))
     }
     @Test fun theDialogChecksTheMovedLineAgainstTheMarketAndNeverTheEntry() {
         val broker = OfflineProtectionBroker()
@@ -283,10 +289,10 @@ class ProtectionUiTest {
         if (compose.onAllNodesWithTag("desktop-trade-tab-ORDERS").fetchSemanticsNodes().isNotEmpty())
             compose.onNodeWithTag("desktop-trade-tab-ORDERS").performClick()
         compose.onNodeWithTag("trade-terminal").performScrollToKey("order-701")
-        compose.onNode(hasText("关联待确认") and hasAnyAncestor(hasTestTag("order-role-701"))).assertExists()
+        compose.onNode(hasText("关联待确认") and hasAnyAncestor(hasTestTag("order-role-701")), useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("edit-order-701").assertIsNotEnabled()
         compose.onNodeWithTag("trade-terminal").performScrollToKey("order-702")
-        compose.onNode(hasText("关联待确认") and hasAnyAncestor(hasTestTag("order-role-702"))).assertExists()
+        compose.onNode(hasText("关联待确认") and hasAnyAncestor(hasTestTag("order-role-702")), useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("edit-order-702").assertIsNotEnabled()
         assertEquals(0, broker.entryCalls)
         assertEquals(0, broker.protectionCalls)
@@ -447,6 +453,9 @@ class ProtectionUiTest {
             publishStandaloneChanges = true)
         render(broker, skipConfirmation = true)
         selectLockedPosition(broker)
+        compose.onNodeWithTag("terminal-expand-${broker.position.id}").performClick()
+        compose.onNodeWithTag("trade-terminal").performScrollToNode(hasTestTag("terminal-details-${broker.position.id}"))
+        compose.onNodeWithTag("pending-order-701").assertExists()
         compose.onNodeWithTag("edit-order-702").assertIsEnabled()
         compose.onNodeWithTag("edit-order-701").assertDoesNotExist()
         startProtectionLineDrag(552000, -25f, broker.spec.tickSize, mouse = false)
@@ -527,7 +536,7 @@ class ProtectionUiTest {
             else chart.performTouchInput { longClick(at) }
             val menu = onNodeWithTag("move-stop-to-entry").assertIsDisplayed()
             val font = when {
-                platform == ChartPlatform.DESKTOP -> 16.sp
+                platform == ChartPlatform.DESKTOP -> (DesktopDensity.STANDARD.bodySp + 1).sp
                 width < 600 -> 12.sp
                 else -> 14.sp
             }

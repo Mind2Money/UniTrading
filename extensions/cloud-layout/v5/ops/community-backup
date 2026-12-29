@@ -1,0 +1,51 @@
+#!/bin/bash
+# Run as a systemd oneshot or by hand. Configuration lives outside the checkout.
+set -euo pipefail
+umask 077
+: "${UT_BACKUP_PASSPHRASE:?Set the absolute path to a private passphrase file}"
+: "${UT_BACKUP_REMOTE:?Set an rclone remote and directory}"
+[[ "$UT_BACKUP_REMOTE" =~ ^[A-Za-z0-9_-]+:[^:]+$ ]] || { echo "Expected remote:directory" >&2; exit 2; }
+[[ -s "$UT_BACKUP_PASSPHRASE" && "$UT_BACKUP_PASSPHRASE" == /* && $(stat -Lc '%a' "$UT_BACKUP_PASSPHRASE") =~ ^[46]00$ ]] || {
+    echo "Use a nonempty absolute passphrase file, mode 0400 or 0600" >&2; exit 2; }
+db=${UT_DB:-/var/lib/utauth/accounts.db}
+keys=${UT_PINE_KEYS:-$db.pine-keys}
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+python3 - "$db" "$tmp" <<'PY'
+from pathlib import Path
+from contextlib import closing
+import sys, sqlite3
+source=Path(sys.argv[1]).resolve(strict=True).as_uri()+'?mode=ro'
+with closing(sqlite3.connect(source,uri=True)) as src, closing(sqlite3.connect(sys.argv[2]+'/accounts.db')) as dst:
+    src.backup(dst,pages=512)
+    if dst.execute('PRAGMA quick_check').fetchall()!=[('ok',)]:
+        raise SystemExit("SQLite backup failed validation")
+    dst.execute('SELECT 1 FROM users LIMIT 1')
+    dst.execute('SELECT 1 FROM social_day LIMIT 1')
+    if dst.execute('SELECT 1 FROM community_pine WHERE sealed IS NOT NULL LIMIT 1').fetchone():
+        Path(sys.argv[2]+'/needs-keys').touch()
+PY
+files=(accounts.db)
+if [[ -s "$keys" ]]; then
+    install -m600 "$keys" "$tmp/accounts.db.pine-keys"
+    files+=(accounts.db.pine-keys)
+elif [[ -e "$tmp/needs-keys" || -n "${UT_PINE_KEYS:-}" ]]; then
+    echo "Missing Pine key file" >&2; exit 1
+fi
+# Media is immutable. Back up local images with the database unless the
+# configured private bucket has its own independent version/replica policy.
+photos=${UT_MEDIA_DIR:-$db.media}
+if [[ -z "${UT_MEDIA_BUCKET:-}" && -d "$photos" ]]; then
+    mkdir "$tmp/media"
+    cp -a --reflink=auto -- "$photos/." "$tmp/media/"
+    files+=(media)
+fi
+name="unitrading-$(date -u +%Y%m%dT%H%M%SZ).tar.gz.gpg"
+tar -C "$tmp" -czf - "${files[@]}" | gpg --no-autostart --no-symkey-cache --batch --pinentry-mode loopback --passphrase-fd 3 \
+    --symmetric --s2k-count 65011712 --cipher-algo AES256 --compress-algo none --output "$tmp/$name" 3<"$UT_BACKUP_PASSPHRASE"
+gpg --no-autostart --no-symkey-cache --batch --pinentry-mode loopback --passphrase-fd 3 --decrypt "$tmp/$name" \
+    3<"$UT_BACKUP_PASSPHRASE" | tar -tzf - >/dev/null
+remote="${UT_BACKUP_REMOTE%/}/$name"
+rclone copyto --immutable "$tmp/$name" "$remote"
+rclone cat "$remote" | cmp - "$tmp/$name"
+echo "Verified off-host snapshot $name"

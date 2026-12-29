@@ -33,6 +33,15 @@ class AlertRulesTest {
         assertEquals(listOf(1000L, 4000L), hits(base.copy(condition = AlertCondition.ENTER), 50, 100, 180, 300, 200))
         assertEquals(listOf(3000L), hits(base.copy(condition = AlertCondition.EXIT), 50, 100, 180, 300, 200))
     }
+    @Test fun breakoutsRequireMovingStrictlyBeyondTheBoundaryAndCanSkipTheZone() {
+        val upper = base.copy(condition = AlertCondition.BREAK_HIGH)
+        val lower = base.copy(condition = AlertCondition.BREAK_LOW)
+        assertEquals(listOf(2000L, 5000L), hits(upper, 150, 200, 201, 210, 70, 220))
+        assertEquals(listOf(2000L, 5000L), hits(lower, 150, 100, 99, 80, 210, 90))
+        assertTrue(hits(upper, 205, 206, 207).isEmpty())
+        assertTrue(hits(lower, 95, 94, 93).isEmpty())
+    }
+
     @Test fun respectsOnceBarAndCooldown() {
         for (mode in listOf(AlertFrequency.ONCE, AlertFrequency.BAR)) {
             assertEquals(listOf(1000L), hits(base.copy(frequency = mode), 95, 105, 92, 106))

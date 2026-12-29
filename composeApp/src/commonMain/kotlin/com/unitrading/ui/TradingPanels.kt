@@ -27,6 +27,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.unitrading.tradovate.ApiUsage
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import com.unitrading.app.DesktopLayoutController
+import com.unitrading.app.DesktopPanel
 import com.unitrading.app.AccountBrackets
 import com.unitrading.broker.*
 import com.unitrading.chart.dateTime
@@ -110,19 +114,39 @@ internal fun OrderTicket(
     compactFloating: Boolean = false,
     market: MarketSnapshot? = null,
     platformName: String? = null,
+    chartControl: TicketChartControl? = null,
 ) = DesktopPanelTheme {
     val editor = LocalTicketEditor.current
     if (floating && (LocalTouchTicket.current || desktopPanel && !compactFloating) && editor != null && !editor.saved.enabled) {
         DesktopTicket(editor, instrument, quote, capabilities, draft, onDraft, preview, busy, onSubmit, modifier,
             environment, capacity, onRefreshCapacity, skipConfirmation, onClose, bracketOrder, accountName, platformName,
-            rememberOrderMarketSession(instrument, market, environment))
+            rememberOrderMarketSession(instrument, market, environment), chartControl)
         return@DesktopPanelTheme
     }
     var advanced by remember(instrument.symbol) { mutableStateOf(false) }
     Column(if (desktopPanel) modifier.background(TradingColors.Surface) else modifier) {
-        if (!floating) PanelHeader("新建订单", subtitle = listOfNotNull(accountName, instrument.symbol, "${instrument.currency} 结算").joinToString(" · ")) {
+        val managedDesktop = desktopPanel && !LocalTouchTicket.current && editor != null && !editor.replay && editor.saved.enabled
+        if (!floating) PanelHeader("新建订单", subtitle = listOfNotNull(accountName.takeUnless { managedDesktop },
+            instrument.symbol, "${instrument.currency} 结算").joinToString(" · ")) {
             EnvironmentBadge(environment, Modifier.widthIn(max = 140.dp).testTag("order-platform"), displayName = platformName)
             if (onClose != null) ActionIcon(AppIcons.Close, closeLabel, closeTag, onClick = onClose) else Spacer(Modifier.width(12.dp))
+        }
+        // Managed brackets use OrderForm instead of DesktopTicket. Keep the same order context visible.
+        if (managedDesktop) {
+            val ui = LocalDesktopUi.current
+            Column(Modifier.fillMaxWidth().padding(horizontal = ui.gapDp.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(instrument.executionLabel, Modifier.testTag("order-execution-contract"),
+                        fontSize = ui.numberSp.sp, color = if (instrument.executionSymbol == null) TradingColors.Loss else TradingColors.Ink)
+                    Text(accountName ?: editor.account.name, Modifier.weight(1f).testTag("order-account-name"),
+                        color = TradingColors.Muted, fontSize = ui.bodySp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                LocalTicketCopyLabel.current?.let {
+                    Text(it, Modifier.testTag("order-copy-status"), color = TradingColors.Accent, fontSize = ui.bodySp.sp)
+                }
+            }
         }
         if (onChartAdjust != null || onDiscard != null) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
             if (onChartAdjust != null) TextButton(onChartAdjust, Modifier.testTag("popup-adjust-on-chart"), enabled = !busy) { Text("到图表调整") }
@@ -148,7 +172,7 @@ internal fun EstimateRow(label: String, value: String) {
 }
 
 /** The account's figures, each with its label; a value the broker has not reported stays "—". */
-private class AccountFigures(account: AccountSnapshot, colors: TradingPalette) {
+internal class AccountFigures(account: AccountSnapshot, colors: TradingPalette) {
     val daily = account.dailyPnl?.let { money(it.totalMicros, true) } ?: "—"
     val dailyColor = colors.pnl(account.dailyPnl?.totalMicros)
     val dailySource = account.dailyPnl?.let { daily ->
@@ -169,28 +193,55 @@ private class AccountFigures(account: AccountSnapshot, colors: TradingPalette) {
     )
 }
 
-/** Desktop status bar: every account figure on one line, scrolling sideways only when the window is too narrow. */
+@Composable
+internal fun MainFundsBar(controller: DesktopLayoutController, tablet: Boolean = false, content: @Composable () -> Unit) {
+    if (!desktopReview && !tablet) {
+        DividerLine()
+        Box(Modifier.fillMaxWidth().background(TradingColors.Surface)) { content() }
+        return
+    }
+    val layout by controller.preferences.collectAsState()
+    val scope = rememberCoroutineScope()
+    if (layout.fundsOpen) DesktopFundsBar("desktop-funds", onFold = {
+        controller.setOpen(DesktopPanel.FUNDS, false)
+        scope.launch { controller.save() }
+    }, content = content)
+}
+
+/** The fold action stays visible even if the metrics have to scroll sideways. */
+@Composable
+internal fun DesktopFundsBar(tag: String, onFold: () -> Unit, content: @Composable () -> Unit) {
+    DividerLine()
+    Row(Modifier.fillMaxWidth().background(TradingColors.Surface).testTag(tag).padding(end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { content() }
+        ActionIcon(AppIcons.ExpandMore, reviewText("收起资金栏", "Collapse funds bar"), "$tag-fold",
+            Modifier.size(32.dp), tint = TradingColors.Muted, iconSize = 20.dp, onClick = onFold)
+    }
+}
+
+/** The compact terminal keeps its scrollable strip; desktop exposes secondary values in a popover. */
 @Composable
 internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifier, note: String? = null, connected: Boolean = true, compact: Boolean = false,
-    realizedOnly: Boolean = false, apiUsage: StateFlow<ApiUsage>? = null) {
+    realizedOnly: Boolean = false, apiUsage: StateFlow<ApiUsage>? = null,
+    environment: BrokerEnvironment? = null, currency: String = "USD") {
     val figures = AccountFigures(account, TradingColors)
-    Row(modifier.fillMaxWidth().background(TradingColors.Surface).padding(horizontal = if (compact) 4.dp else 16.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 24.dp)) {
-            Metric(if (realizedOnly) "今日已实现盈亏 USD（券商）" else "今日盈亏 USD（券商）", figures.daily, color = figures.dailyColor, valueTag = "daily-pnl-value")
-            figures.funds.forEach { (label, value, color) -> Metric(label, value, color = color) }
-            DrawdownStrip(account.drawdown, connected)
-            if (!compact) figures.others.forEach { (label, value, color) -> Metric(label, value, color = color) }
-            if (apiUsage != null) {
-                if (compact) figures.others.last().let { (label, value, color) -> Metric(label, value, color = color) }
-                ApiPercent(apiUsage)
-            }
-            if (compact) Column(horizontalAlignment = Alignment.End) {
-                Text(figures.dailySource, Modifier.testTag("daily-pnl-source"), color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                if (note != null) Text(note, color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-            }
+    if (!compact) {
+        DesktopFundsStrip(account, figures, modifier, note, connected, realizedOnly, apiUsage, environment, currency)
+        return
+    }
+    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Metric(if (realizedOnly) "今日已实现盈亏 USD（券商）" else "今日盈亏 USD（券商）", figures.daily,
+            color = figures.dailyColor, valueTag = "daily-pnl-value")
+        figures.funds.forEach { (label, value, color) -> Metric(label, value, color = color) }
+        DrawdownStrip(account.drawdown, connected)
+        if (LocalTabletWorkspace.current) figures.others.first().let { (label, value, color) -> Metric(label, value, color = color) }
+        if (apiUsage != null) {
+            figures.others.last().let { (label, value, color) -> Metric(label, value, color = color) }
+            ApiPercent(apiUsage)
         }
-        if (!compact) Column(horizontalAlignment = Alignment.End) {
+        Column(horizontalAlignment = Alignment.End) {
             Text(figures.dailySource, Modifier.testTag("daily-pnl-source"), color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             if (note != null) Text(note, color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
         }
@@ -558,7 +609,7 @@ internal fun TradeTerminal(
  * the button that changes it on its own where it cannot move with its position, and the button that cancels it.
  */
 @Composable
-private fun ProtectionChip(order: PendingOrder, instrument: Instrument, levels: ProtectionDisplay, pnl: Long?, gross: Boolean, busy: Boolean, onCancel: (PendingOrder) -> Unit,
+internal fun ProtectionChip(order: PendingOrder, instrument: Instrument, levels: ProtectionDisplay, pnl: Long?, gross: Boolean, busy: Boolean, onCancel: (PendingOrder) -> Unit,
     onEdit: (PendingOrder) -> Unit) {
     val colors = TradingColors
     val type = MaterialTheme.typography
@@ -588,8 +639,10 @@ private fun TerminalSectionHeader(title: String, count: Int, tag: String) {
 }
 
 @Composable
-private fun PairedTradeLeg(label: String, instrument: Instrument, quantity: Long, price: Long, timeMs: Long) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+internal fun PairedTradeLeg(label: String, instrument: Instrument, quantity: Long, price: Long, timeMs: Long,
+    centered: Boolean = false) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
         Text("$label   ${instrument.formatQuantity(quantity)} ${instrument.quantityUnit}   ${instrument.formatPrice(price)}", style = MaterialTheme.typography.bodyMedium)
         Text("${dateTime(timeMs)} UTC", color = TradingColors.Muted, style = MaterialTheme.typography.bodySmall)
     }

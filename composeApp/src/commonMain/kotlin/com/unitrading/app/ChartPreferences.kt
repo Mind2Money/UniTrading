@@ -39,7 +39,7 @@ data class ChartSyncSettings(
     val symbol: Boolean = false,
     val interval: Boolean = false,
     val crosshair: Boolean = true,
-    val time: Boolean = true,
+    val time: Boolean = false,
     val dateRange: Boolean = false,
 )
 

@@ -74,6 +74,8 @@ internal fun PineFilterBar(filter: PineSettingsFilter, enabled: Boolean, onFilte
     val shape = MaterialTheme.shapes.small
     val language = LocalLanguage.current
     val label = language.render("搜索参数或分组")
+    val tablet = LocalTabletWorkspace.current
+    val height = if (tablet) 44.dp else 38.dp
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         BasicTextField(filter.query, { onFilter(filter.copy(query = it.take(96))) },
@@ -81,7 +83,7 @@ internal fun PineFilterBar(filter: PineSettingsFilter, enabled: Boolean, onFilte
             singleLine = true, enabled = enabled, cursorBrush = SolidColor(c.Accent),
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.Ink),
             decorationBox = { field ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).background(c.Shell, shape)
+                Row(Modifier.fillMaxWidth().heightIn(min = height).background(c.Shell, shape)
                     .border(1.dp, if (filter.query.isBlank()) c.Border else c.Accent, shape)
                     .padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -92,14 +94,14 @@ internal fun PineFilterBar(filter: PineSettingsFilter, enabled: Boolean, onFilte
                         field()
                     }
                     if (filter.query.isNotEmpty()) ActionIcon(AppIcons.Close, "清空搜索", "pine-search-clear",
-                        Modifier.size(30.dp), enabled = enabled, iconSize = 16.dp, tint = c.Muted) { onFilter(filter.copy(query = "")) }
+                        Modifier.size(if (tablet) 44.dp else 30.dp), enabled = enabled, iconSize = 16.dp, tint = c.Muted) { onFilter(filter.copy(query = "")) }
                 }
             })
         val checked = filter.changedOnly
         Row(Modifier.clip(shape).background(if (checked) c.Selection else c.Surface)
             .border(1.dp, if (checked) c.Accent.copy(.45f) else c.Border, shape)
             .toggleable(checked, enabled, Role.Checkbox) { onFilter(filter.copy(changedOnly = it)) }
-            .testTag("pine-changed-only").heightIn(min = 38.dp).padding(horizontal = 10.dp),
+            .testTag("pine-changed-only").heightIn(min = height).padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (checked) AppIcons.Check else AppIcons.Tune, null, Modifier.size(16.dp),
                 tint = if (checked) c.Accent else c.Muted)
@@ -118,7 +120,7 @@ internal fun PineSettingsGroup(title: String, count: Int, tag: String, collapsed
     SettingsBlock {
         Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
             .clickable(enabled = !filtering, role = Role.Button, onClick = onToggle)
-            .semantics { stateDescription = state }.testTag(tag).heightIn(min = 32.dp),
+            .semantics { stateDescription = state }.testTag(tag).heightIn(min = if (LocalTabletWorkspace.current) 44.dp else 32.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!filtering) Icon(if (expanded) AppIcons.ExpandLess else AppIcons.ExpandMore, null, Modifier.size(18.dp), tint = c.Muted)
             val label = if (title == "Calculation" && language == UiLanguage.CHINESE) "计算" else title

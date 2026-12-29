@@ -15,6 +15,8 @@ internal data class MatchAttempt(
     val recoveries: Int = 0,
     // Only a refusal received from the service counts towards the shared stop.
     val refusedRecovery: Boolean = false,
+    // A previously unavailable publication may resolve an unbound fallback attempt once.
+    val retryOnPublication: Boolean = false,
 )
 
 /** One explicit refresh supersedes an automatic read. Concurrent callers for the

@@ -25,6 +25,7 @@ import com.unitrading.app.AlertRule
 import com.unitrading.ui.DeleteAlertDialog
 import com.unitrading.ui.MoveAlertDialog
 import com.unitrading.ui.AppIcons
+import com.unitrading.ui.WorkspaceIcons
 import com.unitrading.ui.LocalizedIcon as Icon
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.TradingColors
@@ -137,7 +138,7 @@ internal fun AlertMarkLabels(marks: List<AlertMark>, style: TextStyle, onEdit: (
                     Text(mark.label, style = style, color = ink, maxLines = 1)
                 }
                 com.unitrading.ui.DesktopContextScale {
-                    if (gestures.menu == mark.levels) DropdownMenu(true, { gestures.menu = emptyList() }) {
+                    if (gestures.menu == mark.levels) AlertLevelMenu({ gestures.menu = emptyList() }) {
                         mark.levels.forEach { level ->
                             DropdownMenuItem(text = { Text(level.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 leadingIcon = { Icon(AppIcons.Edit, "编辑") },
@@ -173,11 +174,20 @@ internal fun AlertMarkLabels(marks: List<AlertMark>, style: TextStyle, onEdit: (
                         }
                         shortcut(AppIcons.Edit, "编辑") { onEdit(first.id) }
                         shortcut(AppIcons.Pause, "暂停") { actions.pause(first.id) }
-                        shortcut(AppIcons.Add, "复制警报") { actions.duplicate(first.id) }
+                        shortcut(WorkspaceIcons.copy, "复制警报") { actions.duplicate(first.id) }
                         shortcut(AppIcons.Delete, "删除") { gestures.remove = first }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AlertLevelMenu(dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    if (com.unitrading.ui.LocalTabletWorkspace.current) {
+        TabletChartMenu(Modifier, dismiss, rememberScrollState(), content)
+    } else {
+        DropdownMenu(true, dismiss, content = content)
     }
 }

@@ -8,15 +8,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** The panels the desktop workspace can fold away. */
-enum class DesktopPanel { MARKET, ORDER, TERMINAL }
+enum class DesktopPanel { MARKET, ORDER, TERMINAL, FUNDS }
 
 /** Every part of the desktop workspace; each can leave the main window for a window of its own. */
 @Serializable
@@ -32,11 +35,13 @@ data class WindowBounds(val x: Float, val y: Float, val width: Float, val height
 }
 
 /** Preferred panel dimensions in dp, and which panels are open. Window constraints affect display, never overwrite these preferences. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class DesktopLayoutPreferences(
-    val sidebarWidth: Float = 320f,
-    val orderWidth: Float = 296f,
-    val terminalHeight: Float = 220f,
+    // Explicit values distinguish a new or reset workspace from a v1 save with omitted defaults.
+    @EncodeDefault val sidebarWidth: Float = 284f,
+    @EncodeDefault val orderWidth: Float = 336f,
+    @EncodeDefault val terminalHeight: Float = 186f,
     val marketOpen: Boolean = true,
     val orderOpen: Boolean = true,
     val terminalOpen: Boolean = true,
@@ -50,12 +55,20 @@ data class DesktopLayoutPreferences(
     val tabletSidebarWidth: Float = 280f,
     val tabletOrderWidth: Float = 272f,
     val tabletAnalyticsWidth: Float = 460f,
+    /** The bottom account strip is independent of the positions list. */
+    val fundsOpen: Boolean = true,
+    /** Null uses a height relative to the tablet's current viewport. */
+    val tabletTerminalHeight: Float? = null,
+    /** Desktop tools share a slot, not their preferred sizes. */
+    val alertsWidth: Float = 380f,
+    val copyWidth: Float = 408f,
 ) {
     fun validate() {
-        require(listOf(sidebarWidth, orderWidth, terminalHeight, analyticsWidth,
+        require(listOf(sidebarWidth, orderWidth, terminalHeight, analyticsWidth, alertsWidth, copyWidth,
             tabletSidebarWidth, tabletOrderWidth, tabletAnalyticsWidth).all { it.isFinite() && it in 1f..4000f }) {
             "面板尺寸超出范围"
         }
+        require(tabletTerminalHeight == null || tabletTerminalHeight.isFinite() && tabletTerminalHeight in 1f..4000f)
         require(orderFlowFraction.isFinite() && orderFlowFraction > 0f && orderFlowFraction < 1f) {
             "订单流面板比例超出范围"
         }
@@ -65,6 +78,7 @@ data class DesktopLayoutPreferences(
         DesktopPanel.MARKET -> copy(marketOpen = open)
         DesktopPanel.ORDER -> copy(orderOpen = open)
         DesktopPanel.TERMINAL -> copy(terminalOpen = open)
+        DesktopPanel.FUNDS -> copy(fundsOpen = open)
     }
 
     companion object { const val MAX_WINDOWS = 64 }
@@ -77,6 +91,10 @@ data class DesktopLayoutPreferences(
 internal fun decodeDesktopLayout(text: String): DesktopLayoutPreferences {
     val json = Json { ignoreUnknownKeys = true }
     val saved = json.parseToJsonElement(text).jsonObject.toMutableMap()
+    // Earlier builds did not encode dimensions at their defaults. Keep those workspaces intact.
+    if ("sidebarWidth" !in saved) saved["sidebarWidth"] = JsonPrimitive(320f)
+    if ("orderWidth" !in saved) saved["orderWidth"] = JsonPrimitive(296f)
+    if ("terminalHeight" !in saved) saved["terminalHeight"] = JsonPrimitive(396f)
     saved["windows"]?.jsonObject?.let { saved["windows"] = JsonObject(it - "DOM") }
     val panels = WorkspacePanel.entries.map { it.name }.toSet()
     val detached = saved["detached"]?.jsonArray?.filter { it.jsonPrimitive.content in panels }

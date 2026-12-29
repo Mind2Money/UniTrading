@@ -159,12 +159,13 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
     val type = MaterialTheme.typography
     val colors = TradingColors
     val fill = actionFill(MaterialTheme.colorScheme.error)
-    Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false)) {
+    TabletPanelDialog(onCancel, DialogProperties(usePlatformDefaultWidth = false), width = 624.dp, height = 776.dp) {
         Surface(Modifier.padding(12.dp).widthIn(max = 600.dp).fillMaxWidth().heightIn(max = 752.dp)
             .testTag("flatten-review"), shape = RoundedCornerShape(16.dp), color = colors.Surface,
             border = BorderStroke(1.dp, colors.Border), shadowElevation = 8.dp) {
             BoxWithConstraints {
-                val wide = maxWidth >= 460.dp
+                val tablet = LocalTabletWorkspace.current
+                val wide = maxWidth >= 460.dp && (!tablet || maxWidth >= 500.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale)
                 val inset = if (wide) 18.dp else 14.dp
                 Column(Modifier.padding(horizontal = inset)) {
                     Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 8.dp),
@@ -195,6 +196,22 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
                                 }
                             }
                         }
+                        @Composable fun protectionNotice() {
+                            Text("先撤会开仓、加仓或反手的挂单；止损、止盈等减仓单由应用保留到平仓确认后再撤。" +
+                                "Tradovate 的平仓请求本身也会撤掉该合约的挂单，平仓失败后请到券商核对止损。",
+                                Modifier.padding(top = 7.dp, bottom = 12.dp), style = if (tablet) type.bodyMedium else type.bodySmall, color = colors.Muted)
+                        }
+                        // For many accounts the end of the list can be several screens away.
+                        // Show the execution warning before the first account on tablet.
+                        val showFirst = tablet && review.all && review.targets.isNotEmpty()
+                        if (showFirst) {
+                            Text(reviewText(
+                                "将处理下列 ${review.targets.size} 个子账户的全部持仓和未成交挂单，包括确认后、执行前新增的订单。",
+                                "All positions and working orders for the ${review.targets.size} accounts below are included, even orders received before execution."
+                            ), Modifier.testTag("tablet-flatten-scope"), style = type.bodyMedium, color = colors.Loss)
+                            protectionNotice()
+                            DividerLine()
+                        }
                         if (wide && desktopReview && snapshots.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text(reviewText("子账户 / 环境", "Account / Environment"), Modifier.weight(1f), color = colors.Muted)
@@ -208,15 +225,13 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
                         }
                         if (review.targets.isEmpty()) Text("没有可以处理的子账户。", Modifier.padding(vertical = 12.dp),
                             style = type.bodyMedium, color = colors.Muted)
-                        else {
+                        else if (!showFirst) {
                             if (desktopReview) ReviewNote(reviewText(
                                 "范围为以上 ${review.targets.size} 个账户，包含确认后、执行前新增的订单。",
                                 "Includes orders received before execution across ${review.targets.size} listed accounts."), colors.Loss)
                             else Text("将处理以上 ${review.targets.size} 个子账户的全部持仓和未成交挂单，包括确认后在执行前进入券商快照的订单。",
                                 Modifier.padding(top = 12.dp), style = type.bodyMedium, color = colors.Ink)
-                            Text("先撤会开仓、加仓或反手的挂单；止损、止盈等减仓单由应用保留到平仓确认后再撤。" +
-                                "Tradovate 的平仓请求本身也会撤掉该合约的挂单，平仓失败后请到券商核对止损。",
-                                Modifier.padding(top = 7.dp, bottom = 12.dp), style = type.bodySmall, color = colors.Muted)
+                            protectionNotice()
                         }
                         if (review.skipped.isNotEmpty()) {
                             DividerLine()
@@ -230,14 +245,16 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
                         }
                     }
                     DividerLine()
-                    FlowRow(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                    FlowRow(Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(if (tablet) 6.dp else 0.dp)) {
                         OutlinedButton(onCancel, Modifier.testTag("cancel-bulk-flatten").reviewConfirmation(false), shape = RoundedCornerShape(8.dp)) {
                             Text("取消", color = colors.Ink)
                         }
                         Button(onConfirm, Modifier.testTag("confirm-bulk-flatten").reviewConfirmation(), enabled = review.targets.isNotEmpty(),
                             shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = contentOn(fill))) {
-                            Text(if (desktopReview && review.all) reviewText("确认平仓全部 ${review.targets.size} 个子账户", "Flatten all ${review.targets.size} subaccounts")
+                            Text(if ((desktopReview || tablet) && review.all) reviewText("确认平仓全部 ${review.targets.size} 个子账户", "Flatten all ${review.targets.size} subaccounts")
                                 else if (review.all) "确认平仓全部子账户" else "确认平仓此子账户")
                         }
                     }
@@ -253,7 +270,8 @@ internal fun FlattenResults(outcomes: List<FlattenOutcome>, skipped: List<Pair<F
     onClose: () -> Unit) {
     val count = outcomes.count { it.confirmed }
     ActionDialog("平仓结果", if (count == outcomes.size) AppIcons.CheckCircle else AppIcons.ErrorOutline,
-        "关闭", onClose, onClose, cancel = null, width = 520.dp) {
+        "关闭", onClose, onClose, cancel = null, width = 520.dp,
+        modifier = if (LocalTabletWorkspace.current) Modifier.testTag("tablet-flatten-results") else Modifier) {
         if (outcomes.any { it.checkProtection })
             Text(PROTECTION_WARNING, Modifier.testTag("flatten-protection-warning"),
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)

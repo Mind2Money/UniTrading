@@ -140,11 +140,13 @@ internal fun ReplayPrompt(
     confirmButton: @Composable () -> Unit, dismissButton: (@Composable () -> Unit)? = null,
 ) {
     val palette = TradingColors
-    Dialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false)) {
+    TabletLargeDialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false), width = 456.dp) {
         Surface(Modifier.padding(12.dp).widthIn(max = 432.dp).fillMaxWidth().testTag("replay-prompt"),
             shape = RoundedCornerShape(12.dp), color = palette.Surface, contentColor = palette.Ink,
             border = androidx.compose.foundation.BorderStroke(1.dp, palette.Border), shadowElevation = 6.dp) {
-            Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())) {
+            val tablet = LocalTabletWorkspace.current
+            val scroll = rememberScrollState()
+            Column(Modifier.fillMaxWidth().imePadding().then(if (tablet) Modifier else Modifier.verticalScroll(scroll))) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.size(30.dp).background(palette.Brand.copy(alpha = .1f), RoundedCornerShape(7.dp)),
@@ -153,7 +155,8 @@ internal fun ReplayPrompt(
                     }
                     ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title)
                 }
-                Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                Box(Modifier.fillMaxWidth().then(if (tablet) Modifier.weight(1f, fill = false).verticalScroll(scroll) else Modifier)
+                    .padding(horizontal = 20.dp, vertical = 16.dp)) {
                     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
                         ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
                     }
@@ -415,6 +418,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     }
     val activePane = panes.forSlot(activeChart)
     val indicatorController = activePane.indicators
+    val cmeSnapshot by com.unitrading.broker.CmeTradingCalendars.snapshots.collectAsState()
     val indicatorLibrarySettings by localIndicatorLibrary.settings.collectAsState()
     val pineLibraries = indicatorLibrarySettings.pineLibraries
     val indicatorSettings by key(activeChart) { indicatorController.settings.collectAsState() }
@@ -785,13 +789,13 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         }
         val first = playhead?.plus(1) ?: startTime
         val electronic = !stepRegular && selectedStep.seconds in Timeframe.HOUR until Timeframe.DAY &&
-            historyBroker?.descriptor?.environment?.isRithmicChartSource == true && usesCmeElectronicSession(spec.symbol)
+            historyBroker?.descriptor?.environment?.isRithmicChartSource == true
         // Respect the earliest bucket boundary even if the active instrument has no bar or
         // another product closes earlier. Matching below uses the same per-product cursor.
         val targetTime = products.mapNotNull { product ->
             product.next(first, executionRegular)?.let { next ->
                 replayStepThrough(next.timeMs, selectedStep, sourceFrame,
-                    if (stepRegular) product.instrument.symbol else spec.symbol, stepRegular, electronic, session)
+                    product.instrument.symbol, stepRegular, electronic && usesCmeElectronicSession(product.instrument.symbol), session)
             }
         }.minOrNull()
         val waiting = products.filter { it.moreAhead && (targetTime == null || it.bars.last().timeMs < targetTime) }
@@ -1129,7 +1133,10 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
         ?: ticket.error?.let { OrderPreview(null, errors = listOf(it)) }
     val desktopTicket = !phone && (tablet || LocalChartPlatform.current == ChartPlatform.DESKTOP)
     val window = LocalWindowInfo.current.containerSize
-    val portraitTicket = tablet && window.height > window.width && sideTab == 0 && panelOpen
+    val presentation = LocalTabletPresentation.current
+    val floatingTicket = tablet && presentation?.floating == true && sideTab == 0 && panelOpen
+    val portraitTicket = tablet && !floatingTicket && (presentation?.portrait ?: (window.height > window.width)) &&
+        sideTab == 0 && panelOpen
 
     val wideReplay = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() >= 1360.dp }
     @Composable fun replayOrderPanel(modifier: Modifier, close: () -> Unit) {
@@ -1366,7 +1373,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
     Column(Modifier.fillMaxSize().focusRequester(workspaceFocus).onFocusChanged { if (workspaceFocused && !it.isFocused) heldKey = null
             workspaceFocused = it.isFocused }
         .onPreviewKeyEvent { event ->
-            if (drawings.inlineText != null) return@onPreviewKeyEvent false
+            if (drawings.inlineText != null || (event.key == Key.Escape && drawings.capturesEscape)) return@onPreviewKeyEvent false
             if (fullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
                 setFullscreen(false); true
             } else workspaceFocused && replayKey(event)
@@ -1412,11 +1419,12 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                         leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                             }, singleRow = true, phoneWheel = phone)
-                        if (fullscreen || !panelOpen || portraitTicket) replayClockActions()
+                        if (fullscreen || !panelOpen || portraitTicket || floatingTicket) replayClockActions()
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (!fullscreen && (!tablet || drawings.toolbarOpen)) DrawingToolbar(drawings, indicatorSettings.indicators.size,
-                        { scope.launch { indicatorController.apply(IndicatorSettings()) } })
+                        { scope.launch { indicatorController.apply(IndicatorSettings()) } },
+                        historyVisible = showHistory, onHistoryChange = { showHistory = it })
                     ChartSplitWorkspace(layout, activeChart, { id, cellModifier ->
                         val product = seriesFor(id)
                         val instrument = product.instrument
@@ -1557,7 +1565,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                     .onFailure { pineUnavailable[target] = it.message ?: "无法计算回放跨周期数据" }
                             } else pineUnavailable[target] = "回放数据周期不能生成所请求的跨周期 K 线"
                         }
-                        val visible = remember(revealed, instrument.symbol, sourceFrame, frame, cellRegular, session, electronic, brokerBars, replayEnd, useSource) {
+                        val visible = remember(cmeSnapshot, revealed, instrument.symbol, sourceFrame, frame, cellRegular, session, electronic, brokerBars, replayEnd, useSource) {
                             if (useSource) runCatching {
                                 replayChartBars(revealed, revealed.lastIndex, sourceFrame, frame, instrument.symbol, cellRegular, electronic, session)
                             }.getOrElse { emptyList() }
@@ -1683,7 +1691,7 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
 
                 }
 
-                if (!fullscreen && panelOpen && !portraitTicket) Surface(Modifier.widthIn(min = if (tablet) 240.dp else 260.dp, max = if (tablet && sideTab == 0) 368.dp else if (tablet) 272.dp else if (wideReplay && desktopTicket && sideTab == 0) 380.dp else 310.dp).fillMaxHeight().testTag("replay-side-panel"),
+                if (!fullscreen && panelOpen && !portraitTicket && !floatingTicket) Surface(Modifier.widthIn(min = if (tablet) 240.dp else 260.dp, max = if (tablet && sideTab == 0) 368.dp else if (tablet) 272.dp else if (wideReplay && desktopTicket && sideTab == 0) 380.dp else 310.dp).fillMaxHeight().testTag("replay-side-panel"),
                     shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                     Column(Modifier.fillMaxSize().padding(if (tablet) 8.dp else 12.dp),
@@ -1770,20 +1778,20 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                 )
             }
             if (!fullscreen && portraitTicket) {
-                Surface(Modifier.align(Alignment.BottomCenter).imePadding().widthIn(max = 430.dp).fillMaxWidth()
-                    .fillMaxHeight(.72f).testTag("replay-side-panel"), shape = RoundedCornerShape(16.dp),
-                    color = TradingColors.Surface, shadowElevation = 10.dp) {
-                    Column {
+                TabletBottomOrder(Modifier.align(Alignment.BottomCenter)) {
+                    Column(Modifier.fillMaxSize().testTag("replay-side-panel")) {
                         message?.let { Text(it, Modifier.padding(8.dp), color = TradingColors.Loss) }
                         replayOrderPanel(Modifier.weight(1f).fillMaxWidth()) { panelOpen = false }
                     }
                 }
             }
-            if (fullscreen && fullscreenTicket) FullscreenOrderOverlay(spec.symbol, { fullscreenTicket = false },
-                compact = tablet || phone, integrated = desktopTicket) { modifier ->
-                Column(modifier) {
-                    message?.let { Text(it, Modifier.padding(8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    replayOrderPanel(Modifier.weight(1f, fill = !desktopTicket).fillMaxWidth()) { fullscreenTicket = false }
+            if (if (fullscreen) fullscreenTicket else floatingTicket) {
+                val dismissTicket = { if (fullscreen) fullscreenTicket = false else panelOpen = false }
+                FullscreenOrderOverlay(spec.symbol, dismissTicket, compact = tablet || phone, integrated = desktopTicket) { modifier ->
+                    Column(modifier) {
+                        message?.let { Text(it, Modifier.padding(8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        replayOrderPanel(Modifier.weight(1f, fill = !desktopTicket).fillMaxWidth(), dismissTicket)
+                    }
                 }
             }
             if (fullscreen && !fullscreenTicket) message?.let { notice ->

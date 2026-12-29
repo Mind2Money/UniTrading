@@ -146,7 +146,7 @@ class InterfaceGuideUiTest {
             waitUntil(timeoutMillis = 5_000) { InterfaceGuide.WORKSPACE in TradingPreferencesController(store).preferences.value.viewedGuides }
             restart()
             onNodeWithTag(tag).assertDoesNotExist()
-            onNodeWithTag("open-settings").performScrollTo().performClick()
+            onNodeWithTag("open-settings").assertIsDisplayed().performClick()
             onNodeWithTag("settings-nav-SETTINGS_OTHER").performScrollTo().performClick()
             onNodeWithTag("settings-interface-guide").performScrollTo().performClick()
             onNodeWithTag("settings-workspace-guide").performClick()
@@ -389,7 +389,7 @@ class InterfaceGuideUiTest {
             onNodeWithTag("open-historical-replay").performScrollTo().performClick()
             onNodeWithTag(setup).assertDoesNotExist()
             onNodeWithText("取消").assertIsDisplayed().performClick()
-            onNodeWithTag("open-settings").performScrollTo().performClick()
+            onNodeWithTag("open-settings").assertIsDisplayed().performClick()
             onNodeWithTag("settings-nav-SETTINGS_OTHER").performScrollTo().performClick()
             onNodeWithTag("settings-interface-guide").performScrollTo().performClick()
             onNodeWithTag("settings-replay-guide").performClick()

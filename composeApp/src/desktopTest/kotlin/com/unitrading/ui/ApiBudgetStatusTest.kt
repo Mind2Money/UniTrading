@@ -13,6 +13,16 @@ import kotlin.test.Test
 
 @OptIn(ExperimentalTestApi::class)
 class ApiBudgetStatusTest {
+    @Test fun desktopSeparatesRequestVolumeFromDryRunQuota() = runDesktopComposeUiTest(width = 1180, height = 140) {
+        val usage = MutableStateFlow(ApiUsage(rest = 1400, ws = 400, dryrun = 320))
+        setContent { AccountStrip(com.unitrading.broker.AccountSnapshot("demo", 0L), apiUsage = usage) }
+        onNodeWithTag("api-percent").assertTextEquals("45%").assertIsDisplayed()
+        onNodeWithTag("api-dryrun-percent").assertTextEquals("80%").assertIsDisplayed()
+        runOnIdle { usage.value = usage.value.copy(dryrun = 0) }
+        onNodeWithTag("api-dryrun-percent").assertTextEquals("0%")
+        onNodeWithTag("api-percent").assertTextEquals("45%")
+    }
+
     @Test fun onlyIntegerPercentAcrossLanguages() = runDesktopComposeUiTest(width = 600, height = 300) {
         val language = mutableStateOf(UiLanguage.CHINESE)
         val usage = MutableStateFlow(ApiUsage(4000))

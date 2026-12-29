@@ -219,6 +219,12 @@ data class DrawingStyle(
     val showStats: Boolean = false,
     val showMiddle: Boolean = false,
     val reverse: Boolean = false,
+    /** Row-major index, 0..8, relative to the visible rectangle. */
+    val captionSlot: Int = 4,
+    val captionInset: Int = 6,
+    val captionWrap: Boolean = true,
+    val captionBackground: String? = null,
+    val zoneFields: Set<String> = emptySet(),
 )
 
 @Serializable
@@ -246,6 +252,8 @@ data class Drawing(
     val syncScope: DrawingSyncScope = DrawingSyncScope.LOCAL,
     val visibility: IndicatorVisibility = IndicatorVisibility(),
     val position: PositionOptions = PositionOptions(),
+    val groupId: String? = null,
+    val folder: String = "",
 ) {
     fun param(key: String, fallback: Double = 0.0): Double = params[key] ?: fallback
     fun visibleOn(timeframe: Timeframe, rangeChart: Boolean = false): Boolean {
@@ -412,7 +420,7 @@ internal val DrawingTool.promptsForText: Boolean get() = this in setOf(DrawingTo
 /** Tools with editable text in their settings. */
 internal val DrawingTool.hasText: Boolean get() = promptsForText || this in setOf(
     DrawingTool.TREND_LINE, DrawingTool.RAY, DrawingTool.INFO_LINE, DrawingTool.EXTENDED_LINE, DrawingTool.ARROW, DrawingTool.HORIZONTAL_LINE, DrawingTool.HORIZONTAL_RAY, DrawingTool.VERTICAL_LINE,
-    DrawingTool.PARALLEL_CHANNEL, DrawingTool.FLAT_TOP_BOTTOM, DrawingTool.DISJOINT_CHANNEL, DrawingTool.RECTANGLE, DrawingTool.CIRCLE, DrawingTool.ELLIPSE, DrawingTool.ARROW_MARKER,
+    DrawingTool.PARALLEL_CHANNEL, DrawingTool.FLAT_TOP_BOTTOM, DrawingTool.DISJOINT_CHANNEL, DrawingTool.RECTANGLE, DrawingTool.ROTATED_RECTANGLE, DrawingTool.CIRCLE, DrawingTool.ELLIPSE, DrawingTool.ARROW_MARKER,
     DrawingTool.ARROW_UP, DrawingTool.ARROW_DOWN, DrawingTool.SIGNPOST)
 
 /** Tools that can be filled; [DrawingStyle.fill] null turns the filling off. */

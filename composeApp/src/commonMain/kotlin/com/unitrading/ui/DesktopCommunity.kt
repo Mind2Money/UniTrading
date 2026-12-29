@@ -30,10 +30,12 @@ internal class CommunityActions(val account: () -> Unit, val layouts: (String) -
     var aliasRequest by mutableStateOf<AliasRequest?>(null)
     var aliasSync: (suspend (Long, Boolean, AliasSelector) -> Int)? = null
     var mobile = false
+    var socialOnly = false
     var linkWarning by mutableStateOf(false)
     var forgetLocal: ((String) -> Unit)? = null
     var menu: (@Composable (String, () -> Unit, () -> Unit) -> Unit)? = null
     var localNames by mutableStateOf<Map<String,String>>(emptyMap())
+    var reportRenderer: ReportRenderer? = null
     var authorName: (() -> String)? = null
     var pine: CommunityPine? = null
     var drawingTemplates: com.unitrading.chart.drawing.AccountDrawingTemplates? = null
@@ -63,13 +65,13 @@ internal fun CommunityLayoutButton(actions: CommunityActions, workspace: String)
         val scheme = MaterialTheme.colorScheme
         val state = LocalLayoutStatus.current
         AssistChip(launch, {
-            if (name == null) LocalizedText("布局设置",maxLines = 1)
+            if (name == null) LocalizedText(if (desktopReview) reviewText("布局管理", "Layouts") else "布局设置", maxLines = 1)
             else Text(name,style = MaterialTheme.typography.bodyMedium,maxLines = 1,overflow = TextOverflow.Ellipsis)
         }, Modifier.widthIn(max = 198.dp).height(36.dp).testTag("chart-layout-settings")
             .onGloballyPositioned { anchor.value = it.boundsInWindow() },
             leadingIcon = { LayoutIndicator() },
             trailingIcon = if (name != null) { { Icon(AppIcons.ExpandMore,null,Modifier.size(17.dp)) } } else null,
-            colors = AssistChipDefaults.assistChipColors(containerColor = if (name != null) scheme.secondaryContainer else scheme.surfaceContainerHigh,
+            colors = AssistChipDefaults.assistChipColors(containerColor = if (name != null) scheme.secondaryContainer else toolbarSurface(scheme.surfaceContainerHigh),
                 labelColor = if (name != null) scheme.onSecondaryContainer else scheme.onSurface),
             border = if (state.isEmpty()) BorderStroke(1.dp,scheme.outlineVariant) else BorderStroke(1.5.dp,layoutTint(state)))
     }

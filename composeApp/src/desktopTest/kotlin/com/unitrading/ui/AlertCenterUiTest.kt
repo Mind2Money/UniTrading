@@ -52,6 +52,16 @@ class AlertCenterUiTest {
         assertTrue(broker.placed.isEmpty())
     }
 
+    @Test fun emptyAlertsUseOneCreateButtonAndOnlyOpenAnEditor() {
+        show()
+        tap("open-alerts")
+        compose.onAllNodesWithTag("alert-new").assertCountEquals(1)
+        node("alert-new").assertIsDisplayed().assertTextContains("创建警报", substring = true).performClick()
+        node("alert-schedule-always").assertIsSelected()
+        assertTrue(list().isEmpty())
+        assertTrue(broker.placed.isEmpty())
+    }
+
     @Test fun customScheduleValidatesAndSurvivesEditingAndChannelSettings() {
         show()
         tap("open-alerts")
@@ -106,6 +116,27 @@ class AlertCenterUiTest {
         tap("alert-cancel")
         node("alert-edit-$id").performScrollTo().performClick()
         node("alert-save").assertIsEnabled()
+    }
+
+    @Test fun chartEyeHidesOnlyAlertMarksAndLeavesTheRuleArmed() {
+        val rule = AlertRule("eye", broker.descriptor.id, broker.spec.symbol, 2, 25, Timeframe.M1,
+            "Price", AlertCondition.UP, 550100, channels = setOf(AlertChannel.POPUP))
+        runBlocking { assertTrue(runtime.alerts.save(rule)) }
+        show()
+        val saved = list().single()
+        node("chart-alert-550100").assertExists()
+        fun toggle() {
+            node("drawing-hide-menu").performScrollTo().performClick()
+            tap("drawing-hide-alerts")
+            compose.waitForIdle()
+        }
+        toggle()
+        node("chart-alert-550100").assertDoesNotExist()
+        assertTrue(runtime.alerts.book.value.hiddenChartIds.isEmpty())
+        assertEquals(saved, list().single())
+        assertTrue(list().single().enabled)
+        toggle()
+        node("chart-alert-550100").assertExists()
     }
 
     @Test fun desktopEyeOnlyHidesItsOwnRuleAndKeepsBothArmed() {

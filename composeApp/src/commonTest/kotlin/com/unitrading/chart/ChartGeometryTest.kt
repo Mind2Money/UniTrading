@@ -230,6 +230,36 @@ class ChartGeometryTest {
         assertEquals(scale.high - scale.low, scale.zoomWheel(1f, 4.0).zoomWheel(-1f, 4.0).let { it.high - it.low }, .001)
         assertEquals(4.0, scale.zoomWheel(-1_000f, 4.0).let { it.high - it.low }, .00001)
     }
+    @Test fun priceWheelKeepsThePriceUnderThePointerOnEveryAxis() {
+        for (log in listOf(false, true)) for (inverted in listOf(false, true)) {
+            val before = PriceScale(100.0, 2500.0, 20f, 620f, logarithmic = log, inverted = inverted)
+            for (y in listOf(20f, 170f, 320f, 470f, 620f)) {
+                val after = before.zoomWheel(-1f, 4.0, y)
+                assertEquals(before.valueAt(y), after.valueAt(y), 1e-7)
+                assertEquals(before.barRatio(80.0, 900f) / 1.2, after.barRatio(80.0, 900f), 1e-7)
+                val restored = after.zoomWheel(1f, 4.0, y)
+                assertEquals(before.low, restored.low, 1e-7)
+                assertEquals(before.high, restored.high, 1e-7)
+            }
+        }
+    }
+
+    @Test fun fractionalPriceWheelStepsAccumulateAndIgnoreInvalidInput() {
+        val before = PriceScale(2000.0, 3200.0, 20f, 620f)
+        val full = before.zoomWheel(-1f, 4.0, 170f)
+        val parts = (1..8).fold(before) { scale, _ -> scale.zoomWheel(-.125f, 4.0, 170f) }
+        assertEquals(1000.0, full.high - full.low, 1e-8)
+        assertEquals(full.low, parts.low, 1e-8)
+        assertEquals(full.high, parts.high, 1e-8)
+        for (ticks in listOf(0f, Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY))
+            assertEquals(before, before.zoomWheel(ticks, 4.0, 170f))
+        assertEquals(before, before.zoomWheel(1f, 4.0, Float.NaN))
+        assertEquals(before.zoomWheel(-1f, 4.0, before.top), before.zoomWheel(-1f, 4.0, 0f))
+        val tight = before.zoomWheel(-1000f, 4.0, 170f)
+        assertEquals(4.0, tight.high - tight.low, 1e-8)
+        assertEquals(before.valueAt(170f), tight.valueAt(170f), 1e-8)
+    }
+
     @Test fun coordinateRoundTripAndTickSnapping() {
         val scale = PriceScale(100.0, 500.0, 20f, 420f)
         for (price in 105L..495L step 5) assertTrue(abs(scale.price(scale.y(price), 5) - price) <= 5)

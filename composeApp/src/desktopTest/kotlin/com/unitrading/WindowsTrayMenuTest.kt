@@ -2,9 +2,7 @@ package com.unitrading
 
 import com.unitrading.app.UiLanguage
 import java.awt.EventQueue
-import java.awt.GraphicsEnvironment
-import java.awt.MenuItem
-import java.awt.PopupMenu
+import javax.swing.JMenuItem
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -24,16 +22,16 @@ class WindowsTrayMenuTest {
         val font = requireNotNull(style.font)
         assertTrue(style.labels == english || style.labels == chinese)
         assertEquals(-1, font.canDisplayUpTo(style.labels.joinToString("")))
-        if (!GraphicsEnvironment.isHeadless()) EventQueue.invokeAndWait {
-            val menu = PopupMenu()
-            val items = style.labels.map { MenuItem(it) }
-            menu.add(items[0]); menu.add(items[1]); menu.addSeparator(); menu.add(items[2])
-            applyTrayFont(menu, font)
-            assertEquals(listOf(items[0], items[1], items[2]), listOf(menu.getItem(0), menu.getItem(1), menu.getItem(3)))
-            assertTrue(items.all { it.font == font && it.font.canDisplayUpTo(it.label) == -1 })
-            val englishFont = trayMenuStyle(UiLanguage.ENGLISH, true).font
-            applyTrayFont(menu, englishFont)
-            assertTrue(items.all { it.font == englishFont })
+        EventQueue.invokeAndWait {
+            val clicked = mutableListOf<Int>()
+            val menu = swingTrayMenu(style) { clicked += it }
+            val items = menu.components.filterIsInstance<JMenuItem>()
+            assertEquals(style.labels, items.map { it.text })
+            assertTrue(items.all { it.font == font && it.font.canDisplayUpTo(it.text) == -1 })
+            assertEquals(style.labels == chinese, style.usesChineseFont)
+            assertTrue(!trayMenuStyle(UiLanguage.ENGLISH, true).usesChineseFont)
+            items.forEach { it.doClick(0) }
+            assertEquals(listOf(0, 1, 2), clicked)
         }
     }
 }
