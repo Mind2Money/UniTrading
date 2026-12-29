@@ -56,6 +56,7 @@ import com.unitrading.app.AccountBrackets
 import com.unitrading.app.AppUpdates
 import com.unitrading.app.InterfaceGuide
 import com.unitrading.app.CandleCacheProvider
+import com.unitrading.app.CandleCacheSettings
 import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.chartWorkspaceId
 import com.unitrading.app.ChartSession
@@ -180,8 +181,7 @@ internal fun SettingsPage(
         ChartSession.ELECTRONIC else chartPreferences.sessionForChart(activeChartId)
     val candleSettings = runtime.candleCacheSettings
     var cacheProvider by remember { mutableStateOf(CandleCacheProvider.TRADOVATE) }
-    val candleCount by candleSettings.sizeFor(cacheProvider).collectAsState()
-    val cacheUsage by candleSettings.usageFor(cacheProvider).collectAsState()
+    val cacheUsage by key(cacheProvider) { candleSettings.usageFor(cacheProvider).collectAsState() }
     val connectedPlugins by runtime.registry.state.collectAsState()
     val cacheSymbols = (cacheUsage.keys + connectedPlugins
         .filter { candleCacheProviderForBroker(it.descriptor.id) == cacheProvider }.flatMap { it.chartSymbols() }).sorted()
@@ -191,6 +191,13 @@ internal fun SettingsPage(
     var clearAllCandles by remember { mutableStateOf(false) }
     var confirmCleanCandles by remember { mutableStateOf(false) }
     var clearingCandles by remember { mutableStateOf(false) }
+    fun selectCacheProvider(provider: CandleCacheProvider) {
+        cacheProvider = provider
+        countInput = candleSettings.sizeFor(provider).value.toString()
+        selectedSymbols = emptySet()
+        clearAllCandles = false
+        confirmCleanCandles = false
+    }
 
     val showRisk = riskUnreadable || tradingChild != null
     val tradingTitle = "交易与风控"
@@ -279,7 +286,7 @@ internal fun SettingsPage(
             }
             group(toolsTitle) {
                 if (onTemplates != null) feature("settings-templates", "图表模板 模版 导入 导出 template")
-                feature("settings-candle-cache", "Tradovate Rithmic 图表 K线缓存 TDV 数据 根数 清理 candle cache")
+                feature("settings-candle-cache", "Tradovate Rithmic 图表 K线缓存 TDV 数据 根数 上限 占用 清理 candle cache limit storage")
                 if (showReplayCache) feature("settings-replay-cache", "回放 K线缓存 根数 清理 replay cache")
             }
             if (notificationsAvailable) group("通知") { feature("live-pnl", "持仓盈亏通知 notifications") }
@@ -326,14 +333,10 @@ internal fun SettingsPage(
     val caches: @Composable () -> Unit = {
         if (onTemplates != null) SettingsRow("图表模板", "导入或导出图表设置", SettingsGlyph.template,
             "settings-templates", onTemplates, navigates = true)
-        SettingsRow("图表 K 线缓存", "Tradovate / Rithmic · 查看占用与清理", SettingsGlyph.cache,
-            "settings-candle-cache", {
-                cacheProvider = CandleCacheProvider.TRADOVATE
-                countInput = candleSettings.size.value.toString()
-                selectedSymbols = emptySet()
-                clearAllCandles = false
-                navigation.detail = SettingsDetail.CHART_CACHE
-            }, navigates = true)
+        if (showFeature("settings-candle-cache")) CandleCacheSettingsRow(candleSettings) { provider ->
+            selectCacheProvider(provider)
+            navigation.detail = SettingsDetail.CHART_CACHE
+        }
         if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory) {
             navigation.detail = SettingsDetail.REPLAY_CACHE
         }
@@ -799,6 +802,7 @@ internal fun SettingsPage(
                     }
                 }
                 SettingsDetail.CHART_CACHE -> {
+                    val candleCount by key(cacheProvider) { candleSettings.sizeFor(cacheProvider).collectAsState() }
                     var savingSize by remember { mutableStateOf(false) }
                     val valid = (countInput.toIntOrNull() ?: 0) in candleSettings.minimum..candleSettings.maximum
                     LaunchedEffect(cacheProvider) { candleSettings.refresh(cacheProvider) }
@@ -815,16 +819,11 @@ internal fun SettingsPage(
                     }) {
                         val english = language == UiLanguage.ENGLISH
                         fun t(cn: String, en: String) = if (english) en else cn
-                        var query by remember { mutableStateOf("") }
+                        var query by remember(cacheProvider) { mutableStateOf("") }
                         var bySize by remember { mutableStateOf(true) }
                         DisplayOptions(CandleCacheProvider.entries, cacheProvider, "candle-cache-provider",
-                            !savingSize && !clearingCandles, { it.label }, { next ->
-                                selectedSymbols = emptySet()
-                                clearAllCandles = false
-                                query = ""
-                                countInput = candleSettings.sizeFor(next).value.toString()
-                                cacheProvider = next
-                            }, Modifier.fillMaxWidth().padding(horizontal = if (phone) 12.dp else 20.dp))
+                            !savingSize && !clearingCandles, { it.label }, ::selectCacheProvider,
+                            Modifier.fillMaxWidth().padding(horizontal = if (phone) 12.dp else 20.dp))
                         val shown = remember(cacheSymbols, cacheUsage, query, bySize) {
                             val found = cacheSymbols.filter { it.contains(query.trim(), ignoreCase = true) }
                             if (bySize) found.sortedByDescending { cacheUsage[it] ?: 0L } else found
@@ -935,7 +934,11 @@ internal fun SettingsPage(
     if (confirmCleanCandles) AlertDialog(
         onDismissRequest = { if (!clearingCandles) confirmCleanCandles = false },
         shape = RoundedCornerShape(16.dp), containerColor = colors.Surface,
-        title = { Text(if (language == UiLanguage.ENGLISH) "Clear ${selectedSymbols.size} symbols?" else "清理这 ${selectedSymbols.size} 个品种？") },
+        title = {
+            val count = selectedSymbols.size
+            Text(reviewText("清理 ${cacheProvider.label} 下 $count 个品种的缓存？",
+                "Clear ${cacheProvider.label} cache for $count ${if (count == 1) "symbol" else "symbols"}?"))
+        },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text((if (clearAllCandles) (if (language == UiLanguage.ENGLISH) "All symbols" else "全部品种")
                 else selectedSymbols.sorted().joinToString("、")) + " · " + candleCacheSizeLabel(selectedSymbols.sumOf { cacheUsage[it] ?: 0L }))
@@ -1393,6 +1396,41 @@ internal fun SettingsRow(
             }
         } },
         modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag),
+    )
+}
+
+@Composable
+private fun CandleCacheSettingsRow(settings: CandleCacheSettings, onOpen: (CandleCacheProvider) -> Unit) {
+    val colors = TradingColors
+    @Composable
+    fun ProviderButton(provider: CandleCacheProvider, modifier: Modifier) {
+        val limit by settings.sizeFor(provider).collectAsState()
+        val tag = if (provider == CandleCacheProvider.TRADOVATE) "settings-candle-cache" else "settings-candle-cache-${provider.name}"
+        Row(modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).background(colors.Shell)
+            .clickable(role = Role.Button) { onOpen(provider) }.testTag(tag).padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(provider.label, color = colors.Ink, fontWeight = FontWeight.Medium)
+                Text(reviewText("上限 $limit 根", "$limit bars max"), style = MaterialTheme.typography.labelSmall)
+            }
+            Icon(AppIcons.ChevronRight, null, Modifier.size(14.dp))
+        }
+    }
+    PreferenceRow(
+        headlineContent = { Text("图表 K 线缓存") },
+        leadingContent = { Icon(SettingsGlyph.cache, null) },
+        supportingContent = {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val gap = Arrangement.spacedBy(6.dp)
+                if (maxWidth >= 220.dp * LocalDensity.current.fontScale) {
+                    Row(horizontalArrangement = gap) {
+                        CandleCacheProvider.entries.forEach { ProviderButton(it, Modifier.weight(1f)) }
+                    }
+                } else Column(verticalArrangement = gap) {
+                    CandleCacheProvider.entries.forEach { ProviderButton(it, Modifier.fillMaxWidth()) }
+                }
+            }
+        },
     )
 }
 

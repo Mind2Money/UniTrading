@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import com.unitrading.app.CandleCacheProvider
 import com.unitrading.app.MemorySnapshotStore
@@ -15,6 +16,39 @@ import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
 class RithmicCacheUiTest {
+    @Test fun desktopOpensRithmicBesideTradovate() = openFromSettings(ChartPlatform.DESKTOP, 1200, 890)
+    @Test fun tabletOpensRithmicBesideTradovate() = openFromSettings(ChartPlatform.ANDROID, 1100, 900)
+    @Test fun phoneOffersBothCacheLimits() = openFromSettings(ChartPlatform.ANDROID, 360, 640)
+
+    private fun openFromSettings(platform: ChartPlatform, width: Int, height: Int) = runDesktopComposeUiTest(width = width, height = height) {
+        val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
+        val settings = runtime.candleCacheSettings
+        runBlocking {
+            assertTrue(settings.setSize(12_000, CandleCacheProvider.TRADOVATE))
+            assertTrue(settings.setSize(17_000, CandleCacheProvider.RITHMIC))
+        }
+        setContent {
+            CompositionLocalProvider(LocalChartPlatform provides platform) { TradingScreen(runtime) }
+        }
+        if (width < 600) onNodeWithTag("nav-3").performClick() else {
+            onNodeWithTag("open-settings").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_APPEARANCE").performClick()
+        }
+        val tdv = onNodeWithTag("settings-candle-cache")
+        val rim = onNodeWithTag("settings-candle-cache-RITHMIC")
+        tdv.performScrollTo().assertTextContains("Tradovate").assertTextContains("12000", substring = true)
+        rim.performScrollTo().assertTextContains("Rithmic").assertTextContains("17000", substring = true).performClick()
+        onNodeWithTag("candle-cache-provider-RITHMIC").assertIsSelected()
+        onNodeWithTag("candle-cache-count-input").assertTextContains("17000").performTextReplacement("18000")
+        onNodeWithTag("candle-cache-count-save").performClick()
+        waitUntil(timeoutMillis = 5_000) { settings.sizeFor(CandleCacheProvider.RITHMIC).value == 18_000 }
+        onNodeWithTag("settings-editor-cancel").performClick()
+        rim.performScrollTo().assertTextContains("18000", substring = true)
+        tdv.performScrollTo().assertTextContains("12000", substring = true).performClick()
+        onNodeWithTag("candle-cache-provider-TRADOVATE").assertIsSelected()
+        onNodeWithTag("candle-cache-count-input").assertTextContains("12000")
+    }
+
     @Test fun oneCacheEntrySwitchesProviderAndResetsSelectionsWithoutChangingTdv() = runDesktopComposeUiTest(width = 1200, height = 890) {
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
         setContent {
@@ -30,21 +64,27 @@ class RithmicCacheUiTest {
         }
         onNodeWithTag("open-settings").performClick()
         onNodeWithTag("settings-search").performTextReplacement("Rithmic 缓存")
+        onNodeWithTag("settings-candle-cache-RITHMIC").assertIsDisplayed()
         onNodeWithTag("settings-candle-cache").assertIsDisplayed().performClick()
         onNodeWithTag("candle-cache-provider-TRADOVATE").assertIsSelected()
         val symbol = onNodeWithTag("candle-cache-symbol-@MES")
         waitUntil(timeoutMillis = 5_000) { settings.usageFor(CandleCacheProvider.TRADOVATE).value.isNotEmpty() }
         symbol.performScrollTo().performClick()
         onNodeWithTag("candle-cache-delete").assertIsEnabled()
+        val search = onNodeWithTag("candle-cache-search")
+        search.performTextReplacement("MES")
+        search.assertTextContains("MES")
         onNodeWithTag("candle-cache-provider-RITHMIC").performClick().assertIsSelected()
         waitUntil(timeoutMillis = 5_000) { settings.usageFor(CandleCacheProvider.RITHMIC).value.isNotEmpty() }
         onNodeWithTag("candle-cache-delete").assertIsNotEnabled()
+        assertEquals("", search.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         onNodeWithTag("candle-cache-count-input").performTextReplacement("13000")
         onNodeWithTag("candle-cache-count-save").performClick()
         waitUntil(timeoutMillis = 5_000) { settings.sizeFor(CandleCacheProvider.RITHMIC).value == 13_000 }
         assertEquals(10_000, settings.size.value)
         symbol.performScrollTo().performClick()
         onNodeWithTag("candle-cache-delete").performClick()
+        onNodeWithText("清理 Rithmic 下 1 个品种的缓存？").assertIsDisplayed()
         onNodeWithTag("candle-cache-confirm-delete").performClick()
         waitUntil(timeoutMillis = 5_000) { settings.usageFor(CandleCacheProvider.RITHMIC).value.isEmpty() }
         runBlocking {
