@@ -296,8 +296,8 @@ private fun desktopApplication(args: Array<String>) = application {
                             copy.close()
                         }
                     }
-                    if (trayAvailable) CopyAlarmEffect(copy) { message ->
-                        tray.sendNotification(Notification("UniTrading · Copy", message))
+                    CopyAlarmEffect(copy) { message ->
+                        if (trayAvailable) tray.sendNotification(Notification("UniTrading · Copy", message))
                     }
                     val copyDock = remember(copy) {
                         CopyDock(rail = { open, toggle -> DesktopCopyRail(copy, open, toggle) },
@@ -311,7 +311,7 @@ private fun desktopApplication(args: Array<String>) = application {
                         com.unitrading.ui.LocalTicketRole provides { broker, account ->
                             com.unitrading.ui.ticketRole(copy, broker, account)
                         },
-                        com.unitrading.ui.LocalCopyExportRow provides { com.unitrading.ui.DesktopCopyExportRow({ copy.state.value.logs }) },
+                        com.unitrading.ui.LocalCopyExportRow provides { com.unitrading.ui.DesktopCopyExportRow({ copy.state.value.logs }, archive = { copy.state.value.events }) },
                         com.unitrading.ui.LocalApiExportRow provides { com.unitrading.ui.DesktopApiExportRow() }) {
                         TradingScreen(runtime, login, updates = updates)
                     }

@@ -14,6 +14,25 @@ internal data class StoredCopyLimit(
     val userCeiling: Int? = null,
 )
 
+// Read legacy manual limits even if the old file predates the userCeiling field.
+internal val StoredCopyLimit.manualCeiling: Int?
+    get() = userCeiling ?: value.max.takeIf { value.source.startsWith("自定义") }
+
+internal data class CopyCeilings(val broker: Int?, val manual: Int?, val effective: Int?)
+
+/** Always compare like units. An RMS account limit is expressed in Mini, even
+ * when the selected trial and the user's own ceiling are expressed in Micro. */
+internal fun StoredCopyLimit.forDisplay(symbol: String, ratio: Int?): CopyCapacity {
+    val rms = value.rms
+    val broker = if (rms == null) brokerMax else {
+        val micro = isCopyMicro(symbol)
+        val account = rms.account?.let { if (micro) it * rms.ratio else it }
+        listOfNotNull(account, if (micro) rms.microProduct else rms.miniProduct).minOrNull()
+    }
+    val effective = ratio?.let { value.quota(symbol, it)?.remaining(symbol, 0L)?.div(100)?.toInt() }
+    return value.copy(ceilings = CopyCeilings(broker, manualCeiling, effective))
+}
+
 internal fun CopyGroup.members() = listOf(master) + followers.map { it.account }
 
 internal fun AccountSnapshot.copyBalance(): Long {
@@ -24,11 +43,13 @@ internal fun AccountSnapshot.copyBalance(): Long {
 internal suspend fun probeCopyLimit(
     key: CopyAccount, plugin: BrokerPlugin, session: AccountSession, hints: OrderCapacityCache,
     previous: StoredCopyLimit?, spec: Instrument, setup: CopyTrialSetup, liveRefresh: Boolean = false,
+    clearManual: Boolean = false,
 ): StoredCopyLimit {
     val account = session.state.value
     val live = plugin.descriptor.environment.live
     val cash = if (live) account.copyBalance() else null
     require(!liveRefresh || live)
+    require(!clearManual || (!liveRefresh && previous?.manualCeiling != null)) { "请重新核对手动上限" }
     require(plugin.market.value.tradingReady && plugin.market.value.connected && account.holdingsComplete &&
         account.accountId == key.account && (account.positions.isEmpty() || liveRefresh && account.copyLots() != null)) { "${key.account} 请在账户就绪且空仓时试算" }
     require(spec.copyEligible() && copyDelivery(spec.symbol) == setup.contract) { "试算合约不一致" }
@@ -38,7 +59,7 @@ internal suspend fun probeCopyLimit(
         // A trial against an existing net must not get credit for reducing it.
         val side = account.positions.singleOrNull { it.symbol == spec.symbol }?.side ?: Side.BUY
         val request = OrderRequest(spec.symbol, side, OrderKind.MARKET, 100)
-        val hint = previous?.value?.max?.times(100L) ?: hints.hint(key.broker, key.account, spec.symbol, request.side)
+        val hint = (previous?.brokerMax ?: previous?.value?.max)?.times(100L) ?: hints.hint(key.broker, key.account, spec.symbol, request.side)
         val result = session.orderCapacity(request, hint)
         val qty = requireNotNull(result.maximumLotsHundredths) { result.message ?: "试算无结果，请确认本地额度" }
         require(qty >= 0 && qty % 100 == 0L) { "试算数量无效" }
@@ -51,9 +72,10 @@ internal suspend fun probeCopyLimit(
         require(after.accountId == key.account && after.holdingsComplete && after.copyBalance() == cash &&
             after.positions == account.positions && after.orders == account.orders) { "试算期间账户状态变化，请重新确认" }
     }
-    val manual = if (liveRefresh) previous?.userCeiling ?: previous?.value?.takeIf {
-        it.source.startsWith("自定义")
-    }?.max else null
+    // A refresh can tighten the measured limit, never remove the user's ceiling.
+    // An explicit removal takes effect only after a positive broker confirmation.
+    require(!clearManual || value.valid && value.max > 0) { "试算未确认可用额度，已保留手动上限" }
+    val manual = if (clearManual) null else previous?.manualCeiling
     val measured = value.copy(liveBalanceMicros = cash)
     val effective = if (manual == null) measured else {
         val unit = if (isCopyMicro(spec.symbol)) "Micro" else "Mini"
@@ -84,16 +106,17 @@ internal fun CopyGroup.limit(
     fun lots(value: Long) = (value / 100).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     val selected = quotas.mapValues { (_, q) -> q.remaining(setup.symbol, 0) }
     val max = selected.values.min()
-    val limiting = selected.filterValues { it == max }.keys
+    // Ties after rounding to an integer Mini can hide a tighter fractional pool.
+    val limiting = selected.filterValues { it == max }.keys.sortedBy { quotas.getValue(it).capacity }.toSet()
     val limitingQuota = quotas.getValue(limiting.first())
     val use = snapshot?.let(limitingQuota::usage)
-    fun available(micro: Boolean) = if (used == null) 0 else lots(quotas.values.minOf { it.available(micro, used) })
-    val mini = available(false)
-    val micro = available(true)
+    val details = CopyLimitDetail(limitingQuota.capacity, quotas.binding(false, used), quotas.binding(true, used))
+    val mini = details.mini.contracts
+    val micro = details.micro.contracts
     return CopyLimit(lots(max), lots(use?.held ?: 0L), lots(use?.working ?: 0L), lots(pending.weighted(limitingQuota.miniWeight)),
         if (isCopyMicro(setup.symbol)) micro else mini, limiting,
         lots(quotas.values.minOf { it.available(false, CopyLots(), perOrder = false) }),
-        lots(quotas.values.minOf { it.available(true, CopyLots(), perOrder = false) }), mini, micro)
+        lots(quotas.values.minOf { it.available(true, CopyLots(), perOrder = false) }), mini, micro, details)
 }
 
 internal fun AccountSnapshot.copyLots(): CopyLots? {

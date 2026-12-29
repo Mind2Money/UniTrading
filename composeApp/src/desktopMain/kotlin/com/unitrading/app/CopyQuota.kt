@@ -183,3 +183,30 @@ internal fun CopyGroup.quotas(
     }
     return result
 }
+
+/** Keep the original weighted pool (hundredths of a Micro) separate from the
+ * floored, per-product and per-order room shown to the user. Display only. */
+internal data class CopyLimitDetail(val pool: Long, val mini: CopyBinding, val micro: CopyBinding)
+internal data class CopyBinding(val contracts: Int, val causes: Map<CopyAccount, CopyConstraint>)
+internal enum class CopyConstraint { TICKET, PRODUCT, ACCOUNT, TOTAL, SHARED }
+
+internal fun Map<CopyAccount, CopyQuota>.binding(micro: Boolean, used: CopyLots?): CopyBinding {
+    if (used == null || isEmpty()) return CopyBinding(0, emptyMap())
+    val rooms = mapValues { (_, quota) -> quota.available(micro, used) }
+    val room = rooms.values.min()
+    val causes = rooms.filterValues { it == room }.mapValues { (key, _) ->
+        val q = getValue(key)
+        val product = if (micro) q.rms?.microProduct else q.rms?.miniProduct
+        val broker = q.rms?.let { rms ->
+            q.brokerCapacity?.let { (it - used.weighted(rms.ratio)) / (if (micro) 1 else rms.ratio) }
+        }
+        when {
+            q.single(micro) == room -> CopyConstraint.TICKET
+            product != null && product * 100L - (if (micro) used.micro else used.mini) <= room -> CopyConstraint.PRODUCT
+            q.rawCapacity != null && q.rawCapacity - used.total < room + 100L -> CopyConstraint.TOTAL
+            broker != null && broker < room + 100L -> CopyConstraint.ACCOUNT
+            else -> CopyConstraint.SHARED
+        }
+    }
+    return CopyBinding((room / 100L).toInt(), causes)
+}

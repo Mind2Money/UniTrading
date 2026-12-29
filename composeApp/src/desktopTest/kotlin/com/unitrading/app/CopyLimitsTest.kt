@@ -109,7 +109,9 @@ class CopyLimitsTest {
         val setup = CopyTrialSetup(tdv.symbol, g.members().associateWith { 1 })
         val quotas = requireNotNull(g.quotas(cache, setup)).values
         val ledger = CopyReservations()
-        assertEquals(CopyLimit(10,5,3,0,2,setOf(b.key)),g.limit(cache, setup, snapshot, ledger))
+        val binding = CopyBinding(2, mapOf(b.key to CopyConstraint.SHARED))
+        assertEquals(CopyLimit(10,5,3,0,2,setOf(b.key), usageDetail = CopyLimitDetail(1000L, binding, binding)),
+            g.limit(cache, setup, snapshot, ledger))
         val first = RiskCheck.Place(order.copy(lotsHundredths = 200))
         val receipt = ledger.reserve(a.key,snapshot,quotas,first) {}
         assertEquals(200L, ledger.outstanding(a.key,snapshot))
@@ -436,7 +438,10 @@ class CopyLimitsTest {
             state.first { it.capacities[b.key]?.byContract?.get(es)?.max == 1 }
             assertEquals(10, state.value.capacities[b.key]?.max)
             recheck(b.key, es)
-            state.first { it.capacities[b.key]?.byContract?.get(es)?.max == 10 }
+            state.first { it.capacities[b.key]?.byContract?.get(es)?.ceilings == CopyCeilings(10, 1, 1) &&
+                it.message.contains("试算上限") }
+            assertEquals(10, state.value.capacities[b.key]?.max)
+            assertEquals(1, state.value.capacities[b.key]?.byContract?.get(es)?.max)
             start(g.id, setup)
             val live = state.first { g.id in it.active || it.message.startsWith("操作未完成") }
             assertTrue(g.id in live.active, live.message)
@@ -593,6 +598,125 @@ class CopyLimitsTest {
             first.finish(TradeResult(false,"not sent",outcome = CommandOutcome.NOT_SENT))
             assertEquals(5000L, policy.room(a,a,micro))
             assertEquals(mapOf("A" to 1, "B" to 1), checks)
+        }
+    }
+
+    @Test fun removingManualLimitRequiresAnExplicitSuccessfulTrialAndPersistsAcrossRestart() = runBlocking {
+        val store = MemorySnapshotStore()
+        val g = group(a, b)
+        val contract = requireNotNull(copyDelivery(tdv.symbol))
+        exercise(store = store) {
+            arm(g, 10)
+            stopTeam()
+            confirmLimit(b.key, 3, contract)
+            state.first { it.capacities[b.key]?.ceilings == CopyCeilings(10, 3, 3) }
+            b.capacity = 200
+            recheck(b.key, contract)
+            state.first { it.capacities[b.key]?.ceilings == CopyCeilings(2, 3, 2) }
+            arm(g, 2)
+            stopTeam()
+        }
+        exercise(store = store) {
+            b.capacity = 1000
+            recheck(b.key, contract)
+            state.first { it.capacities[b.key]?.ceilings == CopyCeilings(10, 3, 3) }
+            arm(g, 3)
+            stopTeam()
+            b.capacity = 0
+            clearLimit(b.key, contract)
+            state.first { "已保留手动上限" in it.message }
+            assertEquals(3, state.value.capacities[b.key]?.ceilings?.manual)
+        }
+        exercise(store = store) {
+            b.capacity = 1000
+            clearLimit(b.key, contract)
+            state.first { it.capacities[b.key]?.ceilings == CopyCeilings(10, null, 10) }
+            arm(g, 10)
+            assertEquals(mapOf("A" to 1, "B" to 5), checks)
+        }
+    }
+
+    @Test fun legacyAndLiveManualLimitsSurviveBothRefreshModes() = runBlocking {
+        val live = Sandbox(a.key, tdv, BrokerEnvironment.LIVE)
+        val setup = CopyTrialSetup(tdv.symbol, mapOf(a.key to 10))
+        val legacy = StoredCopyLimit(a.key, BrokerEnvironment.LIVE, CopyCapacity(3, "自定义", 1),
+            brokerMax = 12, contract = setup.contract)
+        val hints = OrderCapacityCache(MemorySnapshotStore())
+        for (refresh in listOf(true, false)) {
+            live.capacity = 700
+            val saved = probeCopyLimit(a.key, live, live, hints, legacy, tdv, setup, liveRefresh = refresh)
+            assertEquals(CopyCeilings(7, 3, 3), saved.forDisplay(tdv.symbol, 10).ceilings)
+            assertEquals(3, saved.userCeiling)
+        }
+        val rms = StoredCopyLimit(b.key, BrokerEnvironment.RITHMIC_PAPER,
+            CopyCapacity(3, "RMS", 1, unit = "Mini", rms = CopyRms(10, null, 24, null, 5, 3)),
+            brokerMax = 3, contract = requireNotNull(copyDelivery("MNQH7")))
+        assertEquals(CopyCeilings(24, null, 15), rms.forDisplay("MNQH7", 5).ceilings)
+    }
+
+    @Test fun preciseSharedPoolDoesNotDropMicroRemaindersOrLosePerProductBottlenecks() {
+        val g = group(a, b)
+        val setup = CopyTrialSetup(tdv.symbol, g.members().associateWith { 10 },
+            additional = listOf(CopyTrialContract("MESH7")))
+        for (micro in listOf(8, 22)) {
+            val cache = g.members().associateWith { key ->
+                requireNotNull(setup.sharedCapacity(key, mapOf(
+                    setup.contract to CopyCapacity(9, "NQ", 1, unit = "Mini"),
+                    setup.additional.single().contract to CopyCapacity(micro, "MES", 1, unit = "Micro"))))
+            }
+            val limit = assertNotNull(g.limit(cache, setup, a.state.value, CopyReservations()))
+            assertEquals(micro / 10, limit.miniMax)
+            assertEquals(micro, limit.microMax)
+            assertEquals(micro * 100L, limit.usageDetail?.pool)
+        }
+        val cache = mapOf(
+            a.key to CopyCapacity(20, "RMS", 1, unit = "Mini", rms = CopyRms(10, null, 19, null, null, 20)),
+            b.key to CopyCapacity(15, "RMS", 1, unit = "Mini", rms = CopyRms(10, null, null, 1, null, 15)))
+        val limit = assertNotNull(g.limit(cache, setup, a.state.value, CopyReservations()))
+        assertEquals(CopyBinding(1, mapOf(b.key to CopyConstraint.TICKET)), limit.usageDetail?.mini)
+        assertEquals(CopyBinding(19, mapOf(a.key to CopyConstraint.PRODUCT)), limit.usageDetail?.micro)
+    }
+
+    @Test fun onlyMatchedQuantityDenialsInvalidateTheRelevantTrials() {
+        fun trial(symbol: String) = StoredCopyLimit(a.key, BrokerEnvironment.REMOTE_DEMO,
+            CopyCapacity(4, "TDV", 1), contract = requireNotNull(copyDelivery(symbol)))
+        val nq = trial("NQH7")
+        val mnq = trial("MNQH7")
+        val es = trial("ESH7")
+        val saved = listOf(nq, es)
+        assertEquals(saved, copyDenial("MaxTotalPosLimitReached").affected(saved, "NQH7"))
+        assertEquals(listOf(nq), copyDenial("Tradovate 拒绝：MaxPosLimitReached").affected(saved, "MNQH27"))
+        assertEquals(listOf(mnq), copyDenial("MaxOrderQtyLimitReached").affected(saved + mnq, "MNQH27"))
+        assertEquals(emptyList(), copyDenial("MaxPosLimitReached").affected(saved, "NQM7"))
+        for (message in listOf("Invalid limit price", "SessionClosed", "HTTP 429 rate limit", "market closed",
+            "委托结果不明，已保留在途额度", "未返回订单编号", "网络异常", "other limit")) {
+            assertTrue(copyDenial(message).affected(saved, "NQH7").isEmpty(), message)
+        }
+        assertFalse(copyDenial("Invalid limit price").manage)
+        assertTrue(copyDenial("other limit").manage)
+        assertTrue(copyDenial("委托结果不明 · MaxTotalPosLimitReached").affected(saved, "NQH7").isEmpty())
+    }
+
+    @Test fun rejectedMicroInvalidatesOnlyThePairedTrialWithoutRecheckingOtherProducts() = runBlocking {
+        val g = group(a, b)
+        listOf("ESH7", "MESH7").forEach(a::loadContract)
+        listOf("ESH27", "MESH27").forEach(b::loadContract)
+        val setup = CopyTrialSetup("NQH7", g.members().associateWith { 10 },
+            additional = listOf(CopyTrialContract("ESH7")))
+        exercise(listOf(a, b)) {
+            save(g)
+            state.first { g in it.groups }
+            start(g.id, setup)
+            state.first { g.id in it.active }
+            b.result = TradeResult(false, "MaxPosLimitReached")
+            a.fill(100, symbol = "MNQH7", withStop = false)
+            val view = state.first { it.capacities[b.key]?.valid == false }
+            val scoped = view.capacities.getValue(b.key).byContract
+            assertFalse(scoped.getValue(setup.contract).valid)
+            assertTrue(scoped.getValue(setup.additional.single().contract).valid)
+            assertTrue(view.capacities.getValue(a.key).valid)
+            assertEquals(listOf("MNQH27"), b.sent.map { it.symbol })
+            assertEquals(mapOf("A" to 2, "B" to 2), checks)
         }
     }
 

@@ -2,7 +2,17 @@
 
 ## 简体中文
 
+- 桌面 Copy 在减仓被明确拒绝后保留已有持仓的保护与平仓管理，不重复提交同一目标。平仓回执不明且无法确认成交归属时暂停核对。主动暂停的账户不跟随任何交易操作。
+- 断线后可对照最近持仓与当前挂单、保护和新见成交，核对后手动恢复。不会自动补跟旧仓。跟单组支持设置开仓延迟和报价偏离上限，默认为 2000 毫秒和 4 跳。登录内排队的平仓、撤单与止损操作优先。
+- 刷新额度保留手动上限。可查看 Mini 和 Micro 的限制账户、券商与本地额度。拒单按原因处理，避免无关缓存失效。
+- 跟单面板增加持仓偏差、止损覆盖、耗时统计和分级提醒。日志可按账户、合约、日期和成交编号筛选，默认在本机保留 30 天内最近 5000 条。可在设置中导出结构化 CSV。Copy 仍处于测试期，请仅使用模拟账户。
+
 ## English
+
+- Desktop Copy keeps managing verified protection and exits after a definite reduction rejection without replaying that target. Ambiguous exits without verifiable fill ownership require review. Manually paused followers remain untouched.
+- Compare positions, working orders, protection and newly observed fills after a disconnect. Resume manually without replaying old entries. Entry delay and quote drift limits default to 2,000 ms and four ticks. Queued exits, cancellations and stop updates have priority within each login.
+- Refreshing a broker estimate preserves manual ceilings. Inspect broker and local limits, including which members constrain Mini and Micro orders. Rejections invalidate only relevant estimates when the cause is known.
+- Review position differences, stop coverage, execution times and alert severity. Filter the local activity log by account, contract, date or fill ID. The default history holds up to 5,000 events from the last 30 days. Export structured CSV in Settings. Copy remains experimental. Use simulation accounts only.
 
 # v2.1.0
 

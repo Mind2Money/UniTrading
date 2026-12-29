@@ -21,6 +21,7 @@ import java.time.format.DateTimeFormatter
 internal class CopyCapacityActions(
     val recheck: (CopyAccount, String) -> Unit,
     val confirm: (CopyAccount, Int, String) -> Unit,
+    val clear: ((CopyAccount, String) -> Unit)? = null,
 )
 
 /** Only render snapshots here. Opening the panel and looking up details cannot start a trial. */
@@ -97,20 +98,27 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: B
                     val ratio = limit.limiting.firstOrNull()?.let { setup.ratios[it] }
                     if (ratio != null && ratio > 0) {
                         val used = limit.held.toLong() + limit.working + limit.pending
-                        val pool = limit.max.toLong() * if (isCopyMicro(setup.symbol)) 1 else ratio
+                        val pool = limit.usageDetail?.pool ?: limit.microMax * 100L
+                        val total = java.math.BigDecimal.valueOf(pool, 2).stripTrailingZeros().toPlainString()
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(t("共享额度 · 折合 Micro", "Shared · Micro equivalent"), Modifier.weight(1f),
                                 color = c.Muted, style = MaterialTheme.typography.labelMedium)
-                            Text("$used / $pool", Modifier.testTag("copy-shared-${group.id}"),
+                            Text("$used / $total", Modifier.testTag("copy-shared-${group.id}"),
                                 fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
                         }
                         if (pool > 0) LinearProgressIndicator(
-                            progress = { (used.toFloat() / pool).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(4.dp), color = if (used >= pool) c.Caution else c.Accent,
+                            progress = { (used * 100f / pool).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(4.dp), color = if (used * 100L >= pool) c.Caution else c.Accent,
                             trackColor = c.Selection)
                     }
                     LimitUnits("max", t("组上限", "Limit"), limit.miniMax, limit.microMax)
                     LimitUnits("remaining", t("单次可开", "Per order"), limit.miniRemaining, limit.microRemaining)
+                    limit.usageDetail?.let { detail ->
+                        if (limit.miniRemaining == detail.mini.contracts)
+                            ConstraintRow("Mini", detail.mini, view)
+                        if (limit.microRemaining == detail.micro.contracts)
+                            ConstraintRow("Micro", detail.micro, view)
+                    }
                     Text(t("两种规格共用额度，可开数量不能相加。", "Mini and Micro share a limit. Do not add the two amounts."),
                         style = MaterialTheme.typography.bodySmall, color = c.Muted)
                 }
@@ -135,6 +143,26 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: B
         }
     }
     DividerLine(Modifier.padding(horizontal = 12.dp))
+}
+
+@Composable
+private fun ConstraintRow(unit: String, binding: CopyBinding, view: CopyView) {
+    val t = copyWords()
+    if (binding.causes.isEmpty()) return
+    val reasons = binding.causes.entries.joinToString(" / ", limit = 3) { (key, cause) ->
+        val name = view.accounts.find { it.account == key }?.alias?.takeIf { it.isNotBlank() } ?: key.account
+        val description = when (cause) {
+            CopyConstraint.TICKET -> t("单笔", "Order")
+            CopyConstraint.PRODUCT -> t("品种", "Product")
+            CopyConstraint.TOTAL -> t("总张数", "Total")
+            CopyConstraint.ACCOUNT -> t("账户", "Account")
+            CopyConstraint.SHARED -> t("共享", "Shared")
+        }
+        "$name · $description"
+    }
+    Text(t("$unit 限制 · ", "$unit limited by · ") + reasons,
+        Modifier.testTag("copy-constraint-$unit"), color = TradingColors.Muted,
+        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -216,17 +244,25 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
     val editable = actions != null && !active && choice?.ready == true && !choice.blocked && setup != null && ratio != null
     var value by remember(account, cached, setup, editable) { mutableStateOf("") }
     val quantity = value.toIntOrNull()?.takeIf { it in 1..COPY_QTY_CEILING }
+    val manual = cached?.ceilings?.manual
+    var removing by remember(account, cached, setup, editable) { mutableStateOf(false) }
+    val validChange = if (removing) manual != null && actions?.clear != null else quantity != null
     // Reconfirm every changed value, including edits after switching accounts.
-    var confirmed by remember(value, cached, account, setup, editable) { mutableStateOf(false) }
+    var confirmed by remember(value, cached, account, setup, editable, removing) { mutableStateOf(false) }
     ActionDialog(t("账户开仓上限", "Account limit"), AppIcons.Rule,
-        if (editable) t("确认额度", "Save limit") else t("关闭", "Close"), dismiss, {
-            if (!editable) dismiss() else if (quantity != null && confirmed) {
+        when {
+            !editable -> t("关闭", "Close")
+            removing -> t("解除并试算", "Remove & recheck")
+            else -> t("确认额度", "Save limit")
+        }, dismiss, {
+            if (!editable) dismiss() else if (validChange && confirmed) {
                 dismiss()
-                actions.confirm(account, quantity, setup.contract)
+                if (removing) actions.clear?.invoke(account, setup.contract)
+                else if (quantity != null) actions.confirm(account, quantity, setup.contract)
             }
         }, tag = "copy-limit-confirm", cancelTag = "copy-limit-cancel", width = 448.dp,
         cancel = if (editable) t("取消", "Cancel") else null,
-        enabled = !editable || (quantity != null && confirmed)) {
+        enabled = !editable || (validChange && confirmed)) {
         CopyIdentity(account, choice, follower = account != group.master, showRole = true)
         if (options.size > 1 && setup != null) {
             CopySelect(t("核对合约", "Contract to review"), "copy-limit-contract", index, options.indices.toList(),
@@ -234,7 +270,12 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
         }
         if (setup != null && ratio != null) ReviewNote(t("试算合约", "Trial contract") + " · ${setup.displaySymbol}    1 Mini = $ratio Micro")
         if (cached != null) {
-            val source = if (cached.source == "自定义") t("手动确认", "Manual") else cached.source
+            val source = when {
+                cached.source.startsWith("自定义") && cached.rms != null -> t("Rithmic RMS · 手动上限", "Rithmic RMS · Manual cap")
+                cached.source.startsWith("自定义") && cached.ceilings?.broker != null -> t("TDV 缓存 · 手动上限", "TDV cache · Manual cap")
+                cached.source.startsWith("自定义") -> t("手动确认", "Manual")
+                else -> cached.source
+            }
             val time = Instant.ofEpochMilli(cached.checkedAt).atZone(ZoneId.systemDefault()).format(timeFormat)
             val status = when {
                 !cached.valid -> t("待核对", "Needs review")
@@ -243,6 +284,15 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
             }
             ReviewSummary("${capacityText(cached)} · $status",
                 t("来源  $source\n上次确认  $time", "Source  $source\nLast checked  $time"))
+            cached.ceilings?.let { limits ->
+                val unit = setup?.symbol.orEmpty()
+                val broker = limits.broker?.toString() ?: "—"
+                val cap = limits.manual?.toString() ?: "—"
+                val applied = limits.effective?.toString() ?: "—"
+                Text(t("$unit · 券商 $broker   手动 $cap   生效 $applied 张",
+                    "$unit · Broker $broker   Manual $cap   Effective $applied"),
+                    Modifier.testTag("copy-limit-breakdown"), style = MaterialTheme.typography.bodyMedium, color = c.Ink)
+            }
             cached.rms?.let { rms ->
                 ReviewNote(t("通道换算  1 Mini = ${rms.ratio} Micro，未识别比例时按 1 计算。",
                     "Broker basis  1 Mini = ${rms.ratio} Micro. Unknown ratios count as 1."))
@@ -259,22 +309,33 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
             OutlinedButton({
                 dismiss()
                 actions.recheck(account, setup.contract)
-            }, Modifier.testTag("copy-limit-recheck").fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+            }, Modifier.testTag("copy-limit-recheck").fillMaxWidth(), enabled = !removing, shape = MaterialTheme.shapes.small) {
                 Icon(AppIcons.Sync, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(t("仅重新试算此账户", "Recheck this account only"))
             }
             DividerLine()
-            AlertInput(t("手动确认上限（${setup.symbol} 张数）", "Manual limit (${setup.symbol} contracts)"), "copy-limit-input", value,
-                numeric = true, placeholder = "1 – $COPY_QTY_CEILING") { s ->
-                if (s.length <= 5 && s.all { it in '0'..'9' }) value = s
+            if (manual != null && actions.clear != null) {
+                ReviewNote(t("重新试算会保留手动上限 $manual 张。",
+                    "Rechecking preserves your $manual-contract limit."))
+                AlertCheck(t("解除手动上限并重新试算", "Remove the manual limit and recheck"),
+                    "copy-limit-clear", removing) { removing = it }
             }
-            if (value.isNotEmpty() && quantity == null)
-                AlertNote(t("请输入 1 至 $COPY_QTY_CEILING 的整数。", "Enter a whole number from 1 to $COPY_QTY_CEILING."), error = true)
-            ReviewNote(t("请按交易通道允许的额度保守填写。此上限只用于本机跟单，移出组或更换主账户后仍会保留。",
-                "Use a conservative limit permitted by your broker. This local copy limit stays with the account when removed or reassigned."))
-            AlertCheck(t("已核对该账户的开仓上限", "I verified this account’s limit"), "copy-limit-ack",
-                confirmed, enabled = quantity != null) { confirmed = it }
+            if (!removing) {
+                AlertInput(t("手动确认上限（${setup.symbol} 张数）", "Manual limit (${setup.symbol} contracts)"), "copy-limit-input", value,
+                    numeric = true, placeholder = "1 – $COPY_QTY_CEILING") { s ->
+                    if (s.length <= 5 && s.all { it in '0'..'9' }) value = s
+                }
+                if (value.isNotEmpty() && quantity == null)
+                    AlertNote(t("请输入 1 至 $COPY_QTY_CEILING 的整数。", "Enter a whole number from 1 to $COPY_QTY_CEILING."), error = true)
+                ReviewNote(t("手动上限只用于本机跟单，移出组或更换主账户后仍会保留。",
+                    "This local copy limit stays with the account when removed or reassigned."))
+            }
+            val raises = manual != null && (removing || quantity != null && quantity > manual)
+            if (raises) ReviewNote(t("这可能提高整组可开数量。", "This may increase the group’s opening limit."), c.Caution)
+            AlertCheck(if (raises) t("我已核对并同意提高上限", "I reviewed and approve the higher limit")
+                else t("已核对该账户的开仓上限", "I verified this account’s limit"), "copy-limit-ack",
+                confirmed, enabled = validChange) { confirmed = it }
         } else ReviewNote(when {
             active -> t("请先暂停整组，再重新试算或修改上限。", "Pause the group to recheck or change this limit.")
             setup == null || ratio == null -> t("请先在启动跟单时选择试算合约并填写换算比例。",

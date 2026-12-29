@@ -22,11 +22,20 @@ internal fun AccountSnapshot.copyBook(setup: CopyTrialSetup?): CopyBook {
     return CopyBook(symbols.map { symbol ->
         val held = positions.filter { it.symbol == symbol }
         val frame = CopyFrame(held.singleOrNull(), orders.filter { it.request.symbol == symbol }, emptyList())
+        fun remaining(role: OrderRole, id: String?): Long? {
+            val position = frame.position ?: return null
+            if (id == null) return null
+            val leg = frame.orders.singleOrNull { it.id == id && it.positionId == position.id &&
+                it.role == role && it.request.side != position.side } ?: return null
+            return (leg.request.lotsHundredths - leg.filledLotsHundredths).takeIf { it >= 0 }
+        }
         CopyExposureRow(symbol, frame.net, frame.entries.size, frame.orders.count { it.isProtection },
             held.isEmpty() || frame.covered(), setup?.allows(symbol) == true,
             held.size > 1 || frame.orders.any { it.role == OrderRole.UNRESOLVED },
             frame.position?.id, frame.position?.version, frame.orders.associate { it.id to it.version },
-            noStop = frame.position != null && frame.position.stopLoss == null && frame.protectionIssue() == null)
+            noStop = frame.position != null && frame.position.stopLoss == null && frame.protectionIssue() == null,
+            stopLots = remaining(OrderRole.STOP_LOSS, frame.position?.stopLossOrderId),
+            targetLots = remaining(OrderRole.TAKE_PROFIT, frame.position?.takeProfitOrderId))
     }, holdingsComplete)
 }
 

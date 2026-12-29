@@ -2,6 +2,7 @@ package com.unitrading.ui
 
 import androidx.compose.runtime.*
 import com.unitrading.app.UiLanguage
+import com.unitrading.app.CopyEvent
 import kotlinx.coroutines.*
 import java.awt.Dialog
 import java.awt.FileDialog
@@ -14,11 +15,12 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun DesktopCopyExportRow(snapshot: () -> List<String>, choose: (String) -> File? = ::chooseCopyLog) {
+internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> List<CopyEvent>)? = null,
+                                  choose: (String) -> File? = ::chooseCopyLog) {
     val english = LocalLanguage.current == UiLanguage.ENGLISH
     val title = if (english) "Export copy trading log" else "导出跟单日志"
-    val hint = if (english) "CSV · Last 250 local events · Includes account and order IDs"
-        else "CSV · 最近 250 条本机记录 · 含账户和订单编号"
+    val hint = if (english) "CSV · Retained local events · Includes account and order IDs"
+        else "CSV · 本机保留记录 · 含账户和订单编号"
     var status by remember(english) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -27,16 +29,20 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, choose: (String)
         busy = true
         scope.launch {
             try {
-                val events = snapshot()
-                if (events.isEmpty()) {
+                val entries = archive?.invoke().orEmpty()
+                val events = if (entries.isEmpty()) snapshot() else emptyList()
+                val total = entries.size + events.size
+                if (total == 0) {
                     status = if (english) "No copy trading activity to export" else "暂无可导出的跟单日志"
                     return@launch
                 }
                 status = null
                 val file = awaitLogDestination(title, choose) ?: return@launch
                 status = if (english) "Exporting…" else "正在导出…"
-                withContext(Dispatchers.IO) { exportCopyLog(file, events) }
-                status = (if (english) "Exported ${events.size} events" else "已导出 ${events.size} 条跟单记录") +
+                withContext(Dispatchers.IO) {
+                    if (entries.isNotEmpty()) exportCopyEvents(file, entries) else exportCopyLog(file, events)
+                }
+                status = (if (english) "Exported $total events" else "已导出 $total 条跟单记录") +
                     "\n" + file.absolutePath
             } catch (e: CancellationException) {
                 throw e
@@ -75,19 +81,38 @@ private fun csvMessage(event: String): String {
     return if (first != null && first in "=+-@") "'$line" else line
 }
 
-internal fun exportCopyLog(file: File, newestFirst: List<String>) {
+internal fun exportCopyEvents(file: File, records: List<CopyEvent>) {
+    writeCopyCsv(file) { out ->
+        out.write("\uFEFFsequence,local_time,event,kind,group_id,broker,account,contract,master_fill,child_fill,order_id," +
+            "filled_lots,requested_lots,latency_ms,quota_ms,queue_ms,ack_ms,fill_ms,adverse_ticks\r\n")
+        records.asReversed().forEachIndexed { index, e ->
+            val r = e.receipt
+            val prefix = timestamp.find(e.line)
+            val text = listOf(prefix?.groupValues?.get(1).orEmpty(), e.line.drop(prefix?.value?.length ?: 0),
+                e.kind.name, e.group, e.account?.broker, e.account?.account, e.symbol, e.masterFill, r?.childFill, r?.orderId)
+            val numbers = listOf(r?.cumulative?.div(100), r?.requested?.div(100), r?.latencyMs, r?.quotaMs, r?.queueMs,
+                r?.ackMs, r?.fillMs, r?.driftTicks)
+            out.write((index + 1).toString() + "," + text.joinToString(",") { "\"" + csvMessage(it.orEmpty()) + "\"" } +
+                "," + numbers.joinToString(",") { it?.toString().orEmpty() } + "\r\n")
+        }
+    }
+}
+
+internal fun exportCopyLog(file: File, newestFirst: List<String>) = writeCopyCsv(file) { out ->
+    out.write("\uFEFFsequence,local_time,event\r\n")
+    newestFirst.asReversed().forEachIndexed { index, row ->
+        val prefix = timestamp.find(row)
+        val time = prefix?.groupValues?.get(1).orEmpty()
+        val event = row.drop(prefix?.value?.length ?: 0)
+        out.write("${index + 1},\"$time\",\"${csvMessage(event)}\"\r\n")
+    }
+}
+
+private fun writeCopyCsv(file: File, write: (java.io.BufferedWriter) -> Unit) {
     val target = file.toPath().toAbsolutePath()
     val temp = Files.createTempFile(target.parent, ".ut-copy-", ".tmp")
     try {
-        Files.newBufferedWriter(temp, Charsets.UTF_8).use { out ->
-            out.write("\uFEFFsequence,local_time,event\r\n")
-            newestFirst.asReversed().forEachIndexed { index, row ->
-                val prefix = timestamp.find(row)
-                val time = prefix?.groupValues?.get(1).orEmpty()
-                val event = row.drop(prefix?.value?.length ?: 0)
-                out.write("${index + 1},\"$time\",\"${csvMessage(event)}\"\r\n")
-            }
-        }
+        Files.newBufferedWriter(temp, Charsets.UTF_8).use(write)
         Files.move(temp, target)
     } finally { Files.deleteIfExists(temp) }
 }

@@ -4,7 +4,6 @@ import com.unitrading.broker.*
 import com.unitrading.rithmic.RithmicBroker
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlin.math.abs
 import kotlin.math.sign
 
@@ -40,8 +39,10 @@ internal data class CopyFrame(
 private class Updating : IllegalStateException("券商正在更新持仓")
 internal class CopyEndpoint(
     val plugin: BrokerPlugin, val session: AccountSession, val spec: Instrument,
-    val queue: Mutex, val current: () -> Boolean
+    val queue: CopyWriteQueue, val current: () -> Boolean
 ) {
+    constructor(plugin: BrokerPlugin, session: AccountSession, spec: Instrument, queue: Mutex, current: () -> Boolean) :
+        this(plugin, session, spec, CopyWriteQueue(queue), current)
     val key = CopyAccount(plugin.descriptor.id, session.account.id)
     val live get() = plugin.descriptor.environment.live
     val ready get() = plugin.market.value.tradingReady
@@ -103,6 +104,12 @@ internal class CopyLink(
     private val stoppedSnapshot: (CopyFrame) -> Unit = {},
     private val requireStop: Boolean = false,
     skipOpenCycle: Boolean = false,
+    private val maxDelayMs: Int = 2000,
+    private val maxDriftTicks: Int = 4,
+    private val onReceipt: (CopyReceipt) -> Unit = {},
+    private val onSkipped: (String?, String) -> Unit = { _, _ -> },
+    private val busyChanged: (Boolean) -> Unit = {},
+    private val onIntent: (String, String, Boolean) -> Unit = { _, _, _ -> },
     private val cancelledLeg: suspend (CopyEndpoint, String) -> Boolean = { side, id -> side.protectionCancelled(id) },
 ) {
     private class Flight(
@@ -119,6 +126,7 @@ internal class CopyLink(
     }
 
     private var waitingForFlat = skipOpenCycle
+    val waitingForNextEntry get() = waitingForFlat
     private val source = CopyLedger(initialMaster.fills, initialMaster.net)
     private val destination = CopyLedger(initialChild.fills)
     private var flight: Flight? = null
@@ -136,14 +144,15 @@ internal class CopyLink(
     private var closingCycle = false
     private var closingSent = false
     private var growthBlocked: String? = null
-    private var growthPrice: Long? = null
-    private var growthTrigger: CopyTrigger? = null
+    private val growth = CopyGrowth(plan)
+    private var busy = false
     private var lastTrigger: CopyTrigger? = null
     private var closeTrigger: CopyTrigger? = null
-    private var protectionStopped = false
+    private var routeStopped = false
     private var rejectedReduction: Long? = null
 
     init {
+        require(maxDelayMs in COPY_DELAY_RANGE && maxDriftTicks in COPY_DRIFT_RANGE)
         val sourceReady = if (skipOpenCycle) initialMaster.position != null && initialMaster.orders.none { it.role == OrderRole.UNRESOLVED }
             else copyExposure(initialMaster.position != null, initialMaster.orders).leaderReady
         require(sourceReady && initialChild.clean()) {
@@ -157,7 +166,20 @@ internal class CopyLink(
         error(reason)
     }
 
+    private fun markBusy(next: Boolean) {
+        if (next == busy) return
+        busy = next
+        busyChanged(next)
+    }
+
+    private fun skipGrowth(reason: String) {
+        val trigger = growth.trigger ?: return
+        onSkipped(trigger.fill.id, reason)
+        growth.clear()
+    }
+
     private fun manageOnly(reason: String) {
+        if (!closingCycle) skipGrowth(reason)
         if (growthBlocked == null) {
             growthBlocked = reason
             onlyManage(reason)
@@ -198,7 +220,7 @@ internal class CopyLink(
 
     private fun synced(note: String) {
         waiting = null
-        growthTrigger = null
+        growth.clear()
         settled = true
         report(growthBlocked?.let { "仅管理持仓 · $it" } ?: note)
     }
@@ -207,11 +229,13 @@ internal class CopyLink(
         enabled() && master.frame() == m && child.frame() == f
 
     suspend fun step() {
-        if (protectionStopped || !enabled()) return
+        if (routeStopped || !enabled()) return
         try { evaluate() }
         catch (_: Updating) {
             settled = false
             pending("券商更新持仓")
+        } finally {
+            if (growthBlocked != null || flight == null && expectedProtection == null) markBusy(false)
         }
     }
 
@@ -241,12 +265,7 @@ internal class CopyLink(
                     audit(note)
                 }
             }
-            if (net != 0L && (changed || abs(net) > abs(source.net))) {
-                // Another partial fill cannot refresh the deadline of older unprocessed lots.
-                val previous = growthTrigger
-                if (changed || previous == null || trigger.seen < previous.seen) growthTrigger = trigger
-                growthPrice = fill.price
-            }
+            growth.observe(source.net, net, trigger)
             true
         }
         val active = flight
@@ -285,11 +304,15 @@ internal class CopyLink(
     }
 
     private fun pauseAfterProtection(kind: String, f: CopyFrame) {
-        stoppedSnapshot(f)
-        protectionStopped = true
         val residual = if (destination.net == f.net) "剩余净仓 ${f.net / 100} 张" else "剩余持仓待核对"
         val pendingOrder = flight?.let { "，在途委托 ${it.id} 待确认" }.orEmpty()
         val note = "$kind 已成交，$residual，挂单 ${f.orders.size} 笔$pendingOrder。本合约已暂停，请核对持仓和保护"
+        stopForReview(note, f)
+    }
+
+    private fun stopForReview(note: String, f: CopyFrame) {
+        stoppedSnapshot(f)
+        routeStopped = true
         audit(note)
         protectedExit(note)
     }
@@ -323,7 +346,7 @@ internal class CopyLink(
         lastSource = m
         lastChild = f
         observe(m, f)
-        if (protectionStopped) return
+        if (routeStopped) return
         val active = flight
         if (destination.net != f.net) return pending("跟随持仓与逐笔成交一致")
         // A protective fill can arrive before the partial entry is fully settled.
@@ -380,7 +403,7 @@ internal class CopyLink(
         finishClose(f)
         val p = m.position ?: return synced("同步 · 空仓")
         if (target == 0L) {
-            if (growthTrigger != null && growthBlocked == null) audit("未跟单 · 按跟单倍数换算后不足一张")
+            if (growth.trigger != null && growthBlocked == null) audit("未跟单 · 按跟单倍数换算后不足一张")
             return synced("未跟单 · 按跟单倍数换算后不足一张")
         }
         val increasing = abs(target) > abs(f.net)
@@ -437,7 +460,9 @@ internal class CopyLink(
             val edit = f.nextProtectionEdit(desired, child.plugin.capabilities)
                 ?: return manageOnly(if (actual.stopLoss != null) "该通道无法安全修改保护，已保留止损，请核对"
                     else "保护单暂不可安全调整，请核对")
-            val result = mutate(m, f, edit.label, replacement = edit.takeIf { it.replaceSingle }) { id ->
+            val priority = if (actual.stopLoss != edit.levels.first || edit.replaceSingle) CopyPriority.STOP
+                else CopyPriority.TARGET
+            val result = mutate(m, f, edit.label, priority, replacement = edit.takeIf { it.replaceSingle }) { id ->
                 val leg = edit.cancel
                 if (leg == null) modifyProtection(id, actual.id, actual.version, edit.levels.first, edit.levels.second)
                 else if (this is GuardedAccountSession) cancelReviewedOrder(id, leg)
@@ -455,8 +480,9 @@ internal class CopyLink(
             waiting = null
             return
         }
-        if (increasing && growthBlocked == null) submitDelta(m, f, target, true)
-        else synced("同步 · ${target / 100} 张" + if (p.stopLoss == null) " · 无止损" else "")
+        if (increasing && growthBlocked == null) return submitDelta(m, f, target, true)
+        if (increasing) skipGrowth(requireNotNull(growthBlocked))
+        synced("同步 · ${target / 100} 张" + if (p.stopLoss == null) " · 无止损" else "")
     }
 
     /** True only when this order has no working remainder and its accounted fills are final. */
@@ -473,7 +499,12 @@ internal class CopyLink(
                 audit("主账户平仓 · 跟单余量已撤销并核对 · ${active.id}")
             } else if (!full) {
                 if (!active.growing) rejectedReduction = active.target
-                manageOnly("委托余量已终止，成交 ${active.filled / 100}/${active.request.lotsHundredths / 100} 张，禁止追单")
+                val reason = "委托余量已终止，成交 ${active.filled / 100}/${active.request.lotsHundredths / 100} 张，禁止追单"
+                // A remainder no longer wanted after a leader reduction/close
+                // is not a missed entry. Only count a confirmed shortfall once.
+                if (active.growing && !closingCycle && target.sign == active.target.sign && abs(target) > abs(f.net))
+                    onSkipped(active.timing.masterId, reason)
+                manageOnly(reason)
             }
             return true
         }
@@ -481,7 +512,7 @@ internal class CopyLink(
         val obsolete = closingCycle || target.sign != active.target.sign || abs(target) < abs(active.target) ||
             m.net.sign != active.target.sign || growthBlocked != null
         if (active.growing && !active.cancelRequested && working != null && !full && (obsolete || elapsed >= 2000)) {
-            val result = mutate(m, f, "撤销未成交的跟单余量") { id ->
+            val result = mutate(m, f, "撤销未成交的跟单余量", CopyPriority.CANCEL) { id ->
                 if (this is GuardedAccountSession) cancelReviewedOrder(id, working) else cancelOrder(id, working.id)
             } ?: return false
             active.cancelRequested = true
@@ -505,12 +536,14 @@ internal class CopyLink(
     }
 
     private fun marketProblem(order: OrderRequest): String? {
-        val seen = growthTrigger?.seen ?: return "未收到主账户新成交"
-        if (System.nanoTime() - seen > 2_000_000_000L) return "成交延迟超过 2 秒，未追单"
+        val seen = growth.trigger?.seen ?: return "未收到主账户新成交"
+        if (System.nanoTime() - seen > maxDelayMs * 1_000_000L) {
+            val bound = if (maxDelayMs % 1000 == 0) "${maxDelayMs / 1000} 秒" else "$maxDelayMs 毫秒"
+            return "成交延迟超过 $bound，未追单"
+        }
         val q = child.plugin.market.value.quotes[order.symbol] ?: return "缺少跟随合约报价"
         val quote = if (order.side == Side.BUY) q.ask else q.bid
-        val price = plan.price(requireNotNull(growthPrice))
-        if (abs(quote - price) > 4L * plan.dest.tickSize) return "报价偏离主账户成交超过 4 跳，未追单"
+        if (!growth.within(quote, maxDriftTicks)) return "报价偏离主账户本次均价或末笔成交超过 $maxDriftTicks 跳，未追单"
         return null
     }
 
@@ -520,14 +553,29 @@ internal class CopyLink(
     // order queue during this call, or reuse a decision made before suspension.
     private suspend fun preflight(order: OrderRequest): String? {
         marketProblem(order)?.let { return it }
-        val elapsed = (System.nanoTime() - requireNotNull(growthTrigger).seen) / 1_000_000L
+        val elapsed = (System.nanoTime() - requireNotNull(growth.trigger).seen) / 1_000_000L
         return try {
-            if (withTimeoutOrNull(2000L - elapsed) { preflightGrowth(order); true } == true) null
+            if (withTimeoutOrNull(maxDelayMs - elapsed) { preflightGrowth(order); true } == true) null
             else "额度核对超时，未追单"
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             "额度核对失败，未追单 · ${e.message.orEmpty().take(100)}"
         }
+    }
+
+    private fun timing(trigger: CopyTrigger?, growing: Boolean = false): CopyTiming {
+        val basis = if (growing) growth.average() else trigger?.fill?.price?.toBigDecimal()
+            ?.movePointRight(plan.dest.priceDecimals - plan.source.priceDecimals)
+        return CopyTiming(trigger, plan.dest.tickSize, basis, onReceipt)
+    }
+
+    // A definite rejection leaves the original position under management. Suppress
+    // this reduction target only. A later smaller target, SL/TP or full close is safe.
+    private fun reductionFailed(target: Long, reason: String) {
+        rejectedReduction = target
+        val note = "减仓未通过，目标 ${target / 100} 张，不重复提交，继续管理保护和平仓 · ${reason.take(100)}"
+        if (growthBlocked != null) audit(note)
+        manageOnly(note)
     }
 
     private suspend fun submitDelta(m: CopyFrame, f: CopyFrame, target: Long, growing: Boolean) {
@@ -536,7 +584,8 @@ internal class CopyLink(
         val protection = if (f.position == null) plan.protection(m.position?.stopLoss, m.position?.takeProfit) else null
         val order = OrderRequest(plan.dest.symbol, side, OrderKind.MARKET, abs(delta),
             stopLoss = protection?.first, takeProfit = protection?.second)
-        val timing = CopyTiming(if (growing) growthTrigger else lastTrigger)
+        markBusy(true)
+        val timing = timing(if (growing) growth.trigger else lastTrigger, growing)
         if (growing) {
             if (!unchanged(m, f)) return
             val problem = preflight(order)
@@ -545,9 +594,14 @@ internal class CopyLink(
             if (!unchanged(m, f)) return
             timing.enqueue()
         }
-        child.queue.withLock {
-            child.awaitReady()
-            if (!unchanged(m, f)) return
+        val priority = when {
+            !growing -> CopyPriority.REDUCE
+            f.position == null -> CopyPriority.ENTRY
+            else -> CopyPriority.ADD
+        }
+        child.awaitReady()
+        child.queue.withLock(priority) {
+            if (!child.ready || !master.ready || !unchanged(m, f)) return
             if (growing) growthProblem(order)?.let { return manageOnly(it) }
             val session = child.session
             // Preview is local. All cached limits are checked again at the send gate.
@@ -555,7 +609,7 @@ internal class CopyLink(
             if (!check.valid) {
                 val reason = check.errors.firstOrNull() ?: "委托预检失败"
                 if (growing) return manageOnly(reason)
-                error(reason)
+                return reductionFailed(target, reason)
             }
             if (!unchanged(m, f)) return
             val before = session.state.value
@@ -566,10 +620,26 @@ internal class CopyLink(
             }
             val protectionNote = if (growing && f.position == null && order.stopLoss == null) " · 无止损" else ""
             audit("提交 ${order.kind} ${order.side} ${order.lotsHundredths / 100} 张$protectionNote · $id")
-            if (!fence.allowsSend()) {
+            fun authorized(): Boolean {
+                if (fence.allowsSend()) return true
                 if (growing && unchanged(m, f)) manageOnly("发送前额度或报价变化，未追单")
-                return
+                return false
             }
+            if (!authorized()) return
+            val label = when (priority) {
+                CopyPriority.ENTRY -> "开仓"
+                CopyPriority.ADD -> "加仓"
+                else -> "减仓"
+            }
+            try {
+                onIntent(id, label, growing)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (growing) return manageOnly("无法保存跟单指令，未增加持仓")
+                audit("减仓记录保存失败，请核对委托")
+            }
+            if (!authorized()) return
             val result = try {
                 withContext(CopyOrderOrigin + fence) {
                     timing.dispatch()
@@ -585,8 +655,12 @@ internal class CopyLink(
                     rejected("委托结果不明 · ${result.message.take(100)}")
                     external("委托结果不明，禁止重试，请核对券商")
                 }
+                if (!growing) {
+                    if (result.outcome == CommandOutcome.NOT_SENT && !unchanged(m, f)) return
+                    return reductionFailed(target, result.message)
+                }
                 if (result.outcome != CommandOutcome.NOT_SENT) rejected(result.message)
-                if (growing) return manageOnly("开仓未通过 · ${result.message.take(100)}")
+                return manageOnly("开仓未通过 · ${result.message.take(100)}")
             }
             val orderId = result.requireCopyAccepted() ?: run {
                 rejected("券商未返回订单编号")
@@ -595,43 +669,48 @@ internal class CopyLink(
             flight = Flight(orderId, order, before, f.net, growing, timing)
             if (growing && f.position == null) opening = order
             if (growing) {
-                growthTrigger = null
+                growth.clear()
                 submitted(orderId, order)
             }
             audit("已受理 · $id → $orderId")
         }
     }
 
-    private suspend fun mutate(m: CopyFrame, f: CopyFrame, note: String, closing: Boolean = false,
+    private suspend fun mutate(m: CopyFrame, f: CopyFrame, note: String, priority: CopyPriority,
                                replacement: CopyProtectionEdit? = null,
-                               write: suspend AccountSession.(String) -> TradeResult): TradeResult? = child.queue.withLock {
+                               write: suspend AccountSession.(String) -> TradeResult): TradeResult? {
+        markBusy(true)
         child.awaitReady()
-        if (!unchanged(m, f)) return@withLock null
-        val id = requestId()
-        val job = currentCoroutineContext().job
-        val valid = { job.isActive && unchanged(m, f) }
-        val fence = when {
-            closing -> CopyWriteFence(valid) { job.isActive && enabled() && child.frame().position == null }
-            replacement != null -> CopyWriteFence(valid = {
-                job.isActive && enabled() && master.frame() == m && child.frame().let {
-                    it == f || replacement.afterReplacementCancel(f, it)
-                }
-            }, cleanup = valid) // cancellation itself must match the original leg exactly
-            else -> CopyWriteFence(valid)
+        return child.queue.withLock(priority) {
+            if (!child.ready || !master.ready || !unchanged(m, f)) return@withLock null
+            val id = requestId()
+            val job = currentCoroutineContext().job
+            val valid = { job.isActive && unchanged(m, f) }
+            val fence = when {
+                priority == CopyPriority.CLOSE -> CopyWriteFence(valid) { job.isActive && enabled() && child.frame().position == null }
+                replacement != null -> CopyWriteFence(valid = {
+                    job.isActive && enabled() && master.frame() == m && child.frame().let {
+                        it == f || replacement.afterReplacementCancel(f, it)
+                    }
+                }, cleanup = valid) // cancellation itself must match the original leg exactly
+                else -> CopyWriteFence(valid)
+            }
+            audit("$note · $id")
+            if (!valid()) return@withLock null
+            onIntent(id, note, false)
+            if (!valid()) return@withLock null
+            val result = withContext(CopyOrderOrigin + fence) { child.session.write(id) }
+            // A newer net while queued requires a fresh decision. Only NOT_SENT is
+            // proof that nothing went to the wire. Never replay uncertain requests.
+            result.takeUnless { replacement == null && it.outcome == CommandOutcome.NOT_SENT && !valid() }
         }
-        audit("$note · $id")
-        if (!unchanged(m, f)) return@withLock null
-        val result = withContext(CopyOrderOrigin + fence) { child.session.write(id) }
-        // A newer net while queued requires a fresh decision. Only NOT_SENT is
-        // proof that nothing went to the wire. Never replay uncertain requests.
-        result.takeUnless { replacement == null && it.outcome == CommandOutcome.NOT_SENT && !valid() }
     }
 
     private suspend fun close(m: CopyFrame, f: CopyFrame) {
         check(!closingSent) { "平仓结果未确认，禁止重发，请人工核对" }
         val position = requireNotNull(f.position)
-        val timing = CopyTiming(closeTrigger ?: lastTrigger)
-        val result = mutate(m, f, "平仓", closing = true) {
+        val timing = timing(closeTrigger ?: lastTrigger)
+        val result = mutate(m, f, "平仓", CopyPriority.CLOSE) {
             closingSent = true
             timing.dispatch()
             val receipt = if (this is GuardedAccountSession) closeReviewedPosition(it, position) else closePosition(it, position.id)
@@ -663,20 +742,35 @@ internal class CopyLink(
                 exits.sumOf { it.lotsHundredths } == position.lotsHundredths
         }
         val after = try { child.frame() } catch (_: Updating) { error("平仓后账户正在更新，需核对") }
+        // Rithmic can return a symbol, and TDV can return a contract ID instead
+        // of a liquidation order number. Neither fallback proves fill ownership.
+        val exitId = result.entityId?.takeIf { it.isNotBlank() && it != position.symbol &&
+            it != position.id && it != position.id.substringAfter(':') }
         var closed = 0L
         var hit: String? = null
+        var unattributed = false
         destination.observe(after.fills) { fill ->
             if (fill.side == position.side || fill.lotsHundredths > abs(f.net) - closed)
                 external("平仓时出现其他成交，请核对")
             closed += fill.lotsHundredths
             val leg = ownProtection(fill)
-            if (leg != null) hit = leg else audit(timing.receipt(fill, closed, abs(f.net)))
+            when {
+                leg != null -> hit = leg
+                exitId != null && fill.orderId.isNotBlank() && fill.orderId != exitId ->
+                    external("平仓订单编号与成交不符，可能存在外部交易，请核对")
+                uncertain && (exitId == null || fill.orderId != exitId) -> unattributed = true
+                else -> audit(timing.receipt(fill, closed, abs(f.net)))
+            }
             true
         }
         check(destination.net == 0L) { "平仓成交与仓位不一致" }
         if (!after.clean()) external("平仓后跟随账户又有交易，请核对 · ${residual(after)}")
         closingSent = false
-        if (uncertain) audit("平仓已复核 · 成交数量一致，跟随空仓且无剩余委托")
+        if (unattributed) {
+            stopForReview("已空仓，平仓回执不明且成交来源待核对。本合约已暂停，未重发平仓", after)
+            return
+        }
+        if (uncertain && hit == null) audit("平仓已复核 · 成交编号和数量一致，跟随空仓且无剩余委托")
         if (hit == null) finishClose(after) else pauseAfterProtection(requireNotNull(hit), after)
         leaderLegs = null
         opening = null

@@ -59,6 +59,8 @@ internal data class CopyGroup(
     @SerialName("mode") private val storedMode: StoredCopyMode = StoredCopyMode.FILL,
     // Old groups have no flag. Starting always requires a fresh, visible review.
     val requireStop: Boolean = false,
+    val maxDelayMs: Int = 2000,
+    val maxDriftTicks: Int = 4,
 )
 
 internal val CopyGroup.needsReview: Boolean
@@ -90,12 +92,14 @@ internal data class CopyCapacity(
     val liveBalanceMicros: Long? = null,
     // Combined limits are derived locally. Only the individual dated entries go to disk.
     @kotlinx.serialization.Transient val byContract: Map<String, CopyCapacity> = emptyMap(),
+    @kotlinx.serialization.Transient val ceilings: CopyCeilings? = null,
 )
 internal data class CopyLimit(
     val max: Int, val held: Int, val working: Int, val pending: Int, val remaining: Int,
     val limiting: Set<CopyAccount>,
     val miniMax: Int = max, val microMax: Int = max,
     val miniRemaining: Int = remaining, val microRemaining: Int = remaining,
+    val usageDetail: CopyLimitDetail? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -135,6 +139,7 @@ internal data class CopyExposureRow(
     val positionId: String? = null, val positionVersion: Long? = null,
     val orderVersions: Map<String, Long> = emptyMap(),
     val noStop: Boolean = false,
+    val stopLots: Long? = null, val targetLots: Long? = null,
 )
 internal data class CopyBook(val rows: List<CopyExposureRow> = emptyList(), val complete: Boolean = false)
 
@@ -146,7 +151,14 @@ internal data class CopyView(
     val accounts: List<CopyChoice> = emptyList(),
     val active: Set<String> = emptySet(),
     val status: Map<CopyAccount, String> = emptyMap(),
-    val logs: List<String> = emptyList(), // newest first
+    val logs: List<String> = emptyList(), // fast, newest-first preview
+    val events: List<CopyEvent> = emptyList(),
+    val preferences: CopyPreferences = CopyPreferences(),
+    val busyRoutes: Set<CopyRouteKey> = emptySet(),
+    val waitingRoutes: Set<CopyRouteKey> = emptySet(),
+    val disconnects: Map<CopyAccount, CopyDisconnect> = emptyMap(),
+    val alerts: Set<CopyAlert> = emptySet(),
+    val archiveError: Boolean = false,
     val message: String = "",
     val bound: Map<CopyAccount, Set<String>> = emptyMap(),
     // An enabled follower may have stopped on a disconnect or a safety check.

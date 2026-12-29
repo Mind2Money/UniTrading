@@ -9,7 +9,7 @@ internal class DesktopCopyPolicy(
     private val registry: BrokerRegistry,
     private val state: StateFlow<CopyView>,
     private val pause: (String, CopyAccount, String) -> Unit,
-    private val reject: (CopyAccount, String) -> Unit,
+    private val reject: (CopyAccount, String, String) -> Unit,
     private val refreshLive: (suspend (CopyGroup) -> Unit)? = null,
 ) : CopyRiskPolicy, CopyGrowthPreflight {
     val reservations = CopyReservations()
@@ -196,7 +196,7 @@ internal class DesktopCopyPolicy(
             view.liveFeeds(g, broker, session) else emptyList()
         require(feeds.all { view.current(it) }) { "实盘余额或额度已变化，请重新核对" }
         val budgets = view.budgets(g)
-        val reservation = reservations.reserve(g.master, before, budgets, action) { reject(g.master, it) } ?: return null
+        val reservation = reservations.reserve(g.master, before, budgets, action) { reject(g.master, it, symbol) } ?: return null
         return object : CopyRiskReservation by reservation {
             override fun validForSend(): Boolean {
                 val latest = state.value

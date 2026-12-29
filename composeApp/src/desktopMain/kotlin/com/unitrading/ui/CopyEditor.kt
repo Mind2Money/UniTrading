@@ -69,15 +69,24 @@ internal data class CopyDraft(
     val confirmed: Boolean = false,
     val paused: Set<CopyAccount> = emptySet(),
     val requireStop: Boolean = false,
+    val maxDelayMs: String = "2000",
+    val maxDriftTicks: String = "4",
 ) {
     constructor(g: CopyGroup) : this(g.id, g.name, g.master, g.followers.map(::CopyLegDraft), g.needsReview,
-        paused = g.followers.filter { it.paused }.mapTo(mutableSetOf()) { it.account }, requireStop = g.requireStop)
+        paused = g.followers.filter { it.paused }.mapTo(mutableSetOf()) { it.account }, requireStop = g.requireStop,
+        maxDelayMs = g.maxDelayMs.toString(), maxDriftTicks = g.maxDriftTicks.toString())
 
     fun group(view: CopyView, t: CopyWords): CopyGroup {
         require(!needsReview || confirmed) { t("请确认新的跟单规则", "Confirm the new copy rules") }
         val leader = requireNotNull(master) { t("请选择主账户", "Choose a leader") }
+        val delay = requireNotNull(maxDelayMs.toIntOrNull()?.takeIf { it in COPY_DELAY_RANGE }) {
+            t("延迟上限为 100 至 10000 毫秒", "Enter a delay from 100 to 10,000 ms")
+        }
+        val drift = requireNotNull(maxDriftTicks.toIntOrNull()?.takeIf { it in COPY_DRIFT_RANGE }) {
+            t("报价偏离上限为 0 至 100 跳", "Enter a drift limit from 0 to 100 ticks")
+        }
         val group = CopyGroup(id, name.trim(), leader, COPY_AUTO, legs.map { it.follower(t, it.account in paused) },
-            requireStop = requireStop)
+            requireStop = requireStop, maxDelayMs = delay, maxDriftTicks = drift)
         group.validate(view.groups)
         require(id !in view.active) { t("请先暂停此组", "Pause the group first") }
         fun ready(key: CopyAccount): CopyChoice {
@@ -158,8 +167,16 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
             }
             Text(t.stopRule(draft.requireStop), Modifier.testTag("copy-stop-note"),
                 color = if (draft.requireStop) c.Muted else c.Caution, style = MaterialTheme.typography.bodySmall)
-            Text(t("成交延迟超过 2 秒或报价偏离超过 4 跳时不追单。",
-                "No new entry after 2 seconds or over 4 ticks of price drift."),
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AlertInput(t("延迟上限（毫秒）", "Max delay (ms)"), "copy-delay-ms", draft.maxDelayMs, Modifier.weight(1f), numeric = true) {
+                    if (it.length <= 5 && it.all(Char::isDigit)) update(draft.copy(maxDelayMs = it))
+                }
+                AlertInput(t("偏离上限（跳）", "Max drift (ticks)"), "copy-drift-ticks", draft.maxDriftTicks, Modifier.weight(1f), numeric = true) {
+                    if (it.length <= 3 && it.all(Char::isDigit)) update(draft.copy(maxDriftTicks = it))
+                }
+            }
+            Text(t("仅限制开仓和加仓。按主账户本次成交均价和最后成交价核对，超限不追单。",
+                "Entry and add-on orders are skipped if late or too far from the latest fill or weighted average."),
                 Modifier.padding(top = 4.dp), color = c.Muted, style = MaterialTheme.typography.bodySmall)
         }
         items(draft.legs, key = { it.key }) { leg ->

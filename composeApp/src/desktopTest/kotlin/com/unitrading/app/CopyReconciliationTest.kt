@@ -143,7 +143,7 @@ class CopyReconciliationTest {
         val view = MutableStateFlow(CopyView(groups = listOf(group), active = setOf(group.id),
             runningFollowers = mapOf(group.id to setOf(b)), trialSetups = mapOf(group.id to setup),
             capacities = mapOf(a to cap, b to cap)))
-        val policy = DesktopCopyPolicy(BrokerRegistry(listOf(leader, child)), view, { _, _, _ -> }, { _, _ -> })
+        val policy = DesktopCopyPolicy(BrokerRegistry(listOf(leader, child)), view, { _, _, _ -> }, { _, _, _ -> })
         val before = assertNotNull(policy.reserve(leader, leader, RiskCheck.Place(buy)))
         assertTrue(before.validForSend())
         view.value = view.value.copy(routes = mapOf(CopyRouteKey(b, "NQH27") to CopyRouteState(CopyRouteMode.STOPPED)))

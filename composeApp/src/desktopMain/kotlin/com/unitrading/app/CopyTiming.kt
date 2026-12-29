@@ -1,14 +1,33 @@
 package com.unitrading.app
 
 import com.unitrading.broker.Execution
+import java.math.BigDecimal
+import java.math.MathContext
 import java.time.Instant
+import kotlinx.serialization.Serializable
 import java.util.concurrent.TimeUnit
 
 /** The observation is made before any contract search. Use one local monotonic
  * clock for durations. Broker timestamps are evidence, never a common clock. */
 internal data class CopyTrigger(val fill: Execution, val seen: Long)
 
-internal class CopyTiming(private val trigger: CopyTrigger?) {
+/** Quantity fields use the broker model's hundredths. Positive drift is adverse
+ * for both directions. Partial receipts are separate updates for the same order. */
+@Serializable
+internal data class CopyReceipt(
+    val masterFill: String, val childFill: String, val orderId: String,
+    val cumulative: Long, val requested: Long, val latencyMs: Long?,
+    val quotaMs: Long, val queueMs: Long, val ackMs: Long, val fillMs: Long,
+    val driftTicks: Double?,
+)
+
+internal class CopyTiming(
+    private val trigger: CopyTrigger?,
+    private val tick: Long,
+    private val basis: BigDecimal?,
+    private val onReceipt: (CopyReceipt) -> Unit,
+) {
+    val masterId get() = trigger?.fill?.id
     private val started = System.nanoTime()
     private var queued = started
     private val epoch = System.currentTimeMillis()
@@ -33,6 +52,12 @@ internal class CopyTiming(private val trigger: CopyTrigger?) {
         val label = if (cumulative == requested) "全部成交" else "部分成交"
         val seen = trigger?.seen
         val latency = if (seen != null) "${ms(observed - seen)}ms" else "未知"
+        val drift = basis?.let {
+            (fill.price.toBigDecimal() - it).divide(tick.toBigDecimal(), MathContext.DECIMAL64).toDouble() * fill.side.direction
+        }
+        onReceipt(CopyReceipt(masterId.orEmpty(), fill.id, fill.orderId, cumulative, requested,
+            seen?.let { ms(observed - it) }, ms(queued - started), ms(dispatched - queued),
+            ms(acknowledged - dispatched), ms(observed - acknowledged), drift))
         return "跟单耗时 · $label ${cumulative / 100}/${requested / 100} 张 · 主成交 ${trigger?.fill?.id} ${broker(trigger?.fill?.timeMs)}" +
             " · 本机首见 ${seen?.let(::local) ?: "未知"} · 入队 ${local(queued)} · 提交通道 ${local(dispatched)}" +
             " · 受理回报 ${local(acknowledged)} · 跟随成交 ${fill.orderId}/${fill.id} ${broker(fill.timeMs)}" +

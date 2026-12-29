@@ -29,7 +29,7 @@ class CopyLiveGateTest {
         var nextMax = 2
         var trial: suspend () -> Unit = {}
         var onWrite: () -> Unit = {}
-        val policy = DesktopCopyPolicy(BrokerRegistry(listOf(a, b)), view, { _, _, _ -> }, { _, _ -> }) {
+        val policy = DesktopCopyPolicy(BrokerRegistry(listOf(a, b)), view, { _, _, _ -> }, { _, _, _ -> }) {
             trials++
             trial()
             view.value = view.value.copy(capacities = mapOf(a.key to cap(a, nextMax), b.key to cap(b, nextMax)))

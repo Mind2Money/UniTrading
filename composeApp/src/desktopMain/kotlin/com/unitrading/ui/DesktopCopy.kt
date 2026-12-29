@@ -10,8 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -61,7 +61,7 @@ internal fun copyWords(): CopyWords {
 private fun String.copyFault() = startsWith("暂停 ·") || startsWith("未确认 ·") || contains("仅管理持仓")
 
 internal fun CopyView.copyFaults(): Set<CopyAccount> {
-    val failures = status.filterValues { it.copyFault() }.keys +
+    val failures = alerts.map { it.key.account }.toSet() + disconnects.keys + status.filterValues { it.copyFault() }.keys +
         routes.filterValues { it.mode != CopyRouteMode.READY }.keys.map { it.account }
     if (failures.isEmpty()) return emptySet()
     return failures.filterTo(mutableSetOf()) { key ->
@@ -73,19 +73,32 @@ internal fun CopyView.copyFaults(): Set<CopyAccount> {
 @Composable
 internal fun CopyAlarmEffect(controller: CopyController, notify: (String) -> Unit) {
     val currentNotify by rememberUpdatedState(notify)
-    val warning by rememberUpdatedState(reviewText("跟单异常，请打开跟单面板核对各账户的委托和仓位。",
-        "Copy trading needs attention. Check orders and positions in the Copy panel."))
+    val t by rememberUpdatedState(copyWords())
     LaunchedEffect(controller) {
         var previous = emptySet<CopyAccount>()
+        var priorAlerts = emptySet<CopyAlert>()
+        var last = controller.state.value.events.firstOrNull { it.receipt != null }
+        val since = System.currentTimeMillis()
         controller.state.collect { view ->
             val faults = view.copyFaults()
-            val raised = faults.any { it !in previous }
+            val fresh = view.alerts - priorAlerts
+            val critical = fresh.any { it.issue.urgent }
+            val raised = faults.any { it !in previous } || fresh.isNotEmpty()
+            val fill = view.events.firstOrNull { it.receipt != null }
+            val filled = fill != null && fill.at >= since && fill != last && view.preferences.notifyFills
             previous = faults
-            if (raised) {
-                runCatching { currentNotify(warning) }
-                // A connection loss may suspend many followers together. Coalesce bursts.
-                delay(2000)
+            priorAlerts = view.alerts
+            last = fill
+            val message = when {
+                critical -> t("跟单急需核对。请检查残留持仓、保护单或外部成交。", "Urgent Copy review. Check exposure, protection and outside trades.")
+                raised -> t("跟单异常，请打开跟单面板核对各账户的委托和仓位。", "Review orders and positions in the Copy panel.")
+                filled -> t("跟随账户有新成交。", "New follower fill.")
+                else -> return@collect
             }
+            if (view.preferences.desktopAlerts || filled && !raised) runCatching { currentNotify(message) }
+            if (critical && view.preferences.sound) runCatching { java.awt.Toolkit.getDefaultToolkit().beep() }
+            // Coalesce bursts across accounts, but allow escalation on the same route.
+            delay(2000)
         }
     }
 }
@@ -95,7 +108,11 @@ internal fun DesktopCopyRail(controller: CopyController, open: Boolean, toggle: 
     val view by controller.state.collectAsState()
     val running by remember(controller) { derivedStateOf { view.active.size } }
     val alert by remember(controller) { derivedStateOf { view.copyFaults().isNotEmpty() } }
-    CopyRailButton(open, running, alert, toggle)
+    Box {
+        CopyRailButton(open, running, alert, toggle)
+        if (alert) StatusDot(TradingColors.Loss, Modifier.align(Alignment.TopEnd).padding(5.dp)
+            .testTag("copy-alert-dot"), size = 8.dp)
+    }
 }
 
 @Composable
@@ -223,8 +240,9 @@ internal fun DesktopCopyPanel(controller: CopyController, close: () -> Unit) {
     var review by remember { mutableStateOf<CopyReview?>(null) }
     CopyManager(view, close, controller::save, controller::pause, { id -> controller.checkGroup(id, view) },
         { id, account, paused -> controller.setFollowerPaused(id, account, paused, view) },
-        CopyCapacityActions(controller::recheck, controller::confirmLimit),
+        CopyCapacityActions(controller::recheck, controller::confirmLimit, controller::clearLimit),
         latestView = { controller.state.value },
+        savePreferences = { controller.preferences(it) },
         recover = { id, key -> controller.resumeRoute(id, key, view) }) { action, group ->
         review = view.review(action, group)
     }
@@ -255,6 +273,7 @@ internal fun CopyManager(
     capacities: CopyCapacityActions? = null,
     recover: ((String, CopyRouteKey) -> Unit)? = null,
     latestView: () -> CopyView = { view },
+    savePreferences: (CopyPreferences) -> Unit = {},
     review: (CopyAction, CopyGroup) -> Unit,
 ) {
     val t = copyWords()
@@ -338,7 +357,7 @@ internal fun CopyManager(
                     requested = it
                     save(it)
                 }
-                logs -> CopyActivity(view.logs)
+                logs -> CopyActivity(view, savePreferences)
                 else -> {
                     // Pick a fault on entry. Keep the current group stable when a live update
                     // changes the alert state of a different group under the pointer.
@@ -438,28 +457,6 @@ private fun CopyMessage(message: String) {
     }
 }
 
-@Composable
-private fun CopyActivity(logs: List<String>) {
-    val t = copyWords()
-    val c = TradingColors
-    AlertNote(t("从设置中可导出跟单日志。", "Export the copy log in Settings."),
-        modifier = Modifier.padding(14.dp, 10.dp), icon = AppIcons.Download)
-    if (logs.isEmpty()) EmptyState(t("暂无日志", "No activity"), t("最近的跟单事件会显示在这里。", "Recent events will appear here."), icon = AppIcons.History)
-    LazyColumn(Modifier.fillMaxSize().testTag("copy-log"), contentPadding = PaddingValues(horizontal = 14.dp)) {
-        items(logs) { line ->
-            SelectionContainer {
-                Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    if ("  " in line) Text(line.substringBefore("  "), style = MaterialTheme.typography.labelMedium, color = c.Muted)
-                    val message = line.substringAfter("  ")
-                    Text(message, style = MaterialTheme.typography.bodyMedium,
-                        color = if ("暂停 ·" in message || "未确认 ·" in message || "仅管理持仓" in message) c.Loss else c.Ink)
-                }
-            }
-            DividerLine()
-        }
-    }
-}
-
 private class PauseRequest(val lastFollower: CopyFollower? = null)
 
 @Composable
@@ -505,6 +502,8 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
                             tint = c.Muted, iconSize = 17.dp) { review(CopyAction.REMOVE) }
                     }
                 }
+                CopyHealthHeader(view, g)
+                CopyRecovery(view, g) { resume = it }
                 CopyComparisonHeader()
                 @Composable fun member(account: CopyAccount, follower: CopyFollower?, index: Int) {
                     val problem = account in issues

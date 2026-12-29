@@ -6,7 +6,11 @@ import java.math.RoundingMode
 import kotlin.math.abs
 import kotlin.math.sign
 
+internal val COPY_DELAY_RANGE = 100..10_000
+internal val COPY_DRIFT_RANGE = 0..100
+
 internal fun CopyGroup.validate(others: List<CopyGroup>) {
+    require(maxDelayMs in COPY_DELAY_RANGE && maxDriftTicks in COPY_DRIFT_RANGE) { "请核对跟单延迟和报价偏离限制" }
     require(!needsReview) { "旧规则已停用，请编辑并保存跟单组" }
     validateStored(others)
 }
