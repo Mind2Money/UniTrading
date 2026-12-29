@@ -13,6 +13,8 @@ internal class RegularHistory(
     private val scope: CoroutineScope, private val now: () -> Long,
     private val cacheLimit: Int = capacity,
     private val requestPriority: (Pair<String, Timeframe>, Boolean) -> Int = { _, _ -> 1 },
+    private val auditedRead: (suspend (ReviewKey) -> CachedCandleHistory)? = null,
+    private val auditedWrite: (suspend (ReviewKey, List<Candle>) -> Unit)? = null,
     private val read: suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult,
 ) {
     private var cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", cacheLimit)
@@ -48,9 +50,27 @@ internal class RegularHistory(
         reconnected()
     }
 
-    suspend fun cached(key: Pair<String, Timeframe>) = cache.history(key, now())
-    suspend fun saveRange(key: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan) =
-        cache.saveRange(key, bars, span, now())
+    private fun audited(key: ReviewKey) = key.second == Timeframe.M5 && auditedRead != null && auditedWrite != null
+    suspend fun cached(key: ReviewKey) = if (audited(key)) auditedRead!!.invoke(key) else cache.history(key, now())
+    private suspend fun saved(key: ReviewKey) = if (audited(key)) cached(key).candles else cache.read(key, now())
+
+    suspend fun saveRange(key: ReviewKey, bars: List<Candle>, span: CandleHistorySpan) {
+        if (audited(key)) auditedWrite!!.invoke(key, bars)
+        else cache.saveRange(key, bars, span, now())
+    }
+
+    fun verifiedCloses(key: ReviewKey, rows: List<Candle>) {
+        if (key !in targets || !audited(key)) return
+        val corrected = rows.filter { regularChartBucket(key.first, key.second, it.timeMs) == it.timeMs }
+        if (corrected.isEmpty()) return
+        scope.launch {
+            guard.withLock {
+                if (key !in targets || resetting) return@withLock
+                verified[key] = merge(verified[key].orEmpty(), corrected)
+                mutable.value = mutable.value + (key to merge(mutable.value[key].orEmpty(), corrected))
+            }
+        }
+    }
 
     /** Discard live-only RTH bars when coverage is lost, regardless of their wall-clock age. */
     suspend fun connectionLost() {
@@ -81,7 +101,10 @@ internal class RegularHistory(
         job = scope.launch {
             // Disk cache is shown before any network requests.
             for (key in next) {
-                val saved = cache.read(key, now())
+                val saved = saved(key)
+                // A regular-only view may have no electronic five-minute subscription.
+                // Resume pending repairs even if the first history page contains no minutes.
+                if (audited(key)) auditedWrite!!.invoke(key, emptyList())
                 guard.withLock {
                     if (key in targets && saved.isNotEmpty()) {
                         verified[key] = saved
@@ -108,7 +131,7 @@ internal class RegularHistory(
         val source = if (frame.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1
         val day = 86_400_000L
         // Only a verified on-disk checkpoint may anchor a historical gap; live-only bars are not one.
-        val cached = cache.read(key, now())
+        val cached = saved(key)
         var end = now()
         var start = ((end / day - if (frame.isSeconds) 1 else 3) * day).coerceAtLeast(0)
         var fresh = emptyList<Candle>()
@@ -133,10 +156,12 @@ internal class RegularHistory(
                     // Live data always wins when a historical page and a live candle overlap.
                     val merged = merge(fresh, mutable.value[key].orEmpty().filter { regularBucketEnd(it.timeMs, frame) > now() })
                     mutable.value = mutable.value + (key to merged)
-                    verified[key] = fresh
-                    // The forming live bar is display-only; only confirmed closed buckets are checkpoints.
-                    cache.saveChart(key, fresh, now())
+                    if (!audited(key)) {
+                        verified[key] = fresh
+                        cache.saveChart(key, fresh, now())
+                    }
                 }
+                if (audited(key)) auditedWrite!!.invoke(key, closed.takeLast(capacity))
                 if (fresh.size >= capacity) return true
             }
             if (needOverlap && fresh.size >= capacity) {

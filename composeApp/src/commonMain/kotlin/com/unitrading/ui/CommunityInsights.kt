@@ -103,7 +103,7 @@ private fun IndicatorEditor(feed:CommunityFeed,p:SocialPost,close:()->Unit) {
         if(s.cover.isNotBlank())CommunityPhoto(feed,s.cover,Modifier.fillMaxWidth().height(110.dp))
         Row {
             FeedButton("上传封面",soft=true,enabled=!feed.uploading,click=picker)
-            if(s.cover.isNotBlank())FeedButton("移除封面"){s=s.copy(cover="")}
+            if(s.cover.isNotBlank())FeedButton("移除封面",action=FeedAction.WARNING){s=s.copy(cover="")}
         }
         @Composable fun field(title:String,text:String,max:Int,set:(String)->Unit) {
             OutlinedTextField(text,{set(it.take(max))},Modifier.fillMaxWidth(),label={Text(title)},singleLine=max<=120,maxLines=if(max<=120)1 else 5)

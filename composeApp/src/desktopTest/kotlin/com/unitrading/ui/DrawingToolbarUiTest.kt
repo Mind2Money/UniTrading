@@ -267,6 +267,31 @@ class DrawingToolbarUiTest {
         assertEquals(saved.copy(text = "支撑位"), drawings.drawings.single())
     }
 
+    @Test fun rayLabelPositionSavesAndCanBeResetFromTextTab() {
+        show()
+        compose.runOnIdle { drawings.chooseTool(DrawingTool.HORIZONTAL_RAY) }
+        clickChart(.42f, .55f)
+        val ray = drawings.drawings.single()
+        fun settings() {
+            compose.runOnIdle { drawings.openSettings(ray.id) }
+            compose.onNodeWithTag("drawing-settings-tab-1").performClick()
+        }
+        settings()
+        compose.onNodeWithTag("settings-text").performScrollTo().performTextReplacement("PDH")
+        compose.onNodeWithTag("drawing-align-8").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.waitForIdle()
+        val saved = drawings.drawings.single()
+        assertEquals("PDH", saved.text)
+        assertEquals(8, saved.style.rayCaptionSlot)
+        assertEquals(ray.points, saved.points)
+        settings()
+        compose.onNodeWithTag("drawing-align-auto").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.waitForIdle()
+        assertEquals(ray.copy(text = "PDH"), drawings.drawings.single())
+    }
+
     @OptIn(ExperimentalTestApi::class)
     @Test fun rectangleCaptionShowsWhileTypingAndThroughSettings() {
         show()

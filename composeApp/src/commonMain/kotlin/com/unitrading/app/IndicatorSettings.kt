@@ -70,6 +70,19 @@ class IndicatorController internal constructor(private val store: SnapshotStore,
 
     suspend fun apply(value: IndicatorSettings): Boolean = mutex.withLock { save(value) }
 
+    /** A new split starts with its own persisted baseline, never the prior occupant's undo stack.
+     * The source has already been validated. Round-trip its snapshot to detach nested Pine inputs. */
+    internal suspend fun initializeSplit(source: IndicatorSettings): Boolean = mutex.withLock {
+        val copy = withContext(Dispatchers.Default) {
+            Json.decodeFromString<IndicatorSettings>(Json.encodeToString(source)).also { it.validate() }
+        }
+        persist(copy, "分屏指标无法保存，请检查存储后重试。") {
+            history.clear()
+            redoHistory.clear()
+            checkedRestore = false
+        }
+    }
+
     /** Change the latest stack so actions from different chart surfaces cannot overwrite each other. */
     internal suspend fun update(installed: Map<String, String> = emptyMap(), onRejectedSource: ((String) -> Unit)? = null,
         edit: (List<IndicatorConfig>) -> List<IndicatorConfig>): Boolean = mutex.withLock {

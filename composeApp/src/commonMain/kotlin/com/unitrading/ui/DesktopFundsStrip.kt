@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.unitrading.broker.*
+import com.unitrading.rithmic.RithmicApiUsage
 import com.unitrading.tradovate.ApiUsage
 import com.unitrading.ui.LocalizedText as Text
 import kotlinx.coroutines.flow.StateFlow
@@ -102,13 +103,14 @@ private fun FundsMeter(fraction: Double?, tone: Color, width: Dp) {
 @Composable
 internal fun DesktopFundsStrip(account: AccountSnapshot, figures: AccountFigures, modifier: Modifier,
     note: String?, connected: Boolean, realizedOnly: Boolean, apiUsage: StateFlow<ApiUsage>?,
-    environment: BrokerEnvironment?, currency: String) {
+    environment: BrokerEnvironment?, currency: String, rithmicUsage: StateFlow<RithmicApiUsage>?) {
     val c = TradingColors
     val ui = LocalDesktopUi.current
     val drawdown = account.drawdown
     val danger = drawdown?.danger
     val tone = if (danger == null) c.Muted else dangerColor(danger)
     val usage = apiUsage?.let { key(it) { it.collectAsState().value } }
+    val rithmic = rithmicUsage?.let { key(it) { it.collectAsState().value } }
     val totalInk = if (usage != null) apiTone(usage) else c.Muted
     val dryInk = when {
         usage == null -> c.Muted
@@ -121,13 +123,17 @@ internal fun DesktopFundsStrip(account: AccountSnapshot, figures: AccountFigures
         BrokerEnvironment.RITHMIC_LIVE, BrokerEnvironment.RITHMIC_TEST, BrokerEnvironment.RITHMIC_PAPER -> "Rithmic"
         BrokerEnvironment.HYPERPROP -> "Hyperprop"
         BrokerEnvironment.LOCAL_DEMO -> reviewText("本地模拟", "Demo")
-        null -> if (usage != null) "TDV" else reviewText("账户", "Account")
+        null -> when {
+            usage != null -> "TDV"
+            rithmic != null -> "Rithmic"
+            else -> reviewText("账户", "Account")
+        }
     }
-    val showUsage = usage != null || (environment != null && environment.remote && environment != BrokerEnvironment.HYPERPROP)
+    val showUsage = usage != null || rithmic != null || (environment != null && environment.remote && environment != BrokerEnvironment.HYPERPROP)
     val dayTitle = if (realizedOnly) reviewText("今日已实现盈亏", "Realized today") else reviewText("今日盈亏", "Day P&L")
     val floating = figures.others.first()
     val equity = if (account.equityEstimated) reviewText("净值（估算）", "Est. equity") else reviewText("净值", "Equity")
-    var details by remember(account.accountId, environment, apiUsage) { mutableStateOf(false) }
+    var details by remember(account.accountId, environment, apiUsage, rithmicUsage) { mutableStateOf(false) }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val room = maxWidth
         val gap = when {
@@ -141,10 +147,14 @@ internal fun DesktopFundsStrip(account: AccountSnapshot, figures: AccountFigures
         @Composable fun quotas() {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FundsGlyph(FundsIcon.USAGE, totalInk)
-                FundsMetric("API", usage?.let { "${it.totalPercent}%" } ?: "—", totalInk, "api-percent", small = true)
-                rule()
-                FundsMetric(reviewText("试算", "Dry run"), usage?.let { "${it.dryPercent}%" } ?: "—", dryInk,
-                    "api-dryrun-percent", small = true)
+                if (rithmic != null) {
+                    FundsMetric("API", "${rithmic.total}/h", c.Ink, "api-hourly", small = true)
+                } else {
+                    FundsMetric("API", usage?.let { "${it.totalPercent}%" } ?: "—", totalInk, "api-percent", small = true)
+                    rule()
+                    FundsMetric(reviewText("试算", "Dry run"), usage?.let { "${it.dryPercent}%" } ?: "—", dryInk,
+                        "api-dryrun-percent", small = true)
+                }
             }
         }
         Row(Modifier.fillMaxWidth().heightIn(min = (ui.fieldDp + 18).dp).testTag("desktop-funds-row")
@@ -197,7 +207,7 @@ internal fun DesktopFundsStrip(account: AccountSnapshot, figures: AccountFigures
             val width = (room - 24.dp).coerceIn(220.dp, 1230.dp)
             DropdownMenu(true, { details = false }, modifier = Modifier.width(width).testTag("funds-detail-popup"),
                 offset = DpOffset((room - width) / 2, 8.dp), shape = RoundedCornerShape(12.dp), containerColor = c.Surface,
-                tonalElevation = 0.dp, shadowElevation = 9.dp, border = BorderStroke(1.dp, c.Border)) {
+                tonalElevation = 0.dp, shadowElevation = 8.dp, border = BorderStroke(1.dp, c.Border)) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = if (slim) 12.dp else 20.dp, vertical = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         Text(reviewText("资金详情", "Account details"), color = c.Ink, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -243,16 +253,20 @@ internal fun DesktopFundsStrip(account: AccountSnapshot, figures: AccountFigures
                             }
                             splitter()
                             DetailSection(slot, FundsIcon.USAGE, reviewText("通道用量", "Usage")) {
-                                DetailValue(reviewText("API 总请求", "API requests"), usage?.let { "${it.totalPercent}%" } ?: "—",
-                                    totalInk, usage?.fraction)
-                                DetailValue(reviewText("下单试算", "Dry runs"), usage?.let { "${it.dryPercent}%" } ?: "—",
-                                    dryInk, usage?.dryPercent?.div(100.0))
+                                if (rithmic != null) {
+                                    DetailValue(reviewText("API 总请求", "API requests"), "${rithmic.total}/h")
+                                } else {
+                                    DetailValue(reviewText("API 总请求", "API requests"), usage?.let { "${it.totalPercent}%" } ?: "—",
+                                        totalInk, usage?.fraction)
+                                    DetailValue(reviewText("下单试算", "Dry runs"), usage?.let { "${it.dryPercent}%" } ?: "—",
+                                        dryInk, usage?.dryPercent?.div(100.0))
+                                }
                                 DetailValue(reviewText("通道", "Connection"), environment?.label ?: channel)
                                 DetailValue(reviewText("交易日", "Trading day"), account.dailyPnl?.tradingDay ?: "—")
                                 DetailValue(reviewText("账户快照", "Snapshot"), account.dailyPnl?.let { clockLabel(it.updatedAtMs, true) + " UTC" } ?: "—")
                                 Text(when {
                                     !connected -> reviewText("通道未连接，数据可能已过期。", "Disconnected. Values may be stale.")
-                                    usage != null -> reviewText("用量按最近一小时统计，账户数据以券商回报为准。", "Last hour of usage. Account values come from the broker.")
+                                    usage != null || rithmic != null -> reviewText("用量按最近一小时统计，账户数据以券商回报为准。", "Last hour of usage. Account values come from the broker.")
                                     else -> reviewText("未提供的统计显示为「—」。", "A dash indicates unavailable data.")
                                 }, color = c.Muted, fontSize = 12.sp)
                             }

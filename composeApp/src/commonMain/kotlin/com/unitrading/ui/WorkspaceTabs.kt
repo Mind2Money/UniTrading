@@ -7,7 +7,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -26,7 +28,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -46,6 +51,9 @@ import com.unitrading.broker.Quote
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal const val FLOW_TAB = "order-flow"
+internal const val NEW_FLOW_TAB = "new-order-flow"
+internal fun String.isFlowTab() = this == FLOW_TAB || startsWith("$FLOW_TAB-")
 internal const val COMMUNITY_TAB = "community"
 
 internal data class WorkspaceTabData(val id: String, val symbol: String, val price: String, val change: String, val direction: Int)
@@ -106,6 +114,36 @@ internal fun groupPriceDigits(price: String): String {
     return (if (negative) "-" else "") + whole + (if (parts.size == 2) ".${parts[1]}" else "")
 }
 
+private fun isDetachDrag(x: Float, y: Float, threshold: Float) = abs(y) > threshold && abs(y) > abs(x)
+
+/** A desktop mouse can move a few pixels while clicking. Leave these changes to
+ * clickable, including the close/detach buttons, until a deliberate drag starts. */
+private suspend fun PointerInputScope.detectTabDrag(
+    onDragStart: (Offset) -> Unit, onDragEnd: () -> Unit, onDragCancel: () -> Unit = {},
+    onDrag: (PointerInputChange, Offset) -> Unit,
+) {
+    val mouseSlop = 5.dp.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val slop = if (down.type == PointerType.Mouse) mouseSlop else viewConfiguration.touchSlop
+        while (true) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+            if (!change.pressed || change.isConsumed) return@awaitEachGesture
+            val delta = change.position - down.position
+            if (delta.getDistance() < slop) continue
+            onDragStart(down.position)
+            onDrag(change, delta)
+            var dropped = false
+            try {
+                dropped = drag(down.id) { onDrag(it, it.positionChange()) }
+            } finally {
+                if (dropped) onDragEnd() else onDragCancel()
+            }
+            break
+        }
+    }
+}
+
 /** Snapshot tab positions at drag start; the list is committed only when a horizontal drag is released. */
 private class WorkspaceTabDrag(
     val id: String, val ids: List<String>, val starts: List<Float>, val widths: List<Float>,
@@ -115,7 +153,7 @@ private class WorkspaceTabDrag(
     var y by mutableFloatStateOf(0f)
     val from = ids.indexOf(id)
     val pointerX get() = starts[from] + grabX + x
-    fun detaching(threshold: Float) = abs(y) > threshold && abs(y) > abs(x)
+    fun detaching(threshold: Float) = isDetachDrag(x, y, threshold)
     fun target(scroll: Int, threshold: Float): Int {
         if (detaching(threshold)) return from
         val center = starts[from] + widths[from] / 2f + x + scroll - startScroll
@@ -140,7 +178,10 @@ internal fun WorkspaceTabStrip(
     val language = LocalLanguage.current
     val detach by rememberUpdatedState(onDetach)
     val reorder by rememberUpdatedState(onReorder)
-    val currentTabs by rememberUpdatedState(tabs)
+    // Flow tabs detach independently and do not participate in chart reordering.
+    val flows = tabs.filter { it.id.isFlowTab() }
+    val charts = tabs.filterNot { it.id.isFlowTab() }
+    val currentTabs by rememberUpdatedState(charts)
     val colors = MaterialTheme.colorScheme
     val palette = TradingColors
     val density = LocalDensity.current
@@ -155,7 +196,7 @@ internal fun WorkspaceTabStrip(
     val showChange = windowWidth == null || windowWidth >= 1240.dp
     val scrollOnSwipe = touchSized && scroll.maxValue > 0
     val selectedTab = remember { BringIntoViewRequester() }
-    if (touchSized) {
+    if (touchSized || flows.isNotEmpty()) {
         // Keep the active tab visible on rotation or closing a tab to its left. Quote ticks
         // and manual scrolling must not snap the strip back to the current workspace.
         LaunchedEffect(selected, tabs.size, scroll.viewportSize, windowWidth) {
@@ -168,13 +209,13 @@ internal fun WorkspaceTabStrip(
             scroll.animateScrollTo(scroll.maxValue)
         }
         LaunchedEffect(selected) {
-            if (selected == REPLAY_TAB || selected == COMMUNITY_TAB) {
+            if (selected == REPLAY_TAB || selected == COMMUNITY_TAB || selected == FLOW_TAB) {
                 withFrameNanos { }
                 scroll.animateScrollTo(scroll.maxValue)
             }
         }
     }
-    fun Modifier.activeTab(active: Boolean): Modifier = if (!touchSized) this else
+    fun Modifier.activeTab(active: Boolean): Modifier = if (!touchSized && flows.isEmpty()) this else
         semantics { this.selected = active }.then(if (active) Modifier.bringIntoViewRequester(selectedTab) else Modifier)
     val placements = remember { mutableMapOf<String, LayoutCoordinates>() }
     var viewport by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -195,7 +236,7 @@ internal fun WorkspaceTabStrip(
     val strip = modifier.fillMaxHeight().guideAnchor(GuideTarget.TABS, guideAnchors)
     val scrolling = Modifier.onGloballyPositioned { viewport = it }.horizontalScroll(scroll).testTag("chart-workspace-tabs")
     val content: @Composable RowScope.() -> Unit = {
-        tabs.forEachIndexed { index, tab -> key(tab.id) {
+        charts.forEachIndexed { index, tab -> key(tab.id) {
             val active = tab.id == selected
             val shape = if (titleBarStyle) RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp) else RoundedCornerShape(7.dp)
             val mine = held?.takeIf { it.id == tab.id }
@@ -240,10 +281,10 @@ internal fun WorkspaceTabStrip(
                         detectDragGesturesAfterLongPress(onDragStart = start, onDragEnd = finish,
                             onDragCancel = { drag = null }, onDrag = move)
                     } else {
-                        detectDragGestures(onDragStart = start, onDragEnd = finish,
+                        detectTabDrag(onDragStart = start, onDragEnd = finish,
                             onDragCancel = { drag = null }, onDrag = move)
                     }
-                }.clickable(interactionSource = remember(tab.id) { MutableInteractionSource() },
+                }.menuFeedback(enabled = !active).clickable(interactionSource = remember(tab.id) { MutableInteractionSource() },
                     indication = if (active) null else LocalIndication.current) { onSelect(tab.id) }.testTag("workspace-tab-${tab.id}")
                 .semantics {
                     customActions = listOfNotNull(
@@ -252,7 +293,7 @@ internal fun WorkspaceTabStrip(
                         }.takeIf { index > 0 },
                         CustomAccessibilityAction(language.render("向右移动 ${tab.symbol}")) {
                             reorder(currentTabs.map { it.id }.toMutableList().apply { add(index + 1, removeAt(index)) }); true
-                        }.takeIf { index < tabs.lastIndex },
+                        }.takeIf { index < charts.lastIndex },
                     )
                 }.padding(start = 8.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.material3.Text(tab.symbol, Modifier.widthIn(max = 80.dp).testTag("workspace-symbol-${tab.id}"), maxLines = 1,
@@ -276,21 +317,54 @@ internal fun WorkspaceTabStrip(
                     .testTag("detach-workspace-${tab.id}")) {
                     Icon(AppIcons.OpenInNew, "拖出图表布局", Modifier.size(15.dp))
                 }
-                IconButton({ onClose(tab.id) }, enabled = tabs.size > 1,
+                IconButton({ onClose(tab.id) }, enabled = charts.size > 1,
                     modifier = Modifier.size(if (touchSized) 40.dp else 25.dp).testTag("close-workspace-${tab.id}")) {
                     Icon(AppIcons.Close, "关闭图表布局", Modifier.size(15.dp))
                 }
             }
         } }
+        for (flow in flows) androidx.compose.runtime.key(flow.id) {
+            val active = selected == flow.id
+            val ink = if (active) colors.primary else colors.onSurfaceVariant
+            Row(Modifier.height(if (titleBarStyle || touchSized) 40.dp else 32.dp).activeTab(active)
+                .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
+                .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
+                .pointerInput(flow.id, detachable, threshold) {
+                    if (!detachable) return@pointerInput
+                    var delta = Offset.Zero
+                    detectTabDrag(onDragStart = { delta = Offset.Zero }, onDragEnd = {
+                        if (isDetachDrag(delta.x, delta.y, threshold)) detach(flow.id)
+                    }) { change, amount ->
+                        delta += amount
+                        change.consume()
+                    }
+                }
+                .clickable { onSelect(flow.id) }.testTag("workspace-tab-${flow.id}")
+                .padding(start = 10.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(WorkspaceIcons.orderFlow, null, Modifier.size(17.dp), tint = ink)
+                Text(if (flows.size > 1) "订单流 ${flow.id.substringAfter("$FLOW_TAB-", "1")}" else "订单流", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink)
+                Text(flow.symbol, Modifier.widthIn(max = 86.dp).testTag("workspace-symbol-${flow.id}"),
+                    style = MaterialTheme.typography.labelMedium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (detachable) IconButton({ onDetach(flow.id) }, Modifier.size(25.dp)
+                    .testTag("detach-workspace-${flow.id}")) {
+                    Icon(AppIcons.OpenInNew, "拖出图表布局", Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+                }
+                IconButton({ onClose(flow.id) }, Modifier.size(if (touchSized) 40.dp else 25.dp)
+                    .testTag("close-workspace-${flow.id}")) {
+                    Icon(AppIcons.Close, "关闭订单流", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                }
+            }
+        }
         if (replaySymbol != null) {
             val active = selected == REPLAY_TAB
             val shape = if (titleBarStyle) RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp) else RoundedCornerShape(7.dp)
             Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).activeTab(active).clip(shape)
-                .background(if (active) colors.surface else colors.surfaceContainerHigh)
+                .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
                 .pointerInput(detachable) {
                     if (detachable) {
                         var dy = 0f
-                        detectDragGestures(onDragStart = { dy = 0f }, onDragEnd = {
+                        detectTabDrag(onDragStart = { dy = 0f }, onDragEnd = {
                             if (abs(dy) > threshold) detach(REPLAY_TAB)
                         }) { change, delta -> dy += delta.y; change.consume() }
                     }
@@ -315,7 +389,7 @@ internal fun WorkspaceTabStrip(
             val ink = if (active) colors.primary else colors.onSurfaceVariant
             Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).activeTab(active)
                 .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
-                .background(if (active) colors.surface else colors.surfaceContainerHigh)
+                .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
                 .clickable { onSelect(COMMUNITY_TAB) }.testTag("workspace-tab-community")
                 .padding(start = 13.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {

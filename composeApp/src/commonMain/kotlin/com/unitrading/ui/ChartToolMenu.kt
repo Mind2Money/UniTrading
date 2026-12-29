@@ -46,8 +46,13 @@ internal fun ChartToolDivider() {
 
 @Composable
 internal fun ChartToolItem(text: @Composable () -> Unit, onClick: () -> Unit, modifier: Modifier,
-    leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null, enabled: Boolean = true) {
-    OrderAction(false, text, onClick, modifier.heightIn(min = if (desktopReview) LocalDesktopUi.current.rowDp.dp else if (LocalTabletWorkspace.current) 48.dp else 38.dp, max = if (desktopReview) LocalDesktopUi.current.rowDp.dp else 48.dp), leadingIcon, trailingIcon, enabled = enabled)
+    leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true, checked: Boolean? = null) {
+    val row = modifier.heightIn(
+        min = if (desktopReview) LocalDesktopUi.current.rowDp.dp else if (LocalTabletWorkspace.current) 48.dp else 38.dp,
+        max = if (desktopReview) LocalDesktopUi.current.rowDp.dp else 48.dp)
+    if (workspaceMenus) WorkspaceMenuItem(text, onClick, row, leadingIcon, trailingIcon, enabled, checked)
+    else OrderAction(false, text, onClick, row, leadingIcon, trailingIcon, enabled = enabled)
 }
 
 @Composable

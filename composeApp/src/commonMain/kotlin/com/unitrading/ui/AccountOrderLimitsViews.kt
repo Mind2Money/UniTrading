@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.foundation.rememberScrollState
@@ -301,31 +300,8 @@ internal fun FlattenResults(outcomes: List<FlattenOutcome>, skipped: List<Pair<F
 
 @Composable
 internal fun ResetLayoutConfirmation(onCancel: () -> Unit, onConfirm: () -> Unit) {
-    val colors = TradingColors
-    val type = MaterialTheme.typography
-    Dialog(onCancel, DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.padding(12.dp).widthIn(max = 440.dp).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-            color = colors.Surface, border = BorderStroke(1.dp, colors.Border), shadowElevation = 8.dp) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(AppIcons.ViewQuilt, null, Modifier.size(22.dp), tint = colors.Accent)
-                    Text("重置布局？", Modifier.semantics { heading() }, style = type.titleMedium, color = colors.Ink)
-                }
-                Surface(Modifier.fillMaxWidth().weight(1f, fill = false), shape = RoundedCornerShape(10.dp), color = colors.Raised) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("面板位置和尺寸将恢复默认。", style = type.bodyMedium, color = colors.Ink)
-                        Text("图表内容、指标和绘图会保留。", style = type.bodyMedium, color = colors.Muted)
-                    }
-                }
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                    OutlinedButton(onCancel, Modifier.testTag("cancel-reset-desktop-layout").reviewConfirmation(false), shape = RoundedCornerShape(8.dp)) {
-                        Text("取消", color = colors.Ink)
-                    }
-                    Button(onConfirm, Modifier.testTag("confirm-reset-desktop-layout").reviewConfirmation(), shape = RoundedCornerShape(8.dp)) {
-                        Text("确定重置")
-                    }
-                }
-            }
-        }
+    ActionDialog("重置布局？", AppIcons.ViewQuilt, "确定重置", onCancel, onConfirm,
+        danger = true, tag = "confirm-reset-desktop-layout", cancelTag = "cancel-reset-desktop-layout", width = 440.dp) {
+        ReviewSummary("面板位置和尺寸将恢复默认。", "图表内容、指标和绘图会保留。")
     }
 }

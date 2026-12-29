@@ -5,6 +5,10 @@ import com.unitrading.ui.TradingFormDialog
 import com.unitrading.ui.ActionDialog
 import com.unitrading.ui.CompactSwitch
 import androidx.compose.foundation.layout.*
+import com.unitrading.ui.DialogActions
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.workspaceDialogs
+import com.unitrading.ui.tabletDialogs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
@@ -37,6 +41,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicators: List<IndicatorConfig>, axis: PriceAxisSettings,
     onApply: (ChartTemplate) -> Unit, onDismiss: () -> Unit, phone: Boolean = false, transfer: ChartTransfer? = null) {
+    val workspace = workspaceDialogs && !phone
+    val toolSize = if (workspace && tabletDialogs) 48.dp else if (workspace) 40.dp else 34.dp
     val templates by controller.templates.collectAsState()
     val error by controller.error.collectAsState()
     val scope = rememberCoroutineScope()
@@ -100,13 +106,28 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IndicatorValueField(name, { name = it.take(48); replacing = false; deleting = null }, "模板名称",
                         Modifier.weight(1f).testTag("chart-template-name"), enabled = !busy, placeholder = "模板名称")
-                    TextButton(::save, Modifier.heightIn(min = 40.dp).testTag("chart-template-save"), shape = MaterialTheme.shapes.small,
+                    if (workspace) {
+                        if (!replacing || existing == null) DialogActionButton(::save, Modifier.testTag("chart-template-save"),
+                            enabled = name.isNotBlank() && !busy, danger = existing != null) {
+                            Text(if (existing == null) "保存" else "覆盖")
+                        }
+                    } else TextButton(::save, Modifier.heightIn(min = 40.dp).testTag("chart-template-save"), shape = MaterialTheme.shapes.small,
                         colors = plain, contentPadding = PaddingValues(horizontal = 10.dp), enabled = name.isNotBlank() && !busy) {
                         if (existing == null) {
                             Icon(AppIcons.Add, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
                         }
                         Text(when { existing == null -> "保存"; replacing -> "确认覆盖"; else -> "覆盖" })
+                    }
+                }
+                if (workspace && replacing && existing != null) {
+                    androidx.compose.material3.Text(existing.name, style = type.titleSmall, color = colors.Ink)
+                    Text("同名模板将被替换，再次确认后保存。", style = type.bodySmall, color = colors.Loss)
+                    DialogActions {
+                        DialogCancelButton({ replacing = false }, enabled = !busy) { Text("取消") }
+                        DialogActionButton(::save, Modifier.testTag("chart-template-save"), enabled = !busy, danger = true) {
+                            Text("确认覆盖")
+                        }
                     }
                 }
                 if (files != null) {
@@ -129,7 +150,7 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                         style = type.bodySmall, color = colors.Muted)
                     failure?.let { Text(it, style = type.bodySmall, color = colors.Loss) }
                 }
-                if (replacing && existing != null) {
+                if (!workspace && replacing && existing != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("同名模板将被替换，再次确认后保存。", Modifier.weight(1f), style = type.bodySmall, color = colors.Loss)
                         TextButton({ replacing = false }, enabled = !busy) { Text("取消") }
@@ -166,7 +187,19 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                                 }
                                 language.render(mode) + "  ·  " + summary.ifEmpty { language.render("无指标") }
                             }
-                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                            if (workspace && confirming) {
+                                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    androidx.compose.material3.Text(template.name, style = type.titleSmall, color = colors.Ink)
+                                    Text("确认删除此模板？", style = type.bodySmall, color = colors.Loss)
+                                    DialogActions {
+                                        DialogCancelButton({ deleting = null }, Modifier.testTag("chart-template-cancel-delete"), enabled = !busy) {
+                                            Text("取消")
+                                        }
+                                        DialogActionButton({ delete(template) }, Modifier.testTag("chart-template-confirm-delete"),
+                                            enabled = !busy, danger = true) { Text("删除") }
+                                    }
+                                }
+                            } else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (!phone) Icon(AppIcons.Candlestick, null, Modifier.size(18.dp), tint = colors.Ink)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -188,11 +221,11 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
                                     },Modifier.testTag("chart-template-overwrite-" + template.name),
                                         enabled = !busy,contentPadding = PaddingValues(horizontal = 4.dp)) { Text("覆盖") }
                                     if (files != null) ActionIcon(AppIcons.Download, "导出模板", "chart-template-export-" + template.name,
-                                        Modifier.size(if (phone) 40.dp else 34.dp), enabled = !busy, iconSize = 18.dp, tint = colors.Muted) { export(template) }
+                                        Modifier.size(if (phone) 40.dp else toolSize), enabled = !busy, iconSize = 18.dp, tint = colors.Muted) { export(template) }
                                     TextButton({ onApply(template); onDismiss() }, Modifier.testTag("chart-template-apply-" + template.name),
                                         enabled = !busy, shape = MaterialTheme.shapes.small, colors = plain,
                                         contentPadding = PaddingValues(horizontal = 10.dp)) { Text("应用") }
-                                    ActionIcon(AppIcons.Delete, "删除", "chart-template-delete-" + template.name, Modifier.size(if (phone) 42.dp else 34.dp),
+                                    ActionIcon(AppIcons.Delete, "删除", "chart-template-delete-" + template.name, Modifier.size(if (phone) 42.dp else toolSize),
                                         enabled = !busy, iconSize = 17.dp, tint = colors.Muted) { replacing = false; deleting = template.name }
                                 }
                             }
@@ -211,20 +244,26 @@ internal fun ChartTemplatesDialog(controller: ChartTemplateController, indicator
     if (transfer != null) review?.let { file ->
         TradingFormDialog(onDismissRequest = { if (!busy) review = null },
             title = { Text("应用导入的模板？") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            text = { Column(if (workspace) Modifier.verticalScroll(rememberScrollState()) else Modifier,
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 androidx.compose.material3.Text(file.template.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val interval = file.rangeTicks?.let { "Range $it" } ?: com.unitrading.broker.Timeframe.ofSeconds(file.seconds).label
                 androidx.compose.material3.Text(interval + "  ·  " + LocalLanguage.current.render("指标") + " × " + file.template.indicators.size)
                 Text("将替换当前图表的指标、周期和外观，并应用全局主题。只导入可信来源的 Pine 脚本。")
             } },
-            confirmButton = { Button({
-                busy = true
-                scope.launch {
-                    try { transfer.apply(file); onDismiss() }
-                    catch (_: Exception) { failure = "应用失败，请检查周期支持、Pine 依赖和本机存储。" }
-                    finally { busy = false; review = null }
+            confirmButton = {
+                fun applyFile() {
+                    busy = true
+                    scope.launch {
+                        try { transfer.apply(file); onDismiss() }
+                        catch (_: Exception) { failure = "应用失败，请检查周期支持、Pine 依赖和本机存储。" }
+                        finally { busy = false; review = null }
+                    }
                 }
-            }, Modifier.testTag("chart-template-import-confirm"), enabled = !busy) { Text("应用") } },
+                val button = Modifier.testTag("chart-template-import-confirm")
+                if (workspace) DialogActionButton(::applyFile, button, enabled = !busy) { Text("应用") }
+                else Button(::applyFile, button, enabled = !busy) { Text("应用") }
+            },
             dismissButton = { DialogCancelButton({ review = null }, enabled = !busy) { Text("取消") } })
     }
 }

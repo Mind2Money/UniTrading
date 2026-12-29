@@ -1,6 +1,7 @@
 package com.unitrading.chart
 
 import com.unitrading.broker.Candle
+import com.unitrading.broker.RangeCandle
 import com.unitrading.app.ChartSyncSettings
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -24,6 +25,45 @@ class ChartSynchronizationTest {
 
     private fun bars(period: Long, count: Int, start: Long = 0L) =
         List(count) { Candle(start + it * period, 100L, 110L, 95L, 105L) }
+
+    @Test fun hoverMapsEmptySlotsOnBothSidesWithoutChangingLockOrGapSemantics() {
+        val period = 60_000L
+        val series = bars(period, 8, 5 * period) + bars(period, 4, 90 * period)
+        fun slot(time: Long) = LinkedChartCursor("main", "TEST", time, null).slotIn(series, period, null, "TEST")
+        for (i in -7..20) {
+            val t = slotTime(series, i, period)!!
+            assertEquals(i, slot(t))
+            assertEquals(i, slot(t + period - 1))
+        }
+        assertNull(slot(30 * period))
+        assertNull(linkedCandleIndex(series, 95 * period, period, false))
+        assertNull(LinkedChartCursor("main", "TEST", 0, null).slotIn(emptyList(), period, null, "TEST"))
+    }
+
+    @Test fun fiveMinuteAndOneMinutePanesUseTheSameTimeEvenInTheMargin() {
+        val minute = bars(60_000, 10)
+        val five = bars(300_000, 2)
+        for (i in -8..18) {
+            val cursor = LinkedChartCursor("main", "TEST", slotTime(minute, i, 60_000)!!, 100L)
+            assertEquals(i.floorDiv(5), cursor.slotIn(five, 300_000, null, "OTHER"))
+        }
+    }
+
+    @Test fun rangeColumnsWithEqualTimestampsKeepTheirIdentityAndNoFutureIsProjected() {
+        val ranges = listOf("a", "b", "c").map { RangeCandle(it, 1000, 100, 101, 99, 100) }
+        val series = ranges.map(RangeCandle::asCandle)
+        val point = LinkedChartCursor("main", "TEST", 1000L, 100L, "b")
+        assertEquals(1, point.slotIn(series, 60_000L, ranges, "TEST"))
+        assertEquals(2, point.slotIn(series, 60_000L, ranges, "OTHER"))
+        assertNull(point.copy(time = 1001L).slotIn(series, 60_000L, ranges, "TEST"))
+    }
+
+    @Test fun partiallyVisibleSlotsStayInsideThePlotButOffscreenSlotsAreNotPinned() {
+        assertEquals(15f, cursorSlotX(0f, 40f, 10f, 110f))
+        assertEquals(60f, cursorSlotX(60f, 40f, 10f, 110f))
+        assertEquals(105f, cursorSlotX(120f, 40f, 10f, 110f))
+        assertNull(cursorSlotX(130f, 40f, 10f, 110f))
+    }
 
     @Test fun timeAlignsTheRightEdgeWithoutChangingScale() {
         val minute = bars(60_000L, 600)

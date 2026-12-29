@@ -85,7 +85,7 @@ internal fun AliasManager(actions: CommunityActions, request: AliasRequest) {
     fun back() = close()
     Dialog(::back, DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.padding(12.dp).widthIn(max = 458.dp).fillMaxWidth().testTag("alias-dialog"),
-            shape = RoundedCornerShape(16.dp), color = colors.Surface,
+            shape = RoundedCornerShape(if (workspaceDialogs) 12.dp else 16.dp), color = colors.Surface,
             border = BorderStroke(1.dp,colors.Border), shadowElevation = 8.dp) {
             Column(Modifier.padding(horizontal = 18.dp,vertical = 14.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -152,21 +152,36 @@ internal fun AliasManager(actions: CommunityActions, request: AliasRequest) {
                     }
                 }
                 if (!busy && session != null && !confirm) {
-                    TextButton(::close, Modifier.align(Alignment.End)) { Text(t("关闭","Close")) }
+                    if (workspaceDialogs) DialogActionButton(::close, Modifier.align(Alignment.End)) { Text(t("关闭", "Close")) }
+                    else TextButton(::close, Modifier.align(Alignment.End)) { Text(t("关闭","Close")) }
                 }
                 if (session == null || confirm || reviewing) {
-                    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp,Alignment.End)) {
+                    fun applySelection() {
+                        answer?.complete(selected)
+                        answer = null
+                        preview = emptyList()
+                    }
+                    if (workspaceDialogs) DialogActions {
+                        DialogCancelButton(::back, Modifier.testTag("alias-cancel")) {
+                            LocalizedText(if (session == null) "关闭" else "取消")
+                        }
+                        when {
+                            session == null -> DialogActionButton({ close(); actions.account() }) { Text(t("登录社区", "Sign in")) }
+                            confirm -> DialogActionButton({ sync(true) }, Modifier.testTag("alias-confirm"), danger = true) {
+                                Text(t("确认保存", "Confirm save"))
+                            }
+                            else -> DialogActionButton(::applySelection, Modifier.testTag("alias-apply"), enabled = selected.isNotEmpty()) {
+                                Text(t("加载所选", "Load selected"))
+                            }
+                        }
+                    } else FlowRow(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp,Alignment.End)) {
                         OutlinedButton(::back,Modifier.testTag("alias-cancel"),shape = shape) {
                             LocalizedText(if (session == null) "关闭" else "取消",color = colors.Ink)
                         }
                         when {
                             session == null -> Button({ close(); actions.account() },shape = shape) { Text(t("登录社区","Sign in")) }
                             confirm -> Button({ sync(true) },Modifier.testTag("alias-confirm"),shape = shape) { LocalizedText("保存") }
-                            else -> Button({
-                                answer?.complete(selected)
-                                answer = null
-                                preview = emptyList()
-                            },Modifier.testTag("alias-apply"),enabled = selected.isNotEmpty(),shape = shape) {
+                            else -> Button(::applySelection,Modifier.testTag("alias-apply"),enabled = selected.isNotEmpty(),shape = shape) {
                                 Text(t("加载所选","Load selected"))
                             }
                         }

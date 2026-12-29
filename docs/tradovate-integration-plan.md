@@ -8,7 +8,7 @@
 
 在现有 Windows Desktop / Android KMP 交易终端中增加 Tradovate 交易商插件，保留本地 Demo。用户提供的参考为 `PROPFIRM-copytrading-10.0.4-src (1).zip`，根据其中已观察到的协议交互，用 Kotlin 独立实现接入，不执行或直接集成浏览器注入脚本。
 
-本次边界是交易终端接入，不增加跨账户自动跟单，不自动下测试单。按用户授权，只从本应用弹出的官方 Tradovate 登录窗口接收本次会话信息，不扫描其他浏览器的 profile、cookie 或密码。用户在官方网页内输入凭据，不要求粘贴到对话中。
+本次边界是交易终端接入，不增加跨账户自动复制交易，不自动下测试单。按用户授权，只从本应用弹出的官方 Tradovate 登录窗口接收本次会话信息，不扫描其他浏览器的 profile、cookie 或密码。用户在官方网页内输入凭据，不要求粘贴到对话中。
 
 ## 1. 参考检查结果
 
@@ -34,7 +34,7 @@
 - 令牌通过进程管道（Desktop）或 origin-scoped WebMessage（Android）交接，初版只存内存（1.1.3 起改为平台加密保存），不经命令行、日志、剪贴板或 Demo JSON。
 - 保留官方登录流程中的验证码/MFA，失败显示真实原因；不绕过授权、不切换第三方中转站。
 
-Demo/Live 显式选择，默认 Demo；获取会话后自动连接只同步数据，不自动提交交易。用户点击确认的订单由原生 Tradovate API 执行；参考扩展选择 TV 代理的理由是跨账户跟单路径一致性，本项目不做自动跟单。
+Demo/Live 显式选择，默认 Demo；获取会话后自动连接只同步数据，不自动提交交易。用户点击确认的订单由原生 Tradovate API 执行；参考扩展选择 TV 代理的理由是跨账户复制交易路径一致性，本项目不做自动复制交易。
 
 协议依据：已静态解析官方站点 JS 内嵌 OpenAPI，确认 `product.valuePerPoint/tickSize`、`contractMaturity`、`order/placeoso` 服务端 OCO、`order/liquidateposition` 撤单并平仓、`md/getChart` 历史/实时订阅。参考：
 - https://api.tradovate.com/

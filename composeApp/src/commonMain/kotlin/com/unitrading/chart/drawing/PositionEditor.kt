@@ -34,7 +34,7 @@ private fun Pick(value: String, tag: String, modifier: Modifier, menu: @Composab
                 Icon(AppIcons.ExpandMore, null, Modifier.size(18.dp), tint = TradingColors.Muted)
             }
         }
-        DropdownMenu(expanded, { expanded = false }, shape = MaterialTheme.shapes.medium,
+        WorkspaceDropdown(expanded, { expanded = false }, shape = MaterialTheme.shapes.medium,
             containerColor = TradingColors.Surface) { menu { expanded = false } }
     }
 }
@@ -43,8 +43,8 @@ private fun Pick(value: String, tag: String, modifier: Modifier, menu: @Composab
 private fun RowScope.Choices(value: String, values: List<String>, tag: String, select: (String) -> Unit) {
     Pick(value, tag, Modifier.weight(.8f).widthIn(max = 118.dp)) { close ->
         values.forEach { item ->
-            DropdownMenuItem(text = { Text(item) }, onClick = { select(item); close() },
-                trailingIcon = { if (value == item) Icon(AppIcons.Check, null, tint = TradingColors.Accent) },
+            WorkspaceMenuItem(text = { Text(item) }, onClick = { select(item); close() },
+                checked = value == item, trailingIcon = { if (value == item) Icon(AppIcons.Check, null, tint = TradingColors.Accent) },
                 modifier = Modifier.testTag(tag + "-" + item))
         }
     }

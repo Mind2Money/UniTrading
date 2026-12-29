@@ -23,6 +23,10 @@ import com.unitrading.ui.AppIcons
 import com.unitrading.ui.reviewText
 import com.unitrading.ui.ChartColorButton
 import com.unitrading.ui.ChartSettingsSlider
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.DialogCancelButton
+import com.unitrading.ui.TradingFormDialog
+import com.unitrading.ui.workspaceDialogs
 import kotlin.math.roundToInt
 
 @Composable
@@ -67,7 +71,7 @@ internal fun RectangleActions(drawings: ChartDrawings, d: Drawing, locked: Boole
     editing?.let { index ->
         val source = drawings.presets.getOrNull(index) ?: return@let
         var draft by remember(index, source) { mutableStateOf(source) }
-        AlertDialog(onDismissRequest = { editing = null }, title = { Text("矩形预设") }, text = {
+        val body: @Composable () -> Unit = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     drawings.presets.forEachIndexed { i, p ->
@@ -89,10 +93,15 @@ internal fun RectangleActions(drawings: ChartDrawings, d: Drawing, locked: Boole
                     Modifier.fillMaxWidth().testTag("zone-alpha"))
                 TextButton({ draft = zonePresets[index] }) { Text("恢复本项默认值") }
             }
-        }, confirmButton = {
-            Button({ drawings.setPreset(index, draft.copy(name = draft.name.trim())); editing = null },
-                enabled = draft.name.isNotBlank()) { Text("保存预设") }
-        }, dismissButton = { TextButton({ editing = null }) { Text("取消") } })
+        }
+        fun close() { editing = null }
+        fun save() { drawings.setPreset(index, draft.copy(name = draft.name.trim())); close() }
+        if (workspaceDialogs) TradingFormDialog(onDismissRequest = ::close, title = { Text("矩形预设") }, text = body,
+            confirmButton = { DialogActionButton(::save, enabled = draft.name.isNotBlank()) { Text("保存预设") } },
+            dismissButton = { DialogCancelButton(::close) { Text("取消") } })
+        else AlertDialog(onDismissRequest = ::close, title = { Text("矩形预设") }, text = body,
+            confirmButton = { Button(::save, enabled = draft.name.isNotBlank()) { Text("保存预设") } },
+            dismissButton = { TextButton(::close) { Text("取消") } })
     }
 }
 

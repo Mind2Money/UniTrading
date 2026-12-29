@@ -182,10 +182,12 @@ internal fun ChartPopupItem(
     val ink = when {
         !enabled -> colors.Muted.copy(alpha = .55f)
         destructive -> colors.Loss
+        active && !phone -> colors.Accent
         else -> colors.Ink
     }
     val background = when {
         hovered && enabled -> if (destructive) colors.Loss.copy(alpha = .08f) else colors.Selection
+        active && !phone -> colors.Selection
         else -> Color.Transparent
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(7.dp))

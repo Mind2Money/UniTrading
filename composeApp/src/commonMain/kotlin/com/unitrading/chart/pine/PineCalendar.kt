@@ -60,6 +60,20 @@ private fun expectedCalendarClose(end: LocalDate, cme: Boolean, regular: Boolean
     return LocalDateTime(end, LocalTime(0, 0)).toInstant(TimeZone.UTC).toEpochMilliseconds()
 }
 
+/** Use the same holiday boundaries as request.security("1W") for a weekly chart.
+ * UTC Monday is just the date label. CME often opens on the previous local evening. */
+internal fun pineTradingWeekWindow(marker: Long, regular: Boolean, schedule: PineCmeSchedule?): PineSecurityWindow {
+    val monday = utcPineTradingDate(marker)
+    val end = monday.plus(7, DateTimeUnit.DAY)
+    var first = monday
+    while (first < end && (first.dayOfWeek.ordinal >= 5 || first in schedule?.skippedDates.orEmpty()))
+        first = first.plus(1, DateTimeUnit.DAY)
+    if (first >= end) return PineSecurityWindow(marker, marker + Timeframe.W1.millis)
+    val open = schedule?.date(first)?.daily?.start ?: (if (regular) LocalDateTime(first, LocalTime(8, 30))
+        else LocalDateTime(first.minus(1, DateTimeUnit.DAY), LocalTime(17, 0))).toInstant(chicago).toEpochMilliseconds()
+    return PineSecurityWindow(open, expectedCalendarClose(end, true, regular, schedule))
+}
+
 /** Build calendar bars only from the caller's daily snapshots, including a safely developing replay day. */
 internal fun pineAggregateCalendar(
     daily: List<Candle>, period: PineResolution, symbol: String, regular: Boolean, asOf: Long?, line: Int,

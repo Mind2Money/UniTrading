@@ -3,6 +3,7 @@ package com.unitrading.chart.drawing
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -26,6 +27,31 @@ internal fun SceneBuilder.statsBox(lines: List<String>, at: Offset, h: HAlign = 
     label(lines.joinToString("\n"), at, color = ctx.ink, h = h, v = v, background = ctx.surface.copy(alpha = .86f), padding = 4f * px, corner = 3f * px, hit = false)
 }
 
+/** Keep the caption on the visible part of the ray. The renderer rotates about the
+ * box centre, so the offset from the line must be along its normal, not screen Y. */
+private fun SceneBuilder.rayCaption(from: Offset, to: Offset, slot: Int) {
+    val (p, q) = visibleSegment(from, to, plot) ?: return
+    val forward = p.x < q.x || p.x == q.x && p.y <= q.y
+    val a = if (forward) p else q
+    val b = if (forward) q else p
+    val length = distance(a, b)
+    val tangent = if (length > 0f) (b - a) / length else Offset(1f, 0f)
+    val size = ctx.measure(d.text, textSize, s.bold, s.italic, null)
+    val inset = minOf(length / 2, size.width / 2 + 8f * px)
+    val field = slot.coerceIn(0, 8)
+    val along = when (field % 3) { 0 -> inset; 2 -> length - inset; else -> length / 2 }
+    val normal = Offset(-tangent.y, tangent.x)
+    val gap = size.height / 2 + maxOf(2f * px, stroke.width / 2)
+    val center = a + tangent * along + normal * ((field / 3 - 1) * gap)
+    // Keep a short visible tail and a line against a plot edge editable, even after zooming.
+    val halfW = minOf(plot.width / 2, (size.width * abs(tangent.x) + size.height * abs(tangent.y)) / 2)
+    val halfH = minOf(plot.height / 2, (size.width * abs(tangent.y) + size.height * abs(tangent.x)) / 2)
+    val at = Offset(center.x.coerceIn(plot.left + halfW, maxOf(plot.left + halfW, plot.right - halfW)),
+        center.y.coerceIn(plot.top + halfH, maxOf(plot.top + halfH, plot.bottom - halfH)))
+    label(d.text, at, editable = true, sizeSp = textSize, bold = s.bold, italic = s.italic,
+        angle = (angleOf(a, b) * 180 / PI).toFloat())
+}
+
 internal fun SceneBuilder.trendLine() {
     anchorHandles(); anchorMarks()
     if (pts.size < 2) return
@@ -40,7 +66,9 @@ internal fun SceneBuilder.trendLine() {
         label(ctx.price(d.points[0].price), a, h = HAlign.CENTER, v = VAlign.BOTTOM)
         label(ctx.price(d.points[1].price), b, h = HAlign.CENTER, v = VAlign.BOTTOM)
     }
-    captionAlong(a, b)
+    val slot = s.rayCaptionSlot
+    if (d.tool == DrawingTool.RAY && slot != null) rayCaption(from, to, slot)
+    else captionAlong(a, b)
     if (s.showStats) statsBox(statsLines(d.points[0], d.points[1], a, b, withAngle = true), Offset(b.x + 8f * px, b.y + 8f * px))
 }
 
@@ -70,8 +98,11 @@ internal fun SceneBuilder.horizontalRay() {
     if (pts.isEmpty()) return
     handle(0, pts[0])
     val a = pts[0]
-    line(a, Offset(view.right, a.y))
-    label(d.text, at = Offset(a.x + 8f * px, a.y - 2f * px), editable = true, h = HAlign.LEFT, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
+    val end = Offset(view.right, a.y)
+    line(a, end)
+    val slot = s.rayCaptionSlot
+    if (slot != null) rayCaption(a, end, slot)
+    else label(d.text, at = Offset(a.x + 8f * px, a.y - 2f * px), editable = true, h = HAlign.LEFT, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
     if (s.showPrices) markPrice(d.points[0].price, always = true)
     markTime(d.points[0])
 }

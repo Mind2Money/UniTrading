@@ -136,7 +136,8 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
     onReset: () -> Unit, onLine: (() -> Unit)?, onOrder: (PlotOrder) -> Unit,
     stopRequiredForSizing: Boolean = false, attached: String? = null, desktopActions: PlotMenuActions? = null,
     phone: Boolean = false, compact: Boolean = false, moveStopToEntry: (() -> Unit)? = null, onAlert: (() -> Unit)? = null,
-    onShare: (() -> Unit)? = null) {
+    onShare: (() -> Unit)? = null, onReview: (() -> Unit)? = null,
+    onReviewOne: (() -> Unit)? = null, onReviewDay: (() -> Unit)? = null) {
     val colors = TradingColors
     val extended = menu.desktop || phone || (compact && menu.longPress)
     val shortcut = menu.desktop && !phone
@@ -151,6 +152,9 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
         val rows = buildList<Pair<String, String?>> {
             if (menu.longPress || (menu.desktop && desktopActions != null))
                 add((if (menu.longPress) "重置视图" else "重置图表视图") to if (shortcut) "Alt + R" else null)
+            if (onReviewOne != null) add(language.render("重新核对当前 K 线") to null)
+            if (onReview != null) add(language.render("重新核对可见 K 线") to null)
+            if (onReviewDay != null) add(language.render("重新核对当日 K 线") to null)
             if (onAlert != null) add((language.render("创建价格警报") + " · " + instrument.formatPrice(menu.price)) to null)
             if (moveStopToEntry != null) add("一键推保本" to null)
             if (!menu.desktop && !menu.longPress && onLine != null)
@@ -196,6 +200,15 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                 text = { Text("分享图表", style = itemText) },
                 leadingIcon = { PlotMenuIcon(AppIcons.Send, "share", colors.Muted, compactVisual) },
                 onClick = { onDismiss(); onShare() }, modifier = itemSize.testTag("plot-menu-share"))
+            if (onReviewOne != null) OrderAction(compactVisual,
+                text = { Text(language.render("重新核对当前 K 线"), style = itemText) },
+                onClick = { onDismiss(); onReviewOne() }, modifier = itemSize.testTag("plot-review-one"))
+            if (onReview != null) OrderAction(compactVisual,
+                text = { Text(language.render("重新核对可见 K 线"), style = itemText) },
+                onClick = { onDismiss(); onReview() }, modifier = itemSize.testTag("plot-review-candles"))
+            if (onReviewDay != null) OrderAction(compactVisual,
+                text = { Text(language.render("重新核对当日 K 线"), style = itemText) },
+                onClick = { onDismiss(); onReviewDay() }, modifier = itemSize.testTag("plot-review-day"))
             if (onAlert != null) OrderAction(compactVisual,
                 text = { Text(LocalLanguage.current.render("创建价格警报") + " · " + instrument.formatPrice(menu.price), style = itemText) },
                 leadingIcon = { PlotMenuIcon(AppIcons.Notifications, "alert", colors.Muted, compactVisual) },

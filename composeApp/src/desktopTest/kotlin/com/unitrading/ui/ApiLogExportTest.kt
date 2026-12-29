@@ -3,7 +3,14 @@ package com.unitrading.ui
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import com.unitrading.app.UiLanguage
+import com.unitrading.app.TradingRuntime
+import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.tradovate.*
+import com.unitrading.broker.diagnostics.ApiBroker
+import com.unitrading.broker.diagnostics.RequestJournal
+import com.unitrading.rithmic.RithmicWire
+import com.unitrading.rithmic.RithmicWireSocket
+import com.unitrading.rithmic.rithmicSystemNames
 import java.nio.file.Files
 import java.util.zip.ZipFile
 import kotlinx.coroutines.*
@@ -18,7 +25,78 @@ class ApiLogExportTest {
             CompositionLocalProvider(LocalLanguage provides UiLanguage.ENGLISH) { DesktopApiExportRow() }
         }
         onNodeWithTag("settings-export-api-log").assertHasClickAction()
-        onNodeWithText("Export Tradovate API log").assertExists()
+        onNodeWithText("Export API log").assertExists()
+        onNodeWithText("Tradovate / Rithmic", substring = true).assertExists()
+    }
+
+    @Test fun settingsSearchShowsExactlyOneOriginalExportRowForEitherBroker() =
+        runDesktopComposeUiTest(width = 1240, height = 900) {
+            val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
+            setContent {
+                CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.DESKTOP,
+                    LocalApiExportRow provides { DesktopApiExportRow() }) { TradingScreen(runtime) }
+            }
+            onNodeWithTag("open-settings").performClick()
+            for (query in listOf("Rithmic API", "TDV API", "导出API日志")) {
+                onNodeWithTag("settings-search").performTextReplacement(query)
+                waitForIdle()
+                onNodeWithTag("settings-export-api-log").assertIsDisplayed().assertHasClickAction()
+            }
+        }
+
+    @Test fun oneArchiveSeparatesBothBrokersWithinTheSameMinute() = runTest {
+        val saved = ApiRequestLog.journal
+        val log = RequestJournal(10, { 1_800_000_000_000L }, testScheduler.timeSource)
+        val dir = Files.createTempDirectory("combined-log-test").toFile()
+        ApiRequestLog.install(log)
+        try {
+            val rithmic = object : RithmicWire {
+                override suspend fun socket(url: String) = object : RithmicWireSocket {
+                    override suspend fun send(bytes: ByteArray) { error("private-error-for-$url") }
+                    override suspend fun receive(): ByteArray? = awaitCancellation()
+                    override suspend fun close() {}
+                }
+                override fun close() {}
+            }
+            val gateway = "wss://private-test.rithmic.com:443"
+            assertFailsWith<IllegalStateException> { rithmicSystemNames(gateway, rithmic) }
+            log.start(ApiBroker.TRADOVATE, null, "WS", "authorize", ApiSource.AUTH, "", false)(200, "RESPONSE")
+            val zipFile = dir.resolve("requests.zip")
+            assertEquals(2, exportApiLog(zipFile, ApiRequestLog.snapshot()))
+            ZipFile(zipFile).use { zip ->
+                assertEquals(4, zip.size())
+                fun rows(name: String): List<Map<String, String>> {
+                    val csv = zip.getInputStream(zip.getEntry(name)).bufferedReader().use { it.readText() }
+                    assertFalse("private" in csv || "rithmic.com" in csv)
+                    val lines = csv.removePrefix("\uFEFF").trimEnd().lines()
+                    val header = lines.first().split(',')
+                    return lines.drop(1).map { row ->
+                        val values = row.split(',')
+                        assertEquals(header.size, values.size)
+                        header.zip(values).toMap()
+                    }
+                }
+                val requests = rows("requests.csv")
+                assertEquals(listOf("RITHMIC", "TRADOVATE"), requests.map { it["broker"] })
+                val first = requests.first()
+                assertEquals("systemInfo", first["endpoint"])
+                assertEquals("PROBE", first["plant"])
+                assertEquals("16", first["template_id"])
+                assertEquals("NETWORK", first["response"])
+                assertEquals("", first["status"])
+                assertEquals("200", requests.last()["status"])
+                for (name in listOf("endpoints.csv", "minutes.csv")) {
+                    val totals = rows(name)
+                    assertEquals(2, totals.size)
+                    assertEquals(setOf("RITHMIC", "TRADOVATE"), totals.map { it["broker"] }.toSet())
+                    assertTrue(totals.all { it["requests"] == "1" && it["status_429"] == "0" })
+                    assertEquals("1", totals.single { it["broker"] == "RITHMIC" }["network_errors"])
+                }
+            }
+        } finally {
+            ApiRequestLog.install(saved)
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun emptyExportDoesNotOverwriteAnExistingFile() {

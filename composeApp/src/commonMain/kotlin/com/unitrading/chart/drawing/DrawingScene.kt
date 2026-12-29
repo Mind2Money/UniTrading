@@ -138,11 +138,12 @@ internal fun formatDate(timeMs: Long, zoneId: String = "Asia/Shanghai"): String 
 internal fun mid(a: Offset, b: Offset) = Offset((a.x + b.x) / 2, (a.y + b.y) / 2)
 internal fun distance(a: Offset, b: Offset) = (a - b).getDistance()
 
-/** Lengthens the segment to where its infinite line leaves [view], on the sides asked for. */
-internal fun extendSegment(a: Offset, b: Offset, view: Rect, left: Boolean, right: Boolean): Pair<Offset, Offset> {
+/** Shared clipping math for line extension and the visible segment used by captions. */
+private fun segmentInView(a: Offset, b: Offset, view: Rect, left: Boolean, right: Boolean,
+                          visibleOnly: Boolean): Pair<Offset, Offset>? {
     val dx = b.x - a.x
     val dy = b.y - a.y
-    if (dx == 0f && dy == 0f || !left && !right) return a to b
+    if (dx == 0f && dy == 0f) return if (!visibleOnly || view.contains(a)) a to b else null
     var enter = Double.NEGATIVE_INFINITY
     var exit = Double.POSITIVE_INFINITY
     var outside = false
@@ -152,10 +153,21 @@ internal fun extendSegment(a: Offset, b: Offset, view: Rect, left: Boolean, righ
         if (p < 0) enter = max(enter, r) else exit = min(exit, r)
     }
     clip(-dx, a.x - view.left); clip(dx, view.right - a.x); clip(-dy, a.y - view.top); clip(dy, view.bottom - a.y)
-    if (outside || enter > exit) return a to b
+    if (outside || enter > exit) return null
     fun at(t: Double) = Offset((a.x + dx * t).toFloat(), (a.y + dy * t).toFloat())
+    if (visibleOnly) {
+        if (enter > 1.0 || exit < 0.0) return null
+        return at(max(0.0, enter)) to at(min(1.0, exit))
+    }
     return (if (left) at(min(0.0, enter)) else a) to (if (right) at(max(1.0, exit)) else b)
 }
+
+/** Lengthens the segment to where its infinite line leaves [view], on the sides asked for. */
+internal fun extendSegment(a: Offset, b: Offset, view: Rect, left: Boolean, right: Boolean): Pair<Offset, Offset> =
+    if (!left && !right) a to b else segmentInView(a, b, view, left, right, visibleOnly = false) ?: (a to b)
+
+internal fun visibleSegment(a: Offset, b: Offset, view: Rect) =
+    segmentInView(a, b, view, left = false, right = false, visibleOnly = true)
 
 /** Points along an ellipse; angles in radians with y pointing down, as on the screen. */
 internal fun ellipsePoints(center: Offset, rx: Float, ry: Float, rotation: Double = 0.0, from: Double = 0.0, sweep: Double = 2 * PI, steps: Int = 96): List<Offset> {

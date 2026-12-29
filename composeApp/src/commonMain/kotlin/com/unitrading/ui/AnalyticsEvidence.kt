@@ -11,7 +11,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -113,12 +112,12 @@ internal fun LedgerTools(filters: LedgerFilters) {
                 verticalAlignment = Alignment.CenterVertically) {
                 AnalysisPicker(status.getValue(filters.status), "status") { done ->
                     status.forEach { (key, value) ->
-                        DropdownMenuItem(text = { Text(value) }, onClick = { filters.status = key; done() })
+                        WorkspaceMenuItem(text = { Text(value) }, checked = filters.status == key, onClick = { filters.status = key; done() })
                     }
                 }
                 AnalysisPicker(sides.getValue(filters.side), "side") { done ->
                     sides.forEach { (key, value) ->
-                        DropdownMenuItem(text = { Text(value) }, onClick = { filters.side = key; done() })
+                        WorkspaceMenuItem(text = { Text(value) }, checked = filters.side == key, onClick = { filters.side = key; done() })
                     }
                 }
                 if (filters.status != null || filters.side != null || filters.query.isNotEmpty()) {

@@ -46,6 +46,10 @@ import com.unitrading.ui.LocalChartPlatform
 import com.unitrading.ui.LocalLanguage
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.PanelSearch
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.DialogCancelButton
+import com.unitrading.ui.TradingFormDialog
+import com.unitrading.ui.workspaceDialogs
 import com.unitrading.ui.TradingColors
 import com.unitrading.ui.render
 import kotlinx.coroutines.Dispatchers
@@ -224,8 +228,10 @@ private fun FolderDialog(drawings: ChartDrawings, ids: Set<String>, close: () ->
     val names = contents.map { it.folder }.filter { it.isNotBlank() }.distinct().sorted()
     val editable = contents.count { it.id in ids && !it.locked && !drawings.lockDrawings }
     fun save(value: String) { drawings.assignFolder(ids, value); close() }
-    AlertDialog(onDismissRequest = close, title = { Text("移至文件夹") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val workspace = workspaceDialogs
+    val body: @Composable () -> Unit = {
+        val content = if (workspace) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        Column(content, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("已选 ${ids.size} 项，可移动 $editable 项。空文件夹自动移除。", style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(name, { name = it.take(40) }, Modifier.fillMaxWidth().testTag("tree-folder-name"),
                 singleLine = true, label = { Text("新建或选择文件夹") })
@@ -236,9 +242,14 @@ private fun FolderDialog(drawings: ChartDrawings, ids: Set<String>, close: () ->
             }
             TextButton({ save("") }, enabled = editable > 0) { Text("移出文件夹") }
         }
-    }, confirmButton = {
-        Button({ save(name) }, enabled = name.isNotBlank() && editable > 0) { Text("移动") }
-    }, dismissButton = { TextButton(close) { Text("取消") } })
+    }
+    val enabled = name.isNotBlank() && editable > 0
+    if (workspace) TradingFormDialog(onDismissRequest = close, title = { Text("移至文件夹") }, text = body,
+        confirmButton = { DialogActionButton({ save(name) }, enabled = enabled) { Text("移动") } },
+        dismissButton = { DialogCancelButton(close) { Text("取消") } })
+    else AlertDialog(onDismissRequest = close, title = { Text("移至文件夹") }, text = body,
+        confirmButton = { Button({ save(name) }, enabled = enabled) { Text("移动") } },
+        dismissButton = { TextButton(close) { Text("取消") } })
 }
 
 @Composable

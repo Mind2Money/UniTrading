@@ -56,7 +56,16 @@ internal fun SettingsPane(
         else content()
         if (saveAction != null) {
             DividerLine()
-            FlowRow(Modifier.fillMaxWidth().testTag("settings-editor-footer").padding(horizontal = 16.dp, vertical = 10.dp),
+            val footer = Modifier.fillMaxWidth().testTag("settings-editor-footer").padding(horizontal = 16.dp, vertical = 10.dp)
+            if (workspaceDialogs) DialogActions(footer) {
+                if (applyToAll != null) DialogCancelButton(applyToAll, Modifier.testTag("settings-editor-apply-all"), enabled = applyEnabled) {
+                    Text(reviewText("应用到全部", "Apply to all"))
+                }
+                DialogCancelButton(navigation::back, Modifier.testTag(cancelTag ?: "settings-editor-cancel"), enabled = enabled) {
+                    Text("取消")
+                }
+                Row(content = saveAction)
+            } else FlowRow(footer,
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (applyToAll != null) OutlinedButton(applyToAll, enabled = applyEnabled, shape = MaterialTheme.shapes.small,
                     modifier = Modifier.testTag("settings-editor-apply-all"), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
@@ -98,7 +107,8 @@ internal fun SettingsForm(
 
 @Composable
 internal fun SettingsSave(tag: String, enabled: Boolean, onSave: () -> Unit) {
-    Button(onClick = onSave, enabled = enabled, colors = brandButtonColors(), shape = MaterialTheme.shapes.small,
+    if (workspaceDialogs) DialogActionButton(onSave, Modifier.testTag(tag), enabled = enabled) { Text("保存") }
+    else Button(onClick = onSave, enabled = enabled, colors = brandButtonColors(), shape = MaterialTheme.shapes.small,
         modifier = Modifier.testTag(tag).heightIn(min = 36.dp), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
         Text("保存")
     }

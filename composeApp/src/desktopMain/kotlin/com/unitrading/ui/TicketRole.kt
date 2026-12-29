@@ -7,13 +7,13 @@ import com.unitrading.app.*
 internal fun CopyView.roleFor(key: CopyAccount, english: Boolean): String? {
     val group = groups.firstOrNull { g -> g.master == key || g.followers.any { it.account == key } } ?: return null
     if (group.master != key) return if (english) "Follower · Manual entry locked" else "跟随账户 · 手动开仓受限"
-    if (group.id in preparing) return if (english) "Leader · Preparing" else "跟单主账户 · 准备中"
-    if (group.id !in active) return if (english) "Leader · Inactive" else "跟单主账户 · 未运行"
+    if (group.id in preparing) return if (english) "Leader · Preparing" else "复制主账户 · 准备中"
+    if (group.id !in active) return if (english) "Leader · Inactive" else "复制主账户 · 未运行"
     val running = runningFollowers[group.id].orEmpty()
     val faults = copyFaults()
     if (group.members().any { it in faults })
-        return if (english) "Leader · Check Copy" else "跟单主账户 · 待核对"
-    return if (english) "Leader · ${running.size} following" else "跟单主账户 · ${running.size} 个跟随"
+        return if (english) "Leader · Check Copy" else "复制主账户 · 待核对"
+    return if (english) "Leader · ${running.size} following" else "复制主账户 · ${running.size} 个跟随"
 }
 
 @Composable

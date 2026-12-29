@@ -43,8 +43,8 @@ internal data class ChartTemplateFile(
         merge(ChartPreferences(), "main").validate()
     }
 
-    fun merge(current: ChartPreferences, chart: String) = current.copy(
-        priceAxis = template.axis, showHistory = showHistory, lastTimeframeSeconds = if (chart == "main") seconds else current.lastTimeframeSeconds,
+    fun merge(current: ChartPreferences, chart: String) = current.withLayoutAxis(chart, template.axis).copy(
+        showHistory = showHistory, lastTimeframeSeconds = if (chart == "main") seconds else current.lastTimeframeSeconds,
         chartLegendCollapsed = legendCollapsed?.let { current.chartLegendCollapsed + (chart to it) } ?: current.chartLegendCollapsed,
         legendCollapsed = legendCollapsed ?: current.legendCollapsed,
         chartIndicatorListCollapsed = indicatorsCollapsed?.let { current.chartIndicatorListCollapsed + (chart to it) }
@@ -138,7 +138,7 @@ class ChartTransfer internal constructor(
                 check(restoredChart && restoredTheme) { "恢复原设置失败，请检查存储" }
                 throw failure
             }
-            prefs.selectPriceAxis(file.template.axis)
+            if (chart == "main" && "main" !in previous.workspaceAxes) prefs.selectPriceAxis(file.template.axis)
             prefs.selectHistoryVisible(file.showHistory)
             setPeriod(Timeframe.ofSeconds(file.seconds), file.rangeTicks)
         }

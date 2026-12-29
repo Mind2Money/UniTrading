@@ -78,6 +78,95 @@ final class Tab {
     }else others.put(dst,incoming);
     if(!others.isEmpty())b.put("workspaceDisplays",new JsonObject(others));
  }
+ static JsonObject axis(Map<String,JsonElement> prefs,String id){
+    var own=obj(prefs.get("workspaceAxes")).get(id);
+    if(own!=null)return obj(own);
+    var fallback=map(prefs.get("priceAxis"));
+    if(!id.equals("main"))fallback.remove("bidAskLines");
+    return new JsonObject(fallback);
+ }
+ static void installAxes(Map<String,JsonElement> a,String src,Map<String,JsonElement> b,String dst){
+    var incoming=axis(a,src);
+    var previous=obj(b.get("priceAxis"));
+    maps(a,b,src,dst,"workspaceAxes");
+    var axes=map(b.get("workspaceAxes"));
+    if(dst.equals("main")){
+        axes.remove(dst);
+        // An unconfigured sibling currently inherits the outgoing main scale.
+        for(var e:array(b.get("extraCharts"))){
+            var id=str(obj(e).get("id"),"");
+            if(!id.isBlank()&&!axes.containsKey(id)){
+                var fallback=map(previous);fallback.remove("bidAskLines");
+                axes.put(id,new JsonObject(fallback));
+            }
+        }
+        b.put("priceAxis",incoming);
+    }else axes.put(dst,incoming);
+    if(axes.isEmpty())b.remove("workspaceAxes");else b.put("workspaceAxes",new JsonObject(axes));
+ }
+ static void installSessions(Map<String,JsonElement> a,Map<String,JsonElement> b,String dst,boolean packing){
+    if(packing){
+        if(a.containsKey("chartSession"))b.put("chartSession",a.get("chartSession"));
+        return;
+    }
+    String session=str(a.get("chartSession"),"ELECTRONIC");
+    if(session.equals(str(b.get("chartSession"),"ELECTRONIC")))return;
+    var sessions=map(b.get("chartSessions"));
+    sessions.putIfAbsent(dst,val(session));
+    for(var row:array(b.get("workspaceCells"))){
+        String id=str(obj(row).get("id"),"");
+        if(cell(id,dst,dst)!=null)sessions.putIfAbsent(id,val(session));
+    }
+    b.put("chartSessions",new JsonObject(sessions));
+ }
+
+ static final String VIEWS="chart-views-v1.json";
+ static final java.util.regex.Pattern VIEW_PREFIX=java.util.regex.Pattern.compile("^(main|split[0-9]+|c[0-9]+(?:s[0-9]+)?)(?::([0-9]+))?/(.+)$");
+ static JsonObject views(byte[] raw){
+    if(raw!=null)try{return obj(Json.Default.parseToJsonElement(new String(raw,UTF_8)));}
+    catch(IllegalArgumentException malformed){/* Ignore legacy data that cannot be imported. */}
+    return new JsonObject(Map.of());
+ }
+ // The original chart has bare series keys. All other roots and split panes use id:epoch/series.
+ static String moveView(String key,String src,String dst,String epoch){
+    var match=VIEW_PREFIX.matcher(key);
+    boolean scoped=match.matches();
+    String id=cell(scoped?match.group(1):"main",src,dst);
+    if(id==null||key.isBlank())return null;
+    String series=scoped?match.group(3):key;
+    if(id.equals("main"))return series;
+    return id+":"+(scoped&&match.group(2)!=null?match.group(2):epoch)+"/"+series;
+ }
+ static void installViews(Map<String,byte[]> source,Map<String,byte[]> result,String src,String dst,String epoch,boolean packing){
+    if(!source.containsKey(VIEWS))return;
+    var incoming=new LinkedHashMap<String,JsonElement>();
+    JsonElement count=null;
+    for(var item:array(views(source.get(VIEWS)).get("views"))){
+        var row=map(item);
+        if(!(row.get("key") instanceof JsonPrimitive name) || !name.isString())continue;
+        String key=moveView(str(row.get("key"),""),src,dst,epoch);
+        if(key==null)continue;
+        var bars=obj(row.get("view")).get("count");
+        if(!(bars instanceof JsonPrimitive number) || number.isString())continue;
+        try{
+            double n=Double.parseDouble(str(bars,""));
+            if(!Double.isFinite(n)||n<=0)continue;
+        }catch(NumberFormatException ignored){continue;}
+        row.put("key",val(key));
+        incoming.remove(key); // If older epochs mapped to the same series, keep the last view.
+        incoming.put(key,new JsonObject(row));count=bars;
+    }
+    if(incoming.isEmpty())return;
+    var old=map(views(result.get(VIEWS)));
+    var entries=new ArrayList<JsonElement>();
+    for(var item:array(old.get("views"))){
+        if(moveView(str(obj(item).get("key"),""),dst,dst,epoch)==null)entries.add(item);
+    }
+    entries.addAll(incoming.values());
+    old.put("views",new JsonArray(entries));
+    if(packing)old.put("count",count);
+    result.put(VIEWS,new JsonObject(old).toString().getBytes(UTF_8));
+ }
  static Map<String,byte[]> transplant(Map<String,byte[]> source,Map<String,byte[]> target,String dst)throws IOException{
     var a=prefs(source);var b=prefs(target);
     String src=str(a.get("selectedWorkspace"),"main");
@@ -90,9 +179,10 @@ final class Tab {
         else if(k.matches("(chart-drawing-tools|indicator-library|market-watch|theme|chart-templates)-v1.json"))result.put(k,v);
     });
     for(String k:"workspaceLayouts workspaceSelections workspaceRatios workspaceSync chartLegendCollapsed chartIndicatorListCollapsed indicatorPaneFractions chartSessions chartStyles chartRangeTicks drawingLayoutEpochs".split(" "))maps(a,b,src,dst,k);
-    for(String k:"favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed priceAxis chartSession".split(" "))
+    for(String k:"favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed".split(" "))
         if(a.containsKey(k))b.put(k,a.get(k));
     installDisplay(a,src,b,dst);
+    installAxes(a,src,b,dst);
     var head=new LinkedHashMap<String,JsonElement>();
     if(src.equals("main")){
         head.put("symbols",obj(a.get("lastSymbols")));
@@ -107,6 +197,7 @@ final class Tab {
         b.remove("lastTimeframeMinutes");
     }else{
         var extras=new ArrayList<JsonElement>(array(b.get("extraCharts")));
+        Snapshot.require(extras.stream().anyMatch(e->str(obj(e).get("id"),"").equals(dst)));
         head.put("id",val(dst));
         extras.replaceAll(e->str(obj(e).get("id"),"").equals(dst)?new JsonObject(head):e);
         b.put("extraCharts",new JsonArray(extras));
@@ -118,15 +209,13 @@ final class Tab {
         if(id!=null){slot.put("id",val(id));cells.add(new JsonObject(slot));}
     }
     b.put("workspaceCells",new JsonArray(cells));b.put("selectedWorkspace",val(dst));
-    for(String key:List.of("chart-views-v1.json",scoped("drawing-sync-global","chart-drawings-v1.json"))){
+    boolean packing=!target.containsKey(PREF);
+    installSessions(a,b,dst,packing);
+    installViews(source,result,src,dst,str(obj(a.get("drawingLayoutEpochs")).get(src),"0"),packing);
+    for(String key:List.of(scoped("drawing-sync-global","chart-drawings-v1.json"))){
         if(source.containsKey(key))result.put(key,source.get(key));
     }
     for(var e:source.entrySet())if(e.getKey().startsWith(scoped("drawing-sync-global","chart-drawing-image-")))result.put(e.getKey(),e.getValue());
-    var axes=map(b.get("workspaceAxes"));
-    axes.remove(dst);
-    if(!axes.isEmpty())b.put("workspaceAxes",new JsonObject(axes));else b.remove("workspaceAxes");
-    var axis=obj(a.get("workspaceAxes")).get(src);
-    if(axis!=null)b.put("priceAxis",axis);
     result.put(PREF,new JsonObject(b).toString().getBytes(UTF_8));
     return result;
  }
@@ -154,21 +243,21 @@ final class Tab {
     Snapshot.require(root.equals("main")||root.matches("c[1-9][0-9]*"));
     var scoped=new TreeMap<String,byte[]>();
     for(var e:source.entrySet())
-        if(e.getKey().equals(PREF)||file(e.getKey(),root,dst)!=null)scoped.put(e.getKey(),e.getValue());
+        if(e.getKey().equals(PREF)||e.getKey().equals(VIEWS)||file(e.getKey(),root,dst)!=null)scoped.put(e.getKey(),e.getValue());
     var result=transplant(scoped,seed,dst);
     var prefs=prefs(result);
-    for(String global:"favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed priceAxis chartSession".split(" ")){
+    for(String global:"favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed".split(" ")){
         if(base.containsKey(global))prefs.put(global,base.get(global));else prefs.remove(global);
     }
-    var axes=map(base.get("workspaceAxes"));
-    axes.put(dst,obj(src.get("workspaceAxes")).getOrDefault(root,src.getOrDefault("priceAxis",new JsonObject(Map.of()))));
-    prefs.put("workspaceAxes",new JsonObject(axes));
     result.put(PREF,new JsonObject(prefs).toString().getBytes(UTF_8));
     return result;
  }
  static byte[] pack(int flags,String id)throws Exception{
     var all=Snapshot.capture(flags);
-    Snapshot.require(all.containsKey(PREF));var prefs=prefs(all);prefs.put("selectedWorkspace",val(id));all.put(PREF,new JsonObject(prefs).toString().getBytes(UTF_8));
+    Snapshot.require(all.containsKey(PREF));var prefs=prefs(all);
+    var order=array(prefs.get("workspaceOrder"));
+    Snapshot.require(order.isEmpty()||order.stream().anyMatch(e->id.equals(str(e,""))));
+    prefs.put("selectedWorkspace",val(id));all.put(PREF,new JsonObject(prefs).toString().getBytes(UTF_8));
     var tab=transplant(all,Map.of(),"main");
     return Snapshot.encode(flags,tab);
  }

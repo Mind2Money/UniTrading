@@ -25,14 +25,25 @@ import kotlinx.coroutines.launch
 
 internal val LocalAxisPreferences = staticCompositionLocalOf<ChartPreferencesController?> { null }
 
+internal val CandlePriceRed = Color(0xFFEF384D)
+
+internal data class GuideColors(val line: Color, val label: Color, val ask: Color, val askLabel: Color)
+
+/** Use the same colors in the settings preview, the main chart and the order flow chart. */
+internal fun AxisColors.guideColors(theme: TradingPalette, bidAsk: Boolean, isReference: Boolean = false): GuideColors {
+    val fallback = if (bidAsk) theme.Brand else CandlePriceRed
+    val badge = if (isReference) parseHexColor(reference) ?: theme.Muted else parseHexColor(label) ?: fallback
+    val offer = parseHexColor(askLine) ?: CandlePriceRed
+    val line = parseHexColor(priceLine) ?: badge.copy(alpha = .72f)
+    return GuideColors(line, badge, offer.copy(alpha = if (isReference) .45f else .8f), if (isReference) badge else offer)
+}
+
 @Composable
-private fun AxisPreview(value: AxisColors) {
+private fun AxisPreview(value: AxisColors, bidAsk: Boolean) {
     val theme = TradingColors
-    val price = parseHexColor(value.label) ?: theme.Brand
-    val timer = parseHexColor(value.countdown) ?: price
+    val ink = value.guideColors(theme, bidAsk)
+    val timer = parseHexColor(value.countdown) ?: ink.label
     val reference = parseHexColor(value.reference) ?: theme.Muted
-    val line = parseHexColor(value.priceLine) ?: theme.Accent.copy(alpha = .65f)
-    val ask = parseHexColor(value.askLine) ?: theme.Muted.copy(alpha = .35f)
     Box(Modifier.fillMaxWidth().height(112.dp).background(theme.Chart, MaterialTheme.shapes.small).padding(8.dp)) {
         Canvas(Modifier.fillMaxSize()) {
             val gap = size.width / 12f
@@ -47,16 +58,21 @@ private fun AxisPreview(value: AxisColors) {
             fun guide(y: Float, color: Color, pattern: IndicatorLinePattern) =
                 drawLine(color, Offset(0f, size.height * y), Offset(size.width, size.height * y), 1.dp.toPx(),
                     pathEffect = linePatternEffect(pattern, 1.dp.toPx()))
-            guide(.38f, line, value.priceLinePattern)
-            guide(.18f, ask, value.askLinePattern)
+            guide(.38f, ink.line, value.priceLinePattern)
+            if (bidAsk) guide(.18f, ink.ask, value.askLinePattern)
         }
-        Column(Modifier.align(Alignment.CenterEnd).width(78.dp)) {
+        Column(Modifier.align(Alignment.CenterEnd).width(if (bidAsk) 108.dp else 78.dp)) {
             @Composable fun tag(label: String, bg: Color) {
                 Text(label, Modifier.fillMaxWidth().background(bg).padding(horizontal = 6.dp, vertical = 2.dp),
                     color = contentOn(bg), style = MaterialTheme.typography.labelMedium, maxLines = 1)
             }
-            tag("26,281.50", price)
-            tag("00:35", timer)
+            if (bidAsk) {
+                tag("Ask 26,281.75", ink.askLabel)
+                tag("Bid 26,281.50", ink.label)
+            } else {
+                tag("26,281.50", ink.label)
+                tag("00:35", timer)
+            }
         }
         Text("26,276.00", Modifier.align(Alignment.BottomStart).background(reference, MaterialTheme.shapes.extraSmall)
             .padding(horizontal = 6.dp, vertical = 2.dp), color = contentOn(reference), style = MaterialTheme.typography.labelMedium)
@@ -65,7 +81,7 @@ private fun AxisPreview(value: AxisColors) {
 
 @Composable
 internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation?, save: suspend (AxisColors) -> Boolean,
-    saveAll: (suspend (AxisColors) -> Boolean)? = null, close: () -> Unit) {
+    saveAll: (suspend (AxisColors) -> Boolean)? = null, bidAsk: Boolean = false, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
@@ -81,11 +97,12 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
         }
     }
     @Composable fun saveButton() {
-        Button({ commit(save) }, Modifier.testTag("axis-colors-save"), enabled = !busy, shape = MaterialTheme.shapes.small) { Text("保存") }
+        if (workspaceDialogs) SettingsSave("axis-colors-save", !busy) { commit(save) }
+        else Button({ commit(save) }, Modifier.testTag("axis-colors-save"), enabled = !busy, shape = MaterialTheme.shapes.small) { Text("保存") }
     }
     @Composable fun fields() {
         val colors = TradingColors
-        AxisPreview(draft)
+        AxisPreview(draft, bidAsk)
         SettingsBlock {
             @Composable fun pick(label: String, tag: String, hex: String?, fallback: Color, change: (String) -> Unit) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -107,13 +124,15 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
                     }
                 }
             }
-            pick("最新价格标签", "label", draft.label, colors.Brand) { draft = draft.copy(label = it) }
-            pick("K 线倒计时", "countdown", draft.countdown, parseHexColor(draft.label) ?: colors.Brand) { draft = draft.copy(countdown = it) }
+            val primary = if (bidAsk) colors.Brand else CandlePriceRed
+            val primaryName = if (bidAsk) "买价线" else "最新价格线"
+            pick("最新价格标签", "label", draft.label, primary) { draft = draft.copy(label = it) }
+            pick("K 线倒计时", "countdown", draft.countdown, parseHexColor(draft.label) ?: CandlePriceRed) { draft = draft.copy(countdown = it) }
             pick("参考价标签", "reference", draft.reference, colors.Muted) { draft = draft.copy(reference = it) }
             DividerLine()
-            pick("最新价格线", "line", draft.priceLine, colors.Accent) { draft = draft.copy(priceLine = it) }
-            pattern("最新价格线", "line", draft.priceLinePattern) { draft = draft.copy(priceLinePattern = it) }
-            pick("卖价线", "ask", draft.askLine, colors.Muted) { draft = draft.copy(askLine = it) }
+            pick(primaryName, "line", draft.priceLine, parseHexColor(draft.label) ?: primary) { draft = draft.copy(priceLine = it) }
+            pattern(primaryName, "line", draft.priceLinePattern) { draft = draft.copy(priceLinePattern = it) }
+            pick("卖价线", "ask", draft.askLine, CandlePriceRed) { draft = draft.copy(askLine = it) }
             pattern("卖价线", "ask", draft.askLinePattern) { draft = draft.copy(askLinePattern = it) }
         }
         if (failed) Text("保存失败，请重试", color = colors.Loss)
@@ -135,9 +154,14 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
                 emptyList(), 0, { "" }, {}, enabled = !busy, footer = {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         reset()
-                        Spacer(Modifier.weight(1f))
-                        TextButton(::dismiss, enabled = !busy) { Text("取消") }
-                        saveButton()
+                        if (workspaceDialogs) DialogActions(Modifier.weight(1f)) {
+                            DialogCancelButton(::dismiss, enabled = !busy) { Text("取消") }
+                            saveButton()
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                            TextButton(::dismiss, enabled = !busy) { Text("取消") }
+                            saveButton()
+                        }
                     }
                 }) { side ->
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = side).padding(bottom = 14.dp),
