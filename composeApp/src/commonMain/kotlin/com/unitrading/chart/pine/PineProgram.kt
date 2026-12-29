@@ -15,6 +15,11 @@ internal data class PineProgram(
     val usesRightEdge: Boolean = false, val libraryImports: Map<String?, Set<String>> = emptyMap(),
     val libraryLocations: List<PineLibraryLocation> = emptyList(), val libraryPrivateTypes: Set<String> = emptySet(),
 ) {
+    // Linked line ranges belong to the declaring source, independent of the caller's version.
+    private val otherVersion = libraryLocations.filter { it.version != version }
+    fun legacyAt(line: Int): Boolean =
+        if (otherVersion.isEmpty() || otherVersion.none { line in it.lines }) version == 5 else version != 5
+
     fun locate(error: PineException): PineException {
         if (error.library != null) return error
         val location = libraryLocations.firstOrNull { error.line in it.lines } ?: return error
@@ -22,7 +27,7 @@ internal data class PineProgram(
     }
 }
 
-internal data class PineLibraryLocation(val path: String, val lines: IntRange)
+internal data class PineLibraryLocation(val path: String, val lines: IntRange, val version: Int = 6)
 
 internal data class PineArg(val name: String?, val value: PineExpr)
 internal data class PineParameter(val name: String, val type: String?, val qualifier: String?, val default: PineExpr?, val line: Int)

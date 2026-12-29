@@ -1,0 +1,90 @@
+//@version=6
+// SPDX-License-Identifier: MPL-2.0
+// UniTrading 独立实现的 jdehorty MLExtensions/2 数值特征与过滤器子集，不包含上游源码。
+// https://www.tradingview.com/script/ia5ozyMF-MLExtensions/
+// 不包含配色、图表、回测与统计表接口。
+library("MLExtensions")
+
+export rescale(series float src, float oldMin, float oldMax, float newMin, float newMax) =>
+    float fraction = (src - oldMin) / math.max(oldMax - oldMin, 1e-9)
+    newMin + fraction * (newMax - newMin)
+
+export normalize(series float src, float min, float max) =>
+    var float lower = na
+    var float upper = na
+    if not na(src)
+        lower := math.min(nz(lower, src), src)
+        upper := math.max(nz(upper, src), src)
+    rescale(src, lower, upper, min, max)
+
+export n_rsi(series float src, simple int n1, simple int n2) =>
+    ta.ema(ta.rsi(src, n1), n2) / 100.0
+
+export n_cci(series float src, simple int n1, simple int n2) =>
+    normalize(ta.ema(ta.cci(src, n1), n2), 0.0, 1.0)
+
+export n_wt(series float src, simple int n1 = 10, simple int n2 = 11) =>
+    float residual = src - ta.ema(src, n1)
+    float deviation = ta.ema(math.abs(residual), n1)
+    float wave = ta.ema(residual / (0.015 * deviation), n2)
+    normalize(wave - ta.sma(wave, 4), 0.0, 1.0)
+
+// 方向移动指数使用传入的价格序列。正负方向指标共用的平滑真实波幅在比值中抵消。
+directionalSum(series float distance, simple int length) =>
+    var float acc = 0.0
+    acc := acc * (1.0 - 1.0 / length) + distance
+    acc
+
+export n_adx(series float highSrc, series float lowSrc, series float closeSrc, simple int n1) =>
+    float up = highSrc - nz(highSrc[1])
+    float down = nz(lowSrc[1]) - lowSrc
+    float positive = directionalSum(up > 0 and up > down ? up : 0.0, n1)
+    float negative = directionalSum(down > 0 and down > up ? down : 0.0, n1)
+    float refPrice = nz(closeSrc[1])
+    float spread = directionalSum(math.max(highSrc, refPrice) - math.min(lowSrc, refPrice), n1)
+    float dx = spread > 0 ? math.abs(positive - negative) / (positive + negative) : na
+    ta.rma(dx, n1)
+
+export filter_adx(series float src, simple int length, int adxThreshold, bool useAdxFilter) =>
+    float strength = n_adx(high, low, src, length)
+    not useAdxFilter or strength * 100 > adxThreshold
+
+export filter_volatility(simple int minLength, simple int maxLength, bool useVolatilityFilter) =>
+    float recent = ta.atr(minLength)
+    float baseline = ta.atr(maxLength)
+    not useVolatilityFilter or recent > baseline
+
+export regime_filter(series float src, float threshold, bool useRegimeFilter) =>
+    float velocity = 0.0
+    float width = 0.0
+    velocity := 0.8 * nz(velocity[1]) + 0.2 * (src - src[1])
+    width := 0.8 * nz(width[1]) + 0.1 * (high - low)
+    float ratio = math.abs(velocity / width)
+    float weight = 2.0 * ratio / (math.sqrt(16.0 + ratio * ratio) + ratio)
+    float estimate = 0.0
+    float prior = nz(estimate[1])
+    estimate := prior + weight * (src - prior)
+    float change = math.abs(estimate - estimate[1])
+    float trend = change / ta.ema(change, 200) - 1.0
+    not useRegimeFilter or trend >= threshold
+
+export tanh(series float src) =>
+    float decay = math.exp(-2.0 * math.abs(src))
+    math.sign(src) * (1.0 - decay) / (1.0 + decay)
+
+// UniTrading 的用户函数不允许在必填参数之前声明默认值。用重载兼容省略前置参数
+// 的命名调用。只指定一个波动率周期时请同时传入另一周期的默认值（1 或 10）。
+export filter_adx(int adxThreshold, bool useAdxFilter) =>
+    filter_adx(close, 14, adxThreshold, useAdxFilter)
+
+export filter_adx(series float src, int adxThreshold, bool useAdxFilter) =>
+    filter_adx(src, 14, adxThreshold, useAdxFilter)
+
+export filter_adx(simple int length, int adxThreshold, bool useAdxFilter) =>
+    filter_adx(close, length, adxThreshold, useAdxFilter)
+
+export filter_volatility(bool useVolatilityFilter) =>
+    filter_volatility(1, 10, useVolatilityFilter)
+
+export regime_filter(float threshold, bool useRegimeFilter) =>
+    regime_filter(ohlc4, threshold, useRegimeFilter)

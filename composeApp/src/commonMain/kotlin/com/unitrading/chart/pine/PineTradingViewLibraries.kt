@@ -2,11 +2,11 @@
 // If a copy of the MPL was not distributed with this file, you can obtain one at https://mozilla.org/MPL/2.0/.
 // This file contains adapted portions of TradingView Pine Script libraries.
 // © TradingView
-// Sources: https://www.tradingview.com/script/BICzyhq0-ta/ (versions 7, 8, 9, 11)
+// Sources: https://www.tradingview.com/script/BICzyhq0-ta/ (versions 7 through 12)
 //          https://www.tradingview.com/script/cZnSLls2-RelativeValue/ (version 2)
 //          https://www.tradingview.com/script/jDWyb5PG-TechnicalRating/ (version 3)
 //          https://www.tradingview.com/script/bzIRuGXC-ZigZag/ (versions 7 and 9)
-// Only the APIs needed by the bundled indicators and their dependencies are included.
+// The ta releases include independent implementations of the time-based APIs.
 // These Pine source excerpts are compiled by the same loader as local libraries.
 
 package com.unitrading.chart.pine
@@ -63,13 +63,9 @@ export averageAtTime(
     float result = historicalData.calcAverageByTime(time - newData.startTime)
 """.trimIndent()
 
-private val ta7 = """
-//@version=6
-library("ta")
-import TradingView/RelativeValue/2 as rv
-
+private fun taBase(modern: Boolean) = """
 export relativeVolume(
-     simple int  length,              simple string anchorTimeframe = "D",
+     simple int  length,              simple string anchorTimeframe = "${if (modern) "1D" else "D"}",
      simple bool isCumulative = true, simple bool   adjustRealtime  = true
  ) =>
     bool  anchor   = timeframe.change(anchorTimeframe)
@@ -77,37 +73,6 @@ export relativeVolume(
     float pastVol  = rv.averageAtTime(volume, length, anchorTimeframe, isCumulative)
     float volRatio = currVol / pastVol
     [currVol, pastVol, volRatio]
-""".trimIndent()
-
-private val ta8 = """
-//@version=6
-library("ta")
-
-upAndDownVolumeCalc() =>
-    float posVol = 0.0
-    float negVol = 0.0
-    var bool isBuyVolume = true
-    switch
-        close > open     => isBuyVolume := true
-        close < open     => isBuyVolume := false
-        close > close[1] => isBuyVolume := true
-        close < close[1] => isBuyVolume := false
-    if isBuyVolume
-        posVol += volume
-    else
-        negVol -= volume
-    [posVol, negVol, posVol + negVol]
-
-export requestUpAndDownVolume(string lowerTimeframe) =>
-    [posVolArray, negVolArray, _] = request.security_lower_tf(syminfo.tickerid, lowerTimeframe, upAndDownVolumeCalc())
-    float posVol = posVolArray.sum()
-    float negVol = negVolArray.sum()
-    [posVol, negVol, posVol + negVol]
-""".trimIndent()
-
-private val ta9 = """
-//@version=6
-library("ta")
 
 export ao(series float source = hl2, simple int shortLength = 5, simple int longLength = 34) =>
     float result = ta.sma(source, shortLength) - ta.sma(source, longLength)
@@ -148,20 +113,6 @@ export uo(simple int fastLen, simple int midLen, simple int slowLen) =>
     float avg2   = uoAverage(bp, tr, midLen)
     float avg3   = uoAverage(bp, tr, slowLen)
     float result = 100 * (4 * avg1 + 2 * avg2 + avg3) / 7
-""".trimIndent()
-
-private val ta11 = """
-//@version=6
-library("ta")
-
-export aroon(simple int length) =>
-    float aroonDown = 100 * (ta.lowestbars(low,   length + 1) + length) / length
-    float aroonUp   = 100 * (ta.highestbars(high, length + 1) + length) / length
-    [aroonUp, aroonDown]
-
-export chandelier(series int length, simple int atrLength, series float mult) =>
-    float atr = ta.atr(atrLength) * mult
-    [ta.highest(length) - atr, ta.lowest(length) + atr]
 
 ewma(series float source, series float alpha) =>
     if alpha < 0
@@ -172,11 +123,365 @@ ewma(series float source, series float alpha) =>
 export changePercent(series float newValue, series float oldValue) =>
     float result = 100 * (newValue - oldValue) / oldValue
 
-export ema2(series float source, series float length) =>
-    if length < 1
+export aroon(simple int length) =>
+    int window = ${if (modern) "length + 1" else "length"}
+    float aroonDown = 100 * (ta.lowestbars(low, window) + length) / length
+    float aroonUp   = 100 * (ta.highestbars(high, window) + length) / length
+    [aroonUp, aroonDown]
+
+smoothLength(series float length) =>
+    if ${modern} and length < 1
         runtime.error(str.format("Invalid length ({0}). The value must be greater than or equal to 1.", length))
-    float alpha  = 2.0 / (math.max(1.0, length) + 1.0)
-    float result = ewma(source, alpha)
+    math.max(1.0, length)
+
+export ema2(series float source, series float length) =>
+    ewma(source, 2.0 / (smoothLength(length) + 1.0))
+""".trimIndent()
+
+// Independent indicator formulas for the shared v7+ API. Keep source descriptions
+// separate from the release-specific smoother, Aroon and intrabar policies below.
+private val taAverages = """
+export dema(series float source, simple int length) =>
+    float baseline = ta.ema(source, length)
+    baseline + (baseline - ta.ema(baseline, length))
+
+export dema2(series float source, series float length) =>
+    float baseline = ema2(source, length)
+    baseline + (baseline - ema2(baseline, length))
+
+export tema(series float source, simple int length) =>
+    float one = ta.ema(source, length)
+    float two = ta.ema(one, length)
+    3.0 * (one - two) + ta.ema(two, length)
+
+export tema2(series float source, series float length) =>
+    float one = ema2(source, length)
+    float two = ema2(one, length)
+    3.0 * (one - two) + ema2(two, length)
+
+export trima(series float source, series int length) =>
+    int upper = math.ceil(0.5 * length)
+    ta.sma(ta.sma(source, upper), length + 1 - upper)
+
+generalizedDema(series float x, simple int n, simple float weight) =>
+    float base = ta.ema(x, n)
+    base + weight * (base - ta.ema(base, n))
+
+generalizedDema2(series float x, series float n, simple float weight) =>
+    float base = ema2(x, n)
+    base + weight * (base - ema2(base, n))
+
+export t3(series float source, simple int length, simple float vf = 0.7) =>
+    float one = generalizedDema(source, length, vf)
+    float two = generalizedDema(one, length, vf)
+    generalizedDema(two, length, vf)
+
+export t3Alt(series float source, series float length, simple float vf = 0.7) =>
+    float one = generalizedDema2(source, length, vf)
+    float two = generalizedDema2(one, length, vf)
+    generalizedDema2(two, length, vf)
+
+export rma2(series float source, series float length) =>
+    ewma(source, 1.0 / smoothLength(length))
+
+export atr2(series float length) =>
+    rma2(ta.tr(true), length)
+
+export frama(series float source, series int length) =>
+    int half = math.round(length * 0.5)
+    float width = ta.highest(half) - ta.lowest(half)
+    float full = (ta.highest(length) - ta.lowest(length)) / length
+    float dimension = math.log((width + width[half]) / (half * full)) / math.log(2.0)
+    ewma(source, math.exp(4.6 * (1.0 - dimension)))
+
+export rms(series float source, series int length) =>
+    math.sqrt(math.sum(source * source, length) / length)
+""".trimIndent()
+
+private val taOscillators = """
+export cagr(series int entryTime, series float entryPrice, series int exitTime, series float exitPrice) =>
+    float days = (exitTime - entryTime) / 86400000.0
+    days >= 1.0 ? 100.0 * (math.pow(exitPrice / entryPrice, 365.0 / days) - 1.0) : na
+
+export coppock(series float source, simple int longLength, simple int shortLength, simple int smoothLength) =>
+    ta.wma(ta.roc(source, shortLength) + ta.roc(source, longLength), smoothLength)
+
+export dm(simple int length) =>
+    float rises = ta.sma(math.max(0.0, ta.change(high)), length)
+    float drops = ta.sma(math.max(0.0, -ta.change(low)), length)
+    rises / (drops + rises)
+
+export eom(simple int length, simple int div = 10000) =>
+    float movement = ta.change(hl2) * (high - low)
+    ta.sma(movement * div / volume, length)
+
+export ft(series float source, simple int length) =>
+    float bottom = ta.lowest(source, length)
+    float width = ta.highest(source, length) - bottom
+    float stream = na
+    stream := 0.67 * nz(stream[1]) + 0.66 * ((source - bottom) / width - 0.5)
+    float z = math.abs(stream) > 0.99 ? math.sign(stream) * 0.999 : stream
+    float filtered = na
+    filtered := (math.log((1.0 + z) / (1.0 - z)) + nz(filtered[1])) * 0.5
+
+export ift(series float source) =>
+    float power = math.exp(source * 2.0)
+    (power - 1.0) / (power + 1.0)
+
+export ht(series float source) =>
+    float outer = source - nz(source[6])
+    float inner = nz(source[2]) - nz(source[4])
+    0.0962 * outer + 0.5769 * inner
+
+export kvo(simple int fastLen, simple int slowLen, simple int trigLen) =>
+    float impulse = volume * 100.0 * math.sign(ta.change(hlc3))
+    float difference = ta.ema(impulse, fastLen) - ta.ema(impulse, slowLen)
+    [difference, ta.ema(difference, trigLen)]
+
+export rwi(simple int length) =>
+    float scale = math.sqrt(length) * ta.atr(length)
+    [(high - nz(low[length])) / scale, (nz(high[length]) - low) / scale]
+
+export stc(series float source, simple int fast, simple int slow, simple int cycle, simple int d1, simple int d2) =>
+    float wave = ta.ema(source, fast) - ta.ema(source, slow)
+    float first = ta.ema(nz(fixnan(ta.stoch(wave, wave, wave, cycle))), d1)
+    float secondPass = ta.ema(nz(fixnan(ta.stoch(first, first, first, cycle))), d2)
+    math.min(100.0, math.max(0.0, secondPass))
+
+export trix(series float source, simple int length, simple int signalLength, simple bool exponential = true) =>
+    float twice = ta.ema(ta.ema(source, length), length)
+    float rate = ta.roc(ta.ema(twice, length), 1)
+    float lineValue = exponential ? ta.ema(rate, signalLength) : ta.sma(rate, signalLength)
+    [rate, lineValue, rate - lineValue]
+
+export vhf(series float source, simple int length) =>
+    float width = ta.highest(source, length) - ta.lowest(source, length)
+    width / math.sum(math.abs(ta.change(source)), length)
+
+export vi(simple int length) =>
+    float total = math.sum(ta.tr(true), length)
+    float positive = math.sum(math.abs(high - nz(low[1])), length)
+    float negative = math.sum(math.abs(low - nz(high[1])), length)
+    [positive / total, negative / total]
+
+directionRatio(series float weight, simple int period) =>
+    float signedWeight = weight * math.sign(ta.change(close))
+    100.0 * nz(ta.ema(signedWeight, period) / ta.ema(weight, period))
+
+export vzo(simple int length) =>
+    directionRatio(volume, length)
+
+export pzo(simple int length) =>
+    directionRatio(close, length)
+
+export szo(series float source, simple int length) =>
+    100.0 * tema(math.sign(ta.change(source)), length) / length
+
+export wpo(simple int length) =>
+    float phase = math.asin(close[1] / high)
+    ta.ema((2.0 * math.pi * math.sign(ta.change(close))) / phase, length)
+""".trimIndent()
+
+private val taChannels = """
+export donchian(series int length) =>
+    float ceiling = ta.highest(high, length)
+    float floorPrice = ta.lowest(low, length)
+    [ceiling, floorPrice, (ceiling + floorPrice) * 0.5]
+
+export highestSince(series bool cond, series float source = high) =>
+    var float peak = na
+    if cond or na(peak)
+        peak := source
+    else if source > peak
+        peak := source
+    peak
+
+export lowestSince(series bool cond, series float source = low) =>
+    var float trough = na
+    if cond or na(trough)
+        trough := source
+    else if source < trough
+        trough := source
+    trough
+
+trendBands(series float distance, simple bool wicks) =>
+    float top = hl2 + distance
+    float bottom = hl2 - distance
+    float lastTop = nz(top[1])
+    float lastBottom = nz(bottom[1])
+    float bullish = wicks ? high : close
+    float bearish = wicks ? low : close
+    if not (top < lastTop or bullish[1] > lastTop)
+        top := lastTop
+    if not (bottom > lastBottom or bearish[1] < lastBottom)
+        bottom := lastBottom
+    float level = na
+    int direction = 1
+    if not na(distance[1])
+        bool rising = level[1] == lastTop ? bullish > top : not (bearish < bottom)
+        direction := rising ? -1 : 1
+    level := direction > 0 ? top : bottom
+    [level, direction]
+
+export supertrend(series float factor, simple int atrLength, simple bool wicks = false) =>
+    trendBands(ta.atr(atrLength) * factor, wicks)
+
+export supertrend2(series float factor, series float atrLength, simple bool wicks = false) =>
+    trendBands(atr2(atrLength) * factor, wicks)
+
+fractalPeak(series float price, series int span) =>
+    float pivot = price[span]
+    bool valid = not na(pivot)
+    for stepIndex = 1 to span
+        if not (price[span - stepIndex] < pivot)
+            valid := false
+            break
+    if valid
+        int runLength = 0
+        for distance = 1 to span + 4
+            float older = price[span + distance]
+            if na(older) or older > pivot
+                break
+            runLength := older == pivot ? 0 : runLength + 1
+            if runLength == span
+                break
+        valid := runLength == span
+    valid
+
+export williamsFractal(series int period) =>
+    [fractalPeak(high, period), fractalPeak(-low, period)]
+""".trimIndent()
+
+private val taMomentum = """
+export macd2(series float source, series float fastLen, series float slowLen, series float sigLen) =>
+    float spread = ema2(source, fastLen) - ema2(source, slowLen)
+    float average = ema2(spread, sigLen)
+    [spread, average, spread - average]
+
+export ppo(series float source, simple int fastLen, simple int slowLen, simple int sigLen) =>
+    float percent = changePercent(ta.ema(source, fastLen), ta.ema(source, slowLen))
+    float average = ta.ema(percent, sigLen)
+    [percent, average, percent - average]
+
+export ppo2(series float source, series float fastLen, series float slowLen, series float sigLen) =>
+    float percent = changePercent(ema2(source, fastLen), ema2(source, slowLen))
+    float average = ema2(percent, sigLen)
+    [percent, average, percent - average]
+""".trimIndent()
+
+
+private fun taStops(legacy: Boolean) = """
+trailing(series float x, series float gap) =>
+    float current = nz(x, close)
+    float width = nz(gap, ta.tr(true))
+    var float upper = current
+    var float lower = current
+    var float threshold = 0.0
+    var bool upward = true
+    upper := math.max(current, upper)
+    lower := math.min(current, lower)
+    threshold := nz(upward ? math.max(threshold, upper - width) : math.min(threshold, lower + width), current)
+    upward := current >= threshold
+    bool previous = ${if (legacy) "bar_index == 0 or upward[1]" else "upward[1]"}
+    if previous != upward
+        upper := current
+        lower := current
+        threshold := upward ? current - width : current + width
+    [threshold, upward]
+
+export vStop(series float source, simple int atrLength, series float atrFactor = 1) =>
+    trailing(source, ta.atr(atrLength) * atrFactor)
+
+export vStop2(series float source, series float atrLength, series float atrFactor = 1) =>
+    trailing(source, atr2(atrLength) * atrFactor)
+""".trimIndent()
+
+private val taVolumeDirection = """
+upAndDownVolumeCalc() =>
+    float posVol = 0.0
+    float negVol = 0.0
+    var bool isBuyVolume = true
+    switch
+        close > open     => isBuyVolume := true
+        close < open     => isBuyVolume := false
+        close > close[1] => isBuyVolume := true
+        close < close[1] => isBuyVolume := false
+    if isBuyVolume
+        posVol += volume
+    else
+        negVol -= volume
+    [posVol, negVol, posVol + negVol]
+
+deltaCandle(series float net, series float peak, series float floorValue, series string cumulativePeriod) =>
+    var float endValue = na
+    bool reset = str.length(str.trim(cumulativePeriod)) == 0 or timeframe.change(cumulativePeriod)
+    float base = reset ? 0.0 : nz(endValue[1])
+    endValue := base + net
+    [base, base + peak, base + floorValue, endValue]
+""".trimIndent()
+
+private val taVolumeArrays = """
+export requestUpAndDownVolume(string lowerTimeframe) =>
+    [posVolArray, negVolArray, _] = request.security_lower_tf(syminfo.tickerid, lowerTimeframe, upAndDownVolumeCalc())
+    float posVol = posVolArray.sum()
+    float negVol = negVolArray.sum()
+    [posVol, negVol, posVol + negVol]
+
+export requestVolumeDelta(string lowerTimeframe, string cumulativePeriod = "") =>
+    [_, _, increments] = request.security_lower_tf(syminfo.tickerid, lowerTimeframe, upAndDownVolumeCalc())
+    float net = na
+    float peak = na
+    float floorValue = na
+    for increment in increments
+        net := nz(net) + increment
+        peak := math.max(nz(peak), net)
+        floorValue := math.min(nz(floorValue), net)
+    deltaCandle(net, peak, floorValue, cumulativePeriod)
+""".trimIndent()
+
+// In v10+ accumulate inside the requested timeframe, resetting at the chart
+// boundary. The last intrabar carries the totals for its whole chart bar.
+private val taVolumeTotals = """
+barVolumes() =>
+    [up, down, _] = upAndDownVolumeCalc()
+    var float runningUp = 0.0
+    var float runningDown = 0.0
+    var float maxDelta = 0.0
+    var float minDelta = 0.0
+    if timeframe.change(timeframe.main_period)
+        runningUp := 0.0
+        runningDown := 0.0
+        maxDelta := 0.0
+        minDelta := 0.0
+    runningUp += up
+    runningDown += down
+    float total = runningUp + runningDown
+    maxDelta := math.max(maxDelta, total)
+    minDelta := math.min(minDelta, total)
+    [runningUp, runningDown, total, maxDelta, minDelta]
+
+checkResolution(series string lowerTimeframe) =>
+    if timeframe.in_seconds(lowerTimeframe) > timeframe.in_seconds(timeframe.main_period)
+        runtime.error("The requested timeframe must not exceed the chart timeframe.")
+    lowerTimeframe
+
+export requestUpAndDownVolume(series string lowerTimeframe) =>
+    [up, down, net, _, _] = request.security(syminfo.tickerid, checkResolution(lowerTimeframe), barVolumes())
+    [up, down, net]
+
+export requestVolumeDelta(series string lowerTimeframe, series string cumulativePeriod = "") =>
+    [_, _, net, peak, floorValue] = request.security(syminfo.tickerid, checkResolution(lowerTimeframe), barVolumes())
+    deltaCandle(net, peak, floorValue, cumulativePeriod)
+""".trimIndent()
+
+private val taModern = """
+export chandelier(series int length, simple int atrLength, series float mult) =>
+    float atr = ta.atr(atrLength) * mult
+    [ta.highest(length) - atr, ta.lowest(length) + atr]
+
+export chandelier2(series int length, series float atrLength, series float mult) =>
+    float width = atr2(atrLength) * mult
+    [ta.highest(length) - width, ta.lowest(length) + width]
 
 export er(series float source, series int length) =>
     float absChange  = math.abs(ta.change(source, length))
@@ -195,9 +500,6 @@ export pmo(series float source, series float length1, series float length2, seri
     float signal = ema2(pmo, sigLen)
     [pmo, signal]
 
-export rms(series float source, series int length) =>
-    float result = math.sqrt(math.sum(math.pow(source, 2), length) / length)
-
 export specialK(series float source, series int sigLen1, series int sigLen2) =>
     float sk = (
                   ta.sma(ta.roc(source, 10), 10) + ta.sma(ta.roc(source,  40),  50) + ta.sma(ta.roc(source, 195), 130)
@@ -213,6 +515,23 @@ export ulcerIndex(series float source, series int length) =>
     float drawdown = changePercent(source, highest)
     float result   = rms(drawdown, length)
 """.trimIndent()
+
+// v9 migrated to Pine v6 and RelativeValue/3. v11 changed the Aroon window,
+// minimum smoothing lengths and default day spelling, and added seven exports.
+private fun taRelease(version: Int): String = buildList {
+    add("//@version=6\nlibrary(\"ta\")\nimport TradingView/RelativeValue/${if (version < 9) 2 else 3} as rv")
+    add(taBase(modern = version >= 11))
+    add(taAverages)
+    add(taOscillators)
+    add(taChannels)
+    add(taStops(legacy = version < 9))
+    if (version >= 8) {
+        add(taVolumeDirection)
+        add(if (version < 10) taVolumeArrays else taVolumeTotals)
+    }
+    if (version >= 11) add(taModern)
+    if (version >= 12) add(taMomentum)
+}.joinToString("\n\n")
 
 private val technicalRating3 = """
 //@version=6
@@ -819,11 +1138,13 @@ export newInstance(Settings settings = na) =>
 
 internal val pineBundledLibraries = mapOf(
     "TradingView/RelativeValue/2" to relativeValue2,
-    "TradingView/ta/7" to ta7,
-    "TradingView/ta/8" to ta8,
-    "TradingView/ta/9" to ta9,
-    "TradingView/ta/11" to ta11,
+    "TradingView/ta/7" to taRelease(7),
+    "TradingView/ta/8" to taRelease(8),
+    "TradingView/ta/9" to taRelease(9),
+    "TradingView/ta/10" to taRelease(10),
+    "TradingView/ta/11" to taRelease(11),
+    "TradingView/ta/12" to taRelease(12),
     "TradingView/TechnicalRating/3" to technicalRating3,
     "TradingView/ZigZag/7" to zigZag7,
     "TradingView/ZigZag/9" to zigZag9,
-)
+) + pineOfficialAdditions

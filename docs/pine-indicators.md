@@ -24,7 +24,7 @@ Pine 设置顶部的搜索框和 **仅看已修改** 只筛选当前页。输入
 
 - 没有识别出版本差异的简单脚本会生成 v6 草稿。编译通过仍需核对图形和信号。
 - 对含条件、历史引用、请求或循环等版本差异的脚本，编辑器在原版本行写入 `// unitrading:compat-v5`，保留 v5 声明和行号。重新加载时按 v5 兼容模式编译。该模式支持数值条件、布尔缺失值、逻辑运算两侧求值、计数循环固定终点和常量整数除法。动态请求默认关闭，可以在 `indicator()` 中显式启用。v6 脚本仍使用原有语义。
-- 转换范围限于本地支持的指标语法。涉及策略、外部库和旧式 `transp` 参数时会给出处理提示。混合版本的库、对象和复杂重载需要逐项核实。可对照 [TradingView 的版本迁移说明](https://www.tradingview.com/pine-script-docs/migration-guides/to-pine-version-6/) 检查旧脚本。
+- 转换范围限于本地支持的指标语法。策略和旧式 `transp` 参数仍需手动处理。含 `import` 的指标保留 v5 兼容标记。库源码按各自的版本处理。复杂重载和对象行为需要逐项核实。可对照 [TradingView 的版本迁移说明](https://www.tradingview.com/pine-script-docs/migration-guides/to-pine-version-6/) 检查旧脚本。
 
 ## 动态请求与可选参数
 
@@ -72,7 +72,25 @@ fill(upper, lower, color.new(color.blue, 90))
 
 ## 导入 Pine 库
 
-添加、导入、编辑或恢复指标时，应用会读取指标及各个库的 `import`，从本地和随应用提供的库包解析精确版本，再校验脚本和输入。库包中的 `PineCoders/ConditionalAverages/1` 可离线安装，原始导入路径仍为 `/1`。添加时，编译成功的指标源码和新增库会一起保存到本机目录。编辑、恢复和撤销在校验成功后提交图表配置。缺少的版本会和引用位置一起显示。
+添加、导入、编辑或恢复指标时，应用会读取指标及各个库的 `import`，从本地和随应用提供的库包解析精确版本，再校验脚本和输入。添加时，编译成功的指标源码和新增库会一起保存到本机目录。编辑、恢复和撤销在校验成功后提交图表配置。缺少的版本会和引用位置一起显示。
+
+当前随应用提供 23 个版本入口。下表列出支持的范围。部分库提供常用函数的兼容实现，具体参数和返回值可通过[库函数数值对照](pine-library-comparison.md)检查。
+
+| 导入路径前缀 | 可用版本 | 主要功能 |
+| --- | --- | --- |
+| `TradingView/ta` | 7、8、9、10、11、12 | 均线、振荡器、波动率及趋势工具。8 起提供低周期成交量函数，12 增加 MACD、PPO 等 |
+| `TradingView/RelativeValue` | 2、3、4 | 分段累计和同期均值 |
+| `TradingView/RiskMetrics` | 2、3 | 收益序列和风险指标 |
+| `TradingView/ValueAtTime` | 1、2 | 按时间戳或相对时间读取历史值 |
+| `TradingView/Color` | 2 | 颜色转换与对比度 |
+| `TradingView/TechnicalRating`、`TradingView/ZigZag` | 分别为 3 和 7、9 | 技术评级和转折点 |
+| `PineCoders/ConditionalAverages` | 1、2 | 条件均值和时间窗口统计 |
+| `PineCoders/Time`、`PineCoders/VisibleChart` | 分别为 4 和 5 | 计时、UTC 格式化和可见区间 OHLCV |
+| `jdehorty/KernelFunctions`、`jdehorty/MLExtensions` | 均为 2 | 核函数、特征归一化和过滤器。调用 `filter_volatility` 时请同时提供两个周期或同时使用默认值 |
+
+库路径末尾的数字指定库的发布版本。源码首行的 `//@version` 指定 Pine 语言版本。导入 v5 库和 v6 库时，布尔值、常量整数除法、数组负索引和计数循环按各自的源码版本处理。v5 库如果在函数内使用请求，需要显式声明 `library(..., dynamic_requests = true)`。指标本身的请求限制仍适用。
+
+同名库的多个版本可用不同别名并存。缺失依赖会显示导入链和行号。若本地源码与内置库的同一版本冲突，请把本地副本另存到新路径并更新引用。引擎不会自动覆盖本地文件。不同图表可以复用编译结果，各自保留输入、数组和历史状态。改动无关库不会清空当前指标的编译缓存。
 
 在 **指标 → Pine 库** 补齐缺失版本。填写 `作者/库名/版本`，粘贴源码或导入 `.pine`、`.txt` 文件，再点 **编译并保存**。版本号使用正整数，`library()` 声明的库名应与路径一致。
 

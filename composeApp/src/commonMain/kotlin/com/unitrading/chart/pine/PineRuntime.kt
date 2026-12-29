@@ -520,7 +520,7 @@ internal class PineRuntime(
     private var functions = PineFunctions(instrument.tickSize / factor,
         (instrument.priceDecimals - instrument.tickSize.toString().takeLastWhile { it == '0' }.length).coerceIn(0, 10))
     private var objects = PineObjects(script.lineLimit, script.labelLimit, script.boxLimit, script.polylineLimit)
-    private var arrays = PineArrays(objects, script.program.version, script.userTypes)
+    private var arrays = PineArrays(objects, script.program, script.userTypes)
     private var records = PineRecords()
     private var textFormats: PineTextFormats? = null
     private var collections = PineCollections(objects)
@@ -1164,7 +1164,7 @@ internal class PineRuntime(
                                 evaluateLoop(initializer.loop, scope, oneIteration = true) else eval(initializer, scope, temporaryArray = temporaryArray)
                             if (series.intrabar) rememberIntrabarBacking(value, statement.line)
                             val initial = if (value === NoBranch) null else value
-                            series.set(bar, legacyBoolean(series.isBoolean, initial), charge)
+                            series.set(bar, legacyBoolean(series.isBoolean, initial, statement.line), charge)
                         }
                     }
                     if (statement.intrabar && !series.numeric && !hasIntrabarReferenceCollections && needsIntrabarSeeds()) {
@@ -1184,7 +1184,7 @@ internal class PineRuntime(
                         if (returnsValue) boxedNumber(next) else NoBranch
                     } else {
                         val value = eval(statement.value, scope)
-                        val next = if (statement.operator == ":=") legacyBoolean(series.isBoolean, value) else pineBinary(series.get(bar), statement.operation, value, statement.line, charge)
+                        val next = if (statement.operator == ":=") legacyBoolean(series.isBoolean, value, statement.line) else pineBinary(series.get(bar), statement.operation, value, statement.line, charge)
                         if (series.intrabar) rememberIntrabarBacking(next, statement.line)
                         series.set(bar, next, charge)
                         next
@@ -1250,13 +1250,13 @@ internal class PineRuntime(
         return result
     }
 
-    private fun legacyBoolean(boolean: Boolean, value: Any?): Any? =
-        if (boolean && script.program.version == 5 && value is Double)
+    private fun legacyBoolean(boolean: Boolean, value: Any?, line: Int): Any? =
+        if (boolean && script.program.legacyAt(line) && value is Double)
             if (value.isNaN()) null else value != 0.0
         else value
 
     private fun condition(value: Any?, line: Int): Boolean {
-        if (script.program.version >= 6 && value !is Boolean) throw PineException("需要 bool 条件", line)
+        if (!script.program.legacyAt(line) && value !is Boolean) throw PineException("需要 bool 条件", line)
         return pineTruth(value, line)
     }
 
@@ -1344,7 +1344,7 @@ internal class PineRuntime(
             if (oneIteration) break
             index += if (ascending) step else -step
             // v5 captured the inclusive end once, even if the body resized its source array.
-            if (script.program.version == 5) continue
+            if (script.program.legacyAt(statement.line)) continue
             to = if (arrayBound == null) pineNumber(eval(statement.to, parent), statement.line) else {
                 // Read the variable again because the body can resize or replace the array.
                 activeLine = arrayBound.line
@@ -1449,11 +1449,11 @@ internal class PineRuntime(
             is PineExpr.LoopValue -> charged(expr.line) { evaluateLoop(expr.loop, scope).let { if (it === NoBranch) null else it } }
             is PineExpr.IfValue -> charged(expr.line) {
                 val result = conditional(expr.conditional, scope)
-                if (result !== NoBranch) result else if (script.program.version >= 6 && "${scope.key}:${expr.line}" in script.booleanConditionalSites) false else null
+                if (result !== NoBranch) result else if (!script.program.legacyAt(expr.line) && "${scope.key}:${expr.line}" in script.booleanConditionalSites) false else null
             }
             is PineExpr.SwitchValue -> charged(expr.line) {
                 val result = conditional(expr.conditional, scope)
-                if (result !== NoBranch) result else if (script.program.version >= 6 && "${scope.key}:${expr.line}" in script.booleanConditionalSites) false else null
+                if (result !== NoBranch) result else if (!script.program.legacyAt(expr.line) && "${scope.key}:${expr.line}" in script.booleanConditionalSites) false else null
             }
             is PineExpr.History -> charged(expr.line) { history(expr, scope) }
         }
@@ -1464,7 +1464,7 @@ internal class PineRuntime(
             val left = evalNumber(expr.left, scope)
             val right = evalNumber(expr.right, scope)
             if (expr.arithmetic) return expr.arithmeticResult(left, right)
-            if (script.program.version == 5 && (left.isNaN() || right.isNaN())) return null
+            if (script.program.legacyAt(expr.line) && (left.isNaN() || right.isNaN())) return null
             return numericComparison(left, expr.operator, right, expr.line)
         }
         val left = eval(expr.left, scope)
@@ -1472,7 +1472,7 @@ internal class PineRuntime(
             "and", "or" -> {
                 val first = condition(left, expr.line)
                 // v5 evaluates both operands; v6 only evaluates the right when needed.
-                val evaluateRight = script.program.version < 6 || if (expr.operator == "and") first else !first
+                val evaluateRight = script.program.legacyAt(expr.line) || if (expr.operator == "and") first else !first
                 val second = if (evaluateRight) condition(eval(expr.right, scope), expr.line) else false
                 if (expr.operator == "and") first && second else first || second
             }
@@ -1526,7 +1526,7 @@ internal class PineRuntime(
         }
         val index = historyIndex(expr, scope)
         val previous = if (index < 0) null else if (value is PineExpr.Name) name(value, scope, index) else series?.get(index)
-        return previous ?: if (series?.isBoolean == true && script.program.version >= 6) false else unavailableHistory(value, scope)
+        return previous ?: if (series?.isBoolean == true && !script.program.legacyAt(expr.line)) false else unavailableHistory(value, scope)
     }
 
     private fun historyIndex(expr: PineExpr.History, scope: Scope): Int {
@@ -1540,7 +1540,7 @@ internal class PineRuntime(
     }
 
     private fun unavailableHistory(value: PineExpr, scope: Scope): Any? =
-        if (script.program.version >= 6 && value is PineExpr.Name &&
+        if (!script.program.legacyAt(value.line) && value is PineExpr.Name &&
             (scope.variable(value.path)?.isBoolean == true || value.path in pineSeriesBooleanMarkets ||
                 value.path in pineSimpleBooleanMarkets)) false else null
 
@@ -1945,7 +1945,7 @@ internal class PineRuntime(
             }
         }
         return CallBinding(CallPlan(call.id, name, PineArgumentLayout(names), function, if (function == null) "" else "call:${call.id}",
-            (script.program.version >= 6 || name == "nz") && site in script.booleanCallSites,
+            (!script.program.legacyAt(call.line) || name == "nz") && site in script.booleanCallSites,
             script.userTypes[name.substringBeforeLast('.', "")], name.endsWith(".copy"),
             script.arrayConstructTypes[site], name in pineArrayReaders, builtin,
             if (site in script.integerPlotOffsets) names.indexOf("offset") else -1, script.taCalls[site],
@@ -2157,8 +2157,8 @@ internal class PineRuntime(
             val parameter = fn.parameters[index]
             val raw = if (slots[index] >= 0) args.valueAt(slots[index])
                 else eval(parameter.default ?: throw PineException("缺少参数 ${parameter.name}", line), this.scope)
-            val value = legacyBoolean(parameter.type == "bool", raw)
-            validateParameter(parameter.name, parameter.type, value, line)
+            val value = legacyBoolean(parameter.type == "bool", raw, parameter.line)
+            validateParameter(parameter.name, parameter.type, value, parameter.line)
             val variable = variables[index] ?: local.declare(parameter.name) {
                 val history = parameter.name in local.historyVariables
                 val scalar = parameter.type == "bool" || parameter.type == "string" || parameter.type == "color"
@@ -2369,7 +2369,7 @@ internal class PineRuntime(
 
     private fun validateParameter(name: String, type: String?, value: Any?, line: Int) {
         if (type == null) return
-        val valid = if (pineNa(value)) type != "bool" || script.program.version == 5 else when {
+        val valid = if (pineNa(value)) type != "bool" || script.program.legacyAt(line) else when {
             type == "float" -> value is Double
             type == "int" -> value is Double && value.isFinite() && value % 1.0 == 0.0
             type == "bool" -> value is Boolean

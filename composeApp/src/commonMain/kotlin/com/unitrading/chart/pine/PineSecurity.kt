@@ -832,7 +832,7 @@ private class PineSecurityDependencies(private val script: PineScript) {
                 if (!expr.isMethod && name == "request.footprint")
                     throw PineException("跨周期表达式暂不支持足迹请求", expr.line)
                 if (!expr.isMethod && (name in pineRequestSignatures || name in pineFinancialRequests)) {
-                    if (script.program.version < 6) throw PineException("嵌套行情请求需要 Pine v6", expr.line)
+                    if (script.program.legacyAt(expr.line)) throw PineException("嵌套行情请求需要 Pine v6", expr.line)
                     nested = true
                 }
                 if (binding?.function == null && (name in pineObjectSignatures || name in pineTableSignatures))

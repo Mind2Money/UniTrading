@@ -1,0 +1,23 @@
+//@version=6
+// SPDX-License-Identifier: MPL-2.0
+// UniTrading 独立实现的 PineCoders Time/4 计时与 UTC 格式化子集，不包含上游源码。
+// https://www.tradingview.com/script/tyeeNU9I-Time/
+library("Time")
+
+// varip 保留同一根实时 K 线多次更新之间的起点。
+export secondsSince(series bool cond, series bool resetCond = barstate.isnew) =>
+    varip int startTime = na
+    if not cond
+        startTime := na
+    else if resetCond or na(startTime)
+        startTime := timenow
+    na(startTime) ? na : int((timenow - startTime) / 1000)
+
+export formattedTime(series float timeInMs, series string format = "HH:mm:ss") =>
+    str.format_time(int(timeInMs), format, "UTC")
+
+export formattedDate(series float timeInMs, series string format = "yyyy-MM-dd") =>
+    str.format_time(int(timeInMs), format, "UTC")
+
+export formattedDay(series float timeInMs, series string format = "EEEE") =>
+    str.format_time(int(timeInMs), format, "UTC")

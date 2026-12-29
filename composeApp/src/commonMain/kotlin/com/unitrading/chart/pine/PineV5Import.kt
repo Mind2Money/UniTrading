@@ -1,7 +1,7 @@
 package com.unitrading.chart.pine
 
 // Keep the Pine version truthful on export. A v5 source cannot silently enter the
-// legacy interpreter when an old layout is restored or a library is installed.
+// legacy interpreter when an old layout is restored. Versioned library imports are parsed separately.
 internal const val PINE_V5_MARKER = "// unitrading:compat-v5"
 private val v5Line = Regex("""(?m)^[ \t\uFEFF]*//@version[ \t]*=[ \t]*5[ \t]*(?://[^\r\n]*)?$""")
 internal fun offersPineV5Import(source: String): Boolean {
@@ -28,13 +28,15 @@ internal fun preparePineV5Import(source: String): PineV5Import {
     val lexer = PineLexer(source, importingV5 = true)
     val tokens = lexer.lex()
     if (lexer.version != 5 || lexer.compatibilityMarker) throw PineException("请选择尚未转换的 Pine v5 指标", 1)
+    val hasIndicator = tokens.indices.any { tokens[it].isSyntax("indicator") && tokens.getOrNull(it + 1)?.isSyntax("(") == true }
     val notes = linkedMapOf<String, Int>()
     for ((index, token) in tokens.withIndex()) {
         if (token.kind != Kind.WORD && token.kind != Kind.SYMBOL) continue
         val reason = when (token.text) {
             "strategy", "library" -> if (tokens.getOrNull(index + 1)?.isSyntax("(") == true)
                 token.fail("v5 导入仅支持 indicator() 指标，不能转换策略或库") else null
-            "import" -> token.fail("v5 导入暂不支持外部库，请先按库版本检查并转换为 v6")
+            "import" -> if (hasIndicator) "分开处理指标和依赖库的 Pine 版本"
+                else token.fail("导入库的 v5 指标需要 indicator() 声明")
             "transp" -> if (tokens.getOrNull(index + 1)?.isSyntax("=") == true && tokens.getOrNull(index - 1)?.isSyntax(",") == true)
                 token.fail("请将 transp 参数改写为 color.new(颜色, 透明度) 后再转换") else null
             "and", "or" -> "逻辑运算两侧均求值"

@@ -196,19 +196,22 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
     }
     fun save() {
         if (saving || pineFailure != null) return
-        val pending = candidate ?: return
+        // Preview compilation can rebind the inputs before the next recomposition.
+        // Take the source and its overrides from the same draft at click time.
         val submitted = draft
+        val pending = submitted.toConfig() ?: return
+        val submittedSource = submitted.pineSource ?: DEFAULT_PINE_SOURCE
         val previous = preview
-        val needsBinding = isPine && previewSource != source && draft.pineSource != config.pineSource
+        val needsBinding = isPine && previewSource != submittedSource && submitted.pineSource != config.pineSource
         val pine = isPine && (pending.pineSource != config.pineSource || pending.pineInputs != config.pineInputs)
         savePhase = if (pine) IndicatorSavePhase.CHECKING_PINE else IndicatorSavePhase.SAVING
         scope.launch {
             try {
                 // Saving during debounce must use the submitted source, not a preview still in flight.
                 val next = if (!needsBinding) pending else {
-                    val compiled = try { controller.pineLibrary.compileDraft(source, pineLibraries) }
+                    val compiled = try { controller.pineLibrary.compileDraft(submittedSource, pineLibraries) }
                     catch (bad: PineException) {
-                        pineFailure = if (licensed) "社区指标运行失败" else bad.message
+                        pineFailure = if (submittedSource.startsWith(LICENSED_PINE)) "社区指标运行失败" else bad.message
                         return@launch
                     }
                     submitted.rebindPine(previous, compiled).toConfig() ?: run {

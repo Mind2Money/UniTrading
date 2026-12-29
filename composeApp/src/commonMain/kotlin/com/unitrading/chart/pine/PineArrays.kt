@@ -140,7 +140,7 @@ internal class PineArray(val type: String, values: MutableList<Any?>, val readOn
 }
 
 /** Array references and their contents are isolated to one indicator replay. */
-internal class PineArrays(private val objects: PineObjects, private val version: Int,
+internal class PineArrays(private val objects: PineObjects, private val program: PineProgram,
     private val types: Map<String, PineStmt.TypeDef>) {
     private var allocations = 0
     private var elements = 0
@@ -167,7 +167,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
 
     /** Preserve aliases while separating mutable array contents across realtime forks. */
     fun checkpoint(newObjects: PineObjects, metrics: PineExecutionMetrics? = null): Pair<PineArrays, Map<PineArray, PineArray>> {
-        val copy = PineArrays(newObjects, version, types)
+        val copy = PineArrays(newObjects, program, types)
         copy.allocations = allocations
         copy.elements = elements
         copy.requestedAllocations = requestedAllocations
@@ -260,7 +260,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
 
     private fun checkedIndex(values: List<Any?>, args: PineArgs, allowEnd: Boolean): Int {
         val requested = args.integer("index", 0, -MAX_ARRAY_SIZE, MAX_ARRAY_SIZE)
-        if (requested < 0 && version < 6) args.error("Pine v5 数组索引不能为负数")
+        if (requested < 0 && program.legacyAt(args.line)) args.error("Pine v5 数组索引不能为负数")
         val actual = if (requested < 0) values.size + requested else requested
         if (actual < 0 || actual > values.size || (!allowEnd && actual == values.size)) args.error("数组索引 $requested 超出范围（数量 ${values.size}）")
         return actual
@@ -293,7 +293,7 @@ internal class PineArrays(private val objects: PineObjects, private val version:
         if (name.startsWith("array.new<")) {
             val type = name.substringAfter('<').substringBefore('>')
             val size = args.integer("size", 0, 0, MAX_ARRAY_SIZE)
-            val initial = if (!args.has("initial_value") && type == "bool" && version >= 6) false else args["initial_value"]
+            val initial = if (!args.has("initial_value") && type == "bool" && !program.legacyAt(args.line)) false else args["initial_value"]
             validate(type, initial, args)
             if (++allocations > MAX_ARRAY_ALLOCATIONS || elements + size > MAX_ARRAY_ELEMENTS) args.error("数组总量超过限制")
             elements += size

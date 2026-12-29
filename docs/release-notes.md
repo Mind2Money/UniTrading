@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 扩充离线 Pine 库，支持导入 TradingView/ta 第 7 至 12 版及更多社区库的常用函数。指标与依赖库可分别使用 v5 或 v6 语义。缺少库时显示完整引用路径。
+- 多张图表可按实际使用的库版本和源码共享编译结果。快速保存时保留源码行号变动后的输入设置。
 - 加快多周期 Pine 指标的实时更新和收线计算，复用已确认的数据、周月线和部分函数计算结果。性能面板显示重算原因、请求耗时与缓存占用估算。
 - 优化 Pine 低周期请求和自绘 K 线的实时更新，减少重复计算和内存分配。多图表可共享只读行情和预热历史。
 - 优化密集标记和表格绘制。Pine 性能面板新增计算 P95、调度与准备时间、执行根数、缓存统计和受支持桌面环境下的内存分配量。
@@ -12,6 +14,8 @@
 
 ## English
 
+- Added offline support for common functions from TradingView/ta releases 7 through 12 and more community libraries. Indicators and libraries can use different Pine v5 and v6 semantics. Missing dependencies now show their import chain.
+- Charts reuse compiled scripts when the source and all imported libraries match. Quick saves retain Pine inputs after source lines move.
 - Improved live updates and bar closes for multi-timeframe Pine indicators by reusing confirmed data, calendar bars and eligible function results. The performance panel now shows update reasons, request timing and estimated cache usage.
 - Reduced repeated calculations and allocations for Pine lower-timeframe requests and custom candles. Charts on the same feed can share read-only market snapshots and warm-up history.
 - Improved rendering of dense markers and tables. The Pine performance panel now shows P95 calculation time, scheduling and preparation time, bars evaluated, cache statistics and memory allocated in KiB on supported desktop runtimes.

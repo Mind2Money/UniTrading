@@ -362,13 +362,16 @@ private class PineCompiler(
                 calculatedBars.toString(), min = 0.0, max = Int.MAX_VALUE.toDouble(), step = 1.0, line = first.line,
                 tooltip = pineCalculationHelp, group = "Calculation"))
         }
-        return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), overlay,
+        // Uncalled library exports must not invalidate replay checkpoints.
+        val executable = if (program.libraryLocations.isEmpty()) program else program.copy(
+            usesWallClock = typeAnalysis.usesWallClock, usesRightEdge = typeAnalysis.usesRightEdge)
+        return PineScript(executable, args.text("shorttitle").trim().ifEmpty { title }.take(96), overlay,
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
             args.integer("max_boxes_count", 50, 1, 500), args.integer("max_polylines_count", 50, 1, 100),
             arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
             typeAnalysis.callBindings, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
-            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, program.usesWallClock,
+            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, executable.usesWallClock,
             temporaryArrayCalls.toSet(), declaredTimeframe, timeframeGaps, typeAnalysis.usesRequestBarLimit,
             maxOf(variables, typeAnalysis.runtimeVariables), calculatedBars,
             securityCaptures = typeAnalysis.securityCaptures, integerHistoryOffsets = typeAnalysis.integerHistoryOffsets,
@@ -561,7 +564,7 @@ private class PineCompiler(
         block(statement.elseBranch, Scope(scope))
     }
 
-    private val constants = PineStaticValues(arguments, enumValues, globalConstants, legacy = program.version == 5)
+    private val constants = PineStaticValues(arguments, enumValues, globalConstants, program = program)
     private fun staticInput(expr: PineExpr): Any? = constants.staticInput(expr)
 
     private fun registerInputs(variable: String, initializer: PineExpr) {

@@ -21,7 +21,21 @@ internal class PineCompileCache(private val maxEntries: Int = 32, private val ma
         licensedId(source)?.let { id ->
             return activePineLicenses.value?.resolve(id) ?: unavailablePine()
         }
-        val key = Source(source, if ("import" in source) libraries.toMap() else emptyMap())
+        // Fast hits need no lexing. Compare exact bodies, never just version numbers or hashes.
+        val imports = "import" in source
+        if (imports) mutex.withLock {
+            val match = programs.keys.firstOrNull { key ->
+                key.text == source && key.libraries.all { (path, body) ->
+                    (libraries[path] ?: pineBundledLibraries[path]) == body
+                }
+            }
+            if (match != null) {
+                val hit = programs.remove(match)!!
+                programs[match] = hit
+                return hit.code
+            }
+        }
+        val key = Source(source, if (imports) pineCompileDependencies(source, libraries) else emptyMap())
         var owner = false
         val pending = mutex.withLock {
             programs.remove(key)?.let { hit ->
@@ -40,9 +54,7 @@ internal class PineCompileCache(private val maxEntries: Int = 32, private val ma
         withContext(NonCancellable) {
             mutex.withLock {
                 result.getOrNull()?.let { program ->
-                    val cost = source.length + program.program.libraryLocations.sumOf {
-                        (pineBundledLibraries[it.path] ?: key.libraries[it.path]).orEmpty().length
-                    }
+                    val cost = source.length + key.libraries.values.sumOf { it.length }
                     if (cost <= maxCharacters && maxEntries > 0) {
                         programs[key] = Compiled(program, cost)
                         characters += cost

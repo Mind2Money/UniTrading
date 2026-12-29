@@ -8,7 +8,7 @@ internal class PineStaticValues(
     private val enumValues: Map<String, PineEnumValue>,
     private val globalConstants: Map<String, Any?>,
     private val inputs: Map<Int, Any?> = emptyMap(),
-    private val legacy: Boolean = false,
+    private val program: PineProgram,
 ) {
     // input defaults and indicator arguments are inspected before type checking.
     private val constantInts = mutableSetOf<String>()
@@ -21,7 +21,7 @@ internal class PineStaticValues(
         else -> false
     }
     fun rememberType(declaration: PineStmt.Declare) {
-        if (legacy && (declaration.declaredType == "int" ||
+        if (program.legacyAt(declaration.line) && (declaration.declaredType == "int" ||
             declaration.declaredType == null && integer(declaration.initializer))) constantInts.add(declaration.name)
     }
 
@@ -52,7 +52,7 @@ internal class PineStaticValues(
                         expr.operator == "and" || expr.operator == "or" -> if (left is Boolean && right is Boolean) right else DynamicInput
                         else -> try {
                             val value = pineBinary(left, expr.operator, right, expr.line) { }
-                            if (legacy && expr.operator == "/" && integer(expr) && value is Double)
+                            if (program.legacyAt(expr.line) && expr.operator == "/" && integer(expr) && value is Double)
                                 kotlin.math.truncate(value) else value
                         } catch (_: PineException) {
                             DynamicInput

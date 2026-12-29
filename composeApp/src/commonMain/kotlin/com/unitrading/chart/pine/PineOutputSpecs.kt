@@ -22,7 +22,7 @@ internal fun PineScript.outputSpecs(overrides: Map<String, String>): List<PineOu
     val scalar = inputs.filterNot { it.kind == PineInputKind.SOURCE || it.key == PINE_CALCULATED_BARS_INPUT }
         .associate { it.callId to (it.parse(overrides[it.key] ?: it.defaultValue) ?: DynamicInput) }
     val globals = mutableMapOf<String, Any?>()
-    val evaluator = PineStaticValues(arguments, enumValues, globals, scalar, legacy = program.version == 5)
+    val evaluator = PineStaticValues(arguments, enumValues, globals, scalar, program = program)
     for (statement in program.statements) {
         when (statement) {
             is PineStmt.Declare -> {
