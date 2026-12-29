@@ -79,7 +79,7 @@ internal fun CopyLeaderChooser(
                         style = type.titleMedium, fontWeight = FontWeight.SemiBold)
                     ActionIcon(AppIcons.Close, t("关闭", "Close"), "copy-leaders-close", Modifier.size(32.dp), onClick = close)
                 }
-                Text(t("${groups.size} 个跟单组正在运行，请选择要使用的主账户。",
+                Text(t("${groups.size} 个复制组正在运行，请选择要使用的主账户。",
                     "Running groups: ${groups.size}. Choose a leader account."), Modifier.padding(vertical = 12.dp),
                     style = type.bodyMedium, color = c.Muted)
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
@@ -124,7 +124,7 @@ internal fun CopyLeaderChooser(
                     }
                 }
                 TextButton(close, Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp).testTag("copy-view-only")) {
-                    Text(t("仅查看跟单，不切换账户", "View without switching"), color = c.Muted)
+                    Text(t("仅查看复制，不切换账户", "View without switching"), color = c.Muted)
                 }
             }
         }

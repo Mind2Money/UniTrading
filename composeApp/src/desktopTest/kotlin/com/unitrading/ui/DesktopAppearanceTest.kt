@@ -59,9 +59,9 @@ class DesktopAppearanceTest {
         val state = CopyView(groups = listOf(group), active = setOf("g"),
             runningFollowers = mapOf("g" to setOf(child)))
         assertNull(state.roleFor(CopyAccount("other-session", "01"), false))
-        assertEquals("跟单主账户 · 1 个跟随", state.roleFor(leader, false))
+        assertEquals("复制主账户 · 1 个跟随", state.roleFor(leader, false))
         assertEquals("跟随账户 · 手动开仓受限", state.roleFor(child, false))
         assertEquals("Leader · 0 following", state.copy(runningFollowers = emptyMap()).roleFor(leader, true))
-        assertEquals("跟单主账户 · 未运行", state.copy(active = emptySet()).roleFor(leader, false))
+        assertEquals("复制主账户 · 未运行", state.copy(active = emptySet()).roleFor(leader, false))
     }
 }

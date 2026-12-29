@@ -15,7 +15,7 @@ import com.unitrading.app.UiLanguage
 internal enum class RailItem(val zh: String, val en: String, val optional: Boolean = false) {
     MARKET("行情", "Watchlist"), ORDER("下单", "Order"), POSITIONS("持仓", "Positions"),
     ANALYSIS("分析", "Analysis", true), ALERTS("警报", "Alerts"),
-    COMMUNITY("社区", "Community", true), COPY("跟单", "Copy"), SETTINGS("设置", "Settings"),
+    COMMUNITY("社区", "Community", true), COPY("复制", "Copy"), SETTINGS("设置", "Settings"),
     FLOW("订单流", "Order flow", true)
 }
 

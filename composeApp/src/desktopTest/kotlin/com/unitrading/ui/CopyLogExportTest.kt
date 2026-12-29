@@ -96,7 +96,7 @@ class CopyLogExportTest {
             }
             onNodeWithTag("settings-nav-SETTINGS_OTHER").performClick()
             onNodeWithTag(COPY_EXPORT_TAG).assertIsDisplayed()
-            onNodeWithTag("settings-search").performTextReplacement("跟单日志")
+            onNodeWithTag("settings-search").performTextReplacement("复制日志")
             onNodeWithTag(COPY_EXPORT_TAG).assertIsDisplayed().assertHasClickAction()
             runOnIdle { tablet = true }
             onNodeWithTag(COPY_EXPORT_TAG).assertDoesNotExist()

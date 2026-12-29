@@ -297,7 +297,8 @@ private fun desktopApplication(args: Array<String>) = application {
                         }
                     }
                     if (trayAvailable) CopyAlarmEffect(copy) { message ->
-                        tray.sendNotification(Notification("UniTrading · Copy", message))
+                        val title = if (preferences.language == com.unitrading.app.UiLanguage.ENGLISH) "UniTrading · Copy" else "UniTrading · 复制"
+                        tray.sendNotification(Notification(title, message))
                     }
                     val copyDock = remember(copy) {
                         CopyDock(rail = { open, toggle -> DesktopCopyRail(copy, open, toggle) },

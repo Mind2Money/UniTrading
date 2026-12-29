@@ -285,7 +285,7 @@ internal fun DesktopWorkspace(
                     Spacer(Modifier.width(placement.width).fillMaxHeight())
                 } else if (sidebarInline && !overlayDock) {
                     val resizeLabel = when {
-                        showCopy -> reviewText("跟单栏宽度", "Copy panel width")
+                        showCopy -> reviewText("复制栏宽度", "Copy panel width")
                         showAlerts -> reviewText("警报栏宽度", "Alerts width")
                         showAnalytics -> "分析栏宽度"
                         else -> "行情栏宽度"

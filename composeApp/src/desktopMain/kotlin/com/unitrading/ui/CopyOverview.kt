@@ -84,8 +84,8 @@ internal fun CopyFlattenMenu(g: CopyGroup, active: Boolean, open: Boolean, close
                         Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = c.Ink)
                     val state = when {
                         followers -> t("暂停整组", "Pause group")
-                        active -> t("继续跟单", "Keep copying")
-                        else -> t("不启动跟单", "Stay inactive")
+                        active -> t("继续复制", "Keep copying")
+                        else -> t("不启动复制", "Stay inactive")
                     }
                     StatusBadge(state, if (followers) c.Caution else c.Accent)
                 }
@@ -129,14 +129,14 @@ internal fun DesktopRiskMembership(view: CopyView, broker: String, account: Stri
         DividerLine()
         listOf(t("跟随合约", "Contracts") to contracts,
             t("账户角色", "Role") to t("跟随账户 · ", "Follower · ") + f.multiple(t),
-            t("跟单状态", "Copy status") to status).forEach { (label, value) ->
+            t("复制状态", "Copy status") to status).forEach { (label, value) ->
             Row(Modifier.fillMaxWidth()) {
                 Text(label, Modifier.weight(1f), color = c.Muted, style = MaterialTheme.typography.bodyMedium)
                 Text(value, style = MaterialTheme.typography.labelLarge, color = c.Ink)
             }
         }
         TextButton({ open = true }, Modifier.testTag("copy-risk-view")) {
-            Text(t("查看所属跟单组", "View group"))
+            Text(t("查看所属复制组", "View group"))
             Icon(AppIcons.ChevronRight, null, Modifier.size(16.dp))
         }
     }

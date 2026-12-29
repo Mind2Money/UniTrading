@@ -74,7 +74,7 @@ internal data class CopyDraft(
         paused = g.followers.filter { it.paused }.mapTo(mutableSetOf()) { it.account }, requireStop = g.requireStop)
 
     fun group(view: CopyView, t: CopyWords): CopyGroup {
-        require(!needsReview || confirmed) { t("请确认新的跟单规则", "Confirm the new copy rules") }
+        require(!needsReview || confirmed) { t("请确认新的复制规则", "Confirm the new copy rules") }
         val leader = requireNotNull(master) { t("请选择主账户", "Choose a leader") }
         val group = CopyGroup(id, name.trim(), leader, COPY_AUTO, legs.map { it.follower(t, it.account in paused) },
             requireStop = requireStop)
@@ -95,7 +95,7 @@ internal data class CopyDraft(
             val dest = ready(leg.account)
             require(!dest.conflict) { t("跟随账户已开启交易风控，请移除该账户或先关闭风控。",
                 "Remove this follower or turn off its trading risk rules first.") }
-            require(source.live || !dest.live) { t("模拟账户不能带实盘跟单", "A simulated account cannot lead a live account") }
+            require(source.live || !dest.live) { t("实盘账户不能复制模拟账户的交易", "A simulated account cannot lead a live account") }
         }
         return group
     }
@@ -128,7 +128,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Spacer(Modifier.height(8.dp))
             }
             AlertInput(t("组名", "Group name"), "copy-name", draft.name, Modifier.fillMaxWidth(), labelAction = {
-                Text(t("成交跟单", "On fill"), Modifier.testTag("copy-fill-only"),
+                Text(t("成交复制", "On fill"), Modifier.testTag("copy-fill-only"),
                     style = MaterialTheme.typography.labelLarge, color = c.Accent)
             }) {
                 if (it.length <= 48) update(draft.copy(name = it))
@@ -153,7 +153,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Text(t("跟随价格", "Same price"), Modifier.testTag("copy-price-protection"),
                     style = MaterialTheme.typography.labelLarge, color = c.Accent)
             }
-            AlertCheck(t("必须设置止损才跟单", "Require a stop to copy entries"), "copy-require-stop", draft.requireStop) {
+            AlertCheck(t("必须设置止损才复制", "Require a stop to copy entries"), "copy-require-stop", draft.requireStop) {
                 update(draft.copy(requireStop = it))
             }
             Text(t.stopRule(draft.requireStop), Modifier.testTag("copy-stop-note"),
@@ -189,7 +189,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Text(t("添加跟随账户", "Add follower"))
             }
             Spacer(Modifier.height(8.dp))
-            AlertNote(t("启动或恢复时，主账户须空仓，可保留跟单范围内且未超额度的入场挂单。参与跟单的跟随账户须空仓且无挂单。",
+            AlertNote(t("启动或恢复时，主账户须空仓，可保留复制范围内且未超额度的入场挂单。参与复制的跟随账户须空仓且无挂单。",
                 "To start or resume, the leader must be flat but may keep in-scope entry orders within the group limit. Participating followers must be flat with no working orders."))
             Spacer(Modifier.height(8.dp))
             AlertNote(t("每个账户仅可加入一组。冻结期间不能加入。跟随账户须先关闭交易风控，移出组前不能开启风控或手动开仓、加仓和反手。",
@@ -235,7 +235,7 @@ private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, pa
         if (f.size == CopySize.RATIO) Text(t("按主账户净仓乘倍数，向零取整。",
             "Multiply the leader’s net position and round toward zero."), color = c.Muted, style = MaterialTheme.typography.bodySmall)
         if (f.max != null) {
-            AlertInput(t("原跟单上限（张）", "Previous follower cap"), "$tag-max", f.max, numeric = true,
+            AlertInput(t("原复制上限（张）", "Previous follower cap"), "$tag-max", f.max, numeric = true,
                 labelAction = {
                     TextButton({ change(f.copy(max = null)) }, Modifier.testTag("$tag-auto").height(28.dp),
                         contentPadding = PaddingValues(horizontal = 4.dp)) { Text(t("改用账户额度", "Use account limit")) }
@@ -345,7 +345,7 @@ internal fun CopyTrialContractField(contracts: List<Instrument>, selected: List<
     val t = copyWords()
     val c = TradingColors
     val tag = "copy-trial-contract"
-    val title = t("跟单及试算合约 · 可多选", "Copy and trial contracts · Select one or more")
+    val title = t("复制及试算合约 · 可多选", "Copy and trial contracts · Select one or more")
     val count = t("已选 ${selected.size} 项", "${selected.size} selected")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AlertLabel(title)

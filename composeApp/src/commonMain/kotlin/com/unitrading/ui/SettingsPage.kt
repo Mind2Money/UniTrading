@@ -246,7 +246,7 @@ internal fun SettingsPage(
                 feature("settings-floating", "盈亏显示 金额 跳数 ticks floating P&L")
             }
             if (showRisk) group("子账户风控", "交易与风控 trading risk") {
-                if (copyLocked) feature("copy-risk-locked", "跟单组 跟随账户 锁定 手数 倍数 跟随合约 copy group follower locked contracts")
+                if (copyLocked) feature("copy-risk-locked", "复制组 跟随账户 锁定 手数 倍数 跟随合约 copy group follower locked contracts")
                 if (riskUnreadable) feature("reset-account-risk", "重置风控设置 reset risk")
                 if (tradingChild != null) {
                     feature("edit-account-risk", "交易锁定 风控 亏损上限 盈利目标 冻结 自动平仓 risk lock daily loss profit")
@@ -294,7 +294,7 @@ internal fun SettingsPage(
             group("其他") {
                 if (onWorkspaceGuide != null) feature("settings-interface-guide", "新手引导 导览 教程 guide")
                 if (exportAvailable) feature(API_LOG_EXPORT_TAG, "导出 Tradovate API 日志 导出日志 导出API日志 脱敏 诊断日志 TDV export logs")
-                if (copyExport != null) feature(COPY_EXPORT_TAG, "导出跟单日志 本地跟单 跟随 复制交易 export copy trading logs csv")
+                if (copyExport != null) feature(COPY_EXPORT_TAG, "导出复制日志 本地复制 跟随 复制交易 export copy trading logs csv")
                 feature("open-activity", "活动记录 交易记录 操作记录 activity logs")
                 if (!phone) {
                     feature("settings-developers", "开发者 RedSTARCheng XAU真爱粉 developers")
