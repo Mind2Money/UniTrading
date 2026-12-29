@@ -164,10 +164,10 @@ internal class PineRuntime(
     private var regex: PineRegex? = null
     private object NoBranch
     private class Scope(val parent: Scope?, val key: String, val numbers: Set<String>, val historyVariables: Set<String>) {
-        private val locals = mutableMapOf<String, Series>()
-        val variables: Map<String, Series> get() = locals
-        // Names never leave a lexical scope. Grow on demand so large indicators and
-        // collisions do not fall back to the variable map on every bar. Scope entry
+        // Keep declaration order for reference tracing and rollback without a second name index.
+        val variables = ArrayList<Series>()
+        // Names never leave a lexical scope. Grow on demand to keep probes short
+        // even in large indicators with many colliding names. Scope entry
         // checks below still let a local initializer read a shadowed outer variable.
         private var slots = arrayOfNulls<Series>(if (parent == null) 64 else 8)
 
@@ -189,11 +189,18 @@ internal class PineRuntime(
 
         fun install(name: String, series: Series) {
             series.name = name
-            locals[name] = series
-            if (locals.size * 2 > slots.size) {
+            variables.add(series)
+            if (variables.size * 2 > slots.size) {
                 slots = arrayOfNulls(slots.size * 2)
-                locals.values.forEach(::index)
+                variables.forEach(::index)
             } else index(series)
+        }
+
+        inline fun copyVariables(source: Scope, copy: (Series) -> Series) {
+            if (source.variables.isEmpty()) return
+            if (slots.size < source.slots.size) slots = arrayOfNulls(source.slots.size)
+            variables.ensureCapacity(source.variables.size)
+            for (series in source.variables) install(checkNotNull(series.name), copy(series))
         }
 
         inline fun declare(name: String, create: () -> Series): Series =
@@ -681,8 +688,8 @@ internal class PineRuntime(
         }
         fun roots(local: Scope) {
             checkCancelled()
-            for ((name, series) in local.variables)
-                series.trace(bar + 1 - (script.referenceLookbacks[name] ?: 0), ::visit)
+            for (series in local.variables)
+                series.trace(bar + 1 - (script.referenceLookbacks[series.name] ?: 0), ::visit)
             for ((id, series) in local.histories)
                 series.trace(bar + 1 - (script.referenceLookbacks[id.toString()] ?: MAX_PINE_HISTORY), ::visit)
             local.children.values.forEach(::roots)
@@ -862,9 +869,7 @@ internal class PineRuntime(
         fun cloneScope(original: Scope, target: Scope) {
             target.entry = original.entry
             target.onceFired = original.onceFired
-            original.variables.forEach { (name, series) ->
-                target.install(name, series.checkpoint(nextCandles.size, references, copy.reserveHistoryPage))
-            }
+            target.copyVariables(original) { it.checkpoint(nextCandles.size, references, copy.reserveHistoryPage) }
             original.histories.forEach { (id, series) ->
                 target.histories[id] = series.checkpoint(nextCandles.size, references, copy.reserveHistoryPage)
             }
@@ -1135,9 +1140,9 @@ internal class PineRuntime(
     fun intrabarValues(previous: PineIntrabarState): PineIntrabarState {
         val variables = if (intrabarCount == 0 && previous.variables.isEmpty()) emptyMap() else buildMap {
             fun collect(local: Scope) {
-                for ((name, series) in local.variables) {
+                for (series in local.variables) {
                     if (!series.intrabar || series.last < 0) continue
-                    val key = "${local.key}:$name"
+                    val key = "${local.key}:${series.name}"
                     if (series.last == bar || key !in previous.variables)
                         put(key, captureIntrabarValue(series.get(bar), activeLine))
                 }
