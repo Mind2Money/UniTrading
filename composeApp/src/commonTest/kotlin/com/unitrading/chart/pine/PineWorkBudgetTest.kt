@@ -260,6 +260,30 @@ class PineWorkBudgetTest {
         assertTrue(budget.used > 5 * 25_000)
     }
 
+    @Test fun aCheckedLoopAllowanceIsNeverCarriedIntoTheNextBarOrItsFork() {
+        val budget = PineWorkBudget()
+        val bars = minutes(3)
+        val app = runtime("""
+            if bar_index == 0
+                total = 0
+                for i = 1 to 9000
+                    total += 1
+            else
+                while true
+                    x = 1
+            plot(close)
+        """, bars, Timeframe.M1, PineSecurityContext(emptyMap()), budget)
+        app.step(0, historicalPineBar)
+        assertTrue(budget.used > 25_000L)
+        val fork = app.checkpoint(bars)
+        for (instance in listOf(app, fork)) {
+            val before = budget.used
+            val error = assertFailsWith<PineException> { instance.step(1, historicalPineBar) }
+            assertTrue("单根" in error.detail)
+            assertEquals(25_000L, budget.used - before)
+        }
+    }
+
     @Test fun countedBurstsCannotHideUnboundedOrSustainedWork() {
         fun run(body: String, n: Int = 3, budget: PineWorkBudget = PineWorkBudget()) =
             runtime(body, minutes(n), Timeframe.M1, PineSecurityContext(emptyMap()), budget).run()

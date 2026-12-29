@@ -280,9 +280,12 @@ internal class PineRuntime(
             IntArray(fn.parameters.size) { index -> arguments.indexOf(fn.parameters[index].name) }
         }
 
+        val collectionAction = if (builtin == Builtin.COLLECTION) name.substringAfter('.') else null
+
         // These hot paths never need the date, logging, formatting or symbol handlers.
         val special = when (builtin) {
-            Builtin.INPUT, Builtin.ARRAY, Builtin.NEW_ARRAY -> false
+            Builtin.INPUT, Builtin.ARRAY, Builtin.NEW_ARRAY,
+            Builtin.DRAWING, Builtin.COLLECTION, Builtin.NEW_COLLECTION -> false
             Builtin.FUNCTION -> name != "na" && name != "nz" && name != "fixnan" &&
                 !name.startsWith("ta.") && !name.startsWith("math.")
             else -> true
@@ -613,6 +616,9 @@ internal class PineRuntime(
     private var functionRange = Double.NaN
     private var barWork = 0
     private var barLimit = MAX_HISTORICAL_BAR_WORK
+    // A cached lower bound on the current ceiling. It only grows within a bar:
+    // intrabar rows and completed iterations accumulate, and the reserve is fixed until bar end.
+    private var checkedCeiling = barLimit
     private var countedIterations = 0
     // One bounded startup allowance, refilled only by unused historical work.
     // Checkpoints copy the balance so rollback cannot accumulate credit.
@@ -662,10 +668,10 @@ internal class PineRuntime(
 
     private val charge: (Int) -> Unit = ::chargeWork
     private fun chargeWork(cost: Int) {
-        if (cost < 0 || cost > barLimit - barWork) {
+        if (cost < 0 || cost > checkedCeiling - barWork) {
             val extra = minOf(loopReserve, countedIterations * BURST_PER_ITERATION)
-            val ceiling = minOf(MAX_PINE_BAR_WORK, barLimit + extra)
-            if (cost < 0 || cost > ceiling - barWork)
+            checkedCeiling = minOf(MAX_PINE_BAR_WORK, barLimit + extra)
+            if (cost < 0 || cost > checkedCeiling - barWork)
                 throw PineException("单根 K 线的脚本计算量超过限制（第 ${bar + 1} 根）", activeLine)
         }
         barWork += cost
@@ -779,6 +785,7 @@ internal class PineRuntime(
             script.hasManyDeclarations -> MAX_LONG_SCRIPT_BAR_WORK
             else -> MAX_HISTORICAL_BAR_WORK
         }
+        checkedCeiling = barLimit
         intrabarSeeds = seeds.variables
         appliedSeeds.clear()
         restoredArrays.clear()
@@ -935,6 +942,7 @@ internal class PineRuntime(
         copy.historyPageCount = historyPageCount
         copy.bar = bar
         copy.barLimit = barLimit
+        copy.checkedCeiling = barLimit
         copy.loopReserve = loopReserve
         return copy
     }
@@ -1448,8 +1456,7 @@ internal class PineRuntime(
             val key = keys?.get(index)
             val element = when {
                 array != null -> array.values[index]
-                matrix != null -> collections.call("matrix.row", PineArgs(statement.line,
-                    mapOf("id" to matrix, "row" to index.toDouble())), arrays, records, charge)
+                matrix != null -> collections.loopRow(matrix, index, statement.line, arrays, charge)
                 else -> collections.loopValue(checkNotNull(map), checkNotNull(key), statement.line)
             }
             variable.set(bar, element, charge)
@@ -2181,8 +2188,8 @@ internal class PineRuntime(
             Builtin.TABLE -> tables.call(name, args, charge)
             Builtin.DRAWING -> objects.call(name, args, script.overlay, records, charge, security?.executionMetrics)
             Builtin.FOOTPRINT -> pineFootprintValue(name, args, arrays, charge)
-            Builtin.COLLECTION -> collections.call(name, args, arrays, records, charge, temporaryArray)
-            Builtin.NEW_COLLECTION -> collections.call(name, args, arrays, records, charge)
+            Builtin.COLLECTION -> collections.call(checkNotNull(plan.collectionAction), args, arrays, records, charge, temporaryArray)
+            Builtin.NEW_COLLECTION -> collections.create(name, args, charge)
             Builtin.ARRAY -> when (val id = args["id"]) {
                 is PineArray -> when (name) {
                     "array.get" -> arrays.get(id, args)
@@ -2191,7 +2198,7 @@ internal class PineRuntime(
                 }
                 is PineRecordRef -> if (name == "array.copy") records.copy(id, call.line)
                     else arrays.call(name, args, charge, records, plan.arrayType, temporaryArray)
-                is PineMapRef, is PineMatrixRef -> collections.call(name, args, arrays, records, charge)
+                is PineMapRef, is PineMatrixRef -> collections.call(name.substringAfter('.'), args, arrays, records, charge)
                 else -> arrays.call(name, args, charge, records, plan.arrayType, temporaryArray)
             }
             Builtin.NEW_ARRAY -> arrays.call(name, args, charge, records)

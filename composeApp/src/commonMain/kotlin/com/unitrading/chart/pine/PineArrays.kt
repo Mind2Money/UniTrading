@@ -222,14 +222,14 @@ internal class PineArrays(private val objects: PineObjects, private val program:
         val args = PineArgs(line, emptyMap())
         if (data.size > MAX_ARRAY_SIZE) args.error("数组容量超过限制")
         data.forEach { validate(type, it, args) }
-        return allocate(type, data.size, args, charge, requested, temporary) { ArrayDeque(data) }
+        return allocate(type, data.size, line, charge, requested, temporary) { ArrayDeque(data) }
     }
 
     // Write each requested column directly into its own mutable storage. Scripts may
     // change the result, so neither the source nor another request may share it.
     fun intrabarColumn(type: String, size: Int, line: Int, charge: (Int) -> Unit, valueAt: (Int) -> Any?): PineArray {
         val args = PineArgs(line, emptyMap())
-        return allocate(type, size, args, charge, requested = true, temporary = false) {
+        return allocate(type, size, line, charge, requested = true, temporary = false) {
             val data = ArrayDeque<Any?>(size)
             repeat(size) { index ->
                 val value = valueAt(index)
@@ -241,18 +241,31 @@ internal class PineArrays(private val objects: PineObjects, private val program:
     }
 
     fun collectionResult(type: String, data: List<Any?>, args: PineArgs, charge: (Int) -> Unit, temporary: Boolean): PineArray =
-        allocate(type, data.size, args, charge, requested = false, temporary) { ArrayDeque(data) }
+        allocate(type, data.size, args.line, charge, requested = false, temporary) { ArrayDeque(data) }
 
-    private inline fun allocate(type: String, size: Int, args: PineArgs, charge: (Int) -> Unit, requested: Boolean,
+    // Return an independent array in a single pass, also for strided matrix columns.
+    fun matrixSlice(type: String, cells: List<Any?>, start: Int, stride: Int, size: Int, line: Int,
+        charge: (Int) -> Unit, temporary: Boolean): PineArray =
+        allocate(type, size, line, charge, requested = false, temporary) {
+            val values = ArrayDeque<Any?>(size)
+            var offset = start
+            repeat(size) {
+                values.addLast(cells[offset])
+                offset += stride
+            }
+            values
+        }
+
+    private inline fun allocate(type: String, size: Int, line: Int, charge: (Int) -> Unit, requested: Boolean,
         temporary: Boolean, contents: () -> ArrayDeque<Any?>): PineArray {
-        if (size > MAX_ARRAY_SIZE) args.error("数组容量超过限制")
+        if (size > MAX_ARRAY_SIZE) throw PineException("数组容量超过限制", line)
         if (temporary) {
             charge(size)
             return PineArray(type, contents())
         }
         val overLimit = if (requested) ++requestedAllocations > 8 * MAX_PINE_BARS else ++allocations > MAX_ARRAY_ALLOCATIONS
         if (overLimit || elements + size > MAX_ARRAY_ELEMENTS)
-            args.error("数组容量超过限制")
+            throw PineException("数组容量超过限制", line)
         elements += size
         charge(size)
         return PineArray(type, contents(), requested = requested).also(allocated::add)

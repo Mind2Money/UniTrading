@@ -90,6 +90,17 @@ internal val pineDrawingConstructors = setOf("line.new", "label.new", "box.new",
 internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polylineLimit: Int) {
     private enum class Kind(val namespace: String) { LINE("line"), LABEL("label"), BOX("box"), POLYLINE("polyline") }
 
+    // Split a registered operation once, including the overloads accepting chart points.
+    private class Operation(name: String) {
+        private val namespace = name.substringBefore('.')
+        val member = name.substringAfter('.', "")
+        val kind = Kind.entries.firstOrNull { it.namespace == namespace }
+    }
+
+    private companion object {
+        val operations = pineObjectSignatures.keys.associateWith(::Operation)
+    }
+
     // History carries only the handle, not the drawing. Identity also isolates replay instances.
     private class Ref(val id: Long, val kind: Kind)
     private class FillRef(val pair: Pair<Ref, Ref>)
@@ -138,17 +149,15 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
 
     fun call(name: String, args: PineArgs, overlay: Boolean, records: PineRecords, charge: (Int) -> Unit,
         metrics: PineExecutionMetrics? = null): Any? {
-        if (name !in pineObjectSignatures) args.error("不支持的绘图对象函数 $name")
-        if ('.' !in name) {
+        val op = operations[name] ?: args.error("不支持的绘图对象函数 $name")
+        val operation = op.member
+        if (operation.isEmpty()) {
             val value = args["x"]
             if (pineNa(value)) return null
             if (!isReference(name, value)) args.error("需要 $name 对象或 na")
             return value
         }
-        val namespace = name.substringBefore('.')
-        val operation = name.substringAfter('.')
-        if (namespace == "linefill") return fill(operation, args, metrics)
-        val kind = Kind.entries.first { it.namespace == namespace }
+        val kind = op.kind ?: return fill(operation, args, metrics)
         if (operation == "new") return add(kind, create(kind, args, args.bool("force_overlay") || overlay, records, charge))
 
         val id = args["id"]
@@ -237,7 +246,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
 
     private fun remove(current: MutableMap<Ref, PineDrawing>, id: Ref) {
         current.remove(id)
-        if (id.kind == Kind.LINE) fills.keys.removeAll { (first, second) -> first === id || second === id }
+        if (id.kind == Kind.LINE && fills.isNotEmpty()) fills.keys.removeAll { (first, second) -> first === id || second === id }
     }
 
     private fun add(kind: Kind, drawing: PineDrawing): Ref {
@@ -253,26 +262,27 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
 
     private fun create(kind: Kind, args: PineArgs, onPrice: Boolean, records: PineRecords, charge: (Int) -> Unit): PineDrawing = with(args) {
         val byTime = byTime()
-        fun coordinate(point: String, x: String, y: String) =
-            if (has(point)) records.pointCoordinates(this[point], byTime, line) else PinePolylineVertex(number(x), number(y))
+        fun point(key: String) = if (has(key)) records.pointCoordinates(this[key], byTime, line) else null
         when (kind) {
             Kind.LINE -> {
-                val first = coordinate("first_point", "x1", "y1")
-                val second = coordinate("second_point", "x2", "y2")
-                PineDrawing.Line(first.x, first.y, second.x, second.y, byTime,
+                val first = point("first_point")
+                val second = point("second_point")
+                PineDrawing.Line(first?.x ?: number("x1"), first?.y ?: number("y1"),
+                    second?.x ?: number("x2"), second?.y ?: number("y2"), byTime,
                     enum("extend", PineExtend.NONE), color("color", PINE_BLUE), lineStroke("style"),
                     integer("width", 1, 1, 100).toFloat(), onPrice, lineArrows("style"))
             }
             Kind.LABEL -> {
-                val point = coordinate("point", "x", "y")
-                PineDrawing.Label(point.x, point.y, byTime, labelLocation(), labelStyle(),
+                val point = point("point")
+                PineDrawing.Label(point?.x ?: number("x"), point?.y ?: number("y"), byTime, labelLocation(), labelStyle(),
                     color("color", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("textcolor", PINE_WHITE), labelSize(), onPrice,
                     text("tooltip").take(MAX_PINE_STRING), textHorizontal("textalign", PineTextAlign.CENTER), monospace(), textFormatting())
             }
             Kind.BOX -> {
-                val first = coordinate("top_left", "left", "top")
-                val second = coordinate("bottom_right", "right", "bottom")
-                PineDrawing.Box(first.x, first.y, second.x, second.y, byTime, enum("extend", PineExtend.NONE),
+                val first = point("top_left")
+                val second = point("bottom_right")
+                PineDrawing.Box(first?.x ?: number("left"), first?.y ?: number("top"),
+                    second?.x ?: number("right"), second?.y ?: number("bottom"), byTime, enum("extend", PineExtend.NONE),
                     color("border_color", PINE_BLUE), stroke("border_style"), integer("border_width", 1, 0, 100).toFloat(),
                     color("bgcolor", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("text_color", 0xFF363A45.toInt()),
                     onPrice, textSize("text_size"), textHorizontal("text_halign", PineTextAlign.CENTER), textVertical(),

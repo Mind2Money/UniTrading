@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 减少 Pine 绘图和读取矩阵行列时的临时内存分配。随附的 VA 成交量热力图只在最新柱重绘，修复历史加载超限、价值区遇到空档时循环卡住，以及成交量柱宽取整导致的 POC 标线偏移。
 - 减少复杂 Pine 指标加载、盘中更新和收线时的历史页分配及状态复制。对于限制请求根数的指标，若目标行情和收线状态一致，开出新柱时可复用已核验的主图历史。
 - 优化 Pine 指标历史加载。符合条件的跨周期数值结果可在本机重启后复用，切回近期品种或周期时会先校验历史再恢复计算。
 - 对部分固定日内周期请求，历史修正、补柱和向前回放只重算受影响的尾段。安装无关的库或移动未被脚本读取的视口时减少重复计算。
@@ -17,6 +18,7 @@
 
 ## English
 
+- Reduced temporary allocations for Pine drawings and matrix rows and columns. The bundled VA heatmap now redraws on the latest bar, avoids hitting the historical work limit, advances across empty price rows and selects the POC by volume before rounding display widths.
 - Reduced history allocations and state copying when loading, updating and closing bars for complex Pine indicators. Scripts with limited requests can reuse a verified chart prefix on append when target feeds and confirmation states match.
 - Reduced work during Pine history loading. Eligible confirmed numeric requests can be reused after restart. Chart switches validate recent sessions against the current candles before reuse.
 - Eligible fixed intraday requests now recalculate only the affected tail for recent corrections, gap fills and forward replay. Changes to unrelated libraries and unused viewport bounds trigger fewer recalculations.

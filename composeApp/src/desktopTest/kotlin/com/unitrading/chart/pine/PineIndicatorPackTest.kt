@@ -101,6 +101,45 @@ class PineIndicatorPackTest {
             security = PineSecurityContext(feeds, replay = true, asOf = cutoff)), targetBars.take(71))
     }
 
+    @Test fun volumeAnalysisUsesRawVolumeForBothPocLinesAcrossEmptyRowsAndRoundedWidths() = runTest {
+        val pack = PineIndicatorPack()
+        val script = compilePine(pack.source(pack.entries().single { it.id == "community-lper4qca" }))
+        val instrument = Instrument("VA_FIXTURE", "Volume", "Stock", 2, tickSize = 1, tickValueMicrosPerLot = 1)
+        val start = 1_754_307_600_000L
+        // 16 price rows, one point each. Row 0 has only sells, row 12 has buys and sells.
+        // An expired bar's index (101) may also occur as a volume in a live triple.
+        val bars = List(115) { i -> Candle(start + i * Timeframe.M5.millis, 10_000, 11_600, 10_000, 11_250, 203) }
+        val length = script.inputs.single { it.title.trim() == "Maximum Length" }.key
+        val rate = script.inputs.single { it.title == "Value Area Volume" }.key
+        fun evaluate(bottom: Long, buy: Long, sell: Long, width: Int = 12, coverage: Int = 70): PineResult {
+            val lower = bars.flatMap { bar ->
+                val closes = listOf(10_050L, 11_250L, 11_350L, 11_250L, 11_250L)
+                val sizes = listOf(bottom, buy, 0L, sell, 0L)
+                closes.mapIndexed { index, close ->
+                    val open = if (index == 0) bar.open else closes[index - 1]
+                    Candle(bar.timeMs + index * Timeframe.M1.millis, open, maxOf(open, close), minOf(open, close), close, sizes[index])
+                }
+            }
+            return runPine(script, bars, instrument, Timeframe.M5,
+                inputOverrides = mapOf(length to width.toString(), rate to coverage.toString()),
+                security = PineSecurityContext(mapOf(Timeframe.M1 to lower)))
+        }
+        fun checkPoc(result: PineResult, expected: Double) {
+            val lines = result.drawings.filterIsInstance<PineDrawing.Line>().filter { it.extend == PineExtend.RIGHT }
+            assertEquals(listOf(false, true), lines.map { it.onPrice })
+            assertTrue(lines.all { it.y1 == expected && it.y2 == expected })
+            assertTrue(result.paneTables.single().cells.values.any { it.text.toDoubleOrNull() == expected })
+        }
+
+        // At width 12 the higher volume (55 + 47) draws only 6 + 5 columns vs 12.
+        for (width in listOf(5, 12, 50)) checkPoc(evaluate(101, 55, 47, width), 112.5)
+        // From the very first row, expansion has to cross eleven empty rows.
+        checkPoc(evaluate(110, 55, 47, coverage = 100), 100.5)
+        checkPoc(evaluate(100, 101, 0), 112.5)
+        checkPoc(evaluate(102, 55, 47, coverage = 0), 100.5)
+        assertFalse(evaluate(0, 0, 0).drawings.filterIsInstance<PineDrawing.Line>().any { it.extend == PineExtend.RIGHT })
+    }
+
     @Test fun everyPackagedIndicatorCompilesAndDrawsOnPriceFixtures() = runTest {
         val pack = PineIndicatorPack()
         val entries = pack.entries()
