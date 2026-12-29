@@ -39,6 +39,31 @@ class SettingsPageTest {
         return runtime
     }
 
+    @Test fun bidAskSwitchAndPriceAxisMenuStayInSync() {
+        val runtime = render(1200, 890, light = true, platform = ChartPlatform.DESKTOP)
+        val trading = runtime.tradingPreferences.preferences.value
+        fun open() {
+            compose.onNodeWithTag("open-settings").performClick()
+            compose.onNodeWithTag("settings-search").performTextReplacement("Bid/Ask")
+        }
+        open()
+        val option = compose.onNodeWithTag("settings-bid-ask")
+        option.assertIsDisplayed().assertIsOff().performClick()
+        compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.priceAxis.bidAskLines }
+        option.assertIsOn()
+        capture("settings-bid-ask")
+        compose.onNodeWithTag("close-settings").performClick()
+        compose.onNodeWithTag("price-axis-menu-button").performClick()
+        compose.onNodeWithTag("axis-menu-labels").performClick()
+        compose.onNodeWithTag("axis-menu-bid-ask").performClick()
+        compose.waitUntil(5_000) { !runtime.chartPreferences.preferences.value.priceAxis.bidAskLines }
+        compose.onNodeWithTag("axis-menu-colors").performScrollTo().performClick()
+        compose.onNodeWithTag("axis-colors-save").performClick()
+        open()
+        option.assertIsOff()
+        assertEquals(trading, runtime.tradingPreferences.preferences.value)
+    }
+
     @Test fun cooldownIsSearchableAndHardModeRequiresConfirmation() {
         render(width = 1200, height = 890, light = true, platform = ChartPlatform.DESKTOP)
         compose.onNodeWithTag("open-settings").performClick()

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
@@ -14,6 +15,7 @@ import com.unitrading.app.MemorySnapshotStore
 import com.unitrading.app.TradingRuntime
 import com.unitrading.broker.*
 import com.unitrading.broker.marketdata.*
+import com.unitrading.broker.orderflow.OrderFlowFrame
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,9 +23,66 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class OrderFlowZoneTest {
+    @Test fun timeGridStaysAlignedAcrossBubbleCvdAndDeltaOnZoomAndPan() =
+        runDesktopComposeUiTest(width = 1440, height = 1250) {
+            val nav = FlowNavigation()
+            val spec = Instrument("NQH7", "E-mini Nasdaq", "期货", 2, 25, 1_250_000)
+            val times = List(100) { 1_798_545_000_000L + it * 60_000L }
+            val candles = times.map { Candle(it, 2_817_650, 2_818_700, 2_816_500, 2_817_825, 2) }
+            val analysis = OrderFlowAnalysis(bars = times.map { FootprintBar(it, emptyList(), 1, 1, 0, 0) })
+            val frame = OrderFlowFrame(null, TapeStatus.LIVE, analysis, emptyList(), false, false)
+            val data = FlowView(FlowQuery(Timeframe.M1), frame = frame, candles = candles)
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1.5f), LocalFlowNavigation provides nav) {
+                    TradingTheme {
+                        BubbleChart(data, spec, BubbleStyle(profile = false, candle = false, deltaFraction = .44f),
+                            false, false, {}, {})
+                    }
+                }
+            }
+            fun checkGrid(): List<Int> {
+                val price = onNodeWithTag("flow-bubble-plot", true)
+                val width = price.fetchSemanticsNode().size.width -
+                    kotlin.math.round(price.fetchSemanticsNode().config[FlowAxisWidth] * 1.5f).toInt()
+                // Sample a band above the zero line, below readouts. At 150% a fractional grid
+                // line can touch two pixels, while the selected column can touch three.
+                fun columns(tag: String): List<Int> {
+                    val image = onNodeWithTag(tag, true).captureToImage().toAwtImage()
+                    if (tag != "flow-bubble-plot") assertEquals(width, image.width)
+                    val band = image.height * 31 / 100 until image.height * 43 / 100
+                    val pixels = (4 until width - 4).filter { x ->
+                        band.count { y ->
+                            val ink = image.getRGB(x, y)
+                            ink != image.getRGB(x - 4, y) && ink != image.getRGB(x + 4, y)
+                        } > band.count() * .8
+                    }
+                    return pixels.filterIndexed { i, x -> i == 0 || x > pixels[i - 1] + 1 }
+                }
+                val grid = columns("flow-bubble-plot")
+                assertTrue(grid.size >= 3, "Missing price grid $grid")
+                for (pane in listOf("cvd", "delta")) {
+                    val study = columns("flow-bubble-$pane-plot")
+                    assertEquals(grid.size, study.size, "$pane $grid vs $study")
+                    assertTrue(grid.zip(study).all { (a, b) -> kotlin.math.abs(a - b) <= 1 }, "$pane $grid vs $study")
+                }
+                return grid
+            }
+            val initial = checkGrid()
+            runOnIdle { nav.bubble.window(times, 55).zoom(2f, .5f) }
+            val zoomed = checkGrid()
+            assertTrue(initial != zoomed)
+            runOnIdle { nav.bubble.window(times, 55).pan(-.45f) }
+            assertTrue(checkGrid().size < zoomed.size)
+            // Zoom out far enough to show the entire session plus unoccupied slots.
+            runOnIdle { nav.bubble.window(times, 55, maximum = 400).zoom(.16f, .5f) }
+            val compressed = checkGrid()
+            assertTrue(compressed.size in 2 until initial.size)
+        }
+
     @Test fun regionalOffsetsFollowEachPrintWhileFixedOffsetsStayFixed() {
         val first = Instant.parse("2026-11-01T05:30:04.007Z").toEpochMilli()
         val second = first + 3_600_000

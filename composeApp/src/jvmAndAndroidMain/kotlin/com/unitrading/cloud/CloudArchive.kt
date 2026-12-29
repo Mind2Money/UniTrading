@@ -13,6 +13,7 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
         const val LIMIT = 8 * 1024 * 1024
         const val MAX = 48 * 1024 * 1024
         const val PREF = "chart-v1.json"
+        private const val VIEWS = "chart-views-v1.json"
         val json = Json { ignoreUnknownKeys = true }
         val name = Regex("[\\p{L}\\p{N} _+.()（）-]{1,48}")
         private val core = Regex("(chart-([a-f0-9]{2})+-)?((chart|indicators|chart-views|chart-drawing-tools|chart-drawings|chart-object-layers)-v1|chart-drawing-image-[a-zA-Z0-9_-]+)\\.json")
@@ -80,12 +81,32 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
             return if (next == "main") tail else scoped(next) + tail
         }
         private val perChart = "workspaceLayouts workspaceSelections workspaceRatios workspaceSync chartLegendCollapsed chartIndicatorListCollapsed indicatorPaneFractions chartSessions chartStyles chartRangeTicks drawingLayoutEpochs".split(' ')
-        private val shared = "favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed priceAxis chartSession".split(' ')
+        private val shared = "favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed".split(' ')
         private val displayKeys = setOf("showChartWatermark", "chartTimeZone", "tradingDayDivider", "axisColors", "candleColors")
         private fun Map<String,JsonElement>.display(id: String): JsonObject {
             val source = if (id == "main") this else this["workspaceDisplays"].mapOrEmpty()[id]?.jsonObject ?: this
             return JsonObject(source.filterKeys { it in displayKeys })
         }
+        // Legacy tabs inherit scale options from main, never its selection of bid/ask.
+        private fun Map<String, JsonElement>.axis(id: String): JsonElement {
+            this["workspaceAxes"].mapOrEmpty()[id]?.let { return it }
+            val inherited = this["priceAxis"].mapOrEmpty()
+            return JsonObject(if (id == "main") inherited else inherited - "bidAskLines")
+        }
+        private val viewPrefix = Regex("""(main|split[0-9]+|c[0-9]+(?:s[0-9]+)?)(?::([0-9]+))?/(.+)""")
+        private fun viewKey(key: String, from: String, to: String, epoch: String): String? {
+            val parts = viewPrefix.matchEntire(key)?.groupValues
+            val mapped = cell(parts?.get(1) ?: "main", from, to) ?: return null
+            val series = parts?.get(3) ?: key
+            if (mapped == "main") return series
+            val stamp = parts?.get(2)?.ifEmpty { epoch } ?: epoch
+            return "$mapped:$stamp/$series"
+        }
+        private fun String?.viewFile(): JsonObject? = this?.let {
+            runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull()
+        }
+        private fun JsonObject?.viewRows() = (this?.get("views") as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+        private fun JsonObject.viewName() = (get("key") as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
         private fun JsonElement?.mapOrEmpty() = (this as? JsonObject).orEmpty()
         private fun JsonElement?.rows() = (this as? JsonArray).orEmpty().map { it.jsonObject }
         private fun JsonObject.id() = getValue("id").jsonPrimitive.content
@@ -133,17 +154,33 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
         val source = json.parseToJsonElement(files.getValue(PREF)).jsonObject
         val root = source["selectedWorkspace"]?.jsonPrimitive?.content ?: "main"
         require(root == "main" || root.matches(id))
-        val chart = CloudArchive(0, files.filterKeys { it == PREF || move(it, root, to) != null })
+        val chart = CloudArchive(0, files.filterKeys { it == PREF || it == VIEWS || move(it, root, to) != null })
         val result = chart.transplant(root, to, target + (PREF to JsonObject(base).toString()), false)
         val prefs = json.parseToJsonElement(result.getValue(PREF)).jsonObject.toMutableMap()
         for (key in shared) {
             if (key in base) prefs[key] = base.getValue(key) else prefs.remove(key)
         }
-        val axis = source["workspaceAxes"].mapOrEmpty()[root] ?: source["priceAxis"] ?: JsonObject(emptyMap())
-        prefs["workspaceAxes"] = JsonObject(base["workspaceAxes"].mapOrEmpty() + (to to axis))
         val updated = JsonObject(prefs).toString()
         json.decodeFromString<ChartPreferences>(updated).validate()
         return result + (PREF to updated)
+    }
+
+    // A view file is shared by all local tabs. Only main has unprefixed series keys.
+    private fun moveViews(from: String, to: String, epoch: String, packing: Boolean, result: MutableMap<String, String>) {
+        val incoming = files[VIEWS].viewFile().viewRows().mapNotNull { row ->
+            val key = row.viewName().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val dest = viewKey(key, from, to, epoch) ?: return@mapNotNull null
+            val count = row["view"].mapOrEmpty()["count"] as? JsonPrimitive ?: return@mapNotNull null
+            if (count.isString || count.doubleOrNull?.let { it.isFinite() && it > 0 } != true) return@mapNotNull null
+            JsonObject(row + ("key" to JsonPrimitive(dest)))
+        }.asReversed().distinctBy { it.viewName() }.asReversed()
+        if (incoming.isEmpty()) return
+        val current = result[VIEWS].viewFile()
+        val kept = current.viewRows().filter { viewKey(it.viewName(), to, to, epoch) == null }
+        val updated = current.orEmpty().toMutableMap()
+        updated["views"] = JsonArray(kept + incoming)
+        if (packing) updated["count"] = incoming.last().getValue("view").jsonObject.getValue("count")
+        result[VIEWS] = JsonObject(updated).toString()
     }
 
     /** Mirror Tab.transplant. Reject a Range workspace before changing any phone state. */
@@ -158,9 +195,12 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
             val translated = move(key, from, to)
             if (translated != null) result[translated] = value
             else if (key in library || key in theme || key == "chart-drawing-tools-v1.json" ||
-                key == "chart-views-v1.json" || key == global + "chart-drawings-v1.json" ||
+                key == global + "chart-drawings-v1.json" ||
                 key.startsWith(global + "chart-drawing-image-")) result[key] = value
         }
+        val packing = PREF !in target
+        val epoch = a["drawingLayoutEpochs"].mapOrEmpty()[from]?.jsonPrimitive?.content ?: "0"
+        moveViews(from, to, epoch, packing, result)
         for (key in perChart) {
             val entries = b[key].mapOrEmpty().filterKeys { cell(it, to, to) == null }.toMutableMap()
             for ((id, value) in a[key].mapOrEmpty()) {
@@ -171,6 +211,16 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
             b[key] = JsonObject(entries)
         }
         shared.forEach { key -> a[key]?.let { b[key] = it } }
+        val axes = b["workspaceAxes"].mapOrEmpty().filterKeys { cell(it, to, to) == null }.toMutableMap()
+        for ((id, axis) in a["workspaceAxes"].mapOrEmpty()) {
+            if (id != from) cell(id, from, to)?.let { axes[it] = axis }
+        }
+        if (to == "main") {
+            // Freeze inherited values before replacing their old fallback.
+            b["extraCharts"].rows().forEach { row -> axes.getOrPut(row.id()) { b.axis(row.id()) } }
+            b["priceAxis"] = a.axis(from)
+        } else axes[to] = a.axis(from)
+        if (axes.isEmpty()) b.remove("workspaceAxes") else b["workspaceAxes"] = JsonObject(axes)
         val incoming = a.display(from)
         val others = b["workspaceDisplays"].mapOrEmpty().toMutableMap()
         if (to == "main") {
@@ -199,6 +249,18 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
                 cell(row.id(), from, to)?.let { JsonObject(row + ("id" to JsonPrimitive(it))) }
             }
         b["workspaceCells"] = JsonArray(slots)
+        if (packing) {
+            a["chartSession"]?.let { b["chartSession"] = it }
+        } else {
+            val electronic = JsonPrimitive("ELECTRONIC")
+            val session = a["chartSession"] ?: electronic
+            if (session != (b["chartSession"] ?: electronic)) {
+                val sessions = b["chartSessions"].mapOrEmpty().toMutableMap()
+                sessions.getOrPut(to) { session }
+                for (row in slots) if (cell(row.id(), to, to) != null) sessions.getOrPut(row.id()) { session }
+                b["chartSessions"] = JsonObject(sessions)
+            }
+        }
         b["selectedWorkspace"] = JsonPrimitive(to)
         val prefs = JsonObject(b).toString()
         json.decodeFromString<ChartPreferences>(prefs).validate()

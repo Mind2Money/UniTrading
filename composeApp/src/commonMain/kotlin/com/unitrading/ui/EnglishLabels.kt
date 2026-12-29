@@ -134,6 +134,9 @@ private fun populate(addLabels: (String) -> Unit) {
 按下单面板的数量市价买入当前合约。|Buy the current contract at market using the order panel quantity.
 按下单面板的数量市价卖出当前合约。|Sell the current contract at market using the order panel quantity.
 买一挂买|Join bid
+重新核对当前 K 线|Recheck selected bar
+重新核对当日 K 线|Recheck trading day
+重新核对可见 K 线|Recheck visible bars
 卖一挂卖|Join ask
 按当前最优买价提交限价买单。|Place a buy limit at the current best bid.
 按当前最优卖价提交限价卖单。|Place a sell limit at the current best ask.
@@ -1937,6 +1940,7 @@ SL 盈亏|SL P/L
 显示|Show
 显示中点|Show midpoint
 显示买卖价|Show bid and ask
+显示 Bid / Ask|Show Bid / Ask
 显示交易日分割线|Show session dividers
 显示价格|Show prices
 显示价格标签|Show price labels

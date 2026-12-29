@@ -8,6 +8,21 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class OrderFlowViewportTest {
+    @Test fun timeTicksUseOnlyOccupiedSlotsAndClipLinkedEdgeCandles() {
+        assertEquals(emptyList(), FlowAxis(0).timeTicks(900f))
+        assertEquals(listOf(0), FlowAxis(1).timeTicks(900f))
+        assertEquals(listOf(0, 9, 19), FlowAxis(20, slots = 60).timeTicks(840f))
+        val axis = FlowAxis(20, slots = 60, lead = 37f)
+        assertEquals(listOf(0, 9, 19), axis.timeTicks(840f))
+        assertTrue(axis.timeTicks(840f).all { axis.x(it) >= 37f / 60 })
+        val sparse = FlowAxis(11, inset = .25f, slots = 11)
+        assertEquals(listOf(0, 2, 5, 7, 10), sparse.timeTicks(840f))
+        val linked = FlowAxis(22, lead = -.75f, width = 20.5f)
+        val ticks = linked.timeTicks(925f)
+        assertTrue(ticks.size > 1 && ticks.first() != 0 && ticks.last() != 21)
+        assertTrue(ticks.all { linked.x(it) in 0f..1f })
+    }
+
     @Test fun continuousSessionCanMoveBothWaysWithTheSameLimitsAsTheChart() {
         val times = (1L..100L).toList()
         val nav = FlowTime(continuous = true).apply { show(FlowPreset.SESSION) }

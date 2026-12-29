@@ -81,7 +81,11 @@ internal fun FlowPanes(
                     cursor?.point = null
                 }
                 Box(Modifier.fillMaxWidth().height(if (folded) bar else height).clipToBounds()) {
-                    if (folded) FoldedStudy(title, tag) else {
+                    if (folded) {
+                        FoldedStudy(title, tag)
+                        if (panes.getOrNull(i + 1)?.let { !isFolded(it.config.id) } == true)
+                            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(1.dp).background(c.Border))
+                    } else {
                         Canvas(Modifier.fillMaxSize().clipToBounds().testTag("flow-pane-$i")
                             .flowCrosshair(cursor, "pine-$i", track,
                                 left = if (axisLeft) axis else 0.dp, right = if (axisLeft) 0.dp else axis)

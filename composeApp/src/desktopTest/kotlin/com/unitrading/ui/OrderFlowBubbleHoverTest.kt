@@ -107,11 +107,23 @@ class OrderFlowBubbleHoverTest {
         fun order(price: Long, tone: LineTone) = OrderLine(price, emptyList(), tone, preview = true)
         val prices = flowAxisTags(listOf(order(550025, LineTone.BUY), order(550050, LineTone.TARGET),
             order(549975, LineTone.STOP), order(550000, LineTone.BUY), order(552000, LineTone.TARGET)),
-            scale, 420f, 20f, 2f, live = 550000, countdown = true)
+            scale, 420f, 20f, 2f, guide = ChartPriceDisplay(550000), countdown = true)
         assertEquals(listOf(550050L, 550025L, 550000L, 549975L), prices.map { it.price })
         assertNull(prices[2].tone)
         assertTrue(prices[2].center - prices[1].center >= 42f)
         assertTrue(prices[3].center - prices[2].center >= 42f)
+    }
+
+    @Test fun bidAndAskOneTickApartKeepDistinctBadgesAndDoNotMoveOrderPrices() {
+        val scale = PriceScale(549000.0, 551000.0, 0f, 420f)
+        val order = OrderLine(549975, emptyList(), LineTone.STOP, preview = true)
+        fun tags(ask: Long) = flowAxisTags(listOf(order), scale, 420f, 20f, 2f, ChartPriceDisplay(550000, ask))
+        val separated = tags(550025)
+        assertEquals(listOf(550025L, 550000L, 549975L), separated.map { it.price })
+        assertEquals(listOf(null, null, LineTone.STOP), separated.map { it.tone })
+        assertTrue(separated.zipWithNext().all { (a, b) -> b.center - a.center >= 22f })
+        assertEquals(listOf(550000L, 549975L), tags(550000).map { it.price })
+        assertEquals(listOf(550000L, 549975L), tags(552000).map { it.price })
     }
 
     @Test fun badPreferenceValuesDoNotBreakOpeningTheTab() {

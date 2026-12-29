@@ -106,15 +106,35 @@ internal fun tradingDayDividerSlots(candles: List<Candle>, range: IntRange, symb
     }
 }
 
-/** The chart's reference line is separate from the bid and ask used by trading. */
-internal data class ChartPriceDisplay(val bid: Long, val ask: Long?, val rthClose: Boolean)
+/** Only for painting. A non-null ask identifies the two-sided quote, even for a locked market. */
+internal data class ChartPriceDisplay(val price: Long, val ask: Long? = null, val rthClose: Boolean = false) {
+    val distinctAsk get() = ask?.takeUnless { it == price }
+    val side get() = when (ask) {
+        null -> null
+        price -> "Bid/Ask"
+        else -> "Bid"
+    }
+    val description get() = when {
+        ask != null -> "quote/$price/$ask"
+        rthClose -> "close/$price"
+        else -> "candle/$price"
+    }
+}
+
+/** Never invent a second side from a trade or fall back to a different price source. */
+internal fun chartGuide(bidAskLines: Boolean, close: Long?, quote: Quote?): ChartPriceDisplay? {
+    if (!bidAskLines) return close?.let { ChartPriceDisplay(it) }
+    if (quote == null || quote.bid <= 0L || quote.ask < quote.bid) return null
+    return ChartPriceDisplay(quote.bid, quote.ask)
+}
 
 internal fun chartPriceDisplay(symbol: String, regularSession: Boolean, nowMs: Long?, close: Long?, quote: Quote?,
-    custom: ReplaySession? = null): ChartPriceDisplay? {
+    custom: ReplaySession? = null, bidAskLines: Boolean = false): ChartPriceDisplay? {
     if (regularSession && (nowMs == null || (custom == null && !isChicagoWeekday(nowMs)) || !isRegularChartTime(symbol, nowMs, custom))) {
-        return close?.let { ChartPriceDisplay(it, null, true) }
+        // A regular-hours chart must not be rescaled by an overnight quote.
+        return if (bidAskLines) null else close?.let { ChartPriceDisplay(it, rthClose = true) }
     }
-    return quote?.let { ChartPriceDisplay(it.bid, it.ask, false) }
+    return chartGuide(bidAskLines, close, quote)
 }
 
 internal fun chartSessionSource(symbol: String, timeframe: Timeframe, regular: Boolean): Timeframe =

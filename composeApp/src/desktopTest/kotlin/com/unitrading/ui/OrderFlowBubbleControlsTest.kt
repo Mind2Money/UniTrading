@@ -23,6 +23,17 @@ import kotlin.test.assertTrue
 class OrderFlowBubbleControlsTest {
     private val minute = 60_000L
 
+    @Test fun summaryMakesRoomForOrdersWithoutTrackingEveryTick() {
+        fun tag(y: Float) = androidx.compose.ui.geometry.Rect(20f, y, 280f, y + 20f)
+        fun inset(vararg tops: Float) = bubbleStatsInset(tops.map { tag(it) }, 430f, 48f, 3f)
+        assertEquals(0f, inset())
+        assertEquals(0f, inset(101f, 210f))
+        assertEquals(48f, inset(18f))
+        assertEquals(48f, inset(22f))
+        assertEquals(96f, inset(21f, 44f, 201f))
+        assertEquals(144f, inset(20f, 58f, 93f))
+    }
+
     @Test fun presetsUseElapsedTimeAtTheLastCandleAcrossGapsAndIntervals() {
         val nav = FlowTime()
         val times = (0L..359L).map { it * minute }

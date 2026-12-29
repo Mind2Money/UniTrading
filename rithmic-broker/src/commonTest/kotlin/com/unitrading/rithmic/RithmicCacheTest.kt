@@ -34,6 +34,10 @@ class RithmicCacheTest {
         val cache = CandleCache(disk, namespace)
         val prior = listOf(bar(start - Timeframe.M5.millis))
         cache.write(key, prior)
+        RithmicCloseChecks(disk, "test", 120).apply {
+            accept(key, prior.map { CheckedClose(it, it, start) })
+            save(key, capture(key))
+        }
         val server = FakeRithmicServer()
         val broker = client(server, disk)
         broker.connect()
@@ -80,7 +84,7 @@ class RithmicCacheTest {
         }
     }
 
-    @Test fun completeBasisFillsASecondPeriodAndSkipsItsNetworkReadOnAHotSwitch() = runTest {
+    @Test fun completeBasisDisplaysImmediatelyButDisconnectCannotCertifyAnUncheckedProjection() = runTest {
         val disk = Store()
         val source = List(50) { i -> bar(start - (50 - i) * minute, i.toLong() + 1) }
         CandleCache(disk, namespace).write(symbol to Timeframe.M1, source)
@@ -98,7 +102,21 @@ class RithmicCacheTest {
         assertEquals(551050L, five.last().high)
         assertEquals(start - 5 * minute, five.last().timeMs)
         broker.disconnect(); runCurrent()
-        assertEquals(five, CandleCache(disk, namespace).read(symbol to Timeframe.M5, start))
+        assertTrue(CandleCache(disk, namespace).read(symbol to Timeframe.M5, start).isEmpty())
+        val exact = five.map { it.copy(open = 549975, volume = 902) }
+        server.replayOverride = { req ->
+            when (req.int(Rf.BAR_PERIOD)) {
+                5 -> exact
+                1 -> exact.flatMap { c -> List(5) { i -> c.copy(timeMs = c.timeMs + i * minute, volume = if (i == 4) 182 else 180) } }
+                else -> emptyList()
+            }
+        }
+        val next = client(server, disk)
+        next.connect(); next.watch(symbol, Timeframe.M5); runCurrent()
+        advanceTimeBy(3_001); runCurrent()
+        assertEquals(exact, next.history(symbol, Timeframe.M5))
+        next.disconnect(); runCurrent()
+        assertEquals(exact, RithmicCloseChecks(disk, "test", 120).inspect(symbol to Timeframe.M5, start).rows)
     }
 
     @Test fun retryOfFailedReplayStillChecksTheServerAfterTheBasisWarmsUp() = runTest {

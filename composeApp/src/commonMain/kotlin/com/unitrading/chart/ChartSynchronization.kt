@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.unitrading.app.ChartSyncSettings
+import com.unitrading.broker.cmeFuturesProduct
 import com.unitrading.broker.Candle
 import com.unitrading.broker.RangeCandle
 import com.unitrading.broker.lowerBound
@@ -15,8 +16,38 @@ internal data class ChartTimeWindow(val start: Long, val end: Long, val followsL
 internal data class LinkedChartView(val chart: String, val time: ChartTimeWindow)
 internal data class LinkedChartCursor(
     val chart: String, val symbol: String, val time: Long, val price: Long?,
-    val rangeKey: String? = null,
+    val rangeKey: String? = null, val priceDecimals: Int? = null,
 )
+
+// Display-only equivalence for mini and micro contracts with the same underlying and expiry.
+// Never infer it from overlapping prices or strip an arbitrary leading M from another product.
+private fun cursorSeries(symbol: String): String? {
+    val product = cmeFuturesProduct(symbol) ?: return null
+    val root = when (product.code) {
+        "MES", "ES" -> "ES"
+        "MNQ", "NQ" -> "NQ"
+        "MYM", "YM" -> "YM"
+        "M2K", "RTY" -> "RTY"
+        "MCL", "CL" -> "CL"
+        "MGC", "GC" -> "GC"
+        "SIL", "SI" -> "SI"
+        else -> return null
+    }
+    val suffix = symbol.substringAfter(':').trim().uppercase().removePrefix("@").removePrefix(product.code)
+    return root + "/" + suffix
+}
+
+internal fun LinkedChartCursor.priceFor(contract: String, decimals: Int?): Long? {
+    val raw = price ?: return null
+    if (symbol != contract && (cursorSeries(symbol) ?: return null) != cursorSeries(contract)) return null
+    if (decimals == null || priceDecimals == null || decimals == priceDecimals) return raw
+    if (decimals !in 0..12 || priceDecimals !in 0..12) return null
+    var factor = 1L
+    repeat(kotlin.math.abs(decimals - priceDecimals)) { factor *= 10L }
+    return if (decimals > priceDecimals) {
+        if (raw !in Long.MIN_VALUE / factor..Long.MAX_VALUE / factor) null else raw * factor
+    } else (raw.toDouble() / factor).roundToLong()
+}
 
 @Stable
 internal class ChartSyncWorkspace {

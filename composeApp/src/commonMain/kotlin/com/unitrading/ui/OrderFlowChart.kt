@@ -38,6 +38,7 @@ internal class FlowChartActions(
     val prepare: (Side?, OrderKind, Long?) -> Unit, val settings: () -> Unit,
     val alert: (Long?, Drawing?) -> Unit, val drawingOrder: (Drawing) -> Unit,
     val alerts: List<ChartAlertLevel>,
+    val legend: ChartChrome, val pickSide: ((Side) -> Unit)?,
 )
 internal val LocalFlowChart = compositionLocalOf<FlowChartActions?> { null }
 
@@ -202,12 +203,12 @@ internal fun FlowPriceSurface(
             val prices = PriceScale(range.low, range.high, 0f, size.height)
             val row = minOf(measurer.measure("0", androidx.compose.ui.text.TextStyle(fontSize = 11.sp,
                 fontFeatureSettings = "tnum")).size.height + 6.dp.toPx(), size.height)
-            val tags = flowAxisTags(displayed, prices, size.height, row, 2.dp.toPx())
+            val tags = flowAxisTags(displayed, prices, size.height, row, 2.dp.toPx(), guide = null)
             drawOrderAxisLabels(tags, prices, spec, palette, measurer, 0f, size.width - 4.dp.toPx(), row, left = true)
         }
         FlowTradeOverlay(spec, range, Modifier.fillMaxSize().padding(start = left, end = right, top = top, bottom = bottom))
         if (layer != null) {
-            DrawingChartOverlays(layer, spec, compact = false, onObjects = { menus.objects = true },
+            DrawingChartOverlays(layer, spec, compact = false, showFavorites = chart.tools, onObjects = { menus.objects = true },
                 onPositionOrder = chart.drawingOrder.takeIf { chart.kinds.isNotEmpty() },
                 onAlert = { chart.alert(null, it) }, showToolbarToggle = false)
             drawings.inlineText?.let { edit -> layer.ctx?.let { InlineDrawingText(layer, it, edit) } }

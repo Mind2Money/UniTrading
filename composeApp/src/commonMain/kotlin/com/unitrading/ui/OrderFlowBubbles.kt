@@ -22,7 +22,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
+import com.unitrading.chart.IndicatorPaneResizeHandle
+import com.unitrading.chart.priceAxisPixels
+import com.unitrading.chart.drawAxisValue
 import androidx.compose.ui.unit.sp
 import com.unitrading.broker.*
 import com.unitrading.broker.orderflow.*
@@ -37,6 +42,9 @@ import kotlin.math.sqrt
 import com.unitrading.app.AxisColors
 import com.unitrading.broker.marketdata.TapeStatus
 import com.unitrading.chart.PriceAxisSettings
+import com.unitrading.chart.ChartPriceDisplay
+import com.unitrading.chart.chartGuide
+import com.unitrading.chart.drawTradingBadge
 import com.unitrading.chart.barCountdown
 import com.unitrading.chart.linePatternEffect
 import com.unitrading.chart.parseHexColor
@@ -50,7 +58,7 @@ internal val FlowAxisReadout = SemanticsPropertyKey<List<String>>("FlowAxisReado
 internal val FlowAutoScale = SemanticsPropertyKey<Boolean>("FlowAutoScale")
 internal val FlowFollowing = SemanticsPropertyKey<Boolean>("FlowFollowing")
 internal val FlowSessionRange = SemanticsPropertyKey<Boolean>("FlowSessionRange")
-private val priceAxisWidth = 68.dp
+internal val FlowAxisWidth = SemanticsPropertyKey<Float>("FlowAxisWidth")
 private val timeAxisHeight = 24.dp
 
 private val TradeBubble.id get() = parts.first().sequence
@@ -59,11 +67,26 @@ private val TradeBubble.id get() = parts.first().sequence
 internal fun BubbleChart(
     data: FlowView, spec: Instrument, style: BubbleStyle, details: Boolean, bySize: Boolean,
     sort: (Boolean) -> Unit, closeList: () -> Unit, indicators: FlowIndicators? = null,
-    legend: (@Composable () -> Unit)? = null,
+    legend: (@Composable (Int, Dp) -> Unit)? = null,
     setDeltaFraction: ((Float) -> Unit)? = null,
 ) {
     val c = TradingColors
     val timeZone = LocalOrderFlowTimeZone.current
+    val axisStyle = LocalFlowAxisSettings.current
+    // A tab may have rolled to a new contract before the tape has switched.
+    val quote = if (axisStyle.bidAskLines) LocalFlowChart.current
+        ?.takeIf { it.symbol != null && it.symbol == spec.executionSymbol }?.quote else null
+    val guide = chartGuide(axisStyle.bidAskLines, data.candles.lastOrNull()?.close, quote)
+    val axisMeter = rememberTextMeasurer(cacheSize = 32)
+    val ticker = LocalFlowTicker.current ?: spec.symbol
+    val priceAxisWidth = with(LocalDensity.current) {
+        priceAxisPixels(axisMeter, TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum"), buildList {
+            data.candles.lastOrNull()?.let { add(spec.formatPrice(it.close)) }
+            if (axisStyle.bidAskLines) {
+                quote?.let { add("Bid " + spec.formatPrice(it.bid)); add("Ask " + spec.formatPrice(it.ask)) }
+            } else add(ticker)
+        }).toDp()
+    }
     val zones = data.query.zones.styled(style)
     val cursor = remember(data.query.period) { FlowCursor() }
     val list = key(data.query.bubble, data.query.side, bySize) { rememberLazyListState() }
@@ -102,9 +125,11 @@ internal fun BubbleChart(
         val times = remember(history) { history.map { it.timeMs } }
         val layout = BubbleColumns(plotWidth.value)
         val maxSlots = com.unitrading.chart.maxVisibleCandleCount(with(androidx.compose.ui.platform.LocalDensity.current) { plotWidth.toPx() }).toInt()
-        val win = nav.window(times, (plotWidth / 16.dp).toInt().coerceIn(8, 70), minimum = layout.minimum, maximum = maxSlots)
-        val padX = layout.inset(win.slots)
+        val raw = nav.window(times, (plotWidth / 16.dp).toInt().coerceIn(8, 70), minimum = layout.minimum, maximum = maxSlots)
+        val win = linkedFlowWindow(data, nav, cursor, raw, layout.inset(raw.slots)) ?: return@BoxWithConstraints
+        val padX = win.linkedAxis?.inset ?: layout.inset(win.slots)
         val axis = win.axis(padX)
+        val timeTicks = remember(axis, plotWidth) { axis.timeTicks(plotWidth.value) }
         val expanded = style.candle && layout.expanded(win.slots)
         val step = spec.tickSize * data.query.ticks
         val shown = history.subList(win.start, win.end)
@@ -126,142 +151,150 @@ internal fun BubbleChart(
             }
         }
         Row(Modifier.fillMaxSize()) {
-            if (!sheet || !narrow) BoxWithConstraints(Modifier.fillMaxHeight().weight(1f)) {
-                val indices = win.start until win.end
-                // Size Pine separately so its height cannot move the handle during a Delta drag.
-                if (indicators != null && studies.isSolo(indicators)) {
-                    FlowPanes(indicators, indices, Modifier.fillMaxSize(), priceAxisWidth, inset = padX, window = win, cursor = cursor)
-                    return@BoxWithConstraints
-                }
-                val row = studyBarHeight()
-                val paneHeight = if (maximized != null) 0.dp else studies.height(indicators, maxHeight * .25f, row)
-                val available = maxHeight - paneHeight
-                val soloStudy = maximized == FlowPane.CVD || maximized == FlowPane.DELTA
-                val showDelta = soloStudy || (maximized == null && style.delta && studies.count > 0 && available >= 186.dp)
-                val grip = if (!soloStudy && showDelta && !studies.allFolded && setDeltaFraction != null) PANEL_DIVIDER.dp else 0.dp
-                val minDelta = minOf(96.dp, available * .35f)
-                val maxDelta = maxOf(minDelta, minOf(available * .62f, available - 106.dp - grip))
-                val deltaHeight = when {
-                    soloStudy -> available
-                    !showDelta -> 0.dp
-                    studies.allFolded -> row * studies.count
-                    else -> (available * style.deltaFraction).coerceIn(minDelta, maxDelta)
-                }
-                if (!soloStudy) BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = paneHeight + deltaHeight + grip)) {
-                    val inspector = remember { BubbleInspector() }
-                    val height = (maxHeight - timeAxisHeight).coerceAtLeast(1.dp)
-                    val padY = (68.dp / height).coerceAtMost(.23f)
-                    val values = remember(indicators, indices) { indicators?.scaleValues(indices).orEmpty() }
-                    val trades = LocalFlowTrades.current
-                    val low = minOf(trades.low, shown.minOf { if (expanded) it.low.floorDiv(step) * step else it.low },
-                        values.minOrNull() ?: Long.MAX_VALUE).toDouble()
-                    val high = maxOf(trades.high, shown.maxOf { it.high }, values.maxOrNull() ?: Long.MIN_VALUE).toDouble()
-                    val pad = maxOf((high - low) * padY / (1 - 2 * padY), if (expanded) step * .55 else 0.0)
-                    val range = trades.gesture.frozen ?: scale.range(low - pad, high + pad, spec.tickSize * 4.0)
-                    // Leave room for the outer bubbles, and invert that same inset for gesture anchors.
-                    val inner = 1f - 2 * padX
-                    val gestures = Modifier.fillMaxSize().clipToBounds().testTag("flow-bubble-plot")
-                        .semantics {
-                            this[FlowAutoScale] = scale.auto
-                            this[FlowFollowing] = win.following
-                            this[FlowSessionRange] = nav.preset == FlowPreset.SESSION && win.following
-                            customActions = listOf(
-                                CustomAccessibilityAction("返回最新成交") {
-                                    cursor.point = null; selection = null; nav.latest(); scale.reset(); true
-                                },
-                                CustomAccessibilityAction("恢复全时段") { show(FlowPreset.SESSION); true },
-                                CustomAccessibilityAction("显示最近一小时") { show(FlowPreset.HOUR); true },
-                            )
-                        }
-                        .flowCrosshair(cursor, "price", axis, right = priceAxisWidth, bottom = timeAxisHeight,
-                            xLabel = { i, _ -> timeZone.flowClock(shown[i].timeMs, period < 60_000) },
-                            yLabel = { spec.formatPrice(range.valueAt(it, spec.tickSize)) })
-                        .flowGestures(
-                        right = priceAxisWidth, bottom = timeAxisHeight,
-                        onPaneToggle = if (showDelta || paneHeight > 0.dp || maximized == FlowPane.PRICE)
-                            ({ togglePane(FlowPane.PRICE) }) else null,
-                        onZoom = { factor, x, y ->
-                            selection = null
-                            // Once horizontal spacing is full, wheel/pinch into individual prices.
-                            // The time gutter remains an exclusively horizontal transform.
-                            val atLimit = expanded && win.slots <= layout.minimum && y < 1f
-                            if (!atLimit || !range.zoomLevels(factor, y)) win.zoom(factor, (x - padX) / inner)
-                        },
-                        onValueZoom = range::zoom,
-                        onPan = { dx, dy, _ ->
-                            selection = null
-                            win.pan(dx / inner)
-                            if (!scale.auto) range.pan(dy)
-                        },
-                        onReset = { if (scale.auto) show(FlowPreset.SESSION) else scale.reset() },
-                    )
-                    FlowPriceSurface(data, spec, range, win, axis, right = priceAxisWidth, bottom = timeAxisHeight,
-                        reset = { show(FlowPreset.SESSION) }) {
-                        val markers = if (style.profile) profileMarkers(data) else emptyList()
-                        if (style.profile) BubbleProfile(data, range, step,
-                            Modifier.fillMaxSize().padding(end = priceAxisWidth, bottom = timeAxisHeight), style, markers)
-                        if (indicators != null) FlowOverlays(indicators, indices, range,
-                            Modifier.fillMaxSize().padding(end = priceAxisWidth, bottom = timeAxisHeight), axis = axis)
-                        val levels = if (expanded) data.analysis.bars else emptyList()
-                        BubblePlot(shown, period, levels, step, visible, spec, style, zones, active, history.last(), data.frame,
-                            axis, range, gestures, indicators, win.start, markers, data.analysis.poc, inspector, ::select) { overlaps = it }
+            if (!sheet || !narrow) Box(Modifier.fillMaxHeight().weight(1f)) {
+                BubbleTimeAxis(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(timeAxisHeight),
+                    axis, timeTicks, shown, data.query.period, priceAxisWidth, win, padX, cursor) { show(FlowPreset.SESSION) }
+                BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = timeAxisHeight)) {
+                    val indices = win.start until win.end
+                    // Size Pine separately so its height cannot move the handle during a Delta drag.
+                    if (indicators != null && studies.isSolo(indicators)) {
+                        FlowPanes(indicators, indices, Modifier.fillMaxSize(), priceAxisWidth, inset = padX, window = win, cursor = cursor)
+                        return@BoxWithConstraints
                     }
-                    if (maximized == FlowPane.PRICE) RestoreFlowPane(Modifier.align(Alignment.BottomStart)
-                        .padding(start = 4.dp, bottom = 28.dp)) { togglePane(FlowPane.PRICE) }
-                    if (legend != null) {
-                        Box(Modifier.align(Alignment.TopStart).padding(8.dp).widthIn(max = bubbleLegendWidth(chartWidth))) {
-                            legend()
-                        }
+                    val row = studyBarHeight()
+                    val paneHeight = if (maximized != null) 0.dp else studies.height(indicators, maxHeight * .25f, row)
+                    val available = maxHeight - paneHeight
+                    val soloStudy = maximized == FlowPane.CVD || maximized == FlowPane.DELTA
+                    val showDelta = soloStudy || (maximized == null && style.delta && studies.count > 0 && available >= 186.dp)
+                    val resizable = !soloStudy && showDelta && !studies.allFolded && setDeltaFraction != null
+                    val minDelta = minOf(96.dp, available * .35f)
+                    val maxDelta = maxOf(minDelta, minOf(available * .62f, available - 106.dp))
+                    val deltaHeight = when {
+                        soloStudy -> available
+                        !showDelta -> 0.dp
+                        studies.allFolded -> row * studies.count
+                        else -> (available * style.deltaFraction).coerceIn(minDelta, maxDelta)
                     }
-                    // Statistics stay inside the plot, above the separate study panes.
-                    if (active == null || height >= 180.dp) {
-                        BubbleStats(data, expanded, overlaps, win, legend != null, narrow, priceAxisWidth,
-                            Modifier.align(Alignment.TopEnd),
-                            openDetails = { sheet = true }, page = ::page)
-                    }
-                    if (expanded && height.value * step / range.span < LADDER_ROW_DP && active == null && height >= 135.dp) {
-                        FlowText("缩放价格轴查看每档",
-                            Modifier.align(Alignment.BottomStart).padding(start = 6.dp, bottom = timeAxisHeight + 6.dp)
-                                .background(c.Surface.copy(.9f), RoundedCornerShape(4.dp)).padding(4.dp), c.Muted, 11)
-                    }
-                    if (active != null) {
-                        key(active.id) {
-                            // Keep the selected trade visible when it is near a corner.
-                            val left = active.markerMs < shown[shown.size / 2].timeMs
-                            val top = range.fraction(active.price) < .5f
-                            val corner = when {
-                                left && top -> Alignment.BottomEnd
-                                left -> Alignment.TopEnd
-                                top -> Alignment.BottomStart
-                                else -> Alignment.TopStart
+                    if (!soloStudy) BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = paneHeight + deltaHeight)) {
+                        val inspector = remember { BubbleInspector() }
+                        val height = maxHeight.coerceAtLeast(1.dp)
+                        val padY = (68.dp / height).coerceAtMost(.23f)
+                        val values = remember(indicators, indices) { indicators?.scaleValues(indices).orEmpty() }
+                        val trades = LocalFlowTrades.current
+                        val quotes = guide?.takeIf { it.ask != null && win.end == history.size }
+                        val low = minOf(trades.low, shown.minOf { if (expanded) it.low.floorDiv(step) * step else it.low },
+                            values.minOrNull() ?: Long.MAX_VALUE, quotes?.price ?: Long.MAX_VALUE).toDouble()
+                        val high = maxOf(trades.high, shown.maxOf { it.high }, values.maxOrNull() ?: Long.MIN_VALUE,
+                            quotes?.ask ?: Long.MIN_VALUE).toDouble()
+                        val pad = maxOf((high - low) * padY / (1 - 2 * padY), if (expanded) step * .55 else 0.0)
+                        val range = liveFlowRange(scale, FlowBounds(low, high), pad, spec.tickSize, win.following,
+                            trades.gesture.frozen, Triple(spec.symbol, period, nav), win.slots, height.value)
+                        androidx.compose.runtime.SideEffect { cursor.priceRange = range }
+                        // Leave room for the outer bubbles, and invert that same inset for gesture anchors.
+                        val inner = 1f - 2 * padX
+                        val gestures = Modifier.fillMaxSize().clipToBounds().testTag("flow-bubble-plot")
+                            .semantics {
+                                this[FlowAutoScale] = scale.auto
+                                this[FlowFollowing] = win.following
+                                this[FlowSessionRange] = nav.preset == FlowPreset.SESSION && win.following
+                                customActions = listOf(
+                                    CustomAccessibilityAction("返回最新成交") {
+                                        cursor.point = null; selection = null; nav.latest(); scale.reset(); true
+                                    },
+                                    CustomAccessibilityAction("恢复全时段") { show(FlowPreset.SESSION); true },
+                                    CustomAccessibilityAction("显示最近一小时") { show(FlowPreset.HOUR); true },
+                                )
                             }
-                            val margin = if (height >= 180.dp) 38.dp else 0.dp
-                            BubbleDetail(active, spec, data, zones,
-                                Modifier.align(corner).padding(top = margin, bottom = margin + timeAxisHeight)) { selection = null }
+                            .flowCrosshair(cursor, "price", axis, right = priceAxisWidth,
+                                yLabel = { spec.formatPrice(range.valueAt(it, spec.tickSize)) })
+                            .flowGestures(
+                            right = priceAxisWidth,
+                            onPaneToggle = if (showDelta || paneHeight > 0.dp || maximized == FlowPane.PRICE)
+                                ({ togglePane(FlowPane.PRICE) }) else null,
+                            onZoom = { factor, x, y ->
+                                selection = null
+                                // Once horizontal spacing is full, wheel/pinch into individual prices.
+                                // The time gutter remains an exclusively horizontal transform.
+                                val atLimit = expanded && win.slots <= layout.minimum && y < 1f
+                                if (!atLimit || !range.zoomLevels(factor, y)) win.zoom(factor, (x - padX) / inner)
+                            },
+                            onValueZoom = range::zoom,
+                            onPan = { dx, dy, _ ->
+                                selection = null
+                                win.pan(dx / inner)
+                                if (!scale.auto) range.pan(dy)
+                            },
+                            onReset = { if (scale.auto) show(FlowPreset.SESSION) else scale.reset() },
+                        )
+                        FlowPriceSurface(data, spec, range, win, axis, right = priceAxisWidth, bottom = 0.dp,
+                            reset = { show(FlowPreset.SESSION) }) {
+                            val markers = if (style.profile) profileMarkers(data) else emptyList()
+                            if (style.profile) BubbleProfile(data, range, step,
+                                Modifier.fillMaxSize().padding(end = priceAxisWidth), style, markers)
+                            if (indicators != null) FlowOverlays(indicators, indices, range,
+                                Modifier.fillMaxSize().padding(end = priceAxisWidth), axis = axis)
+                            val levels = if (expanded) data.analysis.bars else emptyList()
+                            BubblePlot(shown, period, levels, step, visible, spec, style, zones, active, history.last(), guide, data.frame,
+                                axis, range, gestures, priceAxisWidth, indicators, win.start, markers, data.analysis.poc, timeTicks, inspector, ::select) { overlaps = it }
                         }
-                    } else if (visible.isEmpty()) {
-                        FlowText(if (rows.isEmpty()) "暂无达标成交，可降低门槛" else "此时段暂无达标成交",
-                            Modifier.align(Alignment.TopCenter).padding(top = 48.dp, end = priceAxisWidth).background(c.Surface.copy(.9f), RoundedCornerShape(5.dp))
-                                .padding(6.dp), c.Muted, 11)
+                        if (maximized == FlowPane.PRICE) RestoreFlowPane(Modifier.align(Alignment.BottomStart)
+                            .padding(start = 4.dp, bottom = 4.dp)) { togglePane(FlowPane.PRICE) }
+                        if (legend != null) {
+                            // Only the title shares a row with the statistics. OHLC can use the space below.
+                            Box(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 12.dp, end = priceAxisWidth + 8.dp)) {
+                                val slot = cursor.point?.let { axis.index(it.x) } ?: shown.lastIndex
+                                legend(win.start + slot, (bubbleLegendWidth(chartWidth, priceAxisWidth) - 8.dp).coerceAtLeast(0.dp))
+                            }
+                        }
+                        // Statistics stay inside the plot, above the separate study panes.
+                        if (active == null || height >= 180.dp) {
+                            BubbleStats(data, expanded, overlaps, win, legend != null, narrow, priceAxisWidth,
+                                Modifier.align(Alignment.TopEnd),
+                                openDetails = { sheet = true }, page = ::page)
+                        }
+                        if (expanded && height.value * step / range.span < LADDER_ROW_DP && active == null && height >= 135.dp) {
+                            FlowText("缩放价格轴查看每档",
+                                Modifier.align(Alignment.BottomStart).padding(start = 6.dp, bottom = 6.dp)
+                                    .background(c.Surface.copy(.9f), RoundedCornerShape(4.dp)).padding(4.dp), c.Muted, 11)
+                        }
+                        if (active != null) {
+                            key(active.id) {
+                                // Keep the selected trade visible when it is near a corner.
+                                val left = active.markerMs < shown[shown.size / 2].timeMs
+                                val top = range.fraction(active.price) < .5f
+                                val corner = when {
+                                    left && top -> Alignment.BottomEnd
+                                    left -> Alignment.TopEnd
+                                    top -> Alignment.BottomStart
+                                    else -> Alignment.TopStart
+                                }
+                                val margin = if (height >= 180.dp) 38.dp else 0.dp
+                                BubbleDetail(active, spec, data, zones,
+                                    Modifier.align(corner).padding(top = margin, bottom = margin)) { selection = null }
+                            }
+                        } else if (visible.isEmpty()) {
+                            FlowText(if (rows.isEmpty()) "暂无达标成交，可降低门槛" else "此时段暂无达标成交",
+                                Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp, end = priceAxisWidth).background(c.Surface.copy(.9f), RoundedCornerShape(5.dp))
+                                    .padding(6.dp), c.Muted, 11)
+                        }
+                        if (active == null && visible.isNotEmpty()) {
+                            BubbleHoverCard(inspector, spec, Modifier.padding(end = priceAxisWidth))
+                        }
                     }
-                    if (active == null && visible.isNotEmpty()) {
-                        BubbleHoverCard(inspector, spec, Modifier.padding(end = priceAxisWidth, bottom = timeAxisHeight))
+                    if (deltaHeight > 0.dp) BubbleDelta(
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = paneHeight).height(deltaHeight),
+                        data, win, padX, priceAxisWidth, timeTicks, active?.markerMs, style.cvdCandles, cursor, maximized, ::togglePane)
+                    if (indicators != null && paneHeight > 0.dp) FlowPanes(indicators, indices,
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(paneHeight),
+                        priceAxisWidth, inset = padX, window = win, cursor = cursor)
+                    if (resizable && setDeltaFraction != null) {
+                        IndicatorPaneResizeHandle("flow-delta", "Delta", deltaHeight / available,
+                            minDelta / available, maxDelta / available, with(LocalDensity.current) { available.toPx() },
+                            onChange = setDeltaFraction, onFinish = {}, onReset = { setDeltaFraction(BubbleStyle().deltaFraction) },
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                .offset(y = 6.dp - paneHeight - deltaHeight), tag = "flow-delta-resize")
                     }
                 }
-                if (grip > 0.dp && setDeltaFraction != null) {
-                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = paneHeight + deltaHeight)) {
-                        PanelResizeHandle("Delta 副图高度", "flow-delta-resize", horizontal = false,
-                            dimension = PanelDimension(deltaHeight.value, minDelta.value, maxDelta.value),
-                            direction = -1f, onChange = { setDeltaFraction(it / available.value) },
-                            onFinish = {}, onReset = { setDeltaFraction(BubbleStyle().deltaFraction) })
-                    }
-                }
-                if (deltaHeight > 0.dp) BubbleDelta(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = paneHeight).height(deltaHeight),
-                    data, win, padX, priceAxisWidth, active?.markerMs, style.cvdCandles, cursor, maximized, ::togglePane)
-                if (indicators != null && paneHeight > 0.dp) FlowPanes(indicators, indices,
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(paneHeight),
-                    priceAxisWidth, inset = padX, window = win, cursor = cursor)
             }
             if (inline || (sheet && narrow)) {
                 Column((if (inline) Modifier.width(bubbleDetailsWidth) else Modifier.weight(1f)).fillMaxHeight()
@@ -373,13 +406,12 @@ private fun BubbleDetail(item: TradeBubble, spec: Instrument, data: FlowView, zo
 private fun BubblePlot(
     bars: List<Candle>, period: Long, levels: List<FootprintBar>, step: Long,
     points: List<TradeBubble>, spec: Instrument,
-    style: BubbleStyle, zones: BubbleZones, active: TradeBubble?, current: Candle, frame: OrderFlowFrame, axis: FlowAxis, range: FlowRange,
-    modifier: Modifier, indicators: FlowIndicators?, firstBar: Int, markers: List<Pair<Long, String>>, poc: Long?,
-    inspector: BubbleInspector, select: (TradeBubble?) -> Unit,
+    style: BubbleStyle, zones: BubbleZones, active: TradeBubble?, current: Candle, guide: ChartPriceDisplay?, frame: OrderFlowFrame, axis: FlowAxis, range: FlowRange,
+    modifier: Modifier, priceAxisWidth: Dp, indicators: FlowIndicators?, firstBar: Int, markers: List<Pair<Long, String>>, poc: Long?,
+    timeTicks: List<Int>, inspector: BubbleInspector, select: (TradeBubble?) -> Unit,
     onOverlap: (Int) -> Unit,
 ) {
     val c = TradingColors
-    val timeZone = LocalOrderFlowTimeZone.current
     val measure = rememberTextMeasurer(cacheSize = 96)
     val selectNow by rememberUpdatedState(select)
     val hits = inspector.dots
@@ -389,11 +421,11 @@ private fun BubblePlot(
     val axisStyle = LocalFlowAxisSettings.current
     val palette = LocalFlowAxisColors.current
     val ticker = LocalFlowTicker.current ?: spec.symbol
-    val last = current.close
-    val price = spec.formatPrice(last)
+    val candle = guide?.takeIf { it.ask == null }
+    val quotes = guide?.takeIf { it.ask != null }
     val day = frame.contract?.tradingDay
     val clock = LocalChartSessionClock.current
-    val live = frame.status == TapeStatus.LIVE && axisStyle.showLastPrice && axisStyle.showCountdown
+    val live = candle != null && frame.status == TapeStatus.LIVE && axisStyle.showLastPrice && axisStyle.showCountdown
     val close = minOf(current.timeMs + period, day?.closeMs ?: Long.MAX_VALUE)
     // Only this label reads the wall clock. A pan never substitutes a historical bar for the latest trade.
     fun left(now: Long): String? = if (!live || now >= close || (day != null && now < day.openMs)) null
@@ -408,12 +440,17 @@ private fun BubblePlot(
         remaining
     }
     val tradeLayer = LocalFlowTrades.current
-    val labelFill = parseHexColor(palette.label) ?: Color(0xFFEF384D)
-    val timerFill = parseHexColor(palette.countdown) ?: labelFill
-    val rows = if (axisStyle.showLastPrice) listOfNotNull(ticker, price, timer) else emptyList()
-    Canvas(modifier.bubbleHover(inspector).refreshBubbles(inspector).semantics { this[FlowAxisReadout] = rows }.pointerInput(Unit) {
+    val ink = palette.guideColors(c, axisStyle.bidAskLines, quotes != null && frame.status != TapeStatus.LIVE)
+    val timerFill = parseHexColor(palette.countdown) ?: ink.label
+    val rows = when {
+        !axisStyle.showLastPrice || guide == null -> emptyList()
+        quotes != null -> listOfNotNull("${quotes.side} ${spec.formatPrice(quotes.price)}",
+            quotes.distinctAsk?.let { "Ask ${spec.formatPrice(it)}" })
+        else -> listOfNotNull(ticker, spec.formatPrice(guide.price), timer)
+    }
+    Canvas(modifier.bubbleHover(inspector).refreshBubbles(inspector).semantics { this[FlowAxisReadout] = rows; this[FlowAxisWidth] = priceAxisWidth.value }.pointerInput(priceAxisWidth) {
         detectTapGestures { tap ->
-            if (tap.x >= size.width - priceAxisWidth.toPx() || tap.y >= size.height - timeAxisHeight.toPx()) return@detectTapGestures
+            if (tap.x >= size.width - priceAxisWidth.toPx() || tap.y >= size.height) return@detectTapGestures
             val minimum = 12.dp.toPx()
             var hit: BubbleDot? = null
             var nearest = Float.POSITIVE_INFINITY
@@ -429,8 +466,8 @@ private fun BubblePlot(
             selectNow(hit?.bubble)
         }
     }) {
-        val right = size.width - priceAxisWidth.toPx()
-        val bottom = size.height - timeAxisHeight.toPx()
+        val right = size.width - priceAxisWidth.roundToPx()
+        val bottom = size.height
         inspector.plotWidth = right
         inspector.plotHeight = bottom
         if (right < 30.dp.toPx() || bottom < 15.dp.toPx()) {
@@ -444,23 +481,18 @@ private fun BubblePlot(
             val layout = measure.measure(value, if (bold) label else text)
             drawText(layout, color, Offset(at.x - layout.size.width / 2f, at.y - layout.size.height / 2f))
         }
-        val times = minOf(bars.size, (minOf(right, slot * bars.size) / 84.dp.toPx()).toInt().coerceAtLeast(1))
-        repeat(times) { i ->
-            val index = i * bars.lastIndex / maxOf(1, times - 1)
+        for (index in timeTicks) {
             val px = x(index)
-            if (px !in 0f..right) return@repeat
             drawLine(c.Grid, Offset(px, 0f), Offset(px, bottom))
-            val time = timeZone.flowClock(bars[index].timeMs, seconds = period < 60_000)
-            if (px in 19.dp.toPx()..(right - 19.dp.toPx())) caption(time, Offset(px, bottom + timeAxisHeight.toPx() / 2), c.Muted)
         }
         val axisX = (right + size.width) / 2f
-        val lastY = y(last)
+        val lastY = candle?.let { y(it.price) } ?: Float.NaN
         val markLast = lastY in 0f..bottom && rows.isNotEmpty()
         val half = minOf(10.dp.toPx(), bottom / 2)
         val line = minOf(measure.measure("0", text).size.height + 6.dp.toPx(), bottom / rows.size.coerceAtLeast(1))
         val axisScale = PriceScale(range.low, range.high, 0f, bottom)
         val tags = flowAxisTags(tradeLayer.displayed, axisScale, bottom, line, 2.dp.toPx(),
-            last.takeIf { markLast }, rows.size == 3)
+            guide.takeIf { axisStyle.showLastPrice }, timer != null)
         val labelY = tags.firstOrNull { it.tone == null }?.center ?: lastY
         val badgeTop = (labelY - 1.5f * line).coerceIn(0f, (bottom - line * rows.size).coerceAtLeast(0f))
         val badgeEnd = badgeTop + line * rows.size
@@ -469,18 +501,32 @@ private fun BubblePlot(
             val py = y(price)
             if (py < half || py > bottom - half) continue
             drawLine(c.Grid.copy(alpha = c.Grid.alpha * .62f), Offset(0f, py), Offset(right, py))
-            if (tags.none { it.tone != null && abs(it.center - py) < line } &&
+            if (tags.none { abs(it.center - py) < line } &&
                 (!markLast || py < badgeTop - half || py > badgeEnd + half)) caption(spec.formatPrice(price), Offset(axisX, py), c.Muted)
         }
         drawLine(c.Border, Offset(right, 0f), Offset(right, bottom))
         drawLine(c.Border, Offset(0f, bottom), Offset(right, bottom))
-        if (lastY in 0f..bottom && axisStyle.showPriceLine) {
-            val configured = parseHexColor(palette.priceLine)
-            val effect = if (configured != null) linePatternEffect(palette.priceLinePattern, 1f)
-                else PathEffect.dashPathEffect(floatArrayOf(1.dp.toPx(), 3.dp.toPx()))
-            drawLine(configured ?: c.Ink.copy(alpha = .72f), Offset(0f, lastY), Offset(right, lastY), 1f, pathEffect = effect)
+        guide?.let {
+            val py = y(it.price)
+            if (py in 0f..bottom) drawLine(ink.line, Offset(0f, py), Offset(right, py), 1f,
+                pathEffect = linePatternEffect(palette.priceLinePattern, 1f))
+            it.distinctAsk?.let { ask ->
+                val ay = y(ask)
+                if (ay in 0f..bottom) drawLine(ink.ask, Offset(0f, ay), Offset(right, ay), 1f,
+                    pathEffect = linePatternEffect(palette.askLinePattern, 1f))
+            }
         }
-        drawOrderAxisLabels(tags, axisScale, spec, c, measure, right + 4.dp.toPx(), size.width - right - 4.dp.toPx(), line)
+        val start = right + 4.dp.toPx()
+        drawOrderAxisLabels(tags, axisScale, spec, c, measure, start, size.width - start, line)
+        if (quotes != null) for (tag in tags) {
+            if (tag.tone != null) continue
+            val bid = tag.price == quotes.price
+            val fill = if (bid) ink.label else ink.askLabel
+            drawTradingBadge(fill, c.Muted, start, size.width - start, tag.center, line,
+                right, y(tag.price), false)
+            drawAxisValue(measure, text, if (bid) rows.first() else rows.last(), contentOn(fill),
+                start + 3.dp.toPx(), size.width - 3.dp.toPx(), tag.center, centered = true)
+        }
         if (markLast) {
             val x0 = right + 4.dp.toPx()
             val width = size.width - x0
@@ -488,7 +534,7 @@ private fun BubblePlot(
             val tagY = badgeTop + 1.5f * line
             if (abs(tagY - lastY) > 1f) drawLine(c.Muted, Offset(right, lastY), Offset(x0, tagY))
             for ((n, value) in rows.withIndex()) {
-                val fill = if (n == 2) timerFill else labelFill
+                val fill = if (n == 2) timerFill else ink.label
                 val y0 = badgeTop + n * line
                 drawRect(fill, Offset(x0, y0), Size(width, line))
                 if (n > 0) drawLine(Color.White.copy(.32f), Offset(x0, y0), Offset(size.width, y0), 1f)
@@ -613,5 +659,43 @@ private fun BubblePlot(
             }
             priceTags()
         }
+    }
+}
+
+/** One horizontal axis for the complete stack, using exactly the price pane's time transform. */
+@Composable
+private fun BubbleTimeAxis(
+    modifier: Modifier, track: FlowAxis, timeTicks: List<Int>, bars: List<Candle>, frame: Timeframe, axis: Dp,
+    window: FlowWindow, inset: Float, cursor: FlowCursor, reset: () -> Unit,
+) {
+    val colors = TradingColors
+    val zone = LocalOrderFlowTimeZone.current
+    val language = LocalLanguage.current
+    val measure = rememberTextMeasurer(cacheSize = 64)
+    val font = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
+    val inner = 1f - 2 * inset
+    Canvas(modifier.background(colors.Chart).clipToBounds().testTag("flow-study-time-axis")
+        .flowGestures(right = axis, bottom = timeAxisHeight,
+            onZoom = { factor, x, _ -> window.zoom(factor, ((x - inset) / inner).coerceIn(0f, 1f)) },
+            onValueZoom = { _, _ -> }, onPan = { dx, _, _ -> window.pan(dx / inner) }, onReset = reset)) {
+        val w = size.width - axis.roundToPx()
+        if (w <= 0f || bars.isEmpty()) return@Canvas
+        drawLine(colors.Border, Offset.Zero, Offset(size.width, 0f), 1f)
+        fun label(i: Int, active: Boolean) {
+            val time = bars[i].timeMs
+            val long = if (active) measure.measure(com.unitrading.chart.crosshairTimeLabel(time, frame, zone.zoneId, language),
+                font, softWrap = false) else null
+            val layout = long?.takeIf { it.size.width + 8.dp.toPx() <= w }
+                ?: measure.measure(zone.flowClock(time, frame.isSeconds), font, softWrap = false)
+            val width = layout.size.width + 8.dp.toPx()
+            val x = w * track.x(i) - width / 2
+            if (!active && (x < 0f || x + width > w)) return
+            val left = x.coerceIn(0f, (w - width).coerceAtLeast(0f))
+            if (active) drawRect(colors.Ink, Offset(left, 0f), Size(width, size.height))
+            drawText(layout, if (active) colors.Chart else colors.Muted,
+                Offset(left + 4.dp.toPx(), (size.height - layout.size.height) / 2))
+        }
+        for (i in timeTicks) label(i, false)
+        cursor.point?.let { track.index(it.x) }?.let { label(it, true) }
     }
 }

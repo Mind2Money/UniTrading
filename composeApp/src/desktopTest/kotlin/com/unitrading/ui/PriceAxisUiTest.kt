@@ -39,7 +39,7 @@ class PriceAxisUiTest {
         compose.onNodeWithTag("axis-pattern-line-DASHED").assertIsSelected()
         compose.onNodeWithTag("axis-pattern-ask-DOTTED").performScrollTo().assertIsDisplayed().assertIsSelected()
         compose.onNodeWithTag("axis-colors-reset").performScrollTo().performClick()
-        compose.onNodeWithTag("axis-pattern-line-SOLID").assertIsSelected()
+        compose.onNodeWithTag("axis-pattern-line-DOTTED").assertIsSelected()
         compose.onNodeWithTag("axis-pattern-ask-DASHED").assertIsSelected()
         assertEquals(initial, saved)
         compose.onNodeWithTag("axis-colors-save").performClick()
@@ -85,14 +85,16 @@ class PriceAxisUiTest {
         compose.onNodeWithText("标签与线条", substring = true).performClick()
         compose.onNodeWithText("最新价格标签", substring = true).assertExists()
         compose.onNodeWithText("K 线倒计时", substring = true).assertExists()
-        compose.onNodeWithText("最新价格线", substring = true).assertExists().performClick()
-        compose.onNodeWithText("卖价线", substring = true).assertExists()
-        assertFalse(runtime.chartPreferences.priceAxis.value.showPriceLine)
+        compose.onNodeWithTag("axis-menu-line").assertDoesNotExist()
+        compose.onNodeWithTag("axis-menu-ask").assertDoesNotExist()
+        assertFalse(runtime.chartPreferences.priceAxis.value.bidAskLines)
+        compose.onNodeWithTag("axis-menu-bid-ask").performClick()
+        compose.waitUntil(5_000) { runtime.chartPreferences.priceAxis.value.bidAskLines }
         compose.onNodeWithText("价格操作按钮", substring = true).assertDoesNotExist()
         compose.onNodeWithTag("axis-menu-colors").performScrollTo().performClick()
-        compose.onNodeWithTag("axis-pattern-line-SOLID").assertIsSelected()
+        compose.onNodeWithTag("axis-pattern-line-DOTTED").assertIsSelected()
         compose.onNodeWithTag("axis-pattern-ask-DASHED").assertIsSelected()
-        compose.onNodeWithTag("axis-pattern-line-DOTTED").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("axis-pattern-line-SOLID").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithTag("axis-pattern-ask-DASHED").assertIsSelected()
         compose.onNodeWithTag("axis-pattern-ask-SOLID").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithTag("axis-color-line").performScrollTo().performClick()
@@ -101,9 +103,9 @@ class PriceAxisUiTest {
         compose.onNodeWithTag("axis-colors-save").performClick()
         compose.waitUntil(5_000) { runtime.chartPreferences.preferences.value.axisColors.priceLine == "#805AD5" }
         val saved = runtime.chartPreferences.preferences.value.axisColors
-        assertEquals(IndicatorLinePattern.DOTTED, saved.priceLinePattern)
+        assertEquals(IndicatorLinePattern.SOLID, saved.priceLinePattern)
         assertEquals(IndicatorLinePattern.SOLID, saved.askLinePattern)
-        assertFalse(runtime.chartPreferences.priceAxis.value.showPriceLine)
+        assertTrue(runtime.chartPreferences.priceAxis.value.bidAskLines)
         assertTrue(broker.placed.isEmpty())
     }
 

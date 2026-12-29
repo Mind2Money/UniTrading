@@ -455,7 +455,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             "行情：${aliases.login(chartFeed.descriptor)}${sourceAccountName?.let { " · $it" } ?: ""} · 交易：Hyperprop${if (market.tradingReady) "" else "（未就绪）"}"
         else "状态以服务器为准 · ${plugin.descriptor.environment.label}"
         // The last chart symbol can load after the first catalog snapshot; keep it pending until it loads or the user picks one.
-        var restoring by remember(plugin) { mutableStateOf(savedChart.lastSymbols[chartSourceId]) }
+        // A portable layout may have been saved on a different connection. Prefer its own
+        // unambiguous, locally listed instrument before falling back to the first tab.
+        fun storedSymbol(symbols: Map<String, String>): String? = symbols[chartSourceId]
+            ?: symbols.values.distinct().singleOrNull()?.takeIf { value -> catalog.instruments.any { it.symbol == value } }
+        var restoring by remember(plugin) { mutableStateOf(storedSymbol(savedChart.lastSymbols)) }
         var chosenSymbol by remember(plugin) { mutableStateOf(restoring?.takeIf { saved -> catalog.instruments.any { it.symbol == saved } } ?: catalog.instruments.first().symbol) }
         val instrument = catalog.instruments.firstOrNull { it.symbol == chosenSymbol } ?: catalog.instruments.first()
         val symbol = instrument.symbol
@@ -476,7 +480,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var initialPineAnchors by remember(plugin) { mutableStateOf<List<PineInputAnchor>>(emptyList()) }
         var parkedCharts by remember(plugin) {
             mutableStateOf((savedChart.extraCharts + savedChart.workspaceCells).associate {
-                it.id to ChartSlot(it.id, it.symbols[chartSourceId] ?: chosenSymbol, Timeframe.ofSeconds(it.timeframeSeconds))
+                it.id to ChartSlot(it.id, storedSymbol(it.symbols) ?: chosenSymbol, Timeframe.ofSeconds(it.timeframeSeconds))
             })
         }
         /** Each tab is a workspace with its own root chart and saved subcharts. */
@@ -626,7 +630,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var settingsWorkspace by remember { mutableStateOf("main") }
         var settingsChart by remember { mutableStateOf("main") }
         var showActivity by remember(accountKey) { mutableStateOf(false) }
-        fun openChartSettings(id: String) {
+        var priceSettingsChart by remember { mutableStateOf("main") }
+        fun openChartSettings(id: String, priceId: String = id) {
+            priceSettingsChart = priceId
             settingsWorkspace = workspaceOf(id)
             settingsChart = id
             showActivity = false
@@ -756,6 +762,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         DisposableEffect(chartFeed) { onDispose { chartFeed.preloadHistory(emptyList()) } }
         val hedging = plugin.capabilities.hedging
         val savedRule = riskRule ?: AccountRiskRule()
+        fun restrictedCode(id: String, spec: Instrument?): String? {
+            if (spec == null) return null
+            return riskRules[plugin.descriptor.id]?.get(id)?.orderLimits?.blockedCode(
+                spec.executionSymbol ?: spec.symbol, spec.symbol)
+        }
+        val restricted = restrictedCode(accountId, ticketInstrument)
         val orderRule = savedRule.copy(brackets = brackets)
         // Keep sizing local. A fresh broker limit may veto a preview like any manual order,
         // but its expiry must neither disable the calculator nor silently increase the size.
@@ -856,7 +868,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             } ?: bracketError?.let { OrderPreview(null, errors = listOf(it)) }
         }
         // Pass a Boolean to the mobile workspace. D8 miscompiled the nullable preview check inside its large lambda.
-        val canSubmitDraft = request != null && preview?.valid == true
+        val exitAllowed = restricted == null || request?.let { newOrderExposure(account, hedging, it).harmless } == true
+        val canReduce = restricted != null && !hedging && account.positions.any { it.symbol == ticketExecution }
+        val canSubmitDraft = exitAllowed && request != null && preview?.valid == true
         /**
          * The quantity limit [order] is checked against. The order panel's limit belongs to its own side; an order on the
          * other side can only use a matching verified Tradovate result. Other brokers retain their previous cache policy.
@@ -1217,7 +1231,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             check(runtime.chartPreferences.setChartStyleFor(dest, prefs.styleForChart(source.id))) { "图表样式无法保存" }
                         }
                     }
-                    val axis = template?.axis ?: prefs.workspaceAxes[original ?: host] ?: prefs.priceAxis
+                    val axis = template?.axis ?: if (original != null) prefs.axisForLayout(original)
+                        else prefs.axisForLayout(host).copy(bidAskLines = false)
                     // Only an explicit copy or a replacement inherits the old tab's per-layout settings.
                     val sourceDisplay = if (original != null) prefs.displayFor(original) else LayoutDisplay()
                     check(runtime.chartPreferences.updateDisplay(id) {
@@ -1254,22 +1269,46 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             }
         }
         fun selectSplitLayout(workspace: String, layout: ChartSplitLayout) {
-            if (accountOperationPending()) return
+            if (chartOpening || cloudOpening || accountOperationPending()) return
             val ids = (0 until layout.count).map { cellId(workspace, it) }
-            if ((workspaceSelected[workspace] ?: workspace) !in ids) workspaceSelected[workspace] = workspace
-            if (workspaceOf(activeChart) == workspace && activeChart !in ids) activateChart(workspace)
-            val source = chartSlot(workspaceSelected[workspace] ?: workspace) ?: ChartSlot(workspace, symbol, timeframe)
-            val missing = ids.filter { it != activeChart && it !in parkedCharts }
-            parkedCharts = parkedCharts + missing.associateWith { ChartSlot(it, source.symbol, source.timeframe) }
-            val synchronization = syncSettings(workspace)
-            val targets = ids - source.id
-            updateSplitSlots(targets) { slot -> slot.copy(
-                symbol = if (synchronization.symbol) source.symbol else slot.symbol,
-                timeframe = if (synchronization.interval) source.timeframe else slot.timeframe)
+            // A saved cell is authoritative, including a saved, deliberately empty indicator list.
+            // New cells inherit the root, even when the user opened the menu on another pane.
+            val root = chartSlot(workspace) ?: return
+            val missing = ids.filter { chartSlot(it) == null }
+            val originalRange = rangeTicksFor(workspace)
+            fun reveal() {
+                if (workspace !in workspaceOrder || accountOperationPending()) return
+                if ((workspaceSelected[workspace] ?: workspace) !in ids) workspaceSelected[workspace] = workspace
+                if (workspaceOf(activeChart) == workspace && activeChart !in ids) activateChart(workspace)
+                parkedCharts = parkedCharts + missing.associateWith { root.copy(id = it) }
+                val source = chartSlot(workspaceSelected[workspace] ?: workspace) ?: root
+                val synchronization = syncSettings(workspace)
+                val targets = ids - source.id
+                if (synchronization.symbol || synchronization.interval) updateSplitSlots(targets) { slot -> slot.copy(
+                    symbol = if (synchronization.symbol) source.symbol else slot.symbol,
+                    timeframe = if (synchronization.interval) source.timeframe else slot.timeframe)
+                }
+                if (synchronization.interval) setRangesFor(targets, rangeTicksFor(source.id))
+                else setRangesFor(missing, originalRange)
+                workspaceLayouts[workspace] = layout
+                chartLink(workspace).alignFrom(source.id.takeIf { layout.count > 1 && (synchronization.time || synchronization.dateRange) })
             }
-            setRangesFor(if (synchronization.interval) targets else missing, rangeTicksFor(source.id))
-            workspaceLayouts[workspace] = layout
-            chartLink(workspace).alignFrom(source.id.takeIf { layout.count > 1 && (synchronization.time || synchronization.dateRange) })
+            if (missing.isEmpty()) { reveal(); return }
+            val flow = paneFlows[workspace]
+            val stack = (flow?.menu?.controller ?: runtime.indicatorsForChart(workspace)).settings.value
+            // Do not publish a new cell until its private copy is durable. A failed write can be retried.
+            chartOpening = true
+            scope.launch {
+                try {
+                    for (id in missing) {
+                        check(runtime.indicatorsForChart(id).initializeSplit(stack))
+                        if (flow != null) check(runtime.indicatorsForChart(flowToolsId(id, id)).initializeSplit(stack))
+                    }
+                    reveal()
+                } catch (cancel: CancellationException) { throw cancel }
+                  catch (_: Exception) { showNotice("分屏指标无法保存，请检查存储后重试。", attention = true) }
+                finally { chartOpening = false }
+            }
         }
         fun changeChartSync(workspace: String, next: ChartSyncSettings) {
             if (accountOperationPending()) return
@@ -1710,12 +1749,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 SideEffect { tabletWorkspaceTabsVisible = tabletWorkspaces }
                 val chartWindowsShown = (nativeDesktop && desktop && panelWindows) || tabletWorkspaces
                 fun changeAxis(chart: String, value: com.unitrading.chart.PriceAxisSettings) {
-                    val ws = workspaceOf(chart)
-                    if (ws != MAIN_CHART || ws in chartPreferences.workspaceAxes) {
-                        scope.launch { runtime.chartPreferences.setWorkspaceAxis(ws,value) }
-                    } else {
-                        runtime.chartPreferences.selectPriceAxis(value)
-                        scope.launch { runtime.chartPreferences.savePriceAxis() }
+                    scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        runtime.chartPreferences.setLayoutAxis(chart, value)
                     }
                 }
                 val primaryWorkspace = if (chartWindowsShown || phoneScreen || MAIN_CHART !in workspaceOrder) selectedWorkspace else MAIN_CHART
@@ -2072,6 +2107,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 fun runShortcut(action: TradingAction) {
                     if (!keyboardTrading || accountOperationPending() || showSettings || restoring != null) return
                     fun warn(message: String) = showNotice(message, attention = true)
+                    if (restricted != null && action in setOf(TradingAction.BUY, TradingAction.SELL, TradingAction.BID,
+                            TradingAction.ASK, TradingAction.REVERSE)) return warn("风控已禁止 $restricted 开仓")
                     val profile = tradingPreferences.shortcuts ?: return
                     if (action.preset != null || action == TradingAction.INCREASE || action == TradingAction.DECREASE) {
                         if (sizeByRisk && capacity.reducible == null) return warn("当前按风险自动计算数量。")
@@ -2305,6 +2342,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         if (trading && formOpen) showDraft = true
                     }
                     val drawings = runtime.drawingsForChart(tab.toolsId)
+                    val flowRestricted = restrictedCode(paneAccountId ?: mainAccountId, flowSpec) != null
                     val flowContract = flowSpec?.executionSymbol
                     val flowQuote = market.quotes[flowContract]
                     val positions = snapshot.positions.filter { it.symbol == flowContract }
@@ -2312,8 +2350,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val editable = trading && !busy && !flowSession.account.readOnly && flowContract != null
                     fun current() = editable && targetCurrent() && accountContextCurrent() && !accountOperationPending()
                     val unit = LocalFloatingUnit.current
-                    val visibleDraft = chartDraft.takeIf { trading && showDraft }
-                    val livePreview = preview.takeIf { trading && showDraft }
+                    val visibleDraft = chartDraft.takeIf { trading && showDraft && exitAllowed }
+                    val livePreview = preview.takeIf { trading && showDraft && exitAllowed }
                     val capabilities = plugin.capabilities
                     val inputKey = remember(orderSession, draft, terms, savedRule, showDraft) { Any() }
                     val gestures = remember(orderSession, tab.controls.period, tab.controls.tab, tab.controls.grid,
@@ -2370,9 +2408,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     } else FlowTradeLayer()
                     val actions = if (visibleHere && flowSpec != null) FlowChartActions(
                         accountKey, flowContract, tablet,
-                        (!embedded || layoutOf(workspaceOf(tab.chart)).count == 1) && (!tablet || tabletTools), drawings,
+                        !embedded && (!tablet || tabletTools), drawings,
                         runtime.objectLayersForChart(tab.toolsId), tab.menu.controller,
-                        flowQuote, if (editable) plugin.capabilities.orderKinds else emptySet(),
+                        flowQuote, if (editable && !flowRestricted) plugin.capabilities.orderKinds else emptySet(),
                         if (!trading) null else if (sizeByRisk) request?.lotsHundredths else flowSpec.parseQuantity(draft.quantity), trading && sizeByRisk,
                         if (!trading) null else listOfNotNull("SL".takeIf { brackets.controls(true) }, "TP".takeIf { brackets.controls(false) })
                             .joinToString("/").ifEmpty { null },
@@ -2384,7 +2422,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 breakEvenPrice(p) == stop && stop != p.stopLoss) editProtection(p, sl = stop, immediately = true)
                         },
                         prepare = { side, kind, price ->
-                            if (current() && kind in plugin.capabilities.orderKinds) {
+                            if (current() && !flowRestricted && kind in plugin.capabilities.orderKinds) {
                                 if (side != null) prepareChartOrder(tab.id, side, kind, price)
                                 else if (price != null) {
                                     changeDraft(draft.copy(kind = OrderKind.LIMIT, entry = flowSpec.formatPrice(price)))
@@ -2393,18 +2431,30 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 }
                             }
                         },
-                        settings = { openChartSettings(tab.chart) },
+                        settings = { openChartSettings(tab.chart, tab.id) },
                         alert = { price, item ->
                             alertEntry = AlertEntry(chartSourceId, tab.toolsId, flowSpec, tab.controls.period ?: timeframe,
                                 flowQuote, price, drawing = item)
                         },
-                        drawingOrder = { drawing -> if (current()) orderFromPositionDrawing(drawing) },
+                        drawingOrder = { drawing -> if (!flowRestricted && current()) orderFromPositionDrawing(drawing) },
                         alerts = liveChartLevels(activeAlerts, runtime, chartFeed, flowSpec, flowQuote, sourceMarket.revision),
+                        legend = ChartChrome(
+                            legendCollapsed = chartPreferences.chartLegendCollapsed[tab.id] ?: false,
+                            onLegendCollapsed = { value -> scope.launch { runtime.chartPreferences.setChartLegendCollapsed(tab.id, value) } },
+                            indicatorListCollapsed = chartPreferences.chartIndicatorListCollapsed[tab.id],
+                            onIndicatorListCollapsed = { value -> scope.launch { runtime.chartPreferences.setChartIndicatorListCollapsed(tab.id, value) } },
+                        ),
+                        pickSide = if (!editable || flowRestricted || accountOperationPending()) null else ({ side ->
+                            if (current() && !flowRestricted) {
+                                changeDraft(draft.withSide(side, flowSpec, flowQuote))
+                                openChartOrderEditor(tab.id)
+                            }
+                        }),
                     ) else null
                     CompositionLocalProvider(LocalTradingPalette provides rememberChartPalette(appearance.candleColors),
                         LocalFlowChart provides actions, LocalFlowTrades provides layer, LocalOrderFlowTimeZone provides appearance.chartTimeZone,
                         LocalFlowAxisColors provides appearance.axisColors,
-                        LocalFlowAxisSettings provides (chartPreferences.workspaceAxes[workspaceOf(tab.chart)] ?: priceAxis)) {
+                        LocalFlowAxisSettings provides chartPreferences.axisForLayout(tab.id, priceAxis)) {
                         key(tab) {
                             if (paneSpec != null) {
                                 LaunchedEffect(tab, paneSpec, paneFrame, tab.controls.period) {
@@ -2524,11 +2574,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val paneFlow = paneFlows[chartId]
                     if (flowAvailable && paneFlow != null) {
                         Box(selectable.testTag("pane-order-flow-$chartId")) {
-                            workspaceOrderFlow(Modifier.fillMaxSize(), paneFlow, shownInstrument, shownTimeframe,
-                                displayedAccount, displayedAccountId)
+                            CompositionLocalProvider(LocalFlowSync provides synchronization) {
+                                workspaceOrderFlow(Modifier.fillMaxSize(), paneFlow, shownInstrument, shownTimeframe,
+                                    displayedAccount, displayedAccountId)
+                            }
                         }
                         return@cell
                     }
+                    val entryBlocked = restrictedCode(displayedAccountId, shownInstrument) != null
                     val shownExecution = shownInstrument.executionSymbol
                     val shownQuote = if (active) quote else market.quotes[shownExecution]
                     val rangeTicks = rangeTicksFor(chartId)
@@ -2629,7 +2682,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else if (displayedSession != null && displayedAccountId == accountId && accountContextCurrent()) block()
                     }
                     // Minimizing hides only the form; the active draft remains editable on the chart.
-                    val draftShown = activeFlowTicket == null && active && displayedAccountId == accountId && accountContextCurrent() && if (compact) orderActive else showDraft
+                    val draftShown = exitAllowed && activeFlowTicket == null && active && displayedAccountId == accountId && accountContextCurrent() && if (compact) orderActive else showDraft
                     // Draft lines take a drop at once; pending orders and positions wait for the confirmation dialogs.
                     val marketStop = if (nativeDesktop && draftShown && !busy && draft.kind == OrderKind.MARKET &&
                         terms.tp == TicketUnit.R && quote != null && reducible == 0L && !brackets.controls(true)) {
@@ -2683,15 +2736,15 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         addProtection = plugin.capabilities.addProtection,
                         addPositionProtection = plugin.capabilities.addPositionProtection,
                         removeProtection = plugin.capabilities.removeProtection,
-                        entryKinds = plugin.capabilities.orderKinds,
+                        entryKinds = if (entryBlocked) emptySet() else plugin.capabilities.orderKinds,
                         // A chart that is not the active one shows the quantity its symbol's order panel was left with.
                         entryLots = if (sizeByRisk) request?.lotsHundredths.takeIf { active }
                         else shownInstrument.parseQuantity(if (active) draft.quantity else
                             orderSessions["$chartId/${shownInstrument.symbol}/$shownExecution"]?.draft?.value?.quantity ?: if (shownInstrument.quantityDecimals == 0) "1" else "0.10"),
-                        onEntryOrder = { side, kind, price -> onActive { prepareChartOrder(chartId, side, kind, price) } },
+                        onEntryOrder = { side, kind, price -> if (!entryBlocked) onActive { prepareChartOrder(chartId, side, kind, price) } },
                         estimateStandalone = { order, price -> displayedSession?.previewOrderChange(order.id, price, order.request.lotsHundredths) ?: OrderPreview(null) },
                         onStandalone = { order, price -> onActive { changeAlone(order, price, order.request.lotsHundredths, fromChart = true) } },
-                        tradingKeys = tradingPreferences.tradingKeys.takeIf { keyboardTrading && tradingPreferences.shortcuts == null && OrderKind.MARKET in plugin.capabilities.orderKinds },
+                        tradingKeys = tradingPreferences.tradingKeys.takeIf { !entryBlocked && keyboardTrading && tradingPreferences.shortcuts == null && OrderKind.MARKET in plugin.capabilities.orderKinds },
                         shortcuts = tradingPreferences.shortcuts.takeIf {
                             keyboardTrading && !showSettings && confirmation == null && protection == null &&
                                 cancelReview == null && flattenReview == null && flattenResults == null
@@ -2743,7 +2796,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         connected = market.connected && (rangeTicks == null || rangeSnapshot?.subscribed == true),
                         indicatorPaneFractions = chartPreferences.indicatorPaneFractions,
                         onIndicatorPaneFractions = { fractions -> scope.launch { runtime.chartPreferences.setIndicatorPaneFractions(fractions) } },
-                        onSide = { side -> onActive {
+                        onSide = if (entryBlocked) null else { side -> onActive {
                             val base = if (compact && orderPanelState == MobileOrderPanelState.CLOSED)
                                 OrderDraft(quantity = if (instrument.quantityDecimals == 0) "1" else "0.10") else draft
                             changeDraft(base.withSide(side, instrument, quote))
@@ -2808,7 +2861,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 }
                             },
                             onOpenSettings = { openChartSettings(chartId) },
-                            priceAxis = chartPreferences.workspaceAxes[workspaceOf(chartId)] ?: priceAxis,
+                            priceAxis = chartPreferences.axisForLayout(chartId, priceAxis),
                             onPriceAxis = { value -> changeAxis(chartId,value) },
                             margins = chartPreferences.marginsFor(chartId),
                             onMargins = { value, all -> runtime.chartPreferences.setChartMargins(if (all) liveChartIds else setOf(chartId), value) },
@@ -2862,10 +2915,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onEditAlert = { id -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, editId = id) },
                             onPriceAlert = { price -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, price) },
                             onDrawingAlert = { item -> alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote, drawing = item) },
-                            onDrawingPositionOrder = { drawing -> onActive { orderFromPositionDrawing(drawing) } },
+                            onDrawingPositionOrder = if (entryBlocked) null else { drawing -> onActive { orderFromPositionDrawing(drawing) } },
                             phoneContextMenu = phoneScreen,
                             compactContextMenu = tablet,
-                            onOpenOrderAt = if (OrderKind.LIMIT !in plugin.capabilities.orderKinds) null else { price: Long -> onActive {
+                            onOpenOrderAt = if (entryBlocked || OrderKind.LIMIT !in plugin.capabilities.orderKinds) null else { price: Long -> onActive {
                                 changeDraft(draft.copy(kind = OrderKind.LIMIT, entry = instrument.formatPrice(price)))
                                 showDraft = true
                                 openChartOrderEditor(chartId)
@@ -3021,13 +3074,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 @Composable fun workspaceView(workspace: String, m: Modifier, ownToolbar: Boolean) {
                     val selected = workspaceSelected[workspace] ?: workspace
-                    val indicatorController = runtime.indicatorsForChart(selected)
+                    val flow = paneFlows[selected].takeIf { flowAvailable }
+                    val toolsId = flow?.toolsId ?: selected
+                    val indicatorController = flow?.menu?.controller ?: runtime.indicatorsForChart(selected)
                     val indicatorSettings by indicatorController.settings.collectAsState()
-                    val hasFlow = flowAvailable && (0 until layoutOf(workspace).count).any { index ->
-                        cellId(workspace, index) in paneFlows
-                    }
-                    val currentDrawings = runtime.drawingsForChart(selected)
-                    runtime.undoForChart(selected, scope)
+                    val currentDrawings = runtime.drawingsForChart(toolsId)
+                    runtime.undoForChart(toolsId, scope)
                     Column(m) {
                         if (!immersive && (ownToolbar || !unifiedChartBar)) {
                             CompositionLocalProvider(LocalDesktopChartBar provides if (nativeDesktop) DesktopChartBar.CHART else null) {
@@ -3036,7 +3088,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             DividerLine()
                         }
                         Row(Modifier.weight(1f).fillMaxWidth()) {
-                            if (!hasFlow && !workspaceFullscreen(workspace) && !(immersive && (cleanLandscape || orderActive))) {
+                            if (!workspaceFullscreen(workspace) && !(immersive && (cleanLandscape || orderActive))) {
                                 if (if (tablet) tabletTools else !phoneScreen || currentDrawings.toolbarOpen) com.unitrading.chart.drawing.DrawingToolbar(currentDrawings, indicatorSettings.indicators.size,
                                     { scope.launch { indicatorController.apply(IndicatorSettings()) } },
                                     historyVisible = historyVisible, onHistoryChange = ::changeHistory)
@@ -3045,7 +3097,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 ChartSplitWorkspace(if (phoneScreen) phoneLayout else layoutOf(workspace), selected, { id, cellModifier -> chartView(id, cellModifier, true) },
                                     Modifier.weight(1f).fillMaxHeight(), chartId = { id ->
                                         if (id == "main") workspace else cellId(workspace, id.removePrefix("split").toInt())
-                                    }, ratiosOverride = workspaceRatios[workspace], favoriteDrawings = currentDrawings.takeUnless { hasFlow || immersive && (cleanLandscape || orderActive) },
+                                    }, ratiosOverride = workspaceRatios[workspace], favoriteDrawings = currentDrawings.takeUnless { immersive && (cleanLandscape || orderActive) },
                                     showFrames = !phoneScreen, phone = phoneScreen, lockSelection = immersive && orderActive)
                             }
                         }
@@ -3152,17 +3204,22 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         tablet, width = 420.dp, height = 760.dp) {
                         Box {
                         Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            OrderTicket(ticketInstrument, ticketQuote, plugin.capabilities, draft, ::changeDraft, preview, busy, {
-                                if (popupVisible) reviewMobileOrder()
-                                else request?.let { reviewTrade(Confirmation.Place(it, ticket = ticketReview)); showOrder = false }
-                            }, Modifier.widthIn(max = 420.dp)
-                                .fillMaxHeight(.94f).imePadding().testTag("order-popup"), environment = environment, capacity = capacity,
-                                onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation, onClose = dismissOrder,
-                                brackets = brackets, bracketOrder = request,
-                                onChartAdjust = if (popupVisible) dismissOrder else null,
-                                orderNotice = if (popupVisible) orderNotice else ({}),
-                                onDiscard = if (popupVisible) ({ closeOrder() }) else null,
-                                accountName = accountName, market = market, platformName = loginName)
+                            RestrictedOrderPanel(restricted, ticketInstrument, ticketQuote, draft, accountName,
+                                Modifier.widthIn(max = 420.dp).fillMaxHeight(.94f).imePadding().testTag("order-popup"),
+                                dismissOrder, "close-order-dialog", canReduce) {
+                                OrderTicket(ticketInstrument, ticketQuote, plugin.capabilities, draft, ::changeDraft, preview, busy, {
+                                    if (!exitAllowed) showNotice("风控已禁止 $restricted 开仓", attention = true)
+                                    else if (popupVisible) reviewMobileOrder()
+                                    else request?.let { reviewTrade(Confirmation.Place(it, ticket = ticketReview)); showOrder = false }
+                                }, Modifier.widthIn(max = 420.dp)
+                                    .fillMaxHeight(.94f).imePadding().testTag("order-popup"), environment = environment, capacity = capacity,
+                                    onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation, onClose = dismissOrder,
+                                    brackets = brackets, bracketOrder = request,
+                                    onChartAdjust = if (popupVisible) dismissOrder else null,
+                                    orderNotice = if (popupVisible) orderNotice else ({}),
+                                    onDiscard = if (popupVisible) ({ closeOrder() }) else null,
+                                    accountName = accountName, market = market, platformName = loginName)
+                            }
                         }
                         if (popupVisible && desktopStyle) shownNotice()?.let { current ->
                             FloatingNoticeCard(current, "trade-notice", { dismissNotice(current) },
@@ -4045,13 +4102,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         if (readyForWorkspace(target)) showDraft = it
                                     }
                                 } else null
-                                OrderTicket(ticketInstrument, ticketQuote, plugin.capabilities, draft, ::changeDraft, preview, busy,
-                                    { submitWorkspaceOrder.value(target) },
-                                    m.background(colors.Surface), environment = environment, capacity = capacity,
-                                    onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation,
-                                    onClose = minimize, closeLabel = "收起下单面板", closeTag = "desktop-order-minimize", brackets = brackets, bracketOrder = request,
-                                    accountName = accountName, floating = floating || (desktopStyle && !savedBrackets.enabled), compactFloating = tablet,
-                                    market = market, platformName = loginName, chartControl = chartControl)
+                                RestrictedOrderPanel(restricted, ticketInstrument, ticketQuote, draft, accountName, m,
+                                    minimize, "desktop-order-minimize", canReduce) {
+                                    OrderTicket(ticketInstrument, ticketQuote, plugin.capabilities, draft, ::changeDraft, preview, busy,
+                                        { if (exitAllowed) submitWorkspaceOrder.value(target)
+                                          else showNotice("风控已禁止 $restricted 开仓", attention = true) },
+                                        m.background(colors.Surface), environment = environment, capacity = capacity,
+                                        onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation,
+                                        onClose = minimize, closeLabel = "收起下单面板", closeTag = "desktop-order-minimize", brackets = brackets, bracketOrder = request,
+                                        accountName = accountName, floating = floating || (desktopStyle && !savedBrackets.enabled), compactFloating = tablet,
+                                        market = market, platformName = loginName, chartControl = chartControl)
+                                }
                             }
                         }
                         @Composable fun workspaceTerminal(target: String, m: Modifier) {
@@ -4211,7 +4272,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         indicatorLibrarySettings.scripts, docked = true, phone = false) { alertDockOpen = false }
                                 }
                             } } else null,
-                            onOpenSettings = if (desktopStyle) ({ openChartSettings(if (flowVisible) flowTab.chart else workingChart) }) else null,
+                            onOpenSettings = if (desktopStyle) ({ if (flowVisible) openChartSettings(flowTab.chart, flowTab.id) else openChartSettings(workingChart) }) else null,
                             onResetLayout = if (desktopStyle) ({ showResetLayout = true }) else null,
                             windowMenuExtra = {})
                         // A detached tab keeps its own workspace and can be returned to the tab strip.
@@ -4483,6 +4544,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             } else CompositionLocalProvider(LocalPhoneWide provides phoneLandscape) {
                                 SettingsPage(runtime, plugin, accountId, market, busy,
                                 ::chooseBroker, ::chooseAccount, workspace = primaryWorkspace, activeChartId = workingChart, openChartIds = liveChartIds,
+                                priceChartId = workingChart, openPriceCharts = liveChartIds,
                                 onCommunityFeed = { showCommunity=true },
                                 onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                 onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
@@ -4536,6 +4598,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())
                                 } else SettingsPage(runtime, plugin, accountId, market, busy,
                                     ::chooseBroker, ::chooseAccount, workspace = settingsWorkspace, activeChartId = settingsChart, openChartIds = liveChartIds,
+                                    priceChartId = priceSettingsChart, openPriceCharts = liveChartIds + flowTabs.map { it.id },
                                     onActivity = { showActivity = true }, onConnect = { showConnection = true }, onDisconnect = ::disconnectCurrent,
                                     onForgotten = { selectBroker("") }, onSync = ::syncAccount, onReset = { confirmation = Confirmation.Reset },
                                     modifier = Modifier.fillMaxWidth(), navigation = navigation, onClose = { showSettings = false }, onConnectRithmic = connectRithmic,
@@ -4553,7 +4616,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 if (showTemplateFiles) {
                     val controller = runtime.indicatorsForChart(workingChart)
                     val settings by controller.settings.collectAsState()
-                    com.unitrading.chart.ChartTemplatesDialog(runtime.chartTemplates, settings.indicators, chartPreferences.workspaceAxes[workspaceOf(workingChart)] ?: priceAxis,
+                    com.unitrading.chart.ChartTemplatesDialog(runtime.chartTemplates, settings.indicators, chartPreferences.axisForLayout(workingChart, priceAxis),
                         onApply = { template -> scope.launch {
                             if (controller.apply(IndicatorSettings(template.indicators))) {
                                 changeAxis(workingChart,template.axis)

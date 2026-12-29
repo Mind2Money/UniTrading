@@ -222,6 +222,67 @@ class ChartPreferencesTest {
         assertEquals(next, reopened.priceAxis.value)
         assertEquals(listOf(Timeframe.M5, Timeframe.M15), reopened.preferences.value.favorites)
     }
+    @Test fun oldLineFlagsMigrateToOneSourceAndTheChoicePersistsPerLayout() = runTest {
+        val store = MemorySnapshotStore().apply {
+            write("chart-v1", """{"priceAxis":{"showPriceLine":false,"showBidAsk":true,"inverted":true}}""")
+        }
+        val prefs = ChartPreferencesController(store)
+        val before = prefs.priceAxis.value
+        assertTrue(before.inverted)
+        assertFalse(before.bidAskLines)
+        val quotes = before.copy(bidAskLines = true)
+        assertTrue(prefs.setLayoutAxis("c1", quotes))
+        assertEquals(before, ChartPreferencesController(store).priceAxis.value)
+        assertEquals(quotes, ChartPreferencesController(store).preferences.value.workspaceAxes["c1"])
+        assertTrue(prefs.setLayoutAxis("main", quotes))
+        assertEquals(quotes, ChartPreferencesController(store).priceAxis.value)
+        assertTrue(prefs.setLayoutAxis("main", before))
+        val reopened = ChartPreferencesController(store)
+        assertEquals(before, reopened.priceAxis.value)
+        assertEquals(quotes, reopened.preferences.value.workspaceAxes["c1"])
+    }
+
+    @Test fun applyingPriceSourceCopiesOnlyThatFieldToOpenLayoutsInOneWrite() = runTest {
+        val store = MemorySnapshotStore()
+        var fail = false
+        val controller = ChartPreferencesController(object : SnapshotStore by store {
+            override fun write(key: String, value: String) {
+                if (fail) error("disk full")
+                store.write(key, value)
+            }
+        })
+        val main = PriceAxisSettings(left = true, inverted = true)
+        val other = PriceAxisSettings(showLastPrice = false, mode = PriceScaleMode.LOGARITHMIC)
+        val closed = PriceAxisSettings(chartOnly = true, lockRatio = true)
+        assertTrue(controller.setLayoutAxis("main", main))
+        assertTrue(controller.setLayoutAxis("c1", other.copy(bidAskLines = true)))
+        assertTrue(controller.setLayoutAxis("c3", closed))
+        val ids = setOf("main", "c1", "c2")
+        val before = controller.preferences.value
+        fail = true
+        assertFalse(controller.applyPriceSourceToAll("c1", ids))
+        assertEquals(before, controller.preferences.value)
+        assertEquals(main, controller.priceAxis.value)
+        assertEquals(before, ChartPreferencesController(store).preferences.value)
+        fail = false
+        assertTrue(controller.applyPriceSourceToAll("c1", ids))
+        val after = ChartPreferencesController(store).preferences.value
+        assertEquals(main.copy(bidAskLines = true), controller.priceAxis.value)
+        assertEquals(controller.priceAxis.value, after.axisForLayout("main"))
+        assertEquals(other.copy(bidAskLines = true), after.axisForLayout("c1"))
+        assertTrue(after.axisForLayout("c2").bidAskLines)
+        assertEquals(closed, after.axisForLayout("c3"))
+        assertFalse(after.axisForLayout("c4").bidAskLines)
+        assertTrue(controller.setLayoutAxis("c1", other))
+        assertTrue(controller.preferences.value.axisForLayout("main").bidAskLines)
+        assertTrue(controller.applyPriceSourceToAll("c1", ids))
+        val off = ChartPreferencesController(store).preferences.value
+        assertEquals(main, off.axisForLayout("main"))
+        assertEquals(other, off.axisForLayout("c1"))
+        assertFalse(off.axisForLayout("c2").bidAskLines)
+        assertEquals(closed, off.axisForLayout("c3"))
+    }
+
     @Test fun historyVisibilityChangesImmediatelyAndSurvivesRestart() = runTest {
         val store = MemorySnapshotStore()
         val controller = ChartPreferencesController(store)
@@ -409,5 +470,24 @@ class ChartPreferencesTest {
         assertEquals(ChartPreferences.MAX_FAVORITES, controller.preferences.value.favorites.size)
         assertFalse(controller.toggleFavorite(Timeframe.ofMinutes(360)))
         assertNotNull(controller.error.value)
+    }
+
+    @Test fun quoteModeBelongsToOneCellUntilExplicitCopyAndSurvivesReopen() = runTest {
+        val store = MemorySnapshotStore()
+        val controller = ChartPreferencesController(store)
+        val right = PriceAxisSettings(bidAskLines = true, inverted = true)
+        assertTrue(controller.setLayoutAxis("split1", right))
+        val saved = ChartPreferencesController(store).preferences.value
+        assertFalse(saved.axisForLayout("main").bidAskLines)
+        assertEquals(right, saved.axisForLayout("split1"))
+        assertFalse(saved.axisForLayout("c1s1").bidAskLines)
+        assertTrue(controller.applyPriceSourceToAll("split1", setOf("main", "split1", "c1s1", "order-flow")))
+        val again = ChartPreferencesController(store)
+        assertTrue(again.preferences.value.axisForLayout("main").bidAskLines)
+        assertTrue(again.preferences.value.axisForLayout("c1s1").bidAskLines)
+        assertTrue(again.preferences.value.axisForLayout("order-flow").bidAskLines)
+        assertFalse(again.preferences.value.axisForLayout("c1").bidAskLines)
+        assertTrue(again.setLayoutAxis("main", PriceAxisSettings()))
+        assertEquals(right, again.preferences.value.axisForLayout("split1"))
     }
 }

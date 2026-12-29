@@ -280,7 +280,13 @@ class RithmicChartRecoveryTest {
                 val end = request.int(Rf.FINISH_INDEX)!!.toLong() * 1000
                 if (request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 60)
                     rows.filter { it.timeMs + h in from..end }.reversed()
-                else emptyList()
+                else if (request.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && request.int(Rf.BAR_PERIOD) == 1) {
+                    rows.flatMap { c ->
+                        val open = barStart(c.timeMs + h - 1, Timeframe.H1)
+                        val close = minOf(open + h, CmeTradingCalendars.schedule(symbol)?.at(open)?.closeMs ?: Long.MAX_VALUE)
+                        (open until close step 60_000L).map { t -> c.copy(timeMs = t, volume = if (t == open) c.volume else 0L) }
+                    }.filter { it.timeMs + 60_000L in from..end }
+                } else emptyList()
             }
         }
         val env = RithmicEnvironment.TEST
@@ -293,6 +299,7 @@ class RithmicChartRecoveryTest {
             broker.searchInstruments("NQ")
             broker.watch(symbol, frame)
             runCurrent()
+            advanceTimeBy(6_000); runCurrent()
             check(broker, server)
             for (type in listOf(Rt.REQUEST_TIME_BAR_REPLAY, Rt.REQUEST_TIME_BAR_UPDATE))
                 assertTrue(server.requests(type).none { it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_DAILY })
@@ -374,9 +381,15 @@ class RithmicChartRecoveryTest {
         dailyChart(friday + d, rows) { broker, server ->
             val days = listOf(expected(friday, 39))
             assertEquals(days, broker.history(symbol, Timeframe.D1))
-            assertEquals(days, broker.cachedHistory(symbol, Timeframe.D1).candles)
+            val before = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
             assertEquals(days, broker.historicalRange(symbol, Timeframe.D1, friday, friday + d).candles)
-            assertEquals((friday - 25*h)/1000, server.requests(Rt.REQUEST_TIME_BAR_REPLAY).last().int(Rf.START_INDEX)?.toLong())
+            // Inspect the hourly day page itself. Independent close checks can finish later
+            // and use an exclusive start (+1 second) rather than the page's opening time.
+            val page = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).drop(before).single {
+                it.int(Rf.BAR_PERIOD) == 60 && it.int(Rf.START_INDEX)!! % 60 == 0
+            }
+            assertEquals((friday - 25*h)/1000, page.int(Rf.START_INDEX)?.toLong())
+            assertEquals(days, broker.cachedHistory(symbol, Timeframe.D1).candles)
             assertTrue(broker.historicalRange(symbol, Timeframe.D1, friday - d, friday).candles.isEmpty())
             broker.watch(symbol, RITHMIC_HALF_DAY); runCurrent()
             assertEquals(listOf(12L, 7L, 12L, 8L), broker.history(symbol, RITHMIC_HALF_DAY).map { it.volume })

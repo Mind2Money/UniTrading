@@ -22,8 +22,19 @@ internal data class FlowPointer(val origin: String, val x: Float, val y: Float)
 
 @Stable
 internal class FlowCursor {
-    var point by mutableStateOf<FlowPointer?>(null)
-    fun clear(origin: String) { if (point?.origin == origin) point = null }
+    var publish: ((FlowPointer?) -> Unit)? = null
+    var remote by mutableStateOf<FlowPointer?>(null)
+    var priceRange by mutableStateOf<FlowRange?>(null, object : SnapshotMutationPolicy<FlowRange?> {
+        override fun equivalent(a: FlowRange?, b: FlowRange?) = a?.low == b?.low && a?.high == b?.high
+    })
+    private var local by mutableStateOf<FlowPointer?>(null)
+    var point: FlowPointer?
+        get() = local ?: remote
+        set(value) {
+            local = value
+            publish?.invoke(value)
+        }
+    fun clear(origin: String) { if (local?.origin == origin) point = null }
 }
 
 internal fun FlowRange.valueAt(fraction: Float, step: Long = 1) =

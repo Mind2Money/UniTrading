@@ -621,7 +621,7 @@ internal fun ChartLegend(
     connected: Boolean,
     collapsed: Boolean,
     onToggleCollapsed: () -> Unit,
-    onSide: (Side) -> Unit,
+    onSide: ((Side) -> Unit)?,
     readout: String? = null,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
@@ -631,6 +631,7 @@ internal fun ChartLegend(
     zoneId: String = "Asia/Shanghai",
     rangeTicks: Int? = null,
     calendarContext: com.unitrading.ui.CalendarContext? = null,
+    titleWidth: Dp = Dp.Infinity,
 ) {
     val language = LocalLanguage.current
     val colors = TradingColors
@@ -643,10 +644,15 @@ internal fun ChartLegend(
     }
     Column(modifier
         .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).testTag("chart-legend"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = titleStyle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            StatusDot(if (connected) colors.Profit else colors.Loss, Modifier.semantics { contentDescription = language.render(if (connected) "行情已连接" else "行情未连接") })
-            MarketSessionBadge(marketState, instrument, calendarContext, zoneId)
+        Row(Modifier.widthIn(max = titleWidth), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val title = when {
+                titleWidth < 164.dp -> instrument.symbol
+                titleWidth < 304.dp -> "${instrument.symbol} · ${timeframe.label}"
+                else -> "${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}"
+            }
+            Text(title, Modifier.weight(1f, fill = false), style = titleStyle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (titleWidth >= 148.dp) StatusDot(if (connected) colors.Profit else colors.Loss, Modifier.semantics { contentDescription = language.render(if (connected) "行情已连接" else "行情未连接") })
+            if (titleWidth >= 220.dp) MarketSessionBadge(marketState, instrument, calendarContext, zoneId)
             ActionIcon(if (collapsed) AppIcons.ExpandMore else AppIcons.ExpandLess, if (collapsed) "展开图例" else "收起图例", "legend-toggle", Modifier.size(28.dp), tint = colors.Muted, iconSize = 20.dp, onClick = onToggleCollapsed)
         }
         // A line drag's estimate shows even when the legend is folded: it is the only live feedback until the drag ends.
@@ -665,9 +671,9 @@ internal fun ChartLegend(
                 }
             }
             if (!compact) Row(Modifier.padding(top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TradeButton(Side.SELL, quote?.let { instrument.formatPrice(it.bid) } ?: "—", colors.DownText, Modifier.testTag("legend-sell")) { onSide(Side.SELL) }
+                TradeButton(Side.SELL, quote?.let { instrument.formatPrice(it.bid) } ?: "—", if (onSide == null) colors.Muted else colors.DownText, Modifier.testTag("legend-sell"), enabled = onSide != null) { onSide?.invoke(Side.SELL) }
                 Text(quote?.let { instrument.formatPrice(it.ask - it.bid) } ?: "—", style = readoutStyle, color = colors.Muted)
-                TradeButton(Side.BUY, quote?.let { instrument.formatPrice(it.ask) } ?: "—", colors.UpText, Modifier.testTag("legend-buy")) { onSide(Side.BUY) }
+                TradeButton(Side.BUY, quote?.let { instrument.formatPrice(it.ask) } ?: "—", if (onSide == null) colors.Muted else colors.UpText, Modifier.testTag("legend-buy"), enabled = onSide != null) { onSide?.invoke(Side.BUY) }
             }
         }
     }
@@ -720,12 +726,12 @@ internal fun MenuTextField(value: String, onValue: (String) -> Unit, placeholder
 
 /** Bid or Ask price over its side; picks the order side and never submits an order by itself. */
 @Composable
-internal fun TradeButton(side: Side, price: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun TradeButton(side: Side, price: String, color: Color, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     val shape = MaterialTheme.shapes.small
     Column(
         modifier.clip(shape).background(TradingColors.Surface).background(color.copy(alpha = .14f))
             .border(1.dp, color.copy(alpha = .6f), shape)
-            .clickable(role = Role.Button, onClick = onClick).widthIn(min = 84.dp).padding(horizontal = 12.dp, vertical = 4.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).widthIn(min = 84.dp).padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(price, style = MaterialTheme.typography.titleSmall, color = color)

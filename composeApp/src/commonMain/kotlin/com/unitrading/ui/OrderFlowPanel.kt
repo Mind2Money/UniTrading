@@ -290,9 +290,10 @@ internal fun OrderFlowPanel(
                 if (menu != null) key(menu) { FlowIndicatorDialogs(menu) }
                 val plotted = if (menu != null && timed && configs.isNotEmpty() && data.candles.isNotEmpty())
                     key(menu, contract, data.query.period) { rememberFlowIndicators(menu, configs, data, spec) } else null
-                val legend: (@Composable () -> Unit)? = if (menu != null && timed && configs.isNotEmpty()) ({
-                    FlowIndicatorStrip(menu, configs, plotted, controls.tab == FlowTool.DELTA)
-                }) else null
+                val legend: @Composable (Int, androidx.compose.ui.unit.Dp) -> Unit = { index, titleWidth ->
+                    FlowPriceLegend(plugin, instrument, spec, data, index, menu, configs, plotted, titleWidth,
+                        table = controls.tab == FlowTool.FOOTPRINT || controls.grid)
+                }
                 Column(Modifier.fillMaxSize()) {
                     if (!focused) {
                         FlowHeader(controls, data, spec, narrow, veryShort, inlineSummary, onClose, workspace,
@@ -327,12 +328,12 @@ internal fun OrderFlowPanel(
                                         BubbleChart(chart, spec, controls.bubble, controls.details, data.query.bySize,
                                             { controls.bySize = it }, { controls.details = false }, plotted, legend,
                                             setDeltaFraction = { controls.bubble = controls.bubble.copy(deltaFraction = it) })
-                                    else -> Footprint(chart, spec, controls.metric, controls.footprint, controls.tab == FlowTool.BUBBLES, plotted, controls.bubble)
+                                    else -> Footprint(chart, spec, controls.metric, controls.footprint, controls.tab == FlowTool.BUBBLES, plotted, controls.bubble, legend)
                                 }
                             }
-                            if (legend != null && !studies.isSolo(plotted) && studies.solo == null && (controls.tab != FlowTool.BUBBLES || controls.grid)) {
+                            if (controls.tab == FlowTool.DELTA && menu != null && configs.isNotEmpty() && !studies.isSolo(plotted) && studies.solo == null) {
                                 Box(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 42.dp)
-                                    .widthIn(max = panelWidth * .6f)) { legend() }
+                                    .widthIn(max = panelWidth * .6f)) { FlowIndicatorStrip(menu, configs, plotted, true) }
                             }
                         }
                     }

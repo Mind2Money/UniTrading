@@ -56,7 +56,22 @@ internal class FlowTime(private val continuous: Boolean = false) {
         latest()
     }
 
+    var interaction by mutableStateOf(0L)
+        private set
+
+    fun adopt(bars: List<com.unitrading.broker.Candle>, view: ChartViewport) {
+        preset = null
+        requested = view.count
+        val start = view.start(bars.size)
+        val i = floor(start).toInt().coerceIn(0, bars.lastIndex)
+        anchor = if (view.offset == 0.0) null else Anchor(bars[i].timeMs, i - start)
+        pinned = anchor?.time
+        remainder = 0.0
+        interaction++
+    }
+
     fun latest() {
+        interaction++
         anchor = null
         pinned = null
         if (preset != null) requested = null
@@ -92,6 +107,7 @@ internal class FlowTime(private val continuous: Boolean = false) {
                     latest()
                     return
                 }
+                interaction++
                 val first = view.start(total)
                 val i = kotlin.math.floor(first).toInt().coerceIn(0, total - 1)
                 anchor = Anchor(times[i], i - first)
@@ -133,6 +149,7 @@ internal class FlowTime(private val continuous: Boolean = false) {
             return (if (pos < 0) pos.inv() else pos).coerceAtMost(latest)
         }
         fun place(position: Double, count: Int) {
+            interaction++
             val latest = times.size - count
             val bounded = position.coerceIn(0.0, latest.toDouble())
             val start = bounded.roundToInt()
@@ -176,10 +193,10 @@ internal class FlowTime(private val continuous: Boolean = false) {
 internal class FlowWindow(
     val start: Int, val count: Int, val following: Boolean,
     private val applyZoom: (Float, Float) -> Unit, private val applyPan: (Float) -> Unit, private val applyMove: (Int) -> Unit,
-    val slots: Int = count, private val lead: Float = 0f,
+    val slots: Int = count, private val lead: Float = 0f, val linkedAxis: FlowAxis? = null,
 ) {
     val end get() = start + count
-    fun axis(inset: Float = 0f) = FlowAxis(count, inset, slots, lead)
+    fun axis(inset: Float = 0f) = linkedAxis ?: FlowAxis(count, inset, slots, lead)
     fun zoom(factor: Float, x: Float) = applyZoom(factor, x)
     fun pan(dx: Float) = applyPan(dx)
     fun move(start: Int) = applyMove(start)
@@ -187,11 +204,21 @@ internal class FlowWindow(
 }
 
 /** Shared plot projection. Empty time slots are space, never synthetic quotes or trades. */
-internal data class FlowAxis(val count: Int, val inset: Float = 0f, val slots: Int = count, val lead: Float = 0f) {
-    val step = (1f - 2f * inset) / slots.coerceAtLeast(1)
+internal data class FlowAxis(val count: Int, val inset: Float = 0f, val slots: Int = count, val lead: Float = 0f, val width: Float = slots.toFloat()) {
+    val step = (1f - 2f * inset) / width.coerceAtLeast(.0001f)
     val left = inset + lead * step
     fun x(i: Int) = left + (i + .5f) * step
     fun index(x: Float): Int? = floor((x - left) / step).toInt().takeIf { it in 0 until count }
+}
+
+/** Use the occupied width, not empty slots or the price gutter, to choose one set of
+ * candle indices for the price grid, both order flow studies and the time labels. */
+internal fun FlowAxis.timeTicks(plotWidthDp: Float): List<Int> {
+    if (count <= 0 || plotWidthDp <= 0f) return emptyList()
+    val occupied = plotWidthDp * (step * count).coerceIn(0f, 1f)
+    val labels = (occupied / 84f).toInt().coerceIn(1, count)
+    return List(labels) { (it.toLong() * (count - 1) / maxOf(1, labels - 1)).toInt() }
+        .filter { x(it) in 0f..1f }
 }
 
 /** Fit every new visible window until the user takes control of its value axis.
@@ -250,17 +277,20 @@ internal class FlowRange(
         return true
     }
 
+    internal var intervals: FlowTickInterval? = null
+
     /** Label only valid ticks, with a 1/2/5 interval and a bounded number of labels. */
     fun ticks(target: Int, step: Long = 1L): List<Long> {
         val unit = step.coerceAtLeast(1L)
         val desired = (span / target.coerceIn(1, 100) / unit).coerceAtLeast(1.0)
         val power = 10.0.pow(floor(log10(desired)))
-        val stride = when {
+        val candidate = when {
             desired <= power -> power
             desired <= power * 2 -> power * 2
             desired <= power * 5 -> power * 5
             else -> power * 10
         } * unit
+        val stride = intervals?.choose(desired * unit, candidate) ?: candidate
         val first = ceil(low / stride)
         val last = floor(high / stride)
         return List((last - first + 1).toInt().coerceIn(0, 101)) { ((first + it) * stride).toLong() }

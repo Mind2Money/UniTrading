@@ -58,7 +58,8 @@ internal class FlowTradeLayer(
     // One estimate for the bands, price axis, handles and labels during a drag.
     val estimate by derivedStateOf { if (actions != null) gesture.drag?.let { preview?.invoke(it) } else null }
     val displayed get() = estimate?.lines ?: lines
-    var tags: List<PlacedTag> = emptyList()
+    // Observed by the bubble summary, which must not cover an actionable price tag.
+    var tags by mutableStateOf<List<PlacedTag>>(emptyList())
     val low = lines.minOfOrNull { it.price } ?: Long.MAX_VALUE
     val high = lines.maxOfOrNull { it.price } ?: Long.MIN_VALUE
 }
@@ -174,13 +175,21 @@ internal data class FlowAxisTag(val price: Long, val center: Float, val tone: Li
 // The live price owns the extra title/countdown rows, even when a draft is just one tick away.
 internal fun flowAxisTags(
     lines: List<OrderLine>, scale: PriceScale, height: Float, row: Float, gap: Float,
-    live: Long? = null, countdown: Boolean = false,
+    guide: ChartPriceDisplay? = null, countdown: Boolean = false,
 ): List<FlowAxisTag> {
-    if (lines.isEmpty() && live == null) return emptyList()
-    val extra = if (live == null) 0f else if (countdown) 2 * row else row
+    if (lines.isEmpty() && guide == null) return emptyList()
+    val candle = guide?.takeIf { it.ask == null && scale.y(it.price) in 0f..height }?.price
+    val extra = if (candle == null) 0f else if (countdown) 2 * row else row
     val capacity = (1 + ((height - row - extra) / (row + gap)).toInt()).coerceAtLeast(1)
     val tags = buildList {
-        if (live != null) add(FlowAxisTag(live, scale.y(live), null))
+        fun addGuide(price: Long) {
+            val y = scale.y(price)
+            if (y in 0f..height) add(FlowAxisTag(price, y, null))
+        }
+        if (guide != null) {
+            addGuide(guide.price)
+            guide.distinctAsk?.let(::addGuide)
+        }
         for (line in lines.sortedByDescending { it.preview }) {
             val y = scale.y(line.price)
             if (y in 0f..height) add(FlowAxisTag(line.price, y, line.tone))
@@ -188,8 +197,8 @@ internal fun flowAxisTags(
     }.distinctBy { it.price }.take(capacity).sortedBy { it.center }
     if (tags.isEmpty()) return tags
     val ys = spreadLabelCenters(tags.map { it.center }, row / 2, height - row / 2, row + gap,
-        tags.map { if (it.tone == null) row else 0f },
-        tags.map { if (it.tone == null && countdown) row else 0f })
+        tags.map { if (it.price == candle) row else 0f },
+        tags.map { if (it.price == candle && countdown) row else 0f })
     return tags.mapIndexed { i, tag -> tag.copy(center = ys[i]) }
 }
 

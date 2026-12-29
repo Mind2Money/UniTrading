@@ -105,9 +105,11 @@ private fun Modifier.priceTap(grid: PriceGrid, tap: (Float, Long) -> Unit): Modi
 internal fun Footprint(
     data: FlowView, spec: Instrument, metric: FlowMetric, style: FootprintStyle, bubbles: Boolean,
     indicators: FlowIndicators? = null, bubbleStyle: BubbleStyle = BubbleStyle(),
+    legend: (@Composable (Int, Dp) -> Unit)? = null,
 ) {
     val c = TradingColors
     val timeZone = LocalOrderFlowTimeZone.current
+    val language = LocalLanguage.current
     val zones = data.query.zones.styled(bubbleStyle)
     val markerWidth = if (bubbles) (4.dp + 28.dp * BubbleZone.entries.maxOf { zones[it].scale })
         .coerceIn(32.dp, 52.dp) else 0.dp
@@ -127,8 +129,9 @@ internal fun Footprint(
         val priceWidth = if (maxWidth < 520.dp) 92.dp else 102.dp
         val width = (maxWidth - priceWidth - profile).coerceAtLeast(1.dp)
         val minCell = (if (pair) 90.dp else 68.dp) + (if (auctions) 14.dp else 0.dp) + markerWidth
-        val win = nav.window(a.bars.map { it.timeMs }, (width / minCell).toInt().coerceIn(1, 12), minimum = 1,
+        val raw = nav.window(a.bars.map { it.timeMs }, (width / minCell).toInt().coerceIn(1, 12), minimum = 1,
             maximum = (width / 45.dp).toInt().coerceIn(1, a.bars.size))
+        val win = linkedFlowWindow(data, nav, cursor, raw, columns = true) ?: return@BoxWithConstraints
         val displayed = a.bars.subList(win.start, win.end)
         indicators?.visible(displayed.first().timeMs, displayed.last().timeMs)
         val points = data.frame.bubbles
@@ -149,233 +152,263 @@ internal fun Footprint(
             studies.solo = if (studies.solo == FlowPane.PRICE) null else FlowPane.PRICE
             cursor.point = null
         }
-        val paneHeight = if (priceSolo) 0.dp else studies.height(active, minOf(maxHeight * .36f, (maxHeight - header - 48.dp).coerceAtLeast(0.dp)), studyBarHeight())
-        val plotHeight = maxHeight - paneHeight
-        val short = plotHeight < 220.dp
-        val cvd = !priceSolo && style.cvd && studies.cvd && plotHeight > 285.dp
-        val maximized = studies.solo == FlowPane.CVD && style.cvd && studies.cvd
-        val folded = !maximized && studies.isFolded(FlowPane.CVD)
-        val cvdHeight = if (folded) studyBarHeight() else 48.dp
-        @Composable fun FootprintCvd(modifier: Modifier) {
-            val tag = "flow-footprint-cvd"
-            fun toggle() { studies.solo = if (maximized) null else FlowPane.CVD; cursor.point = null }
-            Box(modifier) {
-                if (folded) FoldedStudy("CVD", tag, displayed.last().cumulativeDelta)
-                else Row(Modifier.fillMaxSize().flowGestures(
-                    onZoom = { factor, x, _ -> win.zoom(factor, x) }, onPan = { dx, _, _ -> win.pan(dx) },
-                    onValueZoom = { _, _ -> }, onPaneToggle = ::toggle, onReset = { nav.reset() }),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    FlowText("CVD", Modifier.width(priceWidth), c.Accent, 11, true)
-                    CvdLine(displayed, Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp), period = period,
-                        candles = if (bubbleStyle.cvdCandles && data.cvd.size == a.bars.size)
-                            data.cvd.subList(win.start, win.end) else emptyList())
-                    if (profile > 0.dp) FlowText(signedFlow(displayed.last().cumulativeDelta), Modifier.width(profile).padding(end = studyBarHeight()), c.Accent, strong = true)
+        val showLegend = legend != null && data.candles.isNotEmpty() && studies.solo != FlowPane.CVD
+        FootprintFrame(maxHeight, if (showLegend) legend else null, {
+            val slot = cursor.point?.let { win.axis().index(it.x) } ?: displayed.lastIndex
+            val time = displayed[slot].timeMs
+            data.candles.binarySearchBy(time) { it.timeMs }
+        }) {
+            val paneHeight = if (priceSolo) 0.dp else studies.height(active, minOf(maxHeight * .36f, (maxHeight - header - 48.dp).coerceAtLeast(0.dp)), studyBarHeight())
+            val plotHeight = maxHeight - paneHeight
+            val short = plotHeight < 220.dp
+            val cvd = !priceSolo && style.cvd && studies.cvd && plotHeight > 285.dp
+            val maximized = studies.solo == FlowPane.CVD && style.cvd && studies.cvd
+            val folded = !maximized && studies.isFolded(FlowPane.CVD)
+            val cvdHeight = if (folded) studyBarHeight() else 48.dp
+            @Composable fun FootprintCvd(modifier: Modifier) {
+                val tag = "flow-footprint-cvd"
+                fun toggle() { studies.solo = if (maximized) null else FlowPane.CVD; cursor.point = null }
+                Box(modifier) {
+                    if (folded) FoldedStudy("CVD", tag, displayed.last().cumulativeDelta)
+                    else Row(Modifier.fillMaxSize().flowGestures(
+                        onZoom = { factor, x, _ -> win.zoom(factor, x) }, onPan = { dx, _, _ -> win.pan(dx) },
+                        onValueZoom = { _, _ -> }, onPaneToggle = ::toggle, onReset = { nav.reset() }),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        FlowText("CVD", Modifier.width(priceWidth), c.Accent, 11, true)
+                        CvdLine(displayed, Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp), period = period,
+                            candles = if (bubbleStyle.cvdCandles && data.cvd.size == a.bars.size)
+                                data.cvd.subList(win.start, win.end) else emptyList())
+                        if (profile > 0.dp) FlowText(signedFlow(displayed.last().cumulativeDelta), Modifier.width(profile).padding(end = studyBarHeight()), c.Accent, strong = true)
+                    }
+                    StudyButtons("CVD", tag, folded, maximized, Modifier.align(Alignment.TopEnd),
+                        fold = {
+                            if (maximized) { toggle(); studies.collapsed["CVD"] = true } else studies.toggle("CVD")
+                        }, maximize = ::toggle, remove = { studies.visible(FlowPane.CVD, false) })
                 }
-                StudyButtons("CVD", tag, folded, maximized, Modifier.align(Alignment.TopEnd),
-                    fold = {
-                        if (maximized) { toggle(); studies.collapsed["CVD"] = true } else studies.toggle("CVD")
-                    }, maximize = ::toggle, remove = { studies.visible(FlowPane.CVD, false) })
             }
-        }
-        if (maximized) { FootprintCvd(Modifier.fillMaxSize()); return@BoxWithConstraints }
-        val footer = if (short) 0.dp else 47.dp + (if (style.deltaPercent) 22.dp else 0.dp) + (if (cvd) cvdHeight else 0.dp)
-        val cols = displayed.mapIndexed { index, bar ->
-            val candle = data.candles.getOrNull(data.candles.binarySearchBy(bar.timeMs) { it.timeMs })
-            val tint = active?.candleTint(indices.first + index)
-            remember(bar, candle, step, style.imbalance, auctions, tint) {
-                FootColumn(bar, candle, step, style.imbalance, auctions, tint)
-            }
-        }
-        val overlay = remember(active, indices) { active?.scaleValues(indices).orEmpty() }
-        val trades = LocalFlowTrades.current
-        val low = minOf(trades.low, displayed.minOf { it.levels.first().price }, overlay.minOrNull() ?: Long.MAX_VALUE)
-        val high = maxOf(trades.high, displayed.maxOf { it.levels.last().price }, overlay.maxOrNull() ?: Long.MIN_VALUE)
-        val grid = PriceGrid(scale, low, high, step, (plotHeight - header - footer).coerceAtLeast(1.dp), a.levels, trades.gesture.frozen)
-        val peak = if (style.imbalance == null)
-            displayed.maxOf { bar -> bar.levels.maxOf { abs(it.delta) } }.coerceAtLeast(1L) else 1L
-        val compact = grid.row < 16.dp || width / win.count < minCell * .9f
-        val mode = if (pair) FlowMetric.PAIR else metric
-        fun reset() {
-            selected = null
-            nav.reset()
-            scale.reset()
-        }
-        fun move(delta: Int) {
-            win.move(win.start + delta)
-            selected = null
-        }
-        FlowPriceSurface(data, spec, grid.range, win, win.axis(), priceWidth, profile, header, footer,
-            Modifier.fillMaxSize().padding(bottom = paneHeight), ::reset) {
-            Column(Modifier.fillMaxSize().testTag("orderflow-footprint-bars")
-                .flowCrosshair(cursor, "ladder", win.axis(), left = priceWidth, right = profile, top = header,
-                    bottom = footer, leftAxis = true, timeOnTop = true,
-                    xLabel = { i, _ -> timeZone.flowClock(displayed[i].timeMs, period < 60_000) },
-                    yLabel = { spec.formatPrice(grid.range.valueAt(it, step)) })
-                .flowGestures(left = priceWidth, right = profile, top = header, bottom = footer,
-                    onPaneToggle = if (priceSolo || paneHeight > 0.dp || cvd) ({ togglePrice() }) else null,
-                    onZoom = { factor, x, _ -> selected = null; win.zoom(factor, x) },
-                    onValueZoom = { factor, y -> selected = null; grid.range.zoom(factor, y) },
-                    onPan = { dx, dy, _ ->
-                        selected = null
-                        win.pan(dx)
-                        if (!scale.auto) grid.range.pan(dy)
-                    }, onReset = ::reset)) {
-                Row(Modifier.fillMaxWidth().height(header).background(c.Surface), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.width(priceWidth).testTag("orderflow-price-header"), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween) {
-                        Icon(AppIcons.ChevronLeft, "更早一柱", Modifier.size(23.dp).clickable(win.start > 0) { move(-1) },
-                            if (win.start > 0) c.Accent else c.Border)
-                        FlowChip("自动", scale.auto, "flow-footprint-auto") { scale.reset() }
-                        Icon(AppIcons.ChevronRight, "更新一柱", Modifier.size(23.dp).clickable(win.end < a.bars.size) { move(1) },
-                            if (win.end < a.bars.size) c.Accent else c.Border)
-                    }
-                    Row(Modifier.weight(1f).fillMaxHeight().testTag("flow-footprint-time"), verticalAlignment = Alignment.CenterVertically) {
-                        displayed.forEach { bar ->
-                            FlowText(timeZone.flowClock(bar.timeMs, seconds = period < 60_000),
-                                Modifier.weight(1f).testTag("flow-footprint-time-${bar.timeMs}"),
-                                if (bar.timeMs == a.bars.last().timeMs) c.Accent else c.Muted, if (width / win.count < 56.dp) 10 else 11, true)
-                        }
-                    }
-                    if (profile > 0.dp) FlowText("成交量分布  ·  张", Modifier.width(profile), c.Muted, 11)
+            if (maximized) { FootprintCvd(Modifier.fillMaxSize()); return@FootprintFrame }
+            val footer = if (short) 0.dp else 47.dp + (if (style.deltaPercent) 22.dp else 0.dp) + (if (cvd) cvdHeight else 0.dp)
+            val cols = displayed.mapIndexed { index, bar ->
+                val candle = data.candles.getOrNull(data.candles.binarySearchBy(bar.timeMs) { it.timeMs })
+                val tint = active?.candleTint(indices.first + index)
+                remember(bar, candle, step, style.imbalance, auctions, tint) {
+                    FootColumn(bar, candle, step, style.imbalance, auctions, tint)
                 }
-                Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().testTag("orderflow-footprint-prices")) {
-                    val labelHeight = grid.row.coerceIn(16.dp, 18.dp)
-                    val prices = grid.labels(last, labelHeight)
-                    // A Pine overlay or a gap may extend past the occupied ladder. Keep the axis
-                    // readable there without adding cells or inferring zero-volume trades.
-                    for (tick in grid.range.ticks((grid.height / 42.dp).toInt(), step)) {
-                        if (scale.auto && tick !in low..high) continue
-                        val y = grid.labelTop(tick, labelHeight)
-                        if (prices.none { abs((grid.labelTop(it.price, labelHeight) - y).value) < labelHeight.value })
-                            FlowText(spec.formatPrice(tick), Modifier.width(priceWidth).offset(y = y), c.Muted, 11)
-                    }
-                    prices.forEach { level ->
-                        val price = level.price
-                        val here = price == last
-                        Box(Modifier.offset(y = grid.labelTop(price, labelHeight)).fillMaxWidth().height(labelHeight)
-                            .background(if (here) c.Selection.copy(.55f) else Color.Transparent), contentAlignment = Alignment.CenterStart) {
-                            FlowText(spec.formatPrice(price), Modifier.width(priceWidth).testTag("orderflow-footprint-price-$price"),
-                                if (here) c.Accent else c.Muted, 12, here)
+            }
+            val overlay = remember(active, indices) { active?.scaleValues(indices).orEmpty() }
+            val trades = LocalFlowTrades.current
+            val low = minOf(trades.low, displayed.minOf { it.levels.first().price }, overlay.minOrNull() ?: Long.MAX_VALUE)
+            val high = maxOf(trades.high, displayed.maxOf { it.levels.last().price }, overlay.maxOrNull() ?: Long.MIN_VALUE)
+            val grid = PriceGrid(scale, low, high, step, (plotHeight - header - footer).coerceAtLeast(1.dp), a.levels, trades.gesture.frozen)
+            androidx.compose.runtime.SideEffect { cursor.priceRange = grid.range }
+            val peak = if (style.imbalance == null)
+                displayed.maxOf { bar -> bar.levels.maxOf { abs(it.delta) } }.coerceAtLeast(1L) else 1L
+            val compact = grid.row < 16.dp || width / win.count < minCell * .9f
+            val mode = if (pair) FlowMetric.PAIR else metric
+            fun reset() {
+                selected = null
+                nav.reset()
+                scale.reset()
+            }
+            fun move(delta: Int) {
+                win.move(win.start + delta)
+                selected = null
+            }
+            FlowPriceSurface(data, spec, grid.range, win, win.axis(), priceWidth, profile, header, footer,
+                Modifier.fillMaxSize().padding(bottom = paneHeight), ::reset) {
+                Column(Modifier.fillMaxSize().testTag("orderflow-footprint-bars")
+                    .flowCrosshair(cursor, "ladder", win.axis(), left = priceWidth, right = profile, top = header,
+                        bottom = footer, leftAxis = true, timeOnTop = true,
+                        xLabel = { i, _ ->
+                            val stamp = displayed[i].timeMs
+                            if (width >= 170.dp) com.unitrading.chart.crosshairTimeLabel(stamp, data.query.period, timeZone.zoneId, language)
+                            else timeZone.flowClock(stamp, period < 60_000)
+                        },
+                        yLabel = { spec.formatPrice(grid.range.valueAt(it, step)) })
+                    .flowGestures(left = priceWidth, right = profile, top = header, bottom = footer,
+                        onPaneToggle = if (priceSolo || paneHeight > 0.dp || cvd) ({ togglePrice() }) else null,
+                        onZoom = { factor, x, _ -> selected = null; win.zoom(factor, x) },
+                        onValueZoom = { factor, y -> selected = null; grid.range.zoom(factor, y) },
+                        onPan = { dx, dy, _ ->
+                            selected = null
+                            win.pan(dx)
+                            if (!scale.auto) grid.range.pan(dy)
+                        }, onReset = ::reset)) {
+                    Row(Modifier.fillMaxWidth().height(header).background(c.Surface), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.width(priceWidth).testTag("orderflow-price-header"), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween) {
+                            Icon(AppIcons.ChevronLeft, "更早一柱", Modifier.size(23.dp).clickable(win.start > 0) { move(-1) },
+                                if (win.start > 0) c.Accent else c.Border)
+                            FlowChip("自动", scale.auto, "flow-footprint-auto") { scale.reset() }
+                            Icon(AppIcons.ChevronRight, "更新一柱", Modifier.size(23.dp).clickable(win.end < a.bars.size) { move(1) },
+                                if (win.end < a.bars.size) c.Accent else c.Border)
                         }
-                    }
-                    val inspector = if (bubbles && dots.isNotEmpty()) remember { BubbleInspector(lastOnTop = true) } else null
-                    Box(Modifier.fillMaxSize().padding(start = priceWidth, end = profile).clipToBounds()
-                        .then(if (inspector != null) Modifier.bubbleHover(inspector) else Modifier)) {
-                        if (compact) {
-                            CompactFootprint(grid, cols, style, mode, selected) { cell ->
-                                selected = if (selected == cell) null else cell
+                        Row(Modifier.weight(1f).fillMaxHeight().testTag("flow-footprint-time"), verticalAlignment = Alignment.CenterVertically) {
+                            displayed.forEach { bar ->
+                                FlowText(timeZone.flowClock(bar.timeMs, seconds = period < 60_000),
+                                    Modifier.weight(1f).testTag("flow-footprint-time-${bar.timeMs}"),
+                                    if (bar.timeMs == a.bars.last().timeMs) c.Accent else c.Muted, if (width / win.count < 56.dp) 10 else 11, true)
                             }
-                        } else grid.visible.forEach { level ->
+                        }
+                        if (profile > 0.dp) FlowText("成交量分布  ·  张", Modifier.width(profile), c.Muted, 11)
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().testTag("orderflow-footprint-prices")) {
+                        val labelHeight = grid.row.coerceIn(16.dp, 18.dp)
+                        val prices = grid.labels(last, labelHeight)
+                        // A Pine overlay or a gap may extend past the occupied ladder. Keep the axis
+                        // readable there without adding cells or inferring zero-volume trades.
+                        for (tick in grid.range.ticks((grid.height / 42.dp).toInt(), step)) {
+                            if (scale.auto && tick !in low..high) continue
+                            val y = grid.labelTop(tick, labelHeight)
+                            if (prices.none { abs((grid.labelTop(it.price, labelHeight) - y).value) < labelHeight.value })
+                                FlowText(spec.formatPrice(tick), Modifier.width(priceWidth).offset(y = y), c.Muted, 11)
+                        }
+                        prices.forEach { level ->
                             val price = level.price
-                            Row(Modifier.offset(y = grid.top(price)).fillMaxWidth().height(grid.row),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                cols.forEach { col ->
-                                    val cell = Cell(col.bar.timeMs, price)
-                                    val item = col.levels[price]
-                                    if (item == null) Spacer(Modifier.weight(1f).fillMaxHeight().border(.5.dp, c.Grid))
-                                    else FootCell(Modifier.weight(1f).fillMaxHeight().testTag("flow-cell-${cell.time}-$price"),
-                                        col, item, mode, style, peak, markerWidth, selected == cell) {
-                                        selected = if (selected == cell) null else cell
+                            val here = price == last
+                            Box(Modifier.offset(y = grid.labelTop(price, labelHeight)).fillMaxWidth().height(labelHeight)
+                                .background(if (here) c.Selection.copy(.55f) else Color.Transparent), contentAlignment = Alignment.CenterStart) {
+                                FlowText(spec.formatPrice(price), Modifier.width(priceWidth).testTag("orderflow-footprint-price-$price"),
+                                    if (here) c.Accent else c.Muted, 12, here)
+                            }
+                        }
+                        val inspector = if (bubbles && dots.isNotEmpty()) remember { BubbleInspector(lastOnTop = true) } else null
+                        Box(Modifier.fillMaxSize().padding(start = priceWidth, end = profile).clipToBounds()
+                            .then(if (inspector != null) Modifier.bubbleHover(inspector) else Modifier)) {
+                            if (compact) {
+                                CompactFootprint(grid, cols, style, mode, selected) { cell ->
+                                    selected = if (selected == cell) null else cell
+                                }
+                            } else grid.visible.forEach { level ->
+                                val price = level.price
+                                Row(Modifier.offset(y = grid.top(price)).fillMaxWidth().height(grid.row),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    cols.forEach { col ->
+                                        val cell = Cell(col.bar.timeMs, price)
+                                        val item = col.levels[price]
+                                        if (item == null) Spacer(Modifier.weight(1f).fillMaxHeight().border(.5.dp, c.Grid))
+                                        else FootCell(Modifier.weight(1f).fillMaxHeight().testTag("flow-cell-${cell.time}-$price"),
+                                            col, item, mode, style, peak, markerWidth, selected == cell) {
+                                            selected = if (selected == cell) null else cell
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if (active != null) FlowOverlays(active, indices, grid.range, Modifier.fillMaxSize())
-                        if (inspector != null) {
-                            FootprintMarkers(grid, cols, dots, data, zones, markerWidth, bubbleStyle, inspector)
-                            if (selected == null) BubbleHoverCard(inspector, spec)
-                        }
-                    }
-                    if (profile > 0.dp) {
-                        val max = a.levels.maxOf { it.totalVolume }.coerceAtLeast(1L)
-                        Box(Modifier.align(Alignment.CenterEnd).width(profile).fillMaxHeight().padding(horizontal = 8.dp)) {
-                            ProfileBars(grid, false, max, Modifier.fillMaxHeight().fillMaxWidth().padding(end = 54.dp))
-                            prices.forEach { level ->
-                                FlowText(shortVolume(level.totalVolume), Modifier.align(Alignment.TopEnd)
-                                    .offset(y = grid.labelTop(level.price, labelHeight)).width(54.dp),
-                                    if (level.price == a.poc) c.Accent else c.Ink, 11)
+                            if (active != null) FlowOverlays(active, indices, grid.range, Modifier.fillMaxSize())
+                            if (inspector != null) {
+                                FootprintMarkers(grid, cols, dots, data, zones, markerWidth, bubbleStyle, inspector)
+                                if (selected == null) BubbleHoverCard(inspector, spec)
                             }
                         }
-                    }
-                    if (!win.following) Box(Modifier.align(Alignment.BottomEnd).padding(4.dp)) {
-                        FlowChip("最新", false, "flow-footprint-latest") { nav.latest(); scale.reset(); selected = null }
-                    }
-                }
-                if (!short) {
-                    DividerLine()
-                    for (net in listOf(false, true)) Row(Modifier.fillMaxWidth().height(23.dp).background(c.Surface),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        FlowText(if (net) "Delta" else "成交量", Modifier.width(priceWidth), c.Muted, 11)
-                        displayed.forEach { bar ->
-                            FlowText(if (net) signedFlow(bar.delta) else shortVolume(bar.totalVolume), Modifier.weight(1f),
-                                if (net) c.flowColor(bar.delta) else c.Ink, 12, true)
-                        }
-                        if (profile > 0.dp) FlowText(if (net) "Delta  ${signedFlow(a.delta)}" else "全日  ${a.totalVolume}",
-                            Modifier.width(profile), if (net) c.flowColor(a.delta) else c.Muted, 12)
-                    }
-                    if (style.deltaPercent) Row(Modifier.fillMaxWidth().height(22.dp).background(c.Surface)
-                        .testTag("flow-delta-percent"), verticalAlignment = Alignment.CenterVertically) {
-                        FlowText("Delta %", Modifier.width(priceWidth), c.Muted, 11)
-                        displayed.forEach { bar ->
-                            FlowText(deltaPercent(bar.delta, bar.totalVolume), Modifier.weight(1f), c.flowColor(bar.delta), 11)
-                        }
-                        if (profile > 0.dp) FlowText(deltaPercent(a.delta, a.totalVolume),
-                            Modifier.width(profile), c.flowColor(a.delta), 11)
-                    }
-                    if (cvd) FootprintCvd(Modifier.fillMaxWidth().height(cvdHeight))
-                }
-            }
-        }
-        if (priceSolo) RestoreFlowPane(Modifier.align(Alignment.BottomStart)
-            .padding(start = priceWidth, bottom = footer), ::togglePrice)
-        if (active != null && paneHeight > 0.dp) {
-            val selectedColumn = displayed.indexOfFirst { it.timeMs == selected?.time }
-            FlowPanes(active, indices, Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(end = profile)
-                .height(paneHeight), axis = priceWidth, axisLeft = true, window = win, cursor = cursor,
-                readoutIndex = if (selectedColumn < 0) indices.last else indices.first + selectedColumn)
-        }
-        val cell = selected
-        if (cell != null) {
-            val column = cols.firstOrNull { it.bar.timeMs == cell.time }
-            val level = column?.levels?.get(cell.price)
-            if (column != null && level != null) {
-                val group = dots[cell].orEmpty()
-                val lead = group.maxByOrNull { it.size }
-                Column(Modifier.align(Alignment.BottomCenter).padding(6.dp).widthIn(max = 370.dp)
-                    .background(c.Surface, RoundedCornerShape(9.dp)).border(1.dp, c.Border, RoundedCornerShape(9.dp))
-                    .testTag("flow-cell-detail").clickable { selected = null }
-                    .verticalScroll(rememberScrollState()).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FlowText("${timeZone.flowClock(cell.time)} ${timeZone.flowOffset(cell.time)}   ·   ${spec.formatPrice(cell.price)}    ×", strong = true)
-                    FlowText("卖 ${level.sellVolume}    买 ${level.buyVolume}    未知 ${level.unknownVolume}    Δ ${signedFlow(level.delta)}",
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        color = c.flowColor(level.delta))
-                    if (short && style.deltaPercent) FlowText("单柱 Delta %   ${deltaPercent(column.bar.delta, column.bar.totalVolume)}",
-                        color = c.flowColor(column.bar.delta))
-                    style.imbalance?.let { settings ->
-                        ComparisonLine(column, cell.price, Side.SELL, settings.mode)
-                        ComparisonLine(column, cell.price, Side.BUY, settings.mode)
-                    }
-                    column.auctions[cell.price]?.let { AuctionDetail(it) }
-                    if (bubbles) {
-                        FlowText("达标 ${group.size} 组    共 ${group.sumOf { it.size }} 张", color = c.Muted)
-                        if (lead != null) {
-                            val zone = data.zoneOf(lead)
-                            val rule = zones[zone]
-                            val tint = c.bubbleText(lead.side)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                BubbleBadge(rule, lead.side, lead.size)
-                                Column {
-                                    FlowText("最大 ${sideName(lead.side)} ${lead.size} 张 · ${timeZone.printTime(lead.lastMs)}", color = tint)
-                                    FlowText(zone.label, color = c.Muted, size = 11)
+                        if (profile > 0.dp) {
+                            val max = a.levels.maxOf { it.totalVolume }.coerceAtLeast(1L)
+                            Box(Modifier.align(Alignment.CenterEnd).width(profile).fillMaxHeight().padding(horizontal = 8.dp)) {
+                                ProfileBars(grid, false, max, Modifier.fillMaxHeight().fillMaxWidth().padding(end = 54.dp))
+                                prices.forEach { level ->
+                                    FlowText(shortVolume(level.totalVolume), Modifier.align(Alignment.TopEnd)
+                                        .offset(y = grid.labelTop(level.price, labelHeight)).width(54.dp),
+                                        if (level.price == a.poc) c.Accent else c.Ink, 11)
                                 }
                             }
-                            BubbleRangeRows(lead, spec)
+                        }
+                        if (!win.following) Box(Modifier.align(Alignment.BottomEnd).padding(4.dp)) {
+                            FlowChip("最新", false, "flow-footprint-latest") { nav.latest(); scale.reset(); selected = null }
+                        }
+                    }
+                    if (!short) {
+                        DividerLine()
+                        for (net in listOf(false, true)) Row(Modifier.fillMaxWidth().height(23.dp).background(c.Surface),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            FlowText(if (net) "Delta" else "成交量", Modifier.width(priceWidth), c.Muted, 11)
+                            displayed.forEach { bar ->
+                                FlowText(if (net) signedFlow(bar.delta) else shortVolume(bar.totalVolume), Modifier.weight(1f),
+                                    if (net) c.flowColor(bar.delta) else c.Ink, 12, true)
+                            }
+                            if (profile > 0.dp) FlowText(if (net) "Delta  ${signedFlow(a.delta)}" else "全日  ${a.totalVolume}",
+                                Modifier.width(profile), if (net) c.flowColor(a.delta) else c.Muted, 12)
+                        }
+                        if (style.deltaPercent) Row(Modifier.fillMaxWidth().height(22.dp).background(c.Surface)
+                            .testTag("flow-delta-percent"), verticalAlignment = Alignment.CenterVertically) {
+                            FlowText("Delta %", Modifier.width(priceWidth), c.Muted, 11)
+                            displayed.forEach { bar ->
+                                FlowText(deltaPercent(bar.delta, bar.totalVolume), Modifier.weight(1f), c.flowColor(bar.delta), 11)
+                            }
+                            if (profile > 0.dp) FlowText(deltaPercent(a.delta, a.totalVolume),
+                                Modifier.width(profile), c.flowColor(a.delta), 11)
+                        }
+                        if (cvd) FootprintCvd(Modifier.fillMaxWidth().height(cvdHeight))
+                    }
+                }
+            }
+            if (priceSolo) RestoreFlowPane(Modifier.align(Alignment.BottomStart)
+                .padding(start = priceWidth, bottom = footer), ::togglePrice)
+            if (active != null && paneHeight > 0.dp) {
+                val selectedColumn = displayed.indexOfFirst { it.timeMs == selected?.time }
+                FlowPanes(active, indices, Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(end = profile)
+                    .height(paneHeight), axis = priceWidth, axisLeft = true, window = win, cursor = cursor,
+                    readoutIndex = if (selectedColumn < 0) indices.last else indices.first + selectedColumn)
+            }
+            val cell = selected
+            if (cell != null) {
+                val column = cols.firstOrNull { it.bar.timeMs == cell.time }
+                val level = column?.levels?.get(cell.price)
+                if (column != null && level != null) {
+                    val group = dots[cell].orEmpty()
+                    val lead = group.maxByOrNull { it.size }
+                    Column(Modifier.align(Alignment.BottomCenter).padding(6.dp).widthIn(max = 370.dp)
+                        .background(c.Surface, RoundedCornerShape(9.dp)).border(1.dp, c.Border, RoundedCornerShape(9.dp))
+                        .testTag("flow-cell-detail").clickable { selected = null }
+                        .verticalScroll(rememberScrollState()).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowText("${timeZone.flowClock(cell.time)} ${timeZone.flowOffset(cell.time)}   ·   ${spec.formatPrice(cell.price)}    ×", strong = true)
+                        FlowText("卖 ${level.sellVolume}    买 ${level.buyVolume}    未知 ${level.unknownVolume}    Δ ${signedFlow(level.delta)}",
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            color = c.flowColor(level.delta))
+                        if (short && style.deltaPercent) FlowText("单柱 Delta %   ${deltaPercent(column.bar.delta, column.bar.totalVolume)}",
+                            color = c.flowColor(column.bar.delta))
+                        style.imbalance?.let { settings ->
+                            ComparisonLine(column, cell.price, Side.SELL, settings.mode)
+                            ComparisonLine(column, cell.price, Side.BUY, settings.mode)
+                        }
+                        column.auctions[cell.price]?.let { AuctionDetail(it) }
+                        if (bubbles) {
+                            FlowText("达标 ${group.size} 组    共 ${group.sumOf { it.size }} 张", color = c.Muted)
+                            if (lead != null) {
+                                val zone = data.zoneOf(lead)
+                                val rule = zones[zone]
+                                val tint = c.bubbleText(lead.side)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    BubbleBadge(rule, lead.side, lead.size)
+                                    Column {
+                                        FlowText("最大 ${sideName(lead.side)} ${lead.size} 张 · ${timeZone.printTime(lead.lastMs)}", color = tint)
+                                        FlowText(zone.label, color = c.Muted, size = 11)
+                                    }
+                                }
+                                BubbleRangeRows(lead, spec)
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** The ladder has numbers in every row. Reserve the header in layout so hit testing,
+ * scale, cursor and study panes all use exactly the remaining height. */
+@Composable
+private fun FootprintFrame(
+    height: Dp, legend: (@Composable (Int, Dp) -> Unit)?, readout: () -> Int,
+    plot: @Composable BoxWithConstraintsScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        if (legend != null && height >= 158.dp) {
+            Box(Modifier.fillMaxWidth().heightIn(max = minOf(224.dp, height * .38f)).clipToBounds()) {
+                legend(readout(), Dp.Infinity)
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(TradingColors.Border))
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), content = plot)
     }
 }
 

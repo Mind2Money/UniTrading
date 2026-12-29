@@ -51,6 +51,18 @@ internal data class AccountOrderLimits(
     fun valid() = (maxLots == null || maxLots in 1..999_999_999L) &&
         blockedSymbols.size <= MAX_RESTRICTED_SYMBOLS && blockedSymbols.all(symbolCode::matches)
 
+    fun blockedCode(symbol: String, sourceSymbol: String? = null): String? {
+        if (blockedSymbols.isEmpty()) return null
+        val codes = listOfNotNull(symbol, sourceSymbol).map { it.uppercase() }
+        return blockedSymbols.firstOrNull { code ->
+            val root = code.removePrefix("@")
+            codes.any { candidate ->
+                candidate == code || candidate.removePrefix("@") == root ||
+                    restrictedContractRoot(candidate) == root
+            }
+        }
+    }
+
     /**
      * Why [request], a new order or a working one as an edit leaves it, is not allowed; null when it is. [effect] is
      * what the action does to the account's exposure. A blocked symbol takes only what [ExposureEffect.harmless] lets
@@ -60,14 +72,7 @@ internal data class AccountOrderLimits(
      * order may still be moved or made smaller there. An exit never raises the total. [unit] only words the cap.
      */
     fun refusal(request: OrderRequest, effect: ExposureEffect, unit: LotCapUnit = LotCapUnit.LOTS): String? {
-        val codes = listOfNotNull(request.symbol, request.sourceSymbol).map { it.uppercase() }
-        val blocked = blockedSymbols.firstOrNull { code ->
-            val root = code.removePrefix("@")
-            codes.any { candidate ->
-                candidate == code || candidate.removePrefix("@") == root ||
-                    restrictedContractRoot(candidate) == root
-            }
-        }
+        val blocked = blockedCode(request.symbol, request.sourceSymbol)
         if (blocked != null && !effect.harmless) return if (effect.reduces) EXITS_COVER_POSITION else "该子账户禁止交易品种 $blocked。"
         val limit = maxLots ?: return null
         if (request.lotsHundredths <= 0) return "手数必须大于零。"

@@ -7,7 +7,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -26,7 +28,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -110,6 +115,34 @@ internal fun groupPriceDigits(price: String): String {
 }
 
 private fun isDetachDrag(x: Float, y: Float, threshold: Float) = abs(y) > threshold && abs(y) > abs(x)
+
+/** A desktop mouse can move a few pixels while clicking. Leave these changes to
+ * clickable, including the close/detach buttons, until a deliberate drag starts. */
+private suspend fun PointerInputScope.detectTabDrag(
+    onDragStart: (Offset) -> Unit, onDragEnd: () -> Unit, onDragCancel: () -> Unit = {},
+    onDrag: (PointerInputChange, Offset) -> Unit,
+) {
+    val mouseSlop = 5.dp.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val slop = if (down.type == PointerType.Mouse) mouseSlop else viewConfiguration.touchSlop
+        while (true) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+            if (!change.pressed || change.isConsumed) return@awaitEachGesture
+            val delta = change.position - down.position
+            if (delta.getDistance() < slop) continue
+            onDragStart(down.position)
+            onDrag(change, delta)
+            var dropped = false
+            try {
+                dropped = drag(down.id) { onDrag(it, it.positionChange()) }
+            } finally {
+                if (dropped) onDragEnd() else onDragCancel()
+            }
+            break
+        }
+    }
+}
 
 /** Snapshot tab positions at drag start; the list is committed only when a horizontal drag is released. */
 private class WorkspaceTabDrag(
@@ -248,7 +281,7 @@ internal fun WorkspaceTabStrip(
                         detectDragGesturesAfterLongPress(onDragStart = start, onDragEnd = finish,
                             onDragCancel = { drag = null }, onDrag = move)
                     } else {
-                        detectDragGestures(onDragStart = start, onDragEnd = finish,
+                        detectTabDrag(onDragStart = start, onDragEnd = finish,
                             onDragCancel = { drag = null }, onDrag = move)
                     }
                 }.menuFeedback(enabled = !active).clickable(interactionSource = remember(tab.id) { MutableInteractionSource() },
@@ -299,7 +332,7 @@ internal fun WorkspaceTabStrip(
                 .pointerInput(flow.id, detachable, threshold) {
                     if (!detachable) return@pointerInput
                     var delta = Offset.Zero
-                    detectDragGestures(onDragStart = { delta = Offset.Zero }, onDragEnd = {
+                    detectTabDrag(onDragStart = { delta = Offset.Zero }, onDragEnd = {
                         if (isDetachDrag(delta.x, delta.y, threshold)) detach(flow.id)
                     }) { change, amount ->
                         delta += amount
@@ -331,7 +364,7 @@ internal fun WorkspaceTabStrip(
                 .pointerInput(detachable) {
                     if (detachable) {
                         var dy = 0f
-                        detectDragGestures(onDragStart = { dy = 0f }, onDragEnd = {
+                        detectTabDrag(onDragStart = { dy = 0f }, onDragEnd = {
                             if (abs(dy) > threshold) detach(REPLAY_TAB)
                         }) { change, delta -> dy += delta.y; change.consume() }
                     }

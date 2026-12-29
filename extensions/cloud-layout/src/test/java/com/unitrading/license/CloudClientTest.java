@@ -52,6 +52,64 @@ public class CloudClientTest {
         assertEquals(new java.awt.Point(-274, 612), Layouts.menuOrigin(corner,monitor,274,384));
     }
 
+    @Test public void aPendingTestReloadCannotReplaceTheEsTabEvenWithAnIdenticalRevision() {
+        Community.token="local-test";
+        long session=LayoutTabs.activeSession();
+        var es=new Layouts.Item("ES挂单","a".repeat(24),"",0);
+        var test=new Layouts.Item("TEST",es.revision(),"",0);
+        var original=new Layouts.Binding(test,0,false);
+        Layouts.bound.put("main",new Layouts.Binding(es,0,false));
+        Layouts.bound.put("c1",original);
+        selected="c1";
+        assertTrue(Layouts.accepts("c1",test,original,session));
+        assertFalse(Layouts.accepts("c1",es,original,session));
+        selected="main";
+        assertFalse(Layouts.accepts("c1",test,original,session));
+        selected="c1";
+        Layouts.bound.put("c1",new Layouts.Binding(test,0,false));
+        assertFalse(Layouts.accepts("c1",test,original,session));
+    }
+
+    @Test public void savingAndReloadingTestDoesNotTouchEsOrCreateAnotherTab() throws Exception {
+        put("chart-v1","""
+          {"lastSymbols":{"demo":"ES"},"lastTimeframeSeconds":300,"priceAxis":{"bidAskLines":true},
+           "extraCharts":[{"id":"c1","symbols":{"demo":"MNQ"},"timeframeSeconds":60}],
+           "workspaceOrder":["main","c1"],"selectedWorkspace":"c1","workspaceLayouts":{"c1":"TWO_COLUMNS"},
+           "workspaceCells":[{"id":"c1s1","symbols":{"demo":"NQ"},"timeframeSeconds":60}],
+           "workspaceAxes":{"c1":{"bidAskLines":false},"c1s1":{"bidAskLines":true}},"drawingLayoutEpochs":{"c1":7}}
+          """);
+        String views="""
+          {"views":[{"key":"@ES|5","view":{"count":71}},{"key":"c1:7/@MNQ|5","view":{"count":42}},
+          {"key":"c1s1:7/@NQ|1","view":{"count":38}}],"count":38}
+          """;
+        put("chart-views-v1",views);
+        var es=Tab.pack(0,"main");
+        var test=Tab.pack(0,"c1");
+        var download=Snapshot.decode(test);
+        String saved=new String(download.files().get("chart-views-v1.json"),UTF_8);
+        assertFalse(saved.contains("@ES"));
+        assertTrue(saved.contains("split1:7/@NQ|1"));
+        assertTrue(saved.contains("\"@MNQ|5\""));
+        put("chart-views-v1",views.replace("42","92").replace("38","84"));
+        assertArrayEquals(es,Tab.pack(0,"main"));
+        put("chart-views-v1",views.replace("71","103"));
+        assertArrayEquals(test,Tab.pack(0,"c1"));
+        put("chart-views-v1",views.replace("71","103").replace("42","92").replace("38","84"));
+        var after=Tab.transplant(download.files(),Snapshot.capture(0),"c1");
+        var prefs=Tab.prefs(after);
+        assertEquals("[\"main\",\"c1\"]",prefs.get("workspaceOrder").toString());
+        assertEquals(1,Tab.array(prefs.get("extraCharts")).size());
+        assertEquals("ES",Tab.str(Tab.obj(prefs.get("lastSymbols")).get("demo"),""));
+        assertEquals("c1",Tab.str(prefs.get("selectedWorkspace"),""));
+        assertEquals("true",Tab.str(Tab.obj(prefs.get("priceAxis")).get("bidAskLines"),""));
+        assertEquals("false",Tab.str(Tab.obj(Tab.obj(prefs.get("workspaceAxes")).get("c1")).get("bidAskLines"),""));
+        String result=new String(after.get("chart-views-v1.json"),UTF_8);
+        assertTrue(result.contains("@ES|5")&&result.contains("103"));
+        assertTrue(result.contains("c1:7/@MNQ|5")&&result.contains("42"));
+        assertTrue(result.contains("c1s1:7/@NQ|1")&&result.contains("38"));
+        assertFalse(result.contains("92"));
+    }
+
     @Test public void tabRoundTripKeepsOtherTabs() throws Exception {
         Live.flush();
         put("chart-v1","""

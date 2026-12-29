@@ -2,52 +2,304 @@ package com.unitrading.rithmic
 
 import com.unitrading.broker.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
-/**
- * A checked close is tied to its exact OHLCV, not just a timestamp. Keep at most
- * one hour (30 M2 bars) alongside the chart, using the same account, clear fences
- * and symbol parser. An absent, changed or legacy chart row never inherits a check.
- * Only the broker lock mutates [recent]. Disk I/O happens outside that lock.
- */
-internal class RithmicCloseChecks(store: CandleCacheStore?, identity: String, capacity: Int) {
-    private val disk = CandleCache(store, "rithmic-checked-v1-$identity", minOf(capacity, 30))
-    private val recent = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
+internal typealias ReviewKey = Pair<String, Timeframe>
 
-    suspend fun read(series: Pair<String, Timeframe>, at: Long) =
-        if (series.second.composedFromMinutes()) disk.history(series, at).candles else emptyList()
+/** Prices may enter the journal only as two independently obtained, matching closes. */
+@Serializable
+internal data class CheckedClose(val native: Candle, val minutes: Candle, val checkedAt: Long)
 
-    suspend fun save(series: Pair<String, Timeframe>, rows: List<Candle>, at: Long) {
-        if (rows.isEmpty()) return
-        try { disk.saveChart(series, rows, at) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { /* A lost check leads to an extra read, never a guessed confirmation. */ }
-    }
+@Serializable
+internal data class CloseJournal(
+    val version: Int, val symbol: String, val step: Long,
+    val verified: List<CheckedClose>, val pending: List<Long>, val conflicts: List<Long>,
+    val opens: List<Long>,
+)
 
-    fun record(series: Pair<String, Timeframe>, rows: List<Candle>, restored: Boolean = false) {
-        val frame = series.second
-        if (rows.isEmpty() || !frame.composedFromMinutes()) return
-        val limit = Timeframe.HOUR / frame.seconds
-        val old = recent[series].orEmpty()
-        val tail = rows.takeLast(limit)
-        val merged = if (restored) mergeCandleHistory(tail, old, limit) else mergeCandleHistory(old, tail, limit)
-        val from = merged.last().timeMs + frame.millis - Timeframe.H1.millis
-        recent[series] = merged.dropWhile { it.timeMs < from }
-    }
+data class RithmicReviewStatus(
+    val symbol: String, val timeframe: Timeframe, val verified: Int, val pending: Int,
+    val conflicts: Int, val repaired: Int,
+)
 
-    fun matching(series: Pair<String, Timeframe>, chart: List<Candle>): List<Candle> =
-        recent[series].orEmpty().filter { row -> chart.getOrNull(lowerBound(chart, row.timeMs)) == row }
+internal data class CloseInspection(
+    val proofs: List<CheckedClose> = emptyList(), val pending: List<Long> = emptyList(),
+    val conflicts: List<Long> = emptyList(),
+) {
+    val rows get() = proofs.map { it.native }
 }
 
-/** Subtract already verified opens. A failed or partial reply leaves its holes eligible. */
-internal fun uncheckedWindows(from: Long, until: Long, frame: Timeframe, verified: List<Candle>): List<CandleHistorySpan> {
-    val result = mutableListOf<CandleHistorySpan>()
-    var start = from
-    for (row in verified) {
-        if (row.timeMs < start) continue
-        if (row.timeMs >= until) break
-        if (start < row.timeMs) result.add(CandleHistorySpan(start, row.timeMs))
-        start = row.timeMs + frame.millis
+private fun Candle.sane() = low > 0 && high >= maxOf(open, close) && low <= minOf(open, close) &&
+    volume?.let { it >= 0L } == true
+
+/** Unknown minutes, including an empty minute without explicit evidence of no trades,
+ * cannot certify a close. Never bridge an exchange break or invent a zero-volume bar. */
+internal fun verifyClose(series: ReviewKey, native: Candle, minuteRows: Map<Long, Candle>, at: Long): CheckedClose? {
+    val (symbol, frame) = series
+    val start = native.timeMs
+    if (!frame.composedFromMinutes() || start < 0 || start % frame.millis != 0L ||
+        !native.sane() || start > closedThrough(symbol, frame, at)) return null
+    val schedule = CmeTradingCalendars.schedule(symbol)
+    val interval = schedule?.at(start)
+    if (interval == null && schedule?.covers(start) == true) return null
+    val end = minOf(start + frame.millis, interval?.closeMs ?: Long.MAX_VALUE)
+    if (end <= start || end > at || end % 60_000L != 0L) return null
+    var aggregate: Candle? = null
+    for (t in start until end step 60_000L) {
+        val m = minuteRows[t]?.takeIf { it.timeMs == t && it.sane() } ?: return null
+        val prior = aggregate
+        if (prior != null && prior.volume!! > Long.MAX_VALUE - m.volume!!) return null
+        aggregate = prior?.addLater(m) ?: m
     }
-    if (start < until) result.add(CandleHistorySpan(start, until))
+    return if (aggregate == native) CheckedClose(native, aggregate, at) else null
+}
+
+/** The broker mutex protects the live state. The cache writer serializes atomic updates.
+ * v1/v2 were copies of the same reply. Their timestamps can seed repair, never a price. */
+internal class RithmicCloseChecks(private val store: CandleCacheStore?, private val identity: String, private val capacity: Int,
+    private val status: MutableStateFlow<List<RithmicReviewStatus>> = MutableStateFlow(emptyList()),
+) {
+    private val former = CandleCache(store, "rithmic-checked-v2-$identity", capacity)
+    private val legacy = CandleCache(store, "rithmic-checked-v1-$identity", 30)
+    private val oldChart = CandleCache(store, "rithmic-v4-$identity", capacity)
+    private val oldRegular = CandleCache(store, "rth-chi0830-1515-v1-rithmic-v4-$identity", capacity)
+    private val confirmed = mutableMapOf<ReviewKey, MutableMap<Long, CheckedClose>>()
+    private val queue = mutableMapOf<ReviewKey, MutableSet<Long>>()
+    private val conflicts = mutableMapOf<ReviewKey, MutableSet<Long>>()
+    private val repaired = mutableMapOf<ReviewKey, Int>()
+    private val loaded = mutableSetOf<ReviewKey>()
+    private val changed = mutableMapOf<ReviewKey, MutableSet<Long>>()
+    private val offered = mutableMapOf<ReviewKey, Pair<Long, MutableMap<Long, Candle>>>()
+
+    fun offer(series: ReviewKey, rows: List<Candle>, generation: Long) {
+        if (rows.isEmpty()) return
+        val candidates = offered[series]?.takeIf { it.first == generation }?.second ?: mutableMapOf()
+        for (row in rows) candidates[row.timeMs] = row
+        if (candidates.size > capacity) candidates.keys.sorted().take(candidates.size - capacity).forEach { candidates.remove(it) }
+        offered[series] = generation to candidates
+    }
+
+    fun forgetOffered(series: ReviewKey, times: Collection<Long>? = null) {
+        if (times == null) offered.remove(series) else times.forEach { offered[series]?.second?.remove(it) }
+    }
+
+    fun takeOffered(series: ReviewKey, span: CandleHistorySpan, generation: Long): List<Candle>? {
+        val candidates = offered[series]?.takeIf { it.first == generation }?.second ?: return null
+        val rows = (span.start until span.end step series.second.millis).mapNotNull { candidates.remove(it) }
+        return rows.takeIf { it.size * series.second.millis == span.end - span.start }
+    }
+
+    private fun key(series: ReviewKey, name: String): String {
+        val symbol = series.first.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        return "candles-v1-rithmic-$name-$identity-$symbol-${series.second.id}"
+    }
+
+    private fun decode(series: ReviewKey, value: String?): CloseJournal? {
+        if (value == null) return null
+        return try {
+            Json.decodeFromString<CloseJournal>(value).takeIf {
+                it.version == 3 && it.symbol == series.first && it.step == series.second.millis
+            }
+        } catch (_: IllegalArgumentException) { null }
+    }
+
+    private suspend fun read(key: String): String? = try { store?.read(key) }
+    catch (cancel: CancellationException) { throw cancel }
+    catch (_: Exception) { null }
+
+    private fun validTime(series: ReviewKey, start: Long, at: Long) =
+        start >= 0L && start % series.second.millis == 0L && start <= closedThrough(series.first, series.second, at)
+
+    suspend fun inspect(series: ReviewKey, at: Long): CloseInspection {
+        val journal = decode(series, read(key(series, "checked-v3")))
+        if (journal == null) {
+            val regular = if (series.second == Timeframe.M5) oldRegular.history(series, at).candles else emptyList()
+            val times = (oldChart.history(series, at).candles + former.history(series, at).candles +
+                legacy.history(series, at).candles + regular).map { it.timeMs } + restorePending(series, at)
+            return CloseInspection(pending = times.distinct().filter { validTime(series, it, at) }.sorted().takeLast(capacity))
+        }
+        val pending = journal.pending.toMutableSet()
+        val bad = journal.conflicts.toMutableSet()
+        val good = mutableMapOf<Long, CheckedClose>()
+        for (p in journal.verified) {
+            val t = p.native.timeMs
+            if (p.native != p.minutes || !p.native.sane() || !validTime(series, t, minOf(p.checkedAt, at)) ||
+                t in good || t in bad) {
+                good.remove(t)
+                bad.add(t)
+                if (p.minutes.timeMs != t) bad.add(p.minutes.timeMs)
+            } else good[t] = p
+        }
+        journal.opens.filterNotTo(bad) { it in good }
+        for (t in bad) good.remove(t)
+        pending.addAll(bad)
+        val todo = pending.filter { validTime(series, it, at) }.sorted().takeLast(capacity)
+        return CloseInspection(good.values.sortedBy { it.native.timeMs }.takeLast(capacity), todo, todo.filter { it in bad })
+    }
+
+    fun restored(series: ReviewKey) = series in loaded
+    fun restore(series: ReviewKey, snapshot: CloseInspection) {
+        if (!loaded.add(series)) return
+        val seen = confirmed.getOrPut(series) { mutableMapOf() }
+        for (proof in snapshot.proofs) seen[proof.native.timeMs] = proof
+        conflicts.getOrPut(series) { mutableSetOf() }.addAll(snapshot.conflicts)
+        enqueue(series, snapshot.pending)
+        publish(series)
+    }
+
+    fun trusted(series: ReviewKey) = confirmed[series].orEmpty().values.map { it.native }.sortedBy { it.timeMs }
+    fun matching(series: ReviewKey, chart: List<Candle>): List<Candle> {
+        val known = confirmed[series] ?: return emptyList()
+        return chart.filter { known[it.timeMs]?.native == it }
+    }
+
+    fun accept(series: ReviewKey, proofs: List<CheckedClose>) {
+        val seen = confirmed.getOrPut(series) { mutableMapOf() }
+        val dirty = changed.getOrPut(series) { mutableSetOf() }
+        for (p in proofs) {
+            val t = p.native.timeMs
+            val previous = seen.put(t, p)
+            if (conflicts[series]?.remove(t) == true || previous != null && previous.native != p.native)
+                repaired[series] = (repaired[series] ?: 0) + 1
+            dirty.add(t)
+            queue[series]?.remove(t)
+        }
+        if (seen.size > capacity) seen.keys.sorted().take(seen.size - capacity).forEach { seen.remove(it) }
+        publish(series)
+    }
+
+    fun reject(series: ReviewKey, times: List<Long>) {
+        if (times.isEmpty()) return
+        val bad = conflicts.getOrPut(series) { mutableSetOf() }
+        val dirty = changed.getOrPut(series) { mutableSetOf() }
+        for (t in times) {
+            confirmed[series]?.remove(t)
+            dirty.add(t)
+            bad.add(t)
+        }
+        enqueue(series, times)
+    }
+
+    fun enqueue(series: ReviewKey, times: Collection<Long>) {
+        if (times.isEmpty()) return
+        val todo = queue.getOrPut(series) { mutableSetOf() }
+        todo.addAll(times)
+        if (todo.size > capacity) {
+            val expired = todo.sorted().take(todo.size - capacity).toSet()
+            todo.removeAll(expired)
+            conflicts[series]?.removeAll(expired)
+        }
+        publish(series)
+    }
+
+    private fun publish(series: ReviewKey) {
+        if (!series.second.composedFromMinutes()) return
+        val n = conflicts[series]?.size ?: 0
+        val state = RithmicReviewStatus(series.first, series.second, confirmed[series]?.size ?: 0,
+            ((queue[series]?.size ?: 0) - n).coerceAtLeast(0), n, repaired[series] ?: 0)
+        status.value = status.value.filterNot { it.symbol == series.first && it.timeframe == series.second } + state
+    }
+
+    fun done(series: ReviewKey, times: Collection<Long>) { queue[series]?.removeAll(times.toSet()) }
+    fun pending(series: ReviewKey) = queue[series].orEmpty().sorted()
+    fun tracked() = queue.keys.toSet() + confirmed.keys
+    fun hasWork(series: ReviewKey) = !queue[series].isNullOrEmpty()
+    fun requested(series: ReviewKey, time: Long) = queue[series]?.contains(time) == true
+
+    /** Freeze the delta while holding the broker lock. Never write an old entire chart
+     * over a correction made by another account sharing this data environment. */
+    data class Update(val times: Set<Long>, val values: Map<Long, CheckedClose>, val pending: List<Long>, val bad: List<Long>)
+    fun capture(series: ReviewKey): Update {
+        val dirty = changed.remove(series).orEmpty()
+        val seen = confirmed[series].orEmpty()
+        return Update(dirty, dirty.mapNotNull { t -> seen[t]?.let { t to it } }.toMap(),
+            pending(series), conflicts[series].orEmpty().toList())
+    }
+    fun retry(series: ReviewKey, change: Update) { changed.getOrPut(series) { mutableSetOf() }.addAll(change.times) }
+
+    suspend fun save(series: ReviewKey, change: Update) {
+        store?.update(key(series, "checked-v3")) { raw ->
+            val old = decode(series, raw)
+            val rows = old?.verified.orEmpty().associateByTo(mutableMapOf()) { it.native.timeMs }
+            val todo = old?.pending.orEmpty().toMutableSet()
+            val bad = old?.conflicts.orEmpty().toMutableSet()
+            for (time in change.times) {
+                val replacement = change.values[time]
+                if (replacement == null) rows.remove(time)
+                else if ((rows[time]?.checkedAt ?: 0L) <= replacement.checkedAt) rows[time] = replacement
+                todo.remove(time)
+                bad.remove(time)
+            }
+            todo.addAll(change.pending)
+            bad.addAll(change.bad)
+            for (time in bad) rows.remove(time)
+            val tasks = todo.sorted().takeLast(capacity)
+            val kept = rows.values.sortedBy { it.native.timeMs }.takeLast(capacity)
+            val next = CloseJournal(3, series.first, series.second.millis,
+                kept, tasks, tasks.filter { it in bad }, kept.map { it.native.timeMs })
+            if (old == next) null else Json.encodeToString(next)
+        }
+    }
+
+    suspend fun restorePending(series: ReviewKey, at: Long): List<Long> =
+        read(key(series, "pending-v1"))?.split(',').orEmpty().mapNotNull { it.toLongOrNull() }
+            .filter { it in 0 until at && it % series.second.millis == 0L }.takeLast(capacity)
+
+    suspend fun savePending(series: ReviewKey, times: List<Long>) {
+        store?.update(key(series, "pending-v1")) { old -> times.joinToString(",").takeUnless { it == old || it.isEmpty() && old == null } }
+    }
+}
+
+/** Coalesce adjacent opens only. A completed last bar says nothing about earlier holes. */
+internal fun reviewWindows(times: List<Long>, step: Long, limit: Int = 899): List<CandleHistorySpan> {
+    val result = mutableListOf<CandleHistorySpan>()
+    for (time in times) {
+        val last = result.lastOrNull()
+        if (last != null && last.end == time && time - last.start < step * limit)
+            result[result.lastIndex] = last.copy(end = time + step)
+        else result.add(CandleHistorySpan(time, time + step))
+    }
     return result
+}
+
+/** A gap between native opens can be a planned exchange break. Re-request an interior
+ * open only when the cache or a review explicitly identifies it as missing. */
+internal fun uncheckedWindows(from: Long, until: Long, frame: Timeframe, verified: List<Candle>,
+                              pending: List<Long>): List<CandleHistorySpan> {
+    if (from >= until) return emptyList()
+    if (verified.isEmpty()) return listOf(CandleHistorySpan(from, until))
+    val result = mutableListOf<CandleHistorySpan>()
+    val first = minOf(verified.first().timeMs, until)
+    val end = minOf(verified.last().timeMs + frame.millis, until)
+    if (from < first) result.add(CandleHistorySpan(from, first))
+    result.addAll(reviewWindows(pending.filter { it in first until end }, frame.millis))
+    if (end < until) result.add(CandleHistorySpan(end, until))
+    return result
+}
+
+/** Closed exchange breaks contain no missing candles. A gap inside any published session,
+ * or outside the calendar, must stay uncovered (including gaps across a weekend). */
+internal fun certifiedCoverage(series: ReviewKey, rows: List<Candle>): List<CandleHistorySpan> {
+    val step = series.second.millis
+    val schedule = CmeTradingCalendars.schedule(series.first)
+    val ranges = mutableListOf<CandleHistorySpan>()
+    var start = rows.firstOrNull()?.timeMs ?: return emptyList()
+    var end = start
+    for (bar in rows) {
+        if (bar.timeMs > end) {
+            val day = schedule?.dayAtOrBefore(bar.timeMs)
+            val contiguous = day != null && schedule.covers(end) && day.intervals.any { it.openMs == bar.timeMs } &&
+                schedule.at(end - 1L)?.closeMs == end &&
+                schedule.days.asSequence().dropWhile { it.end <= end }.takeWhile { it.start < bar.timeMs }
+                    .none { d -> d.intervals.any { it.openMs < bar.timeMs && it.closeMs > end } }
+            if (!contiguous) {
+                ranges.add(CandleHistorySpan(start, end))
+                start = bar.timeMs
+            }
+        }
+        end = minOf(bar.timeMs + step, schedule?.at(bar.timeMs)?.closeMs ?: Long.MAX_VALUE)
+    }
+    return ranges + CandleHistorySpan(start, end)
 }

@@ -2,6 +2,18 @@
 
 ## 简体中文
 
+- 同时打开多个云布局时，保存和重新加载只处理目标标签页及其分屏的图表视图、品种、价格轴和交易时段。切换标签页后，过期的加载结果不会覆盖当前布局。
+- 水平射线和普通射线的文字支持九宫格定位。选择「自动」可恢复原有位置。
+- 改善桌面标签页切换，点击时轻微移动鼠标也能选中标签页。拖动排序和拆窗仍然可用。
+- 缩放或平移订单流气泡图时，主图、CVD、Delta 和底部时间轴沿用同一组时间刻度，右侧留白不再导致网格错位。
+- 新增分屏时，首次打开的窗格从第一屏复制品种和指标。各屏可以单独修改，重开时保留已保存的配置，包括主动清空的指标列表。已开启的品种和周期同步继续生效。
+- 普通 K 线和订单流气泡图根据价格、买卖报价和字体宽度预留价格轴空间，避免分屏时标签末位被截断。相同到期月的 NQ 与 MNQ 等对应合约可以双向同步十字光标价格，其他品种仍按时间联动。
+- 订单流气泡图和足迹图左上角采用普通图表的图例，显示品种、周期、市场状态、光标所在 K 线的价格与成交量、买卖报价和指标读数，支持折叠。足迹图为图例预留独立空间，气泡图的统计条会避开持仓和挂单标签。
+- Rithmic 的 5 分钟 K 线收线后，只有原生数据与每分钟数据合成的开盘价、最高价、最低价、收盘价和成交量全部一致，才会写入可信缓存。升级后按时间自动复核旧记录，切换周期、重连及重启后继续补缺。右键可重新核对当前、可见或当日的 K 线。
+- 订单流气泡图的主图、CVD 和 Delta 副图沿用普通图表的分隔线和高度拖动方式。时间轴统一放在图表底部。
+- 普通图和订单流分屏共用布局中的十字光标、时间和日期范围同步设置。左侧绘图工具跟随选中的窗格，收藏绘图栏可拖动并避开气泡统计栏。
+- 限制品种的开仓面板变灰，仍可管理已有仓位和挂单。订单流副图折叠后保留分界线，气泡图自动价格轴在连续突破时预留空间。
+- 普通图表和订单流气泡图默认用一条点线跟随最新 K 线的实时收盘价。打开「设置 → 外观与图表 → 按布局设置 → 显示 Bid / Ask」可切换为买一价和卖一价两条线。价格轴菜单也可切换。选中右屏后切换只影响右屏。点「应用到全部」可将当前模式一次性应用到所有已打开的窗格。下单和盈亏计算仍使用原有报价。
 - 桌面普通图表和订单流的顶部工具栏随窗口宽度调整。标准和舒适模式都优先保留平仓与账户按钮。窗口较窄时，可从周期下拉菜单和「更多图表工具」使用收起的功能。
 - 修复同一窗口内分屏图表的十字光标同步。光标移入时间图表两侧的留白后仍能联动，新 K 线到来或价格轴自动缩放时，其他分屏会跟随更新。平板切换分屏后拖动图表，不再残留上一次点按的光标。
 - 桌面端的跨账户交易功能统一命名为「复制」，同步更新面板、设置、日志和帮助文档。复制规则与交易流程保持不变。
@@ -37,6 +49,18 @@
 
 ## English
 
+- Saving or reloading an open cloud layout keeps chart views, symbols, price axes and trading sessions scoped to that tab and its panes. Stale responses cannot overwrite a different active layout.
+- Position horizontal and sloped ray labels using a nine-position grid. Choose Auto to restore the original placement.
+- Desktop tabs accept clicks with slight pointer movement while retaining drag-to-reorder and drag-to-detach.
+- The order flow bubble chart, CVD, Delta and bottom time axis share time ticks when zooming or panning, including when there is empty space on the right.
+- New panes copy the first chart’s symbol and indicators once. Each pane keeps its saved settings, even if you removed all indicators. Explicit symbol and interval synchronization still applies.
+- Candlestick and order flow bubble charts reserve space for price and Bid/Ask labels based on text width. Matching mini and micro contracts such as NQ and MNQ now share crosshair prices in both directions for the same expiry. Unrelated instruments still share only the time.
+- Bubble and footprint charts now use the standard collapsible legend in the upper left, with instrument, interval, session status, OHLC, volume, quotes and indicator values. The footprint legend has its own header. Bubble statistics move aside for position and pending order labels.
+- Rithmic now saves a closed five-minute candle only when its prices and volume match the complete set of one-minute candles. Old entries are rechecked automatically. You can also recheck a selected candle, the visible range or a trading day from the chart menu.
+- The order flow bubble chart uses the standard chart dividers and resize handles, with a shared time axis below the CVD and Delta panes.
+- Order flow and regular charts share the layout’s crosshair, time and date range settings. The drawing toolbar follows the selected pane. Drag the favorites bar to reposition it clear of bubble statistics.
+- Entry controls are greyed out for restricted symbols. Existing positions and orders remain manageable. Collapsed studies retain a divider, and the bubble chart leaves room for continuing breakouts.
+- Regular charts and order flow bubble charts now follow the current candle’s close with a single dotted line by default. Turn on Show Bid / Ask in Layout settings or the price axis menu to show only the best bid and ask. Each pane keeps its own mode. Apply to all copies this choice once across open panes. Orders and P&L still use the original quotes.
 - Desktop chart and order flow toolbars now adapt to the window width in both standard and comfortable modes. Account and flatten controls stay accessible. On narrow windows, use the interval picker and More chart tools to reach the remaining shortcuts.
 - Fixed crosshair synchronization across split charts in the same window. Time-based charts stay linked in the margins and update when a new bar arrives or the price axis rescales. On tablets, panning after switching panes clears the previous tap.
 - The Chinese desktop interface now labels copy trading as “复制” across panels, settings, logs and help. Copy rules and trade execution are unchanged.

@@ -125,6 +125,8 @@ internal fun SettingsPage(
     workspace: String = "main",
     activeChartId: String = workspace,
     openChartIds: Set<String> = setOf(activeChartId),
+    priceChartId: String = activeChartId,
+    openPriceCharts: Set<String> = openChartIds,
 ) = DesktopPanelTheme {
     val language = LocalLanguage.current
     val colors = TradingColors
@@ -139,6 +141,8 @@ internal fun SettingsPage(
         }
     }
     val historyVisible by runtime.chartPreferences.historyVisible.collectAsState()
+    val selectedAxis by runtime.chartPreferences.priceAxis.collectAsState()
+    val layoutAxis = chartPreferences.axisForLayout(priceChartId, chartPreferences.axisForScreen(phone, selectedAxis))
     val appearance = chartPreferences.displayFor(workspace)
     val marketTime = if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null
     val tradingPreferences by runtime.tradingPreferences.preferences.collectAsState()
@@ -280,6 +284,7 @@ internal fun SettingsPage(
                 feature("settings-chart-timezone", "图表时区 时间 timezone time zone")
                 feature("settings-candle-colors", "K线颜色 K线配色 影线 实体 边框 蜡烛图 candle colors")
                 feature("settings-axis-colors", "标签与线条样式 颜色 坐标轴 axis labels lines")
+                feature("settings-bid-ask", "显示 Bid / Ask Bid/Ask BidAsk 买价 卖价 买一 卖一 盘口 K线最新价 价格线 last price")
                 feature("settings-chart-margins", "图表留白 价格轴 顶部 底部 右侧 K线间距 重置 chart margins padding bars")
                 feature("settings-chart-watermark", "图表水印 商品代码与周期水印 watermark")
                 feature("settings-trading-day-divider", "交易日分割线 分隔线 trading day divider")
@@ -354,6 +359,25 @@ internal fun SettingsPage(
         }
         SettingsRow("K 线颜色", "实体、边框与影线", SettingsGlyph.candles, "settings-candle-colors",
             { navigation.detail = SettingsDetail.CANDLE_COLORS }, navigates = true)
+        if (showFeature("settings-bid-ask")) PreferenceRow(
+            headlineContent = { Text("显示 Bid / Ask") },
+            supportingContent = { Text(if (layoutAxis.bidAskLines) reviewText("只显示买一价和卖一价", "Best bid and ask only")
+                else reviewText("跟随最新 K 线的收盘价", "Follow the current candle’s close")) },
+            leadingContent = { Icon(SettingsGlyph.label, contentDescription = null) },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ApplyCurrentSetting("settings-bid-ask-all", priceChartId to layoutAxis.bidAskLines) {
+                        runtime.chartPreferences.applyPriceSourceToAll(priceChartId, openPriceCharts)
+                    }
+                    CompactSwitch(layoutAxis.bidAskLines, onCheckedChange = null)
+                }
+            },
+            modifier = Modifier.toggleable(layoutAxis.bidAskLines, role = Role.Switch, onValueChange = { enabled ->
+                preferenceScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    runtime.chartPreferences.setLayoutAxis(priceChartId, layoutAxis.copy(bidAskLines = enabled))
+                }
+            }).testTag("settings-bid-ask"),
+        )
         SettingsRow("标签与线条样式", if (appearance.axisColors == AxisColors()) "默认设置" else "自定义",
             SettingsGlyph.label, "settings-axis-colors", { navigation.detail = SettingsDetail.AXIS_COLORS }, navigates = true)
         SettingsRow(reviewText("图表留白", "Chart margins"), marginSummary(chartPreferences.marginsFor(activeChartId)),
@@ -785,7 +809,7 @@ internal fun SettingsPage(
                 }
                 SettingsDetail.THEME -> ThemeEditor(runtime.theme, navigation)
                 SettingsDetail.CANDLE_COLORS -> key(workspace) { ThemeEditor(runtime.theme, navigation, runtime.chartPreferences, workspace, openWorkspaces) }
-                SettingsDetail.AXIS_COLORS -> AxisColorEditor(appearance.axisColors, navigation,
+                SettingsDetail.AXIS_COLORS -> AxisColorEditor(appearance.axisColors, navigation, bidAsk = layoutAxis.bidAskLines,
                     save = { value -> runtime.chartPreferences.updateDisplay(workspace) { it.copy(axisColors = value) } },
                     saveAll = { value -> runtime.chartPreferences.updateDisplays(openWorkspaces) { it.copy(axisColors = value) } },
                     close = navigation::finish)
@@ -854,6 +878,30 @@ internal fun SettingsPage(
                             else -> ToggleableState.Indeterminate
                         }
                         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (phone) 12.dp else 20.dp)) {
+                            if (cacheProvider == CandleCacheProvider.RITHMIC) item {
+                                val active = (plugin as? com.unitrading.rithmic.RithmicBroker)
+                                    ?: connectedPlugins.filterIsInstance<com.unitrading.rithmic.RithmicBroker>().firstOrNull()
+                                if (active != null) {
+                                    val states by active.reviewStatus.collectAsState()
+                                    val filtered = states.filter { it.symbol.contains(query.trim(), ignoreCase = true) }
+                                    Column(Modifier.padding(top = 12.dp).testTag("rithmic-review-status")) {
+                                        Text(t("当前连接 · 分钟 K 线核对", "Current connection · Minute bar checks"),
+                                            fontWeight = FontWeight.Bold)
+                                        val good = filtered.sumOf { it.verified }
+                                        val pending = filtered.sumOf { it.pending }
+                                        val conflicts = filtered.sumOf { it.conflicts }
+                                        val repaired = filtered.sumOf { it.repaired }
+                                        Text(t("已核对 $good   待核对 $pending   异常 $conflicts   本次修复 $repaired",
+                                            "Verified $good   Pending $pending   Conflicts $conflicts   Repaired $repaired"),
+                                            style = MaterialTheme.typography.bodySmall, color = colors.Muted)
+                                        filtered.filter { it.conflicts > 0 }.forEach {
+                                            Text("${it.symbol} · ${it.timeframe.seconds / 60}m   " +
+                                                t("异常 ${it.conflicts} 根", "${it.conflicts} conflicts"),
+                                                color = colors.Loss, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
                             item {
                                 Column(Modifier.padding(top = 14.dp).fillMaxWidth().background(colors.Raised, RoundedCornerShape(12.dp))
                                     .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

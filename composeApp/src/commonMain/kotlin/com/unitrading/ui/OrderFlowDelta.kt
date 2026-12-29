@@ -25,6 +25,8 @@ import com.unitrading.broker.FootprintBar
 import com.unitrading.broker.Candle
 import com.unitrading.app.ChartStyle
 import com.unitrading.chart.PriceScale
+import com.unitrading.chart.IndicatorPaneResizeHandle
+import androidx.compose.ui.platform.LocalDensity
 import com.unitrading.chart.candleWidths
 import com.unitrading.chart.paintBars
 import kotlin.math.roundToLong
@@ -109,7 +111,7 @@ private fun DeltaPane(
         track.index(fraction)?.let { select(bars[it].timeMs) }
     }
     BoxWithConstraints(modifier.flowCrosshair(cursor, name, track, right = axis,
-        xLabel = { i, _ -> zone.flowClock(bars[i].timeMs, period < 60_000) },
+        xLabel = if (tagPrefix == "flow-bubble") null else { i, _ -> zone.flowClock(bars[i].timeMs, period < 60_000) },
         yLabel = { range.valueAt(it).toString() }).flowGestures(
         right = axis, onPaneToggle = toggle,
         onZoom = { factor, x, _ -> window.zoom(factor, plotX(x)) },
@@ -147,8 +149,9 @@ private fun DeltaPane(
                     }
                 }
             }
-            Spacer(Modifier.width(1.dp).fillMaxHeight().background(c.Border))
-            Box(Modifier.width(axis - 1.dp).fillMaxHeight().clipToBounds().testTag("$tagPrefix-$name-axis")) {
+            // Round the entire gutter once, matching the price canvas at fractional desktop scales.
+            Box(Modifier.width(axis).fillMaxHeight().clipToBounds().testTag("$tagPrefix-$name-axis")) {
+                Spacer(Modifier.width(1.dp).fillMaxHeight().background(c.Border))
                 for (v in ticks) {
                     val top = (height * range.fraction(v) - 8.dp).coerceIn(0.dp, maxOf(0.dp, height - 16.dp))
                     val end = if (top < controls) controls else 6.dp
@@ -177,7 +180,7 @@ private fun DeltaReadout(focus: FootprintBar, modifier: Modifier, tag: String) {
 /** Reuse the bubble plot's occupied slots, including its margins on a sparse tape. */
 @Composable
 internal fun BubbleDelta(
-    modifier: Modifier, data: FlowView, win: FlowWindow, padX: Float, axis: Dp, markerMs: Long?, candleMode: Boolean = false,
+    modifier: Modifier, data: FlowView, win: FlowWindow, padX: Float, axis: Dp, timeTicks: List<Int>, markerMs: Long?, candleMode: Boolean = false,
     cursor: FlowCursor = remember { FlowCursor() },
     maximized: FlowPane? = null, toggle: (FlowPane) -> Unit = {},
 ) {
@@ -198,44 +201,15 @@ internal fun BubbleDelta(
     // Tapping the same slot again releases it and restores pointer tracking.
     val index = pinned ?: hovered ?: shown.lastIndex
     val focus = shown[index]
-    BoxWithConstraints(modifier.clipToBounds().background(c.Chart).testTag("flow-bubble-delta")) {
-        val labels = ((maxWidth - axis) / 84.dp).toInt().coerceIn(1, shown.size)
-        val ticks = List(labels) { it * shown.lastIndex / maxOf(1, labels - 1) }
-        Column(Modifier.fillMaxSize()) {
-            if (maximized != null || !flowStudies().allFolded) {
-                DividerLine()
-                Row(Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    DeltaReadout(focus, Modifier.weight(1f), "flow-bubble-delta-focus")
-                    if (!cvd.auto || !delta.auto) {
-                        FlowText("自动", Modifier.testTag("flow-bubble-delta-auto").clickable {
-                            cvd.reset()
-                            delta.reset()
-                        }.padding(horizontal = 10.dp, vertical = 4.dp), c.Accent, 11, true)
-                    }
-                }
-                DividerLine()
-            }
-            DeltaPanels(Modifier.weight(1f).fillMaxWidth(), shown, period, index, ticks, win, cvd, delta,
-                axis, ::select, padX, "flow-bubble", cursor, maximized, toggle,
-                if (candleMode && data.cvd.size == bars.size) data.cvd.subList(win.start, win.end) else emptyList())
-            if (maximized != null) {
-                val zone = LocalOrderFlowTimeZone.current
-                Box(Modifier.fillMaxWidth().padding(end = axis).height(24.dp).testTag("flow-study-time-axis")
-                    .flowGestures(bottom = 24.dp,
-                        onZoom = { factor, x, _ -> win.zoom(factor, ((x - padX) / (1f - padX * 2)).coerceIn(0f, 1f)) },
-                        onValueZoom = { _, _ -> }, onPan = { _, _, _ -> }, onReset = { cvd.reset(); delta.reset() })) {
-                    val w = (this@BoxWithConstraints.maxWidth - axis).coerceAtLeast(1.dp)
-                    val label = minOf(w, 70.dp)
-                    var edge = -label
-                    for (i in ticks.distinct()) {
-                        val x = (w * track.x(i) - label / 2).coerceIn(0.dp, w - label)
-                        if (x < edge) continue
-                        FlowText(zone.flowClock(shown[i].timeMs, period < 60_000),
-                            Modifier.offset(x = x).width(label), c.Muted, 11)
-                        edge = x + label
-                    }
-                }
+    Box(modifier.clipToBounds().background(c.Chart).testTag("flow-bubble-delta")) {
+        DeltaPanels(Modifier.fillMaxSize(), shown, period, index, timeTicks, win, cvd, delta,
+            axis, ::select, padX, "flow-bubble", cursor, maximized, toggle,
+            if (candleMode && data.cvd.size == bars.size) data.cvd.subList(win.start, win.end) else emptyList()) {
+            Row(Modifier.fillMaxWidth().padding(start = 3.dp, top = 4.dp, end = maxOf(92.dp, axis)),
+                verticalAlignment = Alignment.CenterVertically) {
+                DeltaReadout(focus, Modifier.weight(1f, fill = false).background(c.Chart.copy(alpha = .88f)), "flow-bubble-delta-focus")
+                if (!cvd.auto || !delta.auto) FlowText("自动", Modifier.testTag("flow-bubble-delta-auto")
+                    .clickable { cvd.reset(); delta.reset() }.padding(horizontal = 6.dp), c.Accent, 11, true)
             }
         }
     }
@@ -267,8 +241,9 @@ internal fun DeltaChart(data: FlowView, indicators: FlowIndicators? = null, cand
         val side = if (maxWidth > 625.dp && maximized == null && !studies.isSolo(indicators)) 224.dp else 0.dp
         val axis = if (maxWidth < 420.dp) 60.dp else 74.dp
         val width = maxOf(1.dp, maxWidth - side - axis)
-        val window = nav.window(bars.map { it.timeMs }, (width / 12.dp).toInt().coerceAtLeast(6),
+        val raw = nav.window(bars.map { it.timeMs }, (width / 12.dp).toInt().coerceAtLeast(6),
             maximum = com.unitrading.chart.maxVisibleCandleCount(with(androidx.compose.ui.platform.LocalDensity.current) { width.toPx() }).toInt())
+        val window = linkedFlowWindow(data, nav, cursor, raw) ?: return@BoxWithConstraints
         val shown = bars.subList(window.start, window.end)
         indicators?.visible(shown.first().timeMs, shown.last().timeMs)
         if (indicators != null && studies.isSolo(indicators)) {
@@ -383,18 +358,19 @@ private fun DeltaPanels(
     modifier: Modifier, shown: List<FootprintBar>, period: Long, index: Int, ticks: List<Int>,
     window: FlowWindow, cvd: FlowScale, delta: FlowScale, axis: Dp, select: (Long) -> Unit,
     pad: Float, tag: String, cursor: FlowCursor, maximized: FlowPane?, toggle: (FlowPane) -> Unit,
-    candles: List<Candle>,
+    candles: List<Candle>, header: (@Composable () -> Unit)? = null,
 ) {
     val studies = flowStudies()
     val compact = studyBarHeight()
     BoxWithConstraints(modifier) {
+        val border = TradingColors.Border
         val showCvd = studies.cvd && maximized != FlowPane.DELTA
         val showDelta = studies.delta && maximized != FlowPane.CVD
         val foldCvd = maximized == null && studies.isFolded(FlowPane.CVD)
         val foldDelta = maximized == null && studies.isFolded(FlowPane.DELTA)
         val both = showCvd && showDelta
-        val handle = if (both && !foldCvd && !foldDelta && maxHeight >= 94.dp) PANEL_DIVIDER.dp else 0.dp
-        val free = (maxHeight - handle).coerceAtLeast(1.dp)
+        val resizable = both && !foldCvd && !foldDelta && maxHeight >= 94.dp
+        val free = maxHeight.coerceAtLeast(1.dp)
         val minimum = minOf(40.dp, free * .33f)
         val row = minOf(compact, if (both) free * .5f else free)
         val top = when {
@@ -417,9 +393,16 @@ private fun DeltaPanels(
                     DeltaPane(Modifier.fillMaxSize(), shown, period, index, ticks, window,
                         if (isCvd) cvd else delta, axis, isCvd, select, pad, tag,
                         if (isCvd) candles else emptyList(), cursor) { toggle(kind) }
-                    StudyReadout(name, prefix, value, valueColor, Modifier.align(Alignment.TopStart)
+                    if (header != null && (isCvd || !showCvd || foldCvd)) header()
+                    else StudyReadout(name, prefix, value, valueColor, Modifier.align(Alignment.TopStart)
                         .padding(top = 4.dp, end = axis).background(TradingColors.Chart.copy(alpha = .88f))
                         .padding(horizontal = 4.dp))
+                }
+                if (tag == "flow-bubble" || both && !isCvd) {
+                    Canvas(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(1.dp)
+                        .testTag(if (isCvd || !both) "$tag-price-divider" else "$tag-cvd-divider")) {
+                        drawLine(border, Offset.Zero, Offset(size.width, 0f), 1f)
+                    }
                 }
                 StudyButtons(name, prefix, folded, maximized == kind, Modifier.align(Alignment.TopEnd),
                     restoreTag = "flow-restore-pane",
@@ -435,13 +418,17 @@ private fun DeltaPanels(
         }
         Column(Modifier.fillMaxSize()) {
             if (showCvd) panel(FlowPane.CVD, top)
-            if (handle > 0.dp) PanelResizeHandle("CVD 高度", "$tag-cvd-resize", horizontal = false,
-                dimension = PanelDimension(top.value, minimum.value, (free - minimum).value), direction = 1f,
-                onChange = { studies.split = it / free.value }, onFinish = {}, onReset = { studies.split = .623f })
             if (showDelta) panel(FlowPane.DELTA, if (foldDelta) row else free - top)
             if (!showCvd && !showDelta) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 FlowChip("恢复 CVD 和 Delta", false, "flow-restore-delta") { studies.restore() }
             }
+        }
+        if (resizable) {
+            // The normal chart uses the bottom pane fraction and a 12dp transparent hit area.
+            IndicatorPaneResizeHandle("$tag-cvd", "CVD", (free - top) / free, minimum / free, 1f - minimum / free,
+                with(LocalDensity.current) { free.toPx() }, onChange = { studies.split = 1f - it },
+                onFinish = {}, onReset = { studies.split = .623f },
+                modifier = Modifier.fillMaxWidth().offset(y = top - 6.dp), tag = "$tag-cvd-resize")
         }
     }
 }

@@ -31,7 +31,11 @@ class RithmicClosedBarTest {
         knownSymbols["MNQ"] = "CME" // Product-code history for the continuous chart.
         historyNow = { clock }
         replayOverride = { request ->
-            if (request.int(Rf.BAR_PERIOD) == 5) listOf(previous, exact) else emptyList()
+            when (request.int(Rf.BAR_PERIOD)) {
+                5 -> listOf(previous, exact)
+                1 -> listOf(previous, exact).flatMap(::consistentMinutes)
+                else -> emptyList()
+            }
         }
     }
 
@@ -69,6 +73,7 @@ class RithmicClosedBarTest {
         int64(Rf.BAR_VOLUME, checkNotNull(bar.volume))
     }
 
+    private fun consistentMinutes(candle: Candle) = List(5) { i -> candle.copy(timeMs = candle.timeMs + i * 60_000L, volume = 640L) }
     private fun minute(i: Int) = aggregate.copy(timeMs = start + i * 60_000L, volume = 464)
     private fun replays() = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count {
         it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && it.int(Rf.BAR_PERIOD) == 5
@@ -92,11 +97,11 @@ class RithmicClosedBarTest {
         advanceTimeBy(4_000L); runCurrent()
         assertEquals(before + 1, replays())
         assertEquals(listOf(previous, exact), broker.history(symbol, frame))
-        assertEquals(exact, CandleCache(store, "rithmic-v4-fixture").read(key, clock).last())
+        assertEquals(exact, broker.cachedHistory(symbol, frame).candles.last())
         broker.disconnect()
     }
 
-    @Test fun nativeFiveMinutePushWinsAgainstTheLastMinuteAndDoesNotNeedReplay() = runTest {
+    @Test fun nativeFiveMinutePushWinsForDisplayButStillNeedsIndependentReplay() = runTest {
         val broker = openChart()
         val before = replays()
         clock = end
@@ -105,7 +110,8 @@ class RithmicClosedBarTest {
         push(minute(4), 60)
         advanceTimeBy(5_001L); runCurrent()
         assertEquals(exact, broker.history(symbol, frame).last())
-        assertEquals(before, replays())
+        assertEquals(before + 1, replays())
+        assertEquals(exact, broker.cachedHistory(symbol, frame).candles.last())
         broker.disconnect()
     }
 
@@ -120,8 +126,8 @@ class RithmicClosedBarTest {
             int32(Rf.TRADE_SIZE, 7)
         }
         runCurrent()
-        clock = end + 2_000L
-        advanceTimeBy(2_000L); runCurrent()
+        clock = end + 3_000L
+        advanceTimeBy(3_000L); runCurrent()
         assertEquals(before + 1, replays())
         assertEquals(listOf(exact, Candle(end, 2824625, 2824625, 2824625, 2824625, 7)),
             broker.history(symbol, frame).takeLast(2))
@@ -142,7 +148,7 @@ class RithmicClosedBarTest {
         cache.write(symbol to Timeframe.M1, minutes)
         server.replayOverride = { request ->
             when (request.int(Rf.BAR_PERIOD)) {
-                1 -> listOf(minutes.last())
+                1 -> listOf(exact, next).flatMap(::consistentMinutes)
                 5 -> listOf(exact, next)
                 else -> emptyList()
             }
@@ -155,8 +161,10 @@ class RithmicClosedBarTest {
         assertEquals(aggregate, broker.history(symbol, frame).single { it.timeMs == start })
         advanceTimeBy(4_000L); runCurrent()
         assertEquals(listOf(exact, next), broker.history(symbol, frame).takeLast(2))
-        assertEquals(listOf(exact, next), cache.read(key, clock).takeLast(2))
-        assertEquals(before + 1, replays())
+        assertEquals(listOf(exact, next), broker.cachedHistory(symbol, frame).candles.takeLast(2))
+        assertTrue(replays() > before)
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).any { it.int(Rf.BAR_PERIOD) == 1 &&
+            it.long(Rf.FINISH_INDEX) == (end + frame.millis) / 1000L })
         assertEquals("MNQ", server.requests(Rt.REQUEST_TIME_BAR_REPLAY).last { it.int(Rf.BAR_PERIOD) == 5 }.str(Rf.SYMBOL))
         broker.disconnect()
     }

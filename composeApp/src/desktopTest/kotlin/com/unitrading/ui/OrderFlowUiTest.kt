@@ -369,7 +369,9 @@ class OrderFlowUiTest {
                     // Tap the first candle's center at its lowest traded price.
                     val count = flow.value.trades.map { it.timeMs.floorDiv(60_000) }.distinct().size
                     onNodeWithTag("flow-bubble-plot").performTouchInput {
-                        click(Offset(29f + (this.width - 68f - 58f) / (2 * count), this.height - 92f))
+                        val plot = this.width - 68f
+                        val edge = BubbleColumns(plot).inset(count) * plot
+                        click(Offset(edge + (plot - 2 * edge) / (2 * count), this.height - minOf(68f, this.height * .23f)))
                     }
                     onNodeWithTag("flow-bubble-detail").assertIsDisplayed().performClick()
                 }
@@ -481,6 +483,32 @@ class OrderFlowUiTest {
         press("workspace-order-flow")
     }
 
+    @Test fun rightPaneChangesOnlyItsPriceModeUntilAppliedToAll() =
+        runDesktopComposeUiTest(width = 1800, height = 1000) {
+            val spec = source.instruments.first()
+            val broker = plugin(MutableStateFlow(snapshot(spec))) {}
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(1800.dp, 1000.dp)) { TradingScreen(runtime) }
+            } }
+            val panels = runtime.desktopLayout.preferences.value
+            onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
+            onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
+            onNodeWithTag("split-cell-split1").performTouchInput { click() }
+            fun click(tag: String) = onNodeWithTag(tag).performScrollTo().performClick()
+            click("open-settings")
+            click("settings-nav-SETTINGS_APPEARANCE")
+            click("settings-bid-ask")
+            val prefs = runtime.chartPreferences.preferences
+            waitUntil(timeoutMillis = 8000) { prefs.value.axisForLayout("split1").bidAskLines }
+            kotlin.test.assertFalse(prefs.value.axisForLayout("main").bidAskLines)
+            click("settings-bid-ask-all")
+            waitUntil(timeoutMillis = 8000) { prefs.value.axisForLayout("main").bidAskLines }
+            click("settings-bid-ask")
+            waitUntil(timeoutMillis = 8000) { !prefs.value.axisForLayout("split1").bidAskLines }
+            assertTrue(prefs.value.axisForLayout("main").bidAskLines)
+        }
+
     @Test fun railTogglesOnlySelectedCellAndPlusKeepsTheSplit() =
         runDesktopComposeUiTest(width = 1800, height = 1000) {
             val spec = source.instruments.first()
@@ -499,12 +527,14 @@ class OrderFlowUiTest {
             rail.assertIsOn()
             onNodeWithTag("chart-view-main").assertIsDisplayed()
             onNodeWithTag("pane-order-flow-split1").assertIsDisplayed()
+            onAllNodesWithTag("drawing-toolbar", true).assertCountEquals(1)
             onNodeWithTag("workspace-tab-order-flow").assertDoesNotExist()
             onNodeWithTag("chart-layout-menu").assertIsDisplayed()
             onNodeWithTag("split-cell-main").performTouchInput { click() }
             rail.assertIsOff().performClick()
             onNodeWithTag("pane-order-flow-main").assertIsDisplayed()
             onNodeWithTag("pane-order-flow-split1").assertIsDisplayed()
+            onAllNodesWithTag("drawing-toolbar", true).assertCountEquals(1)
             rail.assertIsOn().performClick()
             onNodeWithTag("chart-view-main").assertIsDisplayed()
             onNodeWithTag("pane-order-flow-split1").performTouchInput { click() }
@@ -513,6 +543,7 @@ class OrderFlowUiTest {
             loaded("workspace-tab-order-flow")
             onNodeWithTag("close-workspace-order-flow").performClick()
             onNodeWithTag("pane-order-flow-split1").assertIsDisplayed()
+            onAllNodesWithTag("drawing-toolbar", true).assertCountEquals(1)
             rail.assertIsOn().performClick()
             rail.assertIsOff()
             onNodeWithTag("chart-view-split1").assertIsDisplayed()
@@ -764,10 +795,10 @@ class OrderFlowUiTest {
         assertTrue(stack.settings.value.indicators.single().visible)
         onNodeWithTag("flow-study-mixed-minimize").performClick()
         loaded("flow-pane-0")
-        onNodeWithTag("flow-visibility-mixed").performClick()
+        onNodeWithTag("indicator-row-visibility-mixed").performClick()
         waitUntil(timeoutMillis = 15_000L) { onAllNodesWithTag("flow-overlays").fetchSemanticsNodes().isEmpty() }
         onNodeWithTag("flow-pane-0").assertDoesNotExist()
-        onNodeWithTag("flow-visibility-mixed").performClick()
+        onNodeWithTag("indicator-row-visibility-mixed").performClick()
         loaded("flow-overlays")
         loaded("flow-study-mixed-collapsed")
         onNodeWithTag("flow-study-mixed-minimize").performClick()
@@ -801,18 +832,30 @@ class OrderFlowUiTest {
         onNodeWithTag("close-indicator-picker").performClick()
         loaded("flow-overlays")
         loaded("flow-pane-0")
+        val legend = onNodeWithTag("flow-price-legend").fetchSemanticsNode().boundsInRoot
+        val ladder = onNodeWithTag("orderflow-footprint-prices").fetchSemanticsNode().boundsInRoot
+        assertTrue(legend.bottom <= ladder.top)
         capture("desktop-footprint-pine")
         onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
         loaded("flow-bubble-plot")
         loaded("flow-overlays")
         onNodeWithTag("flow-pane-0").assertIsDisplayed()
+        onNodeWithTag("flow-price-legend").assertIsDisplayed()
+        onNodeWithTag("legend-bar-time").assertIsDisplayed()
+        onNodeWithTag("legend-sell").assertIsDisplayed()
+        onNodeWithTag("legend-buy").assertIsDisplayed()
+        onNodeWithTag("flow-indicator-legend").assertIsDisplayed()
+        onNodeWithTag("legend-toggle").performClick()
+        onNodeWithTag("legend-sell").assertDoesNotExist()
+        onNodeWithTag("legend-toggle").performClick()
+        onNodeWithTag("legend-sell").assertIsDisplayed()
         capture("desktop-bubbles-pine")
         val id = stack.settings.value.indicators.first().id
-        onNodeWithTag("flow-visibility-$id").performClick()
+        onNodeWithTag("indicator-row-visibility-$id").performClick()
         waitUntil(timeoutMillis = 15_000L) { onAllNodesWithTag("flow-overlays").fetchSemanticsNodes().isEmpty() }
-        onNodeWithTag("flow-visibility-$id").performClick()
+        onNodeWithTag("indicator-row-visibility-$id").performClick()
         loaded("flow-overlays")
-        onNodeWithTag("flow-remove-$id").performClick()
+        onNodeWithTag("indicator-row-delete-$id").performClick()
         waitUntil(timeoutMillis = 15_000L) { stack.settings.value.indicators.size == 1 }
         onNodeWithTag("flow-tab-DELTA").performScrollTo().performClick()
         loaded("flow-delta-plot")
@@ -1209,7 +1252,7 @@ class OrderFlowUiTest {
             assertEquals(line.price == opening.entryPrice, line.cells.any { it.kind == com.unitrading.chart.CellKind.CLOSE })
         }
         val tags = flowAxisTags(active, com.unitrading.chart.PriceScale(2_804_000.0, 2_807_000.0, 0f, 600f),
-            600f, 20f, 2f, 2_805_525L, countdown = true)
+            600f, 20f, 2f, com.unitrading.chart.ChartPriceDisplay(2_805_525L), countdown = true)
         assertEquals(active.associate { it.price to it.tone }, tags.filter { it.tone != null }.associate { it.price to it.tone })
         assertTrue(tags.zipWithNext().all { (a, b) -> b.center - a.center >= 22f })
         assertTrue(read(nq.copy(tradeSymbol = "NQM7"), draft = limit).isEmpty())
@@ -1282,7 +1325,10 @@ class OrderFlowUiTest {
         val resultCells = hasAnyAncestor(hasTestTag("flow-trades")) and
             hasContentDescription(if (current == com.unitrading.app.FloatingUnit.MONEY) "切换为 Ticks" else "切换为金额")
         val beforeUnit = lines()
-        onAllNodes(resultCells, true).onFirst().performMouseInput { click(center) }
+        val resultCell = onAllNodes(resultCells, true).onFirst()
+        val summary = onNodeWithTag("flow-bubble-summary", true).fetchSemanticsNode().boundsInRoot
+        assertTrue(!summary.overlaps(resultCell.fetchSemanticsNode().boundsInRoot))
+        resultCell.performMouseInput { click(center) }
         waitUntil(timeoutMillis = 6000L) { prefs.preferences.value.floatingUnit != current }
         waitForIdle()
         assertTrue(lines() != beforeUnit, lines())
@@ -1384,9 +1430,18 @@ class OrderFlowUiTest {
         val cvd = "flow-bubble-cvd-plot"
         val delta = "flow-bubble-delta-plot"
         val price = "flow-bubble-plot"
+        // The 12dp hit targets overlay the edges. Only the bottom of the stack owns a time axis.
+        fun contiguous() {
+            assertTrue(abs(bounds(price).bottom - bounds(cvd).top) <= 1f)
+            assertTrue(abs(bounds(cvd).bottom - bounds(delta).top) <= 1f)
+            assertTrue(abs(bounds(delta).bottom - bounds("flow-study-time-axis").top) <= 1f)
+            assertTrue(bounds("flow-bubble-delta-focus").top in bounds(cvd).top..bounds(cvd).top + 10f)
+        }
+        contiguous()
         val old = bounds(cvd).height
         val before = bounds(price).height
         onNodeWithTag("flow-bubble-cvd-resize").performTouchInput { swipe(center, center - Offset(0f, 52f), 340) }
+        contiguous()
         val changed = bounds(cvd).height
         assertTrue(changed < old - 12f, "CVD height $old -> $changed")
         onNodeWithTag(cvd).performMouseInput { doubleClick(center) }
@@ -1893,6 +1948,7 @@ class OrderFlowUiTest {
         openFlowTab()
         loaded("flow-study-rsi1-minimize")
         onNodeWithTag("flow-bubble-cvd-minimize").performClick()
+        loaded("flow-bubble-cvd-divider")
         onNodeWithTag("flow-bubble-plot").performMouseInput { rightClick(Offset(width * .40f, height * .68f)) }
         onNodeWithTag("plot-menu-BUY-LIMIT").performScrollTo().performClick()
         loaded("flow-line-handles")
@@ -2020,6 +2076,26 @@ class OrderFlowUiTest {
         onNodeWithText("网络异常").assertIsDisplayed()
         onNodeWithTag("resynchronize-account").assertIsNotEnabled()
         assertEquals(1,count)
+    }
+
+    @Test fun bubbleChartUsesOnlyTheSelectedPriceSource() = runDesktopComposeUiTest(width = 1420, height = 900) {
+        val runtime = workspaceWithOrders()
+        val prefs = runtime.chartPreferences
+        setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+            Box(Modifier.requiredSize(1420.dp, 900.dp)) { TradingScreen(runtime) }
+        } }
+        onNodeWithTag("rail-order-flow").performClick()
+        loaded("flow-bubble-plot")
+        fun labels() = onNodeWithTag("flow-bubble-plot", true).fetchSemanticsNode().config[FlowAxisReadout]
+        val candle = labels().take(2)
+        val instrument = source.instruments.first()
+        val quote = source.market.value.quotes.getValue(instrument.symbol)
+        assertEquals(listOf(instrument.symbol, instrument.formatPrice(snapshot(instrument).trades.last().price)), candle)
+        runOnIdle { prefs.selectPriceAxis(prefs.priceAxis.value.copy(bidAskLines = true)) }
+        assertEquals(listOf("Bid ${instrument.formatPrice(quote.bid)}", "Ask ${instrument.formatPrice(quote.ask)}"), labels())
+        capture("axis-bid-ask")
+        runOnIdle { prefs.selectPriceAxis(prefs.priceAxis.value.copy(bidAskLines = false)) }
+        assertEquals(candle, labels().take(2))
     }
 
     @Test fun priceBadgeUsesLiveCandleNotVisibleHistory() = runDesktopComposeUiTest(width=1320,height=880) {

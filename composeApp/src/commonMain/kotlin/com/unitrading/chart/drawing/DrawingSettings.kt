@@ -316,16 +316,20 @@ private fun TableFields(rows: List<List<String>>, change: (List<List<String>>) -
 }
 
 @Composable
-private fun RectangleTextOptions(d: Drawing, change: (Drawing) -> Unit) {
+private fun CaptionPositionOptions(d: Drawing, change: (Drawing) -> Unit) {
+    val ray = d.tool == DrawingTool.HORIZONTAL_RAY || d.tool == DrawingTool.RAY
+    val selected = if (ray) d.style.rayCaptionSlot else d.style.captionSlot
     fun style(transform: DrawingStyle.() -> DrawingStyle) = change(d.copy(style = d.style.transform()))
     val labels = listOf("左上", "上中", "右上", "左中", "居中", "右中", "左下", "下中", "右下")
     SettingsBlock("文字位置") {
+        if (ray) FilterChip(selected == null, { style { copy(rayCaptionSlot = null) } },
+            label = { Text("自动") }, modifier = Modifier.testTag("drawing-align-auto"))
         for (r in 0..2) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (i in r * 3..r * 3 + 2) {
-                    val active = d.style.captionSlot == i
+                    val active = selected == i
                     val tone = MaterialTheme.colorScheme
-                    Surface(onClick = { style { copy(captionSlot = i) } },
+                    Surface(onClick = { style { if (ray) copy(rayCaptionSlot = i) else copy(captionSlot = i) } },
                         modifier = Modifier.weight(1f).height(34.dp).testTag("drawing-align-$i"),
                         shape = MaterialTheme.shapes.small, color = if (active) tone.primary else tone.surfaceVariant,
                         contentColor = if (active) tone.onPrimary else tone.onSurfaceVariant) {
@@ -334,6 +338,7 @@ private fun RectangleTextOptions(d: Drawing, change: (Drawing) -> Unit) {
                 }
             }
         }
+        if (ray) return@SettingsBlock
         SwitchRow("自动换行", d.style.captionWrap, "settings-wrap") { style { copy(captionWrap = it) } }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("边距")
@@ -373,7 +378,8 @@ private fun TextTab(d: Drawing, change: (Drawing) -> Unit) {
                 Modifier.testTag("drawing-open-link")) { Text("打开链接") }
         }
     }
-    if (d.tool == DrawingTool.RECTANGLE) RectangleTextOptions(d, change)
+    if (d.tool == DrawingTool.RECTANGLE || d.tool == DrawingTool.RAY || d.tool == DrawingTool.HORIZONTAL_RAY)
+        CaptionPositionOptions(d, change)
     SettingsBlock {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("文字颜色", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)

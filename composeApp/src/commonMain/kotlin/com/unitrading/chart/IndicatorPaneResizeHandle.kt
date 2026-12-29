@@ -30,6 +30,7 @@ import kotlin.math.roundToInt
 internal fun IndicatorPaneResizeHandle(
     id: String, label: String, fraction: Float, minimum: Float, maximum: Float, chartHeight: Float,
     onChange: (Float) -> Unit, onFinish: () -> Unit, onReset: () -> Unit, modifier: Modifier = Modifier,
+    tag: String = "resize-indicator-$id",
 ) {
     val language = LocalLanguage.current
     val currentFraction by rememberUpdatedState(fraction)
@@ -42,7 +43,7 @@ internal fun IndicatorPaneResizeHandle(
     var dragFraction by remember { mutableFloatStateOf(fraction) }
     var dragging by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
-    Box(modifier.height(12.dp).testTag("resize-indicator-$id")
+    Box(modifier.height(12.dp).testTag(tag)
         .pointerHoverIcon(panelResizeCursor(false)).focusRequester(focus)
         .onKeyEvent { event ->
             val step = when (event.key) { Key.DirectionUp -> .02f; Key.DirectionDown -> -.02f; else -> 0f }
