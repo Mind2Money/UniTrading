@@ -129,6 +129,9 @@ internal sealed interface PineExpr {
         val parts = if ('.' in path) path.split('.') else null
         var isMarket = path in pineMarketNames
         var isNumericMarket = path in pineNumericMarketNames
+        // Set during binding, never store a mutable runtime variable in a shared expression.
+        var constant: Any? = null
+        var recordPath = false
         val drawingEnumeration = if (path in pineDrawingEnumerations) path.substringBefore('.') else null
     }
     data class Field(val receiver: PineExpr, val name: String, override val line: Int) : PineExpr

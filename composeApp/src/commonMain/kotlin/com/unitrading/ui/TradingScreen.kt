@@ -2085,7 +2085,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 val narrowPhoneCloud = phoneScreen && maxWidth < 400.dp && LocalCommunity.current?.mobile == true
                 val chartView: @Composable (String, Modifier, Boolean) -> Unit = { chartId, m, shared ->
-                    val chartData = remember(openChartData, chartId) { openChartData.getOrPut(chartId) { OpenChartData(ChartPineState(scope, pineSnapshots)) } }
+                    val chartData = remember(openChartData, chartId) { openChartData.getOrPut(chartId) { OpenChartData(ChartPineState(scope, pineSnapshots, runtime.pineHistory)) } }
                     val active = chartId == workingChart
                     val chartWorkspace = workspaceOf(chartId)
                     val appearance = chartPreferences.displayFor(chartWorkspace)

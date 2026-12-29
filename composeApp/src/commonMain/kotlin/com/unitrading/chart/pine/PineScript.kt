@@ -254,6 +254,7 @@ internal data class PineScript(
     val referenceLookbacks: Map<String, Int> = emptyMap(),
     val alertConditions: List<Pair<String, String>> = emptyList(),
     val styleCalls: List<PineExpr.Call> = emptyList(),
+    val usesIntrabarContext: Boolean = false,
 ) {
     val hasManyDeclarations get() = declarationCount > 512
     fun chartContext(context: PineChartContext): PineChartContext {
@@ -296,8 +297,6 @@ private class PineCompiler(
     private val arguments = mutableMapOf<Int, List<String>>()
     private val alertConditions = mutableListOf<Pair<String, String>>()
     private val styleCalls = mutableListOf<PineExpr.Call>()
-    private var usesChartViewport = false
-    private var usesChartType = false
     private var variables = 0
     private var visuals = 0
     private val booleanIfLines = mutableSetOf<Int>()
@@ -378,8 +377,10 @@ private class PineCompiler(
             integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes,
             numericVariables = typeAnalysis.numericVariables, localHistoryVariables = typeAnalysis.localHistoryVariables,
             dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures,
-            taCalls = typeAnalysis.taCalls, usesChartViewport = usesChartViewport, usesChartType = usesChartType, priceScale = priceScale,
-            referenceLookbacks = referenceLookbacks.toMap(), alertConditions = alertConditions.toList(), styleCalls = styleCalls.toList())
+            taCalls = typeAnalysis.taCalls, usesChartViewport = typeAnalysis.usesChartViewport,
+            usesChartType = typeAnalysis.usesChartType, priceScale = priceScale,
+            referenceLookbacks = referenceLookbacks.toMap(), alertConditions = alertConditions.toList(), styleCalls = styleCalls.toList(),
+            usesIntrabarContext = typeAnalysis.usesIntrabarContext)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -754,8 +755,10 @@ private class PineCompiler(
                     expr.isMarket = false
                     expr.isNumericMarket = false
                 }
-                if (path in pineChartViewportNames) usesChartViewport = true
-                if (path in pineChartTypeNames) usesChartType = true
+                if (expr.parts != null && !expr.isMarket && expr.drawingEnumeration == null) {
+                    expr.constant = enumValues[path] ?: pineConstants[path]
+                    expr.recordPath = expr.constant == null && !scope.contains(path)
+                }
                 if (!readsArray || expr.parts != null) scope.arrayCall(path.substringBefore('.'))?.let(temporaryArrayCalls::remove)
                 if (path != "na" && path !in pineConstants && path !in pineMarketNames && path !in enumValues &&
                     path !in pineDrawingEnumerations && !scope.contains(path) &&

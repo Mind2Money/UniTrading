@@ -166,23 +166,34 @@ internal class PineRuntime(
     private class Scope(val parent: Scope?, val key: String, val numbers: Set<String>, val historyVariables: Set<String>) {
         private val locals = mutableMapOf<String, Series>()
         val variables: Map<String, Series> get() = locals
-        // A slot only represents this lexical scope. Never cache a parent lookup:
-        // an initializer can see an outer variable before a local declaration shadows it.
-        private val slots = arrayOfNulls<Series>(if (parent == null) 256 else 16)
+        // Names never leave a lexical scope. Grow on demand so large indicators and
+        // collisions do not fall back to the variable map on every bar. Scope entry
+        // checks below still let a local initializer read a shadowed outer variable.
+        private var slots = arrayOfNulls<Series>(if (parent == null) 64 else 8)
 
         private fun local(name: String, hash: Int): Series? {
-            val index = hash and slots.lastIndex
-            val slot = slots[index] ?: return null
-            if (slot.name == name) return slot
-            // Keep a hot colliding local in the direct slot while retaining the
-            // lexical map as the authoritative binding for all other names.
-            return locals[name]?.also { slots[index] = it }
+            val table = slots
+            var index = hash and table.lastIndex
+            while (true) {
+                val candidate = table[index] ?: return null
+                if (candidate.name == name) return candidate
+                index = (index + 1) and table.lastIndex
+            }
+        }
+
+        private fun index(series: Series) {
+            var slot = series.name.hashCode() and slots.lastIndex
+            while (slots[slot] != null && slots[slot]?.name != series.name) slot = (slot + 1) and slots.lastIndex
+            slots[slot] = series
         }
 
         fun install(name: String, series: Series) {
             series.name = name
             locals[name] = series
-            slots[name.hashCode() and slots.lastIndex] = series
+            if (locals.size * 2 > slots.size) {
+                slots = arrayOfNulls(slots.size * 2)
+                locals.values.forEach(::index)
+            } else index(series)
         }
 
         inline fun declare(name: String, create: () -> Series): Series =
@@ -190,6 +201,13 @@ internal class PineRuntime(
 
         val children = mutableMapOf<String, Scope>()
         val histories = mutableMapOf<Int, Series>()
+        private var tuples: MutableMap<Int, TupleBinding>? = null
+        inline fun tuple(statement: PineStmt.TupleDeclare, create: () -> TupleBinding): TupleBinding {
+            val cache = tuples ?: mutableMapOf<Int, TupleBinding>().also { tuples = it }
+            val binding = cache[statement.line]
+            if (binding?.declaration === statement) return binding
+            return create().also { cache[statement.line] = it }
+        }
         val calls = mutableMapOf<Int, CallBinding>()
         private var callSlots: Array<CallBinding?>? = null
 
@@ -217,6 +235,8 @@ internal class PineRuntime(
         }
         fun currentNumberOnly(name: String) = parent != null && name in numbers && name !in historyVariables
     }
+
+    private class TupleBinding(val declaration: PineStmt.TupleDeclare, val type: PineSecurityType.Tuple?, val variables: Array<Series?>)
 
     private enum class Builtin { INPUT, FUNCTION, TABLE, DRAWING, FOOTPRINT, COLLECTION, ARRAY, NEW_ARRAY, NEW_COLLECTION, VISUAL }
 
@@ -771,11 +791,21 @@ internal class PineRuntime(
         collectReferences(force = true)
         security = null
         requestOrigin = requestOrigin?.copy(candles = emptyList(), intervals = null)
-        return 4096L + candles.size * 80L + historyPageCount * 4608L +
+        return checkpointBytes()
+    }
+
+    /** Only detached chart runtimes may drop their feed and the old worker's cache. */
+    internal fun detachSecurity(): Long {
+        require(requestDepth == 0)
+        security = null
+        return checkpointBytes()
+    }
+
+    private fun checkpointBytes(): Long =
+        4096L + candles.size * 80L + historyPageCount * 4608L +
             seriesCount * (192L + 8 * Series.pageCount(minOf(candles.size, MAX_PINE_HISTORY + 1))) +
             (scopeCount + callSiteCount) * 384L + arrays.checkpointBytes() + collections.checkpointBytes() +
             records.checkpointBytes() + functions.checkpointBytes(candles.size) + (heikin?.checkpointBytes() ?: 0L)
-    }
 
     internal fun evaluateSecurityExpression(expression: PineExpr, scopeKey: String, capture: PineSecurityCapturePlan?): Any? {
         fun find(key: String): Scope = if (key == scope.key) scope else requireNotNull(targetScopes[key])
@@ -1214,17 +1244,19 @@ internal class PineRuntime(
                 is PineStmt.Evaluate -> eval(statement.expression, scope)
                 is PineStmt.TupleDeclare -> {
                     val value = eval(statement.initializer, scope)
-                    val types = script.tupleTypes["${scope.key}:${statement.line}"]
-                    val tuple = (if (value == null || value === NoBranch) types.pineMissingValue() else value) as? PineTuple
+                    val binding = scope.tuple(statement) {
+                        TupleBinding(statement, script.tupleTypes["${scope.key}:${statement.line}"], arrayOfNulls(statement.names.size))
+                    }
+                    val tuple = (if (value == null || value === NoBranch) binding.type.pineMissingValue() else value) as? PineTuple
                         ?: throw PineException("元组声明需要多个返回值", statement.line)
                     if (tuple.values.size != statement.names.size) throw PineException("元组变量数量与返回值数量不一致", statement.line)
                     statement.names.forEachIndexed { index, name ->
                         if (name != "_") {
-                            val variable = scope.declare(name) {
+                            val variable = binding.variables[index] ?: scope.declare(name) {
                                 newSeries(carry = name in scope.historyVariables,
-                                    isBoolean = types?.items?.getOrNull(index) == PineSecurityType.BooleanValue,
+                                    isBoolean = binding.type?.items?.getOrNull(index) == PineSecurityType.BooleanValue,
                                     numeric = name in scope.numbers)
-                            }
+                            }.also { binding.variables[index] = it }
                             variable.set(bar, tuple.values[index], charge)
                             scope.define(variable)
                         }
@@ -1562,9 +1594,13 @@ internal class PineRuntime(
         if (expr.isMarket) return market(path, index)
         if (path == "na") return null
         val parts = expr.parts ?: return scope.variable(path)?.get(index)
-        script.enumValues[path]?.let { return it }
-        pineConstants[path]?.let { return it }
-        scope.variable(path)?.let { return it.get(index) }
+        expr.constant?.let { return it }
+        if (!expr.recordPath) {
+            // Synthesized expressions can also enter through the request API.
+            script.enumValues[path]?.let { return it }
+            pineConstants[path]?.let { return it }
+            scope.variable(path)?.let { return it.get(index) }
+        }
         var value: Any? = scope.variable(parts.first())?.get(index) ?: return null
         for (part in 1..parts.lastIndex) value = records.get(value, parts[part], expr.line)
         return value
@@ -2217,9 +2253,14 @@ internal class PineRuntime(
         return receiveSecurityValue(result, call.line)
     }
 
+    // The argument expressions are fixed, but their values can change on every invocation.
+    private val requestFields = mutableMapOf<Int, Map<String, PineExpr>>()
+
     private fun security(call: PineExpr.Call, scope: Scope): Any? {
-        val names = script.arguments.getValue(call.id)
-        fun argument(name: String) = call.arguments.getOrNull(names.indexOf(name))?.value
+        val fields = requestFields.getOrPut(call.id) {
+            script.arguments.getValue(call.id).zip(call.arguments.map { it.value }).toMap()
+        }
+        fun argument(name: String) = fields[name]
         if (!call.financial) argument("currency")?.let {
             val currency = eval(it, scope) as? String ?: throw PineException("${call.name} 的 currency 需要字符串", call.line)
             if (currency != "NONE")

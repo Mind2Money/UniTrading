@@ -8,7 +8,7 @@ internal typealias PineTargetSeries = Pair<List<PineSecurityWindow>, List<Any?>>
 internal data class PineTargetPlan(val script: PineScript, val nested: Boolean, val intrabar: Boolean,
     val incremental: Boolean = false, val peerIncremental: Boolean = false, val lowerColumns: Int = 0,
     val readsMetadata: Boolean = false, val closedPrices: Boolean = false, val delayedResult: Boolean = false,
-    val resumeFunction: Boolean = false, val projection: String? = null)
+    val resumeFunction: Boolean = false, val projection: String? = null, val numericHistory: Boolean = false)
 
 internal data class PineTargetCheckpoint(val runtime: PineRuntime, val nextBar: Int, val seeds: PineIntrabarState,
     val estimatedBytes: Long,
@@ -42,6 +42,11 @@ internal class PineTargetCache(
         val retained get() = bytes + cost * 48L + (if (pageBytes == 0L) candles.size * 112L else 0L) + 512L
     }
     private val entries = linkedMapOf<PineTargetSite, Entry>()
+    var history: PineHistoryArchive.Chart? = null
+    // Memory pressure can evict a target after every tick. Never repeat disk IO for that site.
+    private val probed = mutableSetOf<PineTargetSite>()
+    fun coldHistory(site: PineTargetSite): PineHistoryArchive.Chart? =
+        history?.takeIf { site !in entries && probed.size < 32 && probed.add(site) }
     private var used = 0L
     private var maxSites = 8
     private var ordinaryCells = CELL_LIMIT
@@ -104,6 +109,7 @@ internal class PineTargetCache(
 
     fun clear() {
         entries.clear()
+        probed.clear()
         plans.clear()
         planScript = null
         used = 0L

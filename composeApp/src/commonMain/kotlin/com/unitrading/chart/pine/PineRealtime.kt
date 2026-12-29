@@ -39,18 +39,48 @@ internal class PineRealtimeSession(
         PineIndicatorTimeframe(script, instrument, timeframe, it, foreground, background, inputs, checkCancelled, budget, chartBarCap)
     }
     val historyLimit: Int = if (indicatorTimeframe == null) initialHistoryLimit else availableHistoryLimit
+
+    // The chart has revoked the old worker's ownership. A parked session keeps no request
+    // subscription, target cache or secondary repair checkpoint.
+    internal fun parkForSwitch(): Long? {
+        val runtime = committed ?: return null
+        val output = lastResult ?: return null
+        if (indicatorTimeframe != null || replayPrefix != null || usesTargets || !canCheckpoint ||
+            script.usesIntrabarContext || seeds != PineIntrabarState.Empty || script.alertConditions.isNotEmpty() ||
+            output.logs.isNotEmpty() || output.priceTables.isNotEmpty() || output.paneTables.isNotEmpty() ||
+            output.drawings.isNotEmpty() || historyLimit > MAX_PINE_BARS) return null
+        repair = null
+        lastSecurity = null
+        // A sub-list can retain an entire market publication and its previous revision.
+        val rows = (bars as? PineBarSnapshot)?.retainedRows ?: bars.size
+        return runtime.detachSecurity() + rows * 160L + output.marks.size * 384L +
+            bars.size * (40L + output.plots.size * 24L + output.candlePlots.size * 80L + output.fills.size * 48L)
+    }
+
+    /** A switch must validate the exact displayed history, without rolling in a now-absent prefix. */
+    internal fun matchesSwitch(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean,
+        chart: PineChartContext): Boolean {
+        if (bars.isEmpty() || live != realtime || chartContext(chart) != lastChart) return false
+        val includeOpen = realtime && !lastConfirmed && initialHistoryLimit < availableHistoryLimit
+        val sample = pineReplaySample(candles, historyLimit + if (includeOpen) 1 else 0)
+        if (!open) return confirmed == lastConfirmed && sample == bars
+        return sample.size >= bars.size && sample[bars.lastIndex].timeMs == bars.last().timeMs &&
+            pineSamePrefix(bars, sample, bars.lastIndex)
+    }
+
     private var live = false
     private var open = false
     private var committed: PineRuntime? = null
     private var replayPrefix: PineRuntime? = null
-    // One local checkpoint, never a tree of rolling runtimes. No requests,
-    // external data, logs, chart edges or intrabar side effects may span a repair.
+    // One bounded checkpoint. Mapped repairs additionally prove that every target
+    // candle visible to its chart prefix is unchanged, including target warm-up rows.
     private class Repair(val runtime: PineRuntime, val next: Int, val capacity: Int, val source: List<Candle>,
-        val chart: PineChartContext, val regular: Boolean, val electronic: Boolean, val replay: Boolean, val alert: Boolean)
+        val chart: PineChartContext, val regular: Boolean, val electronic: Boolean, val replay: Boolean, val alert: Boolean,
+        val targets: Map<Timeframe, List<Candle>>, val requested: Set<Timeframe>)
     private var repair: Repair? = null
-    private val canRepair by lazy(LazyThreadSafetyMode.NONE) {
+    private val canCheckpoint by lazy(LazyThreadSafetyMode.NONE) {
         executionFrame == null && !usesFootprint && !script.usesWallClock && !script.program.usesRightEdge &&
-            !script.usesChartViewport && script.securityTypes.isEmpty() && !script.hasManyDeclarations &&
+            !script.usesChartViewport && !script.hasManyDeclarations &&
             script.callBindings.values.none { it.name.startsWith("log.") || it.name.startsWith("request.") ||
                 it.name == "math.random" || it.name == "alert" }
     }
@@ -73,6 +103,11 @@ internal class PineRealtimeSession(
     private var historicalPrefix = false
     private val canSkipLowerClock by lazy(LazyThreadSafetyMode.NONE) { script.canSkipLowerClock() }
     private val strictRequests = script.dynamicRequests && inputs[PINE_STRICT_REQUESTS_INPUT] == "true"
+
+    private val mappedFrames by lazy(LazyThreadSafetyMode.NONE) {
+        if (canCheckpoint && !strictRequests) script.fixedMappedFrames(timeframe) else emptySet()
+    }
+    private val canRepair get() = canCheckpoint && (!usesTargets || mappedFrames.isNotEmpty())
 
     fun update(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext? = null,
         executionWindows: List<PineSecurityWindow>? = null, chart: PineChartContext = PineChartContext.wholeFeed(candles)): PineResult? {
@@ -134,6 +169,21 @@ internal class PineRealtimeSession(
             external !== PineExternalData.Empty && (security?.replay != lastSecurity?.replay ||
                 external.visibilityChanged(lastSecurity?.asOf, security?.asOf)))
             return rebuild(sample, realtime, lastConfirmed, security, windows, context)
+        val priorContext = lastSecurity
+        if (priorContext?.usesMappedRequests == true && priorContext.replay && mappedFrames.isNotEmpty()) {
+            // Chart replay delivers realtime=true and an open last candle between chart closes.
+            val prefix = replayPrefix ?: committed.takeIf { open && historicalPrefix }
+            if (prefix != null && realtime == live && windows == null && security?.replay == true &&
+                canAdvanceMappedReplay(sample, priorContext, security)) {
+                if (confirmed == lastConfirmed && priorContext.asOf == security.asOf && sample == bars &&
+                    mappedFrames.all { priorContext.feeds[it] == security.feeds[it] }) {
+                    security.requested.addAll(lastRequested)
+                    return lastResult
+                }
+                return advanceReplay(sample, lastConfirmed, security, windows, prefix)
+            }
+            return rebuild(sample, realtime, lastConfirmed, security, windows)
+        }
         val requestUpdate = if (script.securityTypes.isEmpty()) SecurityUpdate.UNCHANGED
             else securityUpdate(security, sample, realtime, lastConfirmed)
         if (changedFootprintHistory || requestUpdate == SecurityUpdate.HISTORY) {
@@ -242,7 +292,7 @@ internal class PineRealtimeSession(
     private fun liveSample(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, canCarryPrefix: Boolean): List<Candle> {
         val openBar = realtime && !lastConfirmed && initialHistoryLimit < availableHistoryLimit
         val recent = pineReplaySample(candles, initialHistoryLimit + if (openBar) 1 else 0)
-        val continuing = live && realtime || replayPrefix != null
+        val continuing = live && realtime || replayPrefix != null && lastSecurity?.usesMappedRequests != true
         if (!continuing || bars.isEmpty() || recent.isEmpty() || recent.first().timeMs < bars.first().timeMs) return recent
         val retainedLimit = minOf(chartBarCap, availableHistoryLimit + LIVE_HISTORY_HEADROOM)
         val origin = candles.binarySearchBy(bars.first().timeMs) { it.timeMs }
@@ -404,8 +454,27 @@ internal class PineRealtimeSession(
     }
 
     private fun reusableReplay(security: PineSecurityContext?): Boolean =
-        security?.replay == true && !security.usesMappedRequests && executionFrame == null &&
+        security?.replay == true && (!security.usesMappedRequests || mappedFrames.isNotEmpty()) && executionFrame == null &&
             !usesFootprint && !script.usesWallClock && !script.program.usesRightEdge
+
+    private fun targetPrefix(sample: List<Candle>, count: Int, security: PineSecurityContext?): Map<Timeframe, List<Candle>>? {
+        if (!usesTargets) return emptyMap()
+        if (security == null || count == 0) return null
+        val cutoff = security.chartWindow(sample, count - 1, timeframe, instrument).end
+        return security.confirmedTargetPrefix(mappedFrames, instrument, cutoff)
+    }
+
+    // Never reuse the old replay edge itself. Its target may have been a developing
+    // candle, whereas interior historical rows can see only confirmed target closes.
+    private fun canAdvanceMappedReplay(sample: List<Candle>, previous: PineSecurityContext, next: PineSecurityContext): Boolean {
+        if (next.asOf == null || previous.asOf == null || next.asOf < previous.asOf ||
+            previous.regular != next.regular || previous.electronic != next.electronic ||
+            previous.instruments != next.instruments || previous.replayPartialFrames != next.replayPartialFrames ||
+            sample.size < bars.size || sample[bars.lastIndex].timeMs != bars.last().timeMs ||
+            !pineSamePrefix(bars, sample, bars.lastIndex)) return false
+        val prefix = targetPrefix(bars, bars.lastIndex, previous) ?: return false
+        return prefix == targetPrefix(sample, bars.lastIndex, next)
+    }
 
     private fun replayLast(base: PineRuntime, sample: List<Candle>, security: PineSecurityContext?,
         windows: List<PineSecurityWindow>?): PineRuntime =
@@ -414,9 +483,9 @@ internal class PineRealtimeSession(
         }
 
     private fun advanceReplay(sample: List<Candle>, lastConfirmed: Boolean, security: PineSecurityContext?,
-        windows: List<PineSecurityWindow>?): PineResult {
-        security?.executionMetrics?.reason = "回放续算"
-        val prefix = requireNotNull(replayPrefix)
+        windows: List<PineSecurityWindow>?, mapped: PineRuntime? = null): PineResult {
+        security?.executionMetrics?.reason = if (mapped != null) "跨周期回放续算" else "回放续算"
+        val prefix = mapped ?: requireNotNull(replayPrefix)
         val start = bars.lastIndex
         // The old right edge becomes an interior historical bar during forward replay.
         val base = if (start == sample.lastIndex) prefix else prefix.checkpoint(sample, security, windows).also { runtime ->
@@ -425,13 +494,22 @@ internal class PineRealtimeSession(
                 runtime.step(index, historicalPineBar)
             }
         }
-        val runtime = replayLast(base, sample, security, windows)
+        val isOpen = mapped != null && live && !lastConfirmed
+        val continuing = mapped != null && live && open && start == sample.lastIndex
+        val priorSeeds = if (continuing) seeds else PineIntrabarState.Empty
+        val runtime = if (isOpen || continuing) base.checkpoint(sample, security, windows).also {
+            it.step(sample.lastIndex, PineBarState(realtime = true, new = !continuing, confirmed = lastConfirmed, last = true), priorSeeds)
+        } else replayLast(base, sample, security, windows)
+        val nextSeeds = if (isOpen) runtime.intrabarValues(priorSeeds) else PineIntrabarState.Empty
         val result = runtime.result()
         bars = sample
         priorWindows = windows
         confirmed = lastConfirmed
-        committed = null
-        replayPrefix = base.takeIf { reusableReplay(security) }
+        open = isOpen
+        historicalPrefix = isOpen
+        seeds = nextSeeds
+        committed = base.takeIf { isOpen }
+        replayPrefix = base.takeIf { !isOpen && reusableReplay(security) }
         lastResult = result
         recordRequests(security)
         return result
@@ -455,14 +533,16 @@ internal class PineRealtimeSession(
     private fun rebuild(sample: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, security: PineSecurityContext?,
         windows: List<PineSecurityWindow>?, chart: PineChartContext = lastChart): PineResult {
         if (strictRequests) security?.beginRequestHistory(null)
-        val eligible = sample.size in 512..MAX_PINE_BARS && windows == null && canRepair &&
+        val eligible = sample.size in 512..(MAX_PINE_BARS + LIVE_HISTORY_HEADROOM) && windows == null && canRepair &&
             (security?.externalData ?: PineExternalData.Empty) === PineExternalData.Empty
         val prior = repair?.takeIf {
             eligible && it.capacity <= sample.size && sample.size - it.next <= 256 &&
                 it.chart == chart && it.regular == (security?.regular == true) &&
                 it.electronic == (security?.electronic == true) && it.replay == (security?.replay == true) &&
-                it.alert == (security?.alertCalculation == true) && pineSamePrefix(it.source, sample, it.next)
+                it.alert == (security?.alertCalculation == true) && pineSamePrefix(it.source, sample, it.next) &&
+                it.targets == targetPrefix(sample, it.next, security)
         }
+        if (prior != null && prior.requested.isNotEmpty()) security?.restoreMappedRequests(prior.requested)
         val start = prior?.next ?: 0
         var saved = prior
         var runtime = prior?.runtime?.checkpoint(sample, security, windows) ?:
@@ -486,9 +566,18 @@ internal class PineRealtimeSession(
         for (index in start..historicalEnd) {
             checkCancelled()
             if (eligible && saved == null && index == sample.size - 128) {
-                saved = Repair(runtime, index, sample.size, sample.take(index), chart, security?.regular == true,
-                    security?.electronic == true, security?.replay == true, security?.alertCalculation == true)
-                runtime = runtime.checkpoint(sample, security, windows)
+                val targets = targetPrefix(sample, index, security)
+                if (targets != null) {
+                    val prefix = runtime
+                    runtime = prefix.checkpoint(sample, security, windows)
+                    // Drop the old publication, expression cache and any unrelated feeds.
+                    val bytes = prefix.detachSecurity() + targets.values.sumOf { it.size * 80L }
+                    if (!usesTargets || bytes <= 12L * 1024 * 1024) {
+                        saved = Repair(prefix, index, sample.size, sample.take(index), chart, security?.regular == true,
+                            security?.electronic == true, security?.replay == true, security?.alertCalculation == true,
+                            targets.mapValues { it.value.toList() }, if (usesTargets) security?.requested.orEmpty().toSet() else emptySet())
+                    }
+                }
             }
             val last = index == sample.lastIndex
             val lastHistory = index == lastConfirmedHistory

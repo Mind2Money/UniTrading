@@ -78,7 +78,8 @@ internal data class PineTypeAnalysis(val arrayTypes: Map<String, String>, val bo
     val runtimeVariables: Int, val numericVariables: Map<String, Set<String>>,
     val localHistoryVariables: Map<String, Set<String>>, val staticRequestCaptures: Map<String, PineSecurityCapturePlan>,
     val taCalls: Map<String, PineTaCallOptions>, val drawingLine: Int?, val usesRequestBarLimit: Boolean,
-    val usesWallClock: Boolean, val usesRightEdge: Boolean)
+    val usesWallClock: Boolean, val usesRightEdge: Boolean, val usesChartViewport: Boolean, val usesChartType: Boolean,
+    val usesIntrabarContext: Boolean)
 
 internal data class PineResolvedCall(
     val name: String, val arguments: List<String>, val function: PineStmt.Function? = null,
@@ -134,6 +135,10 @@ internal class PineTypeChecker(
     private var drawingLine: Int? = null
     private var usesWallClock = false
     private var usesRightEdge = false
+    private var usesChartViewport = false
+    private var usesChartType = false
+    private var usesIntrabarContext = false
+    private var checkingDefinition = false
     private val activeFunctions = mutableSetOf<Int>()
     private var activeLibraryExports = 0
     private var changed = false
@@ -171,7 +176,28 @@ internal class PineTypeChecker(
             securityTypes.toMap(), callBindings.toMap(), usesMatrixRows, usesFootprint, securityCaptures.toMap(),
             integerHistoryOffsets.toSet(), integerPlotOffsets.toSet(), tupleTypes.toMap(), variablesByRuntimeScope.values.sum(),
             numericVariables.toMap(), localHistoryVariables.mapValues { it.value.toSet() }, staticRequestCaptures.toMap(),
-            taCalls.toMap(), drawingLine, usesRequestBarLimit, usesWallClock, usesRightEdge)
+            taCalls.toMap(), drawingLine, usesRequestBarLimit, usesWallClock, usesRightEdge, usesChartViewport, usesChartType,
+            usesIntrabarContext)
+    }
+
+    // Uncalled function bodies and type declarations must still type-check. Their defaults are
+    // evaluated in global scope at call sites, so the scope path alone cannot identify a live read.
+    private inline fun <T> definitionOnly(block: () -> T): T {
+        val old = checkingDefinition
+        checkingDefinition = true
+        return try { block() } finally { checkingDefinition = old }
+    }
+
+    private fun observeContext(path: String) {
+        if (!checking || checkingDefinition) return
+        when (path) {
+            "timenow" -> usesWallClock = true
+            "last_bar_index", "last_bar_time" -> usesRightEdge = true
+            in pineChartViewportNames -> usesChartViewport = true
+            in pineChartTypeNames -> usesChartType = true
+            // Only isfirst is fixed by the validated beginning of the sample.
+            else -> if (path.startsWith("barstate.") && path != "barstate.isfirst") usesIntrabarContext = true
+        }
     }
 
     private fun report(message: String, line: Int) { if (checking) throw PineException(message, line) }
@@ -282,6 +308,7 @@ internal class PineTypeChecker(
             is PineStmt.Declare -> {
                 val initial = expression(statement.initializer, scope, flow)
                 if (checking && "/definition:" !in scope.path) {
+                    if (statement.intrabar) usesIntrabarContext = true
                     statement.numericInitializer = statement.numericInitializer != false && initial.numericOrNa
                 }
                 val specified = statement.declaredType
@@ -372,7 +399,7 @@ internal class PineTypeChecker(
                     local.variables[parameter.name] = TypeVariable(parameter.name, "${local.path}:${parameter.name}",
                         value, null, true, exportedParameter = statement.exported)
                 }
-                analyzeFunction(statement, local, Qualification(), resultUsed = false, statement.line)
+                definitionOnly { analyzeFunction(statement, local, Qualification(), resultUsed = false, statement.line) }
                 ValueType("void")
             }
             is PineStmt.Enum -> ValueType("void")
@@ -387,7 +414,8 @@ internal class PineTypeChecker(
                             it is PineExpr.Unary && it.operator in setOf("-", "+") && it.value is PineExpr.Literal
                         val builtin = it is PineExpr.Name && (it.path in pineMarketNames || it.path in pineConstants || it.path == "na")
                         if (!literal && !builtin) report("字段 ${field.name} 的默认值需要字面量或内置变量", field.line)
-                        requireType(expression(it, scope, flow), field.type, field.line, "字段 ${field.name}")
+                        val default = definitionOnly { expression(it, scope, flow) }
+                        requireType(default, field.type, field.line, "字段 ${field.name}")
                     }
                 }
                 ValueType("void")
@@ -485,10 +513,7 @@ internal class PineTypeChecker(
         }
         is PineExpr.ColorLiteral -> type("color")
         is PineExpr.Name -> {
-            if (checking && "/definition:" !in scope.path) {
-                if (expr.path == "timenow") usesWallClock = true
-                if (expr.path == "last_bar_index" || expr.path == "last_bar_time") usesRightEdge = true
-            }
+            observeContext(expr.path)
             name(expr.path, scope, expr.line)
         }
         is PineExpr.Field -> field(expression(expr.receiver, scope, flow), expr.name, expr.line)
@@ -892,10 +917,10 @@ internal class PineTypeChecker(
             requireBuiltinArguments(call.name, args, call.line)
             if (!dynamicRequests) for ((name, value) in args)
                 requireQualifier(value, Qualifier.SIMPLE, call.line, "${call.name} 的 $name")
-            if (checking) {
+            if (reachable) {
                 val site = "${scope.path}:${call.id}"
                 securityTypes[site] = PineSecurityType.Value("float")
-                if (!dynamicRequests && scope.parent != null && "/definition:" !in scope.path)
+                if (!dynamicRequests && scope.parent != null)
                     staticRequestCaptures[site] = captureSecurity(call, scope)
             }
             return type("float", Qualifier.SERIES)
@@ -934,8 +959,9 @@ internal class PineTypeChecker(
                 val expression = call.arguments[names.indexOf("expression")].value
                 if (activeLibraryExports > 0 && dependsOnExportedParameter(expression, scope))
                     report("库导出函数的跨周期表达式不能依赖它的参数", call.line)
-                securityTypes[site] = resultType(value)
-                if (scope.parent != null && "/definition:" !in scope.path) {
+                // Validate every definition, but reserve target caches only for executable sites.
+                if (reachable) securityTypes[site] = resultType(value)
+                if (reachable && scope.parent != null) {
                     securityCaptures[site] = captureSecurity(expression, scope)
                     if (!dynamicRequests) staticRequestCaptures[site] = captureSecurity(call, scope)
                 }
@@ -970,9 +996,14 @@ internal class PineTypeChecker(
         }
         requireBuiltinArguments(call.name, args, call.line)
         userTypes[call.name.substringBeforeLast('.', "")]?.let { definition ->
+            if (reachable && definition.intrabarFields.isNotEmpty()) usesIntrabarContext = true
             when (call.name.substringAfterLast('.')) {
                 "new" -> {
-                    definition.fields.forEach { field -> args[field.name]?.let { requireType(it, field.type, call.line, "字段 ${field.name}") } }
+                    definition.fields.forEach { field ->
+                        val provided = args[field.name]
+                        if (provided != null) requireType(provided, field.type, call.line, "字段 ${field.name}")
+                        else (field.default as? PineExpr.Name)?.let { observeContext(it.path) }
+                    }
                     return type(definition.name)
                 }
                 "copy" -> { requireType(arg("id"), definition.name, call.line, "对象复制"); return type(definition.name) }

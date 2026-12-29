@@ -27,6 +27,7 @@ internal class PineBarSnapshot private constructor(
         this(Revision(bars, previous?.revision?.bars?.takeIf { it.size <= bars.size },
             previous?.revision?.token), 0, bars.size)
 
+    internal val retainedRows: Int get() = revision.bars.size
     val cacheable: Boolean get() = start == 0 && revision.bars.size == size
 
     val strictlyOrdered: Boolean get() = revision.ordered || (start != 0 || size != revision.bars.size) &&

@@ -40,6 +40,7 @@ internal data class PineRequestOrigin(
 
 internal class PineExecutionMetrics {
     var sharedHits = 0L
+    var historyHits = 0L
     var estimatedBytes = 0L
     var delayedHits = 0L
     var resumed = 0L
@@ -62,7 +63,7 @@ internal class PineExecutionMetrics {
     var unchangedDrawings = 0L
 }
 
-/** A single chart update owns the snapshots and all computed target expressions. No data is written to disk. */
+/** A single chart update owns mutable state. Only eligible confirmed numeric targets can use the local archive. */
 internal class PineSecurityContext(
     val feeds: Map<Timeframe, List<Candle>>,
     val regular: Boolean = false,
@@ -509,6 +510,11 @@ internal class PineSecurityContext(
                     foreground, background, inputs, replay,
                     mainTickerId = origin.instrument.symbol, mainPeriod = origin.resolution.period, alertCalculation = alertCalculation,
                     metadataKey = metadataKey, calendarWindows = if (shareCalendar) data.intervals else null)
+                // Do not touch storage on a hot tick. Only the first lookup of a fixed
+                // target can read a result, never a live runtime, seed or drawing.
+                val history = if (depth == 0 && plan.numericHistory && !routed && !replay && !alertCalculation &&
+                    localSource == null && asOf != null && barsCount == 0 && confirmed && data.strictlyOrdered)
+                    targetCache.coldHistory(site) else null
                 if (plainLower) {
                     val sample = if (barsCount == 0) data.candles else pineReplaySample(data.candles, barsCount)
                     targetCache.lowerSeries(site, signature, sample, checkNotNull(asOf), plan.lowerColumns) { resume ->
@@ -516,13 +522,20 @@ internal class PineSecurityContext(
                         // interpreter and its work budget, with no previous runtime or array handles.
                         val rows = if (resume == 0) data else prepareBars(sample.subList(resume, sample.size),
                             source, instrument, false, checkCancelled, limit, targetRegular)
-                        evaluate(rows = rows).series
+                        if (history == null || resume != 0) evaluate(rows = rows).series
+                        else history.series(site, signature, data.candles, data.intervals, executionMetrics) {
+                            evaluate(rows = rows)
+                        }.series
                     }
                 } else targetCache.series(site, signature, data.candles, asOf, peer = peerResume,
                     closedPrices = ordinary && plan.closedPrices, checkpointLost = {
                     targetWarnings.add("跨周期盘中状态超过缓存预算或已淘汰，后续更新会从可用历史重建 varip 状态。")
                 }) { previous ->
-                    if (ordinary && plan.projection != null && barsCount == 0 && localSource == null && previous == null)
+                    if (history != null && previous == null && plan.projection == null)
+                        history.series(site, signature, data.candles, data.intervals, executionMetrics) {
+                            evaluate(retainTicks = incremental)
+                        }
+                    else if (ordinary && plan.projection != null && barsCount == 0 && localSource == null && previous == null)
                         PineSharedTargets.projection(instrument, target, targetRegular, electronic, data.candles,
                             plan.projection, executionMetrics) { evaluate() }
                     else evaluate(previous, retainTicks = (plan.intrabar || incremental) && !replay && asOf != null)
@@ -649,6 +662,35 @@ internal class PineSecurityContext(
         return PreparedBars(bars, { intervals.last() }) { intervals }
     }
 
+    /**
+     * Historical lookahead_off selects only targets ending at or before the parent close.
+     * Compare the entire contributing prefix, including warm-up bars before the chart starts.
+     * A moving target history limit, unordered feed, or out-of-range replay clock invalidates it.
+     */
+    fun confirmedTargetPrefix(frames: Set<Timeframe>, instrument: Instrument, cutoff: Long): Map<Timeframe, List<Candle>>? {
+        if (frames.isEmpty() || externalData !== PineExternalData.Empty || alertCalculation || usesNestedRequests ||
+            targetWarnings.isNotEmpty() || (if (asOf == null) replay else asOf < cutoff)) return null
+        val cursor = PineSecurityWindows(instrument, regular, electronic)
+        return frames.associateWith { frame ->
+            if (frame in unavailable) return null
+            val source = feeds[frame] ?: return null
+            val cap = minOf(chartBarCap, MAX_PINE_BARS)
+            if (source.isEmpty() || source.size > cap) return null
+            val ordered = if (source is PineBarSnapshot) source.strictlyOrdered
+                else (1 until source.size).all { source[it - 1].timeMs < source[it].timeMs }
+            if (!ordered) return null
+            val insertion = source.binarySearchBy(cutoff) { it.timeMs }
+            var end = if (insertion >= 0) insertion else -insertion - 1
+            while (end > 0 && cursor.window(source[end - 1], frame).end > cutoff) end--
+            source.subList(0, end)
+        }
+    }
+
+    fun restoreMappedRequests(frames: Set<Timeframe>) {
+        usesMappedRequests = true
+        requested.addAll(frames)
+    }
+
     fun chartWindow(chartBars: List<Candle>, index: Int, chartFrame: Timeframe, instrument: Instrument): PineSecurityWindow {
         val cached = chartWindows
         val windows = if (cached != null && cached.bars === chartBars && cached.frame == chartFrame && cached.instrument == instrument)
@@ -744,6 +786,65 @@ internal fun PineSecurityType?.pineMissingValue(): Any? = when (this) {
     PineSecurityType.BooleanValue -> false
     is PineSecurityType.Tuple -> PineTuple(items.map { it.pineMissingValue() })
     else -> null
+}
+
+/**
+ * A checkpoint is valid only when every request is accounted for, including conditional sites
+ * that did not run on the last bar. Reuse the target dependency proof for numeric expressions.
+ */
+internal fun PineScript.fixedMappedFrames(chart: Timeframe): Set<Timeframe> {
+    if (chart.isDaily || securityTypes.isEmpty() || usesRequestBarLimit || !dynamicRequests) return emptySet()
+    val frames = mutableSetOf<Timeframe>()
+    val sites = mutableSetOf<String>()
+    fun request(call: PineExpr.Call): Boolean {
+        if (call.name != "request.security" && call.name != "request.security_lower_tf") return false
+        val names = arguments[call.id] ?: return false
+        fun argument(name: String) = call.arguments.getOrNull(names.indexOf(name))?.value
+        val symbol = argument("symbol")
+        if (!(symbol is PineExpr.Literal && symbol.value == "" ||
+                symbol is PineExpr.Name && symbol.isMarket && symbol.path == "syminfo.tickerid")) return false
+        val text = (argument("timeframe") as? PineExpr.Literal)?.value as? String ?: return false
+        val target = pineParseResolution(text)?.takeIf { it.isIntraday } ?: return false
+        val lookahead = argument("lookahead")
+        if (lookahead != null && (lookahead as? PineExpr.Name)?.path != "barmerge.lookahead_off") return false
+        if (target.sourceFrame == chart || target.sourceFrame.isDaily) return false
+        val expression = argument("expression") ?: return false
+        val plan = try { pineSecurityScript(this, expression, "root", call) } catch (_: PineException) { return false }
+        if (!plan.peerIncremental || plan.readsMetadata) return false
+        if (call.name == "request.security_lower_tf" && (plan.lowerColumns == 0 ||
+                target.sourceFrame.seconds >= chart.seconds)) return false
+        sites.add("root:${call.id}")
+        frames.add(target.sourceFrame)
+        return true
+    }
+
+    fun safe(expr: PineExpr): Boolean = when (expr) {
+        is PineExpr.Call -> when {
+            expr.name.startsWith("request.") -> request(expr)
+            expr.name.startsWith("log.") || expr.name == "alert" || expr.name == "math.random" -> false
+            else -> expr.arguments.all { safe(it.value) }
+        }
+        is PineExpr.Unary -> safe(expr.value)
+        is PineExpr.Binary -> safe(expr.left) && safe(expr.right)
+        is PineExpr.Choose -> safe(expr.condition) && safe(expr.yes) && safe(expr.no)
+        is PineExpr.History -> safe(expr.value) && safe(expr.offset)
+        is PineExpr.Tuple -> expr.values.all { safe(it) }
+        // Replaying a live close moves islastconfirmedhistory and resets realtime flags.
+        is PineExpr.Name -> !expr.path.startsWith("barstate.") ||
+            expr.path == "barstate.isfirst" || expr.path == "barstate.islast"
+        is PineExpr.Literal, is PineExpr.ColorLiteral -> true
+        else -> false
+    }
+    val eligible = program.statements.all { statement ->
+        when (statement) {
+            is PineStmt.Declare -> !statement.intrabar && safe(statement.initializer)
+            is PineStmt.TupleDeclare -> safe(statement.initializer)
+            is PineStmt.Evaluate -> safe(statement.expression)
+            is PineStmt.Assign -> safe(statement.value)
+            else -> false
+        }
+    }
+    return if (eligible && sites == securityTypes.keys) frames else emptySet()
 }
 
 /** Copy the declarations required by a requested expression into its target context. */
@@ -998,7 +1099,9 @@ private class PineSecurityDependencies(private val script: PineScript) {
                 !script.program.usesRightEdge && !script.usesWallClock, readsMetadata = readsMetadata,
             closedPrices = deterministic && !currentPrices,
             delayedResult = deterministic && numericPeer && delayedOutput(expression, scope),
-            resumeFunction = deterministic && numericPeer && hasFunction, projection = column)
+            resumeFunction = deterministic && numericPeer && hasFunction, projection = column,
+            numericHistory = deterministic && numericPeer && peerSafe && !script.usesChartType &&
+                !script.usesChartViewport && !script.usesFootprint)
     }
 
     private companion object {
