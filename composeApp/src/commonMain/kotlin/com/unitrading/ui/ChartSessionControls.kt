@@ -39,7 +39,7 @@ internal fun ChartSessionControls(
                     custom != null -> "RTH · 自定义时段 · $customHours · ${custom.zone.id}"
                     else -> "RTH · ${option.label}"
                 }
-                ChartToolItem(text = { Text(label) },
+                ChartToolItem(text = { Text(label) }, checked = option == session,
                     onClick = { sessionOpen = false; onSession(option) },
                     trailingIcon = { if (option == session) Icon(AppIcons.Check, "当前时段", tint = colors.primary) },
                     modifier = Modifier.testTag("chart-session-${option.name}"))

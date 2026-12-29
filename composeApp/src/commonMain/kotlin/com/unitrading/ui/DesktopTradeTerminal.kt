@@ -427,7 +427,7 @@ private fun TerminalOption(label: String, tag: String, checked: Boolean? = null,
             checked == true -> colors.Accent
             else -> colors.Ink
         }) },
-        modifier = Modifier.testTag(tag),
+        modifier = Modifier.testTag(tag), checked = checked,
         trailingIcon = if (checked == true) ({
             Icon(AppIcons.Check, reviewText("已选中", "Selected"), Modifier.size(22.dp),
                 tint = if (enabled) colors.Accent else colors.Muted.copy(alpha = .55f))

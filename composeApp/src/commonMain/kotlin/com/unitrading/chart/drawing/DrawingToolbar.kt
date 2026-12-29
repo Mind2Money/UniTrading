@@ -197,7 +197,7 @@ private fun MenuRow(icon: ImageVector?, label: String, tag: String, selected: Bo
         leadingIcon = icon?.let { glyph ->
             { Icon(glyph, null, Modifier.size(22.dp), tint = if (selected) colors.Accent else colors.Muted) }
         },
-        trailingIcon = trailing,
+        trailingIcon = trailing, checked = selected.takeIf { state == null && icon != null },
         modifier = Modifier.height(MenuItemHeight).testTag(tag).then(if (state == null) Modifier else Modifier.semantics { toggleableState = state }),
     )
 }

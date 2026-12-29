@@ -125,6 +125,38 @@ class OrderFlowPineTemplateTest {
         assertTrue(empty.items.isEmpty())
     }
 
+    @Test fun templateDialogSavesAPerProductDefaultWithoutPineInstances() =
+        runDesktopComposeUiTest(width = 1040, height = 820) {
+            val settings = slot()
+            val tab = workspace("NQH7", settings)
+            tab.controls.minimum = 45
+            tab.controls.studies.toggle("pine-ema")
+            setContent {
+                TradingTheme {
+                    FlowTemplateDialog(settings.shelf, tab.controls) {}
+                }
+            }
+            onNodeWithTag("flow-template-product").assertTextContains("NQ")
+            onNodeWithTag("flow-template-name").performTextReplacement("open")
+            onNodeWithTag("flow-template-save").performClick()
+            onNodeWithTag("flow-template-default-open").assertExists()
+            runOnIdle {
+                assertFalse(settings.shelf.shelf().active.toString().contains("pine-ema"))
+                tab.instrument = spec("@ES")
+            }
+            onNodeWithTag("flow-template-product").assertTextContains("ES")
+            onNodeWithTag("flow-template-default-open").assertDoesNotExist()
+            runOnIdle {
+                assertEquals(30L, tab.controls.minimum)
+                tab.instrument = spec("@NQ")
+                assertEquals(45L, tab.controls.minimum)
+                assertEquals(true, tab.controls.studies.collapsed["pine-ema"])
+            }
+            onNodeWithTag("flow-template-unbind").performClick()
+            onNodeWithTag("flow-template-default-open").assertDoesNotExist()
+            onNodeWithTag("flow-template-apply-open").assertExists()
+        }
+
     @Test fun desktopAndTabletPineChoicesExposeSelectionAndRespectDisabledState() =
         runDesktopComposeUiTest(width = 900, height = 720) {
             var tablet by mutableStateOf(false)

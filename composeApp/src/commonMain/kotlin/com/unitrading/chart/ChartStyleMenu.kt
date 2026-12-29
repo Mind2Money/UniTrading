@@ -48,7 +48,7 @@ internal fun ChartStyleMenu(style: ChartStyle, framed: Boolean, onStyle: (ChartS
         ChartToolMenu(open, { open = false }, "图表类型", ChartStyleIcons[style], Modifier.widthIn(min = 206.dp)) {
             ChartStyle.entries.forEach { choice ->
                 ChartToolItem(
-                    text = { Text(choice.label) },
+                    text = { Text(choice.label) }, checked = choice == style,
                     leadingIcon = { Icon(ChartStyleIcons[choice], null, Modifier.size(18.dp)) },
                     trailingIcon = { if (choice == style) Icon(AppIcons.Check, "已选择", Modifier.size(18.dp)) },
                     onClick = { open = false; onStyle(choice) },

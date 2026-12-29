@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
 import com.unitrading.ui.CommunityActions
 import com.unitrading.ui.TradingColors
+import com.unitrading.ui.WorkspaceMenuItem
 import com.unitrading.ui.LocalLanguage
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.Json
@@ -121,7 +122,7 @@ internal fun DeviceMenu(runtime: TradingRuntime, disk: DeviceLayouts, actions: C
         shape=RoundedCornerShape(12.dp),containerColor=TradingColors.Surface,border=BorderStroke(1.dp,TradingColors.Border),
         tonalElevation=0.dp,shadowElevation=8.dp) {
         @Composable fun row(label: String, tag: String, action: () -> Unit) {
-            DropdownMenuItem({ Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium) },
+            WorkspaceMenuItem({ Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium) },
                 action,Modifier.height(40.dp).testTag(tag),enabled=active)
         }
         if (page=="list") {

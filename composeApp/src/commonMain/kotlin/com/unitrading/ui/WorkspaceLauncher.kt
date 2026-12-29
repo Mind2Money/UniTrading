@@ -1,6 +1,7 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import com.unitrading.app.ChartTemplate
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
