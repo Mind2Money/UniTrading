@@ -302,7 +302,7 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
                                 val y = size.height - 1.dp.toPx()
                                 drawLine(colors.Brand, Offset(0f, y), Offset(size.width, y), 2.dp.toPx())
                             }
-                        }.selectable(active, role = Role.Tab, onClick = { selectTab(tab) }), contentAlignment = Alignment.Center) {
+                        }.menuFeedback(enabled = !active).selectable(active, role = Role.Tab, onClick = { selectTab(tab) }), contentAlignment = Alignment.Center) {
                         Row(Modifier.padding(vertical = if (foldedFlow) 4.dp else 11.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(label, color = tone, fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
                             if (tablet || width >= 520f || active) {
@@ -424,6 +424,7 @@ private fun TerminalOption(label: String, tag: String, checked: Boolean? = null,
         text = { Text(label, color = when {
             !enabled -> colors.Muted.copy(alpha = .55f)
             checked == false -> colors.Muted
+            checked == true -> colors.Accent
             else -> colors.Ink
         }) },
         modifier = Modifier.testTag(tag),

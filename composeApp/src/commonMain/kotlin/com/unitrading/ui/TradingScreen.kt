@@ -624,6 +624,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         for (tab in flowTabs) key(tab) {
             SaveFlowSettings(tab) { runtime.storageError.value = "订单流设置未能保存，请检查本地存储空间。" }
         }
+        LaunchedEffect(orderFlowTab, showOrderFlow) {
+            if (showOrderFlow) orderFlowTab?.let { it.preferences?.refresh(it.controls) }
+        }
         fun closeOrderFlow() {
             showOrderFlow = false
             orderSessions.keys.removeAll { it.substringBefore('/').isFlowTab() }

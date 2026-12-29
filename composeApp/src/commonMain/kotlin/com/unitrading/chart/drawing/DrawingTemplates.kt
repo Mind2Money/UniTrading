@@ -1,5 +1,7 @@
 package com.unitrading.chart.drawing
 
+import com.unitrading.ui.WorkspaceDropdown
+import com.unitrading.ui.WorkspaceMenuItem
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -321,11 +323,11 @@ internal fun DrawingTemplateMenu(drawings: ChartDrawings, draft: Drawing, valid:
             var refresh by remember { mutableIntStateOf(0) }
             val epoch = remember(remote,refresh) { remote?.session?.invoke() }
             val tablet = com.unitrading.ui.LocalTabletWorkspace.current
-            DropdownMenu(true,{ open = false },Modifier.width(if (tablet) 316.dp else 258.dp)
+            WorkspaceDropdown(true,{ open = false },Modifier.width(if (tablet) 316.dp else 258.dp)
                 .heightIn(max = if (tablet) com.unitrading.ui.tabletMenuHeight() else 444.dp).testTag("drawing-template-menu"),
                 containerColor = colors.Surface) {
                 @Composable fun action(name: String,tag: String,icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = true, run: () -> Unit) {
-                    DropdownMenuItem({ Text(name) },{ open = false; run() }, Modifier.height(if (tablet) 48.dp else 38.dp).testTag(tag),
+                    WorkspaceMenuItem({ Text(name) },{ open = false; run() }, Modifier.height(if (tablet) 48.dp else 38.dp).testTag(tag),
                         leadingIcon = { Icon(icon,null,Modifier.size(17.dp)) },enabled = enabled)
                 }
                 action(t("保存为…","Save as…"),"template-save-as",AppIcons.Add,valid) { manage = (epoch != null) to "" }
@@ -358,7 +360,7 @@ internal fun DrawingTemplateMenu(drawings: ChartDrawings, draft: Drawing, valid:
                             style = MaterialTheme.typography.bodySmall,color = colors.Muted)
                         else -> for ((i,item) in entries.orEmpty().entries.toList().asReversed().withIndex()) {
                             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                                DropdownMenuItem({
+                                WorkspaceMenuItem({
                                     Text(item.key,maxLines = 1,overflow = TextOverflow.Ellipsis)
                                 },{
                                     if (cloud && remote?.session?.invoke() != epoch) refresh++

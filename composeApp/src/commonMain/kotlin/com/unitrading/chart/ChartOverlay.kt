@@ -1,5 +1,8 @@
 package com.unitrading.chart
 
+import com.unitrading.ui.WorkspaceDropdown
+import com.unitrading.ui.WorkspaceMenuItem
+import com.unitrading.ui.menuFeedback
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,8 +20,6 @@ import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -302,12 +303,12 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
                 }
             }
         } else ToolbarChip(instrument.symbol, { expanded = true }, "chart-symbol", symbol, trailing = if (showSearch) AppIcons.Search else null)
-        DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 320.dp)) {
+        WorkspaceDropdown(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 320.dp)) {
             MenuTextField(query, { query = it }, "筛选自选品种", "symbol-filter", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
             val matches = instruments.filter { it.symbol.contains(query, true) || it.name.contains(query, true) }
             if (matches.isEmpty()) Text("自选中没有该品种，请在行情页添加", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = type.bodySmall, color = colors.Muted)
             matches.take(40).forEach { candidate ->
-                DropdownMenuItem(
+                WorkspaceMenuItem(
                     text = {
                         Column {
                             androidx.compose.material3.Text(candidate.symbol, style = type.titleSmall)
@@ -315,7 +316,7 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
                         }
                     },
                     onClick = { expanded = false; onSymbol(candidate.symbol) },
-                    trailingIcon = { if (candidate.symbol == instrument.symbol) Icon(AppIcons.Check, contentDescription = "当前品种", tint = colors.Accent) },
+                    checked = candidate.symbol == instrument.symbol, trailingIcon = { if (candidate.symbol == instrument.symbol) Icon(AppIcons.Check, contentDescription = "当前品种", tint = colors.Accent) },
                     modifier = Modifier.testTag("symbol-option-${candidate.symbol}"),
                 )
             }
@@ -546,7 +547,7 @@ private fun PillSegment(label: String, selected: Boolean, modifier: Modifier = M
     val scheme = MaterialTheme.colorScheme
     Box(modifier.fillMaxHeight().clip(RoundedCornerShape(4.dp))
         .background(if (selected) TradingColors.Selection else Color.Transparent)
-        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+        .menuFeedback(enabled = !selected).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
         Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) TradingColors.Accent else scheme.onSurfaceVariant, maxLines = 1)
     }

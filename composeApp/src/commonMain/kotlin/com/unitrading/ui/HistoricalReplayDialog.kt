@@ -1312,15 +1312,15 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 TextButton(onClick = { speedMenu = true }, modifier = Modifier.height(buttonSize)
                                     .guideAnchor(GuideTarget.REPLAY_PACE).testTag("replay-speed-menu"),
                                     contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) { Text(speedLabel(speed), fontWeight = FontWeight.SemiBold) }
-                                DropdownMenu(speedMenu, { speedMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
+                                WorkspaceDropdown(speedMenu, { speedMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
                                     speeds.forEach { value ->
                                         val detail = if (value >= 1) "每1秒更新${value.toInt()}次" else "约每${(1.0 / value * 10).roundToLong() / 10.0}秒更新1次"
-                                        DropdownMenuItem(text = { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        WorkspaceMenuItem(text = { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text(speedLabel(value), fontWeight = if (speed == value) FontWeight.SemiBold else FontWeight.Normal)
                                             Text(detail, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                                         } }, onClick = { speed = value; speedMenu = false },
                                             modifier = Modifier.heightIn(min = if (tablet) 48.dp else 40.dp).testTag("replay-speed-${if (value >= 1) value.toInt().toString() else value.toString()}"),
-                                            trailingIcon = if (speed == value) ({ Icon(AppIcons.Check, "当前速度", Modifier.size(18.dp)) }) else null)
+                                            checked = speed == value, trailingIcon = if (speed == value) ({ Icon(AppIcons.Check, "当前速度", Modifier.size(18.dp)) }) else null)
                                     }
                                 }
                             }
@@ -1332,18 +1332,18 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                         !periodMenu && event.key == Key.Spacebar && replayKey(event)
                                     }.testTag("replay-period-menu"),
                                     contentPadding = PaddingValues(horizontal = if (tablet) 12.dp else 8.dp)) { Text(stepLabel(selectedStep), fontWeight = FontWeight.SemiBold) }
-                                DropdownMenu(periodMenu, { periodMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
+                                WorkspaceDropdown(periodMenu, { periodMenu = false }, modifier = Modifier.widthIn(min = 220.dp).heightIn(max = if (tablet) 560.dp else 500.dp)) {
                                     val options = replayStepCandidates(shortestFrame)
                                     options.forEach { frame ->
                                         val canLoadSecond = frame == Timeframe.ofSeconds(1) && input.secondHistory && sourceFrame.seconds > 1
                                         val available = frame in stepChoices || canLoadSecond
-                                        DropdownMenuItem(text = { Text(stepLabel(frame) + if (available) "" else " · 不可用") },
+                                        WorkspaceMenuItem(text = { Text(stepLabel(frame) + if (available) "" else " · 不可用") },
                                             onClick = { stepFrame = frame; autoStep = false; periodMenu = false; if (canLoadSecond) requestFinerHistory(frame) }, enabled = available,
                                             modifier = Modifier.heightIn(min = if (tablet) 48.dp else 40.dp).testTag("replay-step-${frame.id}"),
-                                            trailingIcon = if (selectedStep == frame) ({ Icon(AppIcons.Check, "当前更新周期", Modifier.size(18.dp)) }) else null)
+                                            checked = selectedStep == frame, trailingIcon = if (selectedStep == frame) ({ Icon(AppIcons.Check, "当前更新周期", Modifier.size(18.dp)) }) else null)
                                     }
                                     HorizontalDivider()
-                                    DropdownMenuItem(text = { Text("自动选择周期") }, onClick = { autoStep = !autoStep },
+                                    WorkspaceMenuItem(text = { Text("自动选择周期") }, onClick = { autoStep = !autoStep },
                                         trailingIcon = { CompactSwitch(checked = autoStep, onCheckedChange = { autoStep = it }, modifier = Modifier.testTag("replay-auto-step")) })
                                 }
                             }

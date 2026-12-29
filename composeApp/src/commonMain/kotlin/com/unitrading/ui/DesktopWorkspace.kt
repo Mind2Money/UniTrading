@@ -16,8 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.PlainTooltip
@@ -26,6 +24,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -515,12 +514,12 @@ private fun WindowMenu(detached: Set<WorkspacePanel>, panels: List<WorkspacePane
             stateDescription = language.render(if (detached.isEmpty()) "没有独立窗口" else "${detached.size} 个面板在独立窗口中")
         }
         DesktopRailAction(AppIcons.OpenInNew, label, button, detached.isNotEmpty(), true) { expanded = true }
-        DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 200.dp)) {
+        WorkspaceDropdown(expanded, { expanded = false }, Modifier.widthIn(min = 200.dp)) {
             Text("在独立窗口中显示", Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), style = MaterialTheme.typography.labelMedium, color = TradingColors.Muted)
             panels.forEach { panel ->
                 val out = panel in detached
-                DropdownMenuItem(text = { Text(panel.title) }, onClick = { onToggle(panel) },
-                    trailingIcon = { if (out) Icon(AppIcons.Check, contentDescription = "已在独立窗口中", tint = TradingColors.Accent) },
+                WorkspaceMenuItem(text = { Text(panel.title) }, onClick = { onToggle(panel) },
+                    checked = out, trailingIcon = { if (out) Icon(AppIcons.Check, contentDescription = "已在独立窗口中", tint = TradingColors.Accent) },
                     modifier = Modifier.testTag("window-menu-${panel.name}").semantics { stateDescription = language.render(if (out) "独立窗口" else "主窗口") })
             }
             extra { expanded = false }
@@ -584,6 +583,11 @@ internal fun RailToggle(icon: ImageVector, name: String, tag: String, open: Bool
             stateDescription = language.render(if (open) "已展开" else "已收起")
         }
         if (desktop) DesktopRailAction(icon, name, button, open, enabled, activate)
+        else if (LocalTabletWorkspace.current) NavigationRailItem(open, activate, { Icon(icon, contentDescription = null) },
+            button, enabled = enabled, label = { Text(name, maxLines = 1) }, alwaysShowLabel = true,
+            colors = NavigationRailItemDefaults.colors(selectedIconColor = TradingColors.Accent,
+                selectedTextColor = TradingColors.Accent, indicatorColor = TradingColors.Selection,
+                unselectedIconColor = TradingColors.Muted, unselectedTextColor = TradingColors.Muted))
         else NavigationRailItem(open, activate, { Icon(icon, contentDescription = null) },
             button, enabled = enabled, label = { Text(name, maxLines = 1) }, alwaysShowLabel = true)
     }
@@ -621,7 +625,7 @@ private fun DesktopRailAction(
             val shape = RoundedCornerShape(16.dp)
             Box(when {
                 open -> pill.background(c.Selection, shape)
-                hovered -> pill.background(c.Shell, shape)
+                hovered -> pill.background(c.Accent.copy(alpha = .08f), shape)
                 else -> pill
             }, contentAlignment = Alignment.Center) {
                 Icon(icon, if (iconsOnly) label else null, Modifier.size(21.dp), tint = ink)

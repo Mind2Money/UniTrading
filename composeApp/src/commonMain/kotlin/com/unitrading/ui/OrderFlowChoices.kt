@@ -114,24 +114,22 @@ internal fun FlowWidthSlider(title: String, value: Float, range: IntRange, tag: 
 internal fun Modifier.flowField(): Modifier {
     val c = TradingColors
     val shape = MaterialTheme.shapes.small
-    return height(32.dp).clip(shape).background(c.Shell).border(1.dp, c.Border.copy(alpha = .7f), shape)
+    return height(if (LocalTabletWorkspace.current) 38.dp else 32.dp).clip(shape).background(c.Shell).menuFeedback().border(1.dp, c.Border.copy(alpha = .7f), shape)
 }
 
 @Composable
 internal fun FlowDropdown(open: Boolean, close: () -> Unit, modifier: Modifier = Modifier,
                           content: @Composable ColumnScope.() -> Unit) {
-    val c = TradingColors
-    DropdownMenu(open, close, modifier, shape = MaterialTheme.shapes.medium, containerColor = c.Surface,
-        tonalElevation = 0.dp, shadowElevation = 8.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, c.Border.copy(alpha = .6f)), content = content)
+    WorkspaceDropdown(open, close, modifier, content = content)
 }
 
 @Composable
 internal fun FlowMenuOption(tag: String, label: String, selected: Boolean, choose: () -> Unit,
                            icon: (@Composable () -> Unit)? = null) {
     val c = TradingColors
-    Row(Modifier.widthIn(min = 126.dp).fillMaxWidth().padding(horizontal = 5.dp).height(34.dp)
-        .clip(MaterialTheme.shapes.small).background(if (selected) c.Selection else Color.Transparent)
+    Row(Modifier.widthIn(min = 126.dp).fillMaxWidth().padding(horizontal = 6.dp)
+        .heightIn(min = if (LocalTabletWorkspace.current) 46.dp else 36.dp)
+        .clip(MaterialTheme.shapes.small).menuFeedback(selected)
         .testTag(tag).selectable(selected, role = Role.RadioButton, onClick = choose).padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         icon?.invoke()

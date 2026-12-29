@@ -1238,6 +1238,7 @@ private fun SettingsLayout(
                 val size = if (wide) Modifier.fillMaxWidth() else Modifier
                 Row(size.heightIn(min = if(landscape) 38.dp else if (tablet) 48.dp else 42.dp).clip(RoundedCornerShape(8.dp))
                     .background(if (chosen) colors.Selection else Color.Transparent)
+                    .menuFeedback(enabled = !chosen)
                     .testTag("settings-nav-${target.name}")
                     .selectable(chosen, role = Role.Tab) { selected = target; query = "" }
                     .padding(horizontal = if(landscape) 8.dp else 12.dp, vertical = if(landscape) 6.dp else 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1325,7 +1326,7 @@ private fun RiskAccountPicker(plugin: BrokerPlugin, account: AccountInfo, plugin
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), colors.Muted)
         }
-        DropdownMenu(open && enabled, { open = false }, containerColor = colors.Surface) {
+        WorkspaceDropdown(open && enabled, { open = false }, containerColor = colors.Surface) {
             Text(reviewText("切换当前交易账户", "Switch trading account"), Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 style = MaterialTheme.typography.labelMedium, color = colors.Muted)
             for (login in if (picker == null) listOf(plugin) else plugins) {
@@ -1333,7 +1334,7 @@ private fun RiskAccountPicker(plugin: BrokerPlugin, account: AccountInfo, plugin
                 for (child in catalog.accounts.filterNot { it.readOnly }) {
                     val id = login.descriptor.id
                     val active = login === plugin && account.id == child.id
-                    DropdownMenuItem(text = {
+                    WorkspaceMenuItem(text = {
                         Column {
                             Text(listOf(names.account(id, child), child.id).distinct().joinToString(" · "), style = MaterialTheme.typography.labelLarge)
                             Text(names.login(login.descriptor) + " · " + login.descriptor.environment.badgeLabel(),
@@ -1344,7 +1345,7 @@ private fun RiskAccountPicker(plugin: BrokerPlugin, account: AccountInfo, plugin
                         if (!active && enabled) {
                             if (login === plugin) onAccount(child.id) else picker?.select?.invoke(id, child.id)
                         }
-                    }, trailingIcon = { if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), colors.Accent) },
+                    }, checked = active, trailingIcon = { if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), colors.Accent) },
                         modifier = Modifier.testTag("risk-account-$id-${child.id}"))
                 }
             }
@@ -1399,7 +1400,8 @@ internal fun SettingsRow(
         trailingContent = if (trailing == null && !navigates) null else { {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 trailing?.invoke()
-                if (navigates) Icon(AppIcons.ChevronRight, contentDescription = null)
+                if (navigates) Icon(AppIcons.ChevronRight, contentDescription = null,
+                    modifier = if (workspaceMenus) Modifier.size(17.dp) else Modifier, tint = tint)
             }
         } },
         modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag),

@@ -6,6 +6,12 @@ internal fun addEnglishMessages(addLabels: (String) -> Unit) {
 新建订单流|New order flow
 本地模板|Local templates
 本地订单流模板|Local order flow templates
+保存或应用后，切回该品种时自动加载。周期和指标保持不变。|Saving or applying a template sets it as the default for this product. Timeframe and indicators stay unchanged.
+记住上次设置|Remember last settings
+自动加载|Load automatically
+改为记住上次设置|Use last settings
+旧版通用模板 · 载入后可另存到当前品种|Legacy templates · Load one to save it for this product
+载入|Load
 从开盘重新回补|Reload from open
 自定义过滤手数|Custom minimum volume
 常用手数|Volume presets

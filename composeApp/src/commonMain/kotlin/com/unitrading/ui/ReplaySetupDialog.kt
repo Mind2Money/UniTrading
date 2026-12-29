@@ -428,9 +428,9 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
                                 OutlinedTextField("$consistencyPercent%", {}, readOnly = true, label = { Text("一致性") }, singleLine = true, enabled = !loading,
                                     trailingIcon = { Icon(AppIcons.ExpandMore, null) }, modifier = Modifier.fillMaxWidth())
                                 Box(Modifier.matchParentSize().testTag("replay-consistency").clickable(enabled = !loading) { expanded = true })
-                                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                WorkspaceDropdown(expanded = expanded, onDismissRequest = { expanded = false }) {
                                     listOf(0, 20, 30, 40, 50).forEach { value ->
-                                        DropdownMenuItem(text = { Text("$value%") }, modifier = Modifier.testTag("replay-consistency-$value"),
+                                        WorkspaceMenuItem(text = { Text("$value%") }, checked = consistencyPercent == value, modifier = Modifier.testTag("replay-consistency-$value"),
                                             onClick = { consistencyPercent = value; expanded = false })
                                     }
                                 }

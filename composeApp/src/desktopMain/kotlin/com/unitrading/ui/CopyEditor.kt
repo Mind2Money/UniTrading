@@ -468,8 +468,9 @@ private fun CopyFieldMenu(tag: String, title: String, multiple: Boolean = false,
             val fieldWidth = with(LocalDensity.current) { width.toDp() }
             Popup(CopyMenuPosition, { open = false }, PopupProperties(focusable = true)) {
                 Surface(Modifier.padding(4.dp).width(fieldWidth).heightIn(max = 348.dp).testTag("$tag-menu"),
-                    shape = AlertShape, border = BorderStroke(1.dp, alertBorder), color = c.Surface,
-                    contentColor = c.Ink, shadowElevation = 3.dp) {
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, c.Border), color = c.Surface,
+                    contentColor = c.Ink, shadowElevation = 8.dp) {
                     Column(Modifier.fillMaxWidth().padding(4.dp)
                         .then(if (multiple) Modifier else Modifier.selectableGroup())) { menu { open = false } }
                 }

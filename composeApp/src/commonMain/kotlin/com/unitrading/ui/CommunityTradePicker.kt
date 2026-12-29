@@ -60,8 +60,8 @@ internal fun TradePicker(feed:CommunityFeed,book:ReportBook,close:()->Unit) {
         CompactOptions(ReportMode.entries.map { it.title },mode.ordinal,"report-mode") { mode=ReportMode.entries[it] }
         Box {
             FeedButton("$day  ·  ${rows.size} 笔",AppIcons.ExpandMore,soft=true) { dates=true }
-            DropdownMenu(dates,{dates=false},Modifier.heightIn(max=280.dp)) {
-                days.forEach { d-> DropdownMenuItem({Text(d)},onClick={day=d;dates=false}) }
+            WorkspaceDropdown(dates,{dates=false},Modifier.heightIn(max=280.dp)) {
+                days.forEach { d-> WorkspaceMenuItem({Text(d)},checked = day == d, onClick={day=d;dates=false}) }
             }
         }
         if(mode==ReportMode.DAY) {

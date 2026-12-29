@@ -307,14 +307,14 @@ internal fun TicketLeg(stop: Boolean, editor: TicketEditor, spec: Instrument, dr
                     Text(if (LocalLandscapeTicket.current && !active) "关闭" else unit.label, fontSize = 12.sp, color = if (active) colors.Accent else colors.Muted)
                     Icon(AppIcons.ExpandMore, null, Modifier.size(14.dp))
                 }
-                DropdownMenu(open, { open = false }, shape = RoundedCornerShape(10.dp), containerColor = colors.Surface) {
+                WorkspaceDropdown(open, { open = false }, shape = RoundedCornerShape(10.dp), containerColor = colors.Surface) {
                     if (LocalLandscapeTicket.current && active && !required) {
-                        DropdownMenuItem(text = { Text("关闭") }, onClick = { open = false; enable(false) },
+                        WorkspaceMenuItem(text = { Text("关闭") }, onClick = { open = false; enable(false) },
                             modifier = Modifier.testTag("$tag-off"))
                     }
                     for (option in TicketUnit.entries) {
                         if (stop && (option == TicketUnit.R || required && option == TicketUnit.CASH)) continue
-                        DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                        WorkspaceMenuItem(checked = active && option == unit, text = { Text(option.label) }, onClick = {
                             open = false
                             if (option != unit || !active) choose(option)
                         }, modifier = Modifier.testTag("$tag-${option.name}"))

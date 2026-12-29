@@ -4,6 +4,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.unitrading.app.SnapshotStore
+import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.orderflow.BubbleWindow
 import com.unitrading.broker.orderflow.ImbalanceSettings
@@ -146,17 +147,76 @@ internal fun FlowControls.restoreSettings(data: JsonObject) {
     }
 }
 
+// Broker metadata first. A continuous root and its dated contracts share a shelf,
+// but e.g. NQ and MNQ must never share filter sizes.
+private val datedSymbol = Regex("([A-Z0-9]+?)[FGHJKMNQUVXZ](?:[0-9]{1,2}|[0-9]{4})")
+
+internal fun Instrument.flowProduct(): String {
+    val code = symbol.trim().uppercase().removePrefix("@")
+    val root = futures?.productCode?.trim()?.uppercase()?.removePrefix("@")
+    if (!root.isNullOrBlank()) return root
+    if (isContinuous || symbol.startsWith('@')) return code
+    return datedSymbol.matchEntire(code)?.groupValues?.get(1) ?: code
+}
+
 internal class FlowViewStore(private val store: SnapshotStore, id: String) {
     val templates = FlowTemplates(store)
     private val key = "view-v1-$id"
     private var last: String? = null
-    fun restore(controls: FlowControls) {
-        val saved = runCatching { store.read(key)?.let { Json.parseToJsonElement(it) as? JsonObject } }.getOrNull()
+    private var product: String? = null
+    private var products = emptyMap<String, JsonElement>()
+    private var applied: Pair<String?, JsonObject?>? = null
+    var shelf by mutableStateOf(templates)
+        private set
+    var loadFailed by mutableStateOf(false)
+        private set
+
+    fun restore(controls: FlowControls, code: String? = null) {
+        val saved = runCatching { store.read(key)?.let { Json.parseToJsonElement(it).jsonObject } }
+            .onFailure { loadFailed = true }.getOrNull()
         if (saved != null) controls.restoreSettings(saved)
         last = saved?.toString()
+        products = (saved?.get("products") as? JsonObject).orEmpty()
+        if (code != null) {
+            // Old v1 snapshots had no product. Adopt them for the first symbol only.
+            val previous = saved?.field("product")?.contentOrNull
+            activate(controls, code, previous == null || previous == code)
+        }
     }
+
+    fun switch(controls: FlowControls, code: String) {
+        if (product == code) return
+        if (!save(controls.viewSettings())) loadFailed = true
+        activate(controls, code, keepCurrent = false)
+    }
+
+    private fun activate(controls: FlowControls, code: String, keepCurrent: Boolean) {
+        product = code
+        shelf = templates.forProduct(code)
+        val book = readShelf()
+        applied = book.selected to book.active
+        val target = book.active ?: (products[code] as? JsonObject)
+        if (target != null) shelf.applyTo(controls, target)
+        else if (!keepCurrent) shelf.applyTo(controls, FlowControls().apply { details = false }.viewSettings())
+    }
+
+    private fun readShelf() = runCatching { shelf.shelf() }.onFailure { loadFailed = true }.getOrDefault(FlowShelf())
+
+    // Re-entering a parked tab picks up a named default changed in another tab, but
+    // leaves its unsaved adjustments alone if that default has not changed.
+    fun refresh(controls: FlowControls) {
+        val book = readShelf()
+        val current = book.selected to book.active
+        if (current != applied) book.active?.let { shelf.applyTo(controls, it) }
+        applied = current
+    }
+
     fun save(data: JsonObject): Boolean {
-        val next = data.toString()
+        val code = product
+        val next = if (code == null) data.toString() else {
+            products = products + (code to templates.template(data))
+            JsonObject(data + ("product" to JsonPrimitive(code)) + ("products" to JsonObject(products))).toString()
+        }
         if (next == last) return true
         return runCatching { store.write(key, next); last = next }.isSuccess
     }
@@ -168,10 +228,11 @@ internal class FlowViewStore(private val store: SnapshotStore, id: String) {
 internal fun SaveFlowSettings(tab: OrderFlowWorkspace, onFailure: () -> Unit) {
     val store = tab.preferences ?: return
     val failed by rememberUpdatedState(onFailure)
+    LaunchedEffect(store.loadFailed) { if (store.loadFailed) failed() }
     LaunchedEffect(tab) {
-        snapshotFlow { tab.controls.viewSettings() }.collectLatest { value ->
+        snapshotFlow { store.shelf to tab.controls.viewSettings() }.collectLatest { (shelf, value) ->
             delay(250)
-            if (!store.save(value)) failed()
+            if (store.shelf === shelf && !store.save(value)) failed()
         }
     }
     DisposableEffect(tab) {

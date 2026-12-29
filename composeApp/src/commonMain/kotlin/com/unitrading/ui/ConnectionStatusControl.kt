@@ -40,9 +40,9 @@ internal fun ConnectionStatusControl(market: MarketSnapshot, compact: Boolean, b
             }
         }
         if (LocalChartPlatform.current != ChartPlatform.DESKTOP && !LocalTabletWorkspace.current) {
-            DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 360.dp).testTag("connection-details")) {
+            WorkspaceDropdown(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 360.dp).testTag("connection-details")) {
                 Text(market.statusMessage.ifBlank { label }, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
-                if (onSync != null) DropdownMenuItem(text = { Text(if (busy) "正在同步…" else "同步账户") },
+                if (onSync != null) WorkspaceMenuItem(text = { Text(if (busy) "正在同步…" else "同步账户") },
                     enabled = !busy && market.connected, modifier = Modifier.testTag("resynchronize-account"),
                     leadingIcon = { Icon(AppIcons.Sync, contentDescription = null) },
                     onClick = { expanded = false; onSync() })

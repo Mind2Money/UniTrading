@@ -157,9 +157,9 @@ private fun TimeIntervals(frame: Timeframe, intervals: IntervalOptions, favorite
                 Text(units.getValue(unit), color = colors.Ink, style = MaterialTheme.typography.bodySmall)
                 Icon(AppIcons.ExpandMore, null, Modifier.padding(start = 8.dp).size(15.dp), colors.Muted)
             }
-            DropdownMenu(open, { open = false }, containerColor = colors.Surface) {
+            WorkspaceDropdown(open, { open = false }, containerColor = colors.Surface) {
                 units.forEach { (seconds, name) ->
-                    DropdownMenuItem({ Text(name) }, { unit = seconds; open = false }, Modifier.testTag("interval-custom-unit-$seconds"))
+                    WorkspaceMenuItem({ Text(name) }, { unit = seconds; open = false }, Modifier.testTag("interval-custom-unit-$seconds"), checked = unit == seconds)
                 }
             }
         }

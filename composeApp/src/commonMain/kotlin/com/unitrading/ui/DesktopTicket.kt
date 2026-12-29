@@ -332,18 +332,18 @@ private fun TicketPaint.leg(stop: Boolean, editor: TicketEditor, spec: Instrumen
                     Label(unitName,16,if (active) blue else grey)
                     Icon(AppIcons.ExpandMore,null,Modifier.size(if (touch) 22.dp else 15.dp),tint = grey)
                 }
-                DropdownMenu(menu, { menu = false },shape = RoundedCornerShape(12.dp),containerColor = paper) {
-                    if (!required) DropdownMenuItem({ Label("关闭",16,grey) }, {
+                WorkspaceDropdown(menu, { menu = false },shape = RoundedCornerShape(12.dp),containerColor = paper) {
+                    if (!required) WorkspaceMenuItem({ Label("关闭",16,grey) }, {
                         menu = false; toggle(false)
-                    }, Modifier.testTag("$tag-OFF"), enabled = !busy)
+                    }, Modifier.testTag("$tag-OFF"), enabled = !busy, checked = !active)
                     TicketUnit.entries.filterNot { stop && (it == TicketUnit.R || required && it == TicketUnit.CASH) }.forEach { next ->
-                        DropdownMenuItem({ Label(name(next),16,if (active && next == unit) blue else ink) }, {
+                        WorkspaceMenuItem({ Label(name(next),16,if (active && next == unit) blue else ink) }, {
                             menu = false
                             if (unit != next || !active) {
                                 change(draft.withProtectionPrice(stop,""))
                                 set(next,if (next == TicketUnit.R) "2" else "")
                             }
-                        },Modifier.testTag("$tag-${next.name}"),enabled = !busy)
+                        },Modifier.testTag("$tag-${next.name}"), enabled = !busy, checked = active && next == unit)
                     }
                 }
             }
@@ -468,7 +468,7 @@ private fun TicketPaint.desktopHeader(
             if (platform != null && env.remote) Label(platform, 15, grey, Modifier.widthIn(max = if (narrow) 54.dp else 96.dp))
             Icon(AppIcons.ExpandMore, null, Modifier.size(15.dp), tint = grey)
         }
-        DropdownMenu(info, { info = false }, containerColor = paper) {
+        WorkspaceDropdown(info, { info = false }, containerColor = paper) {
             for (value in listOfNotNull(platform, name, id.takeUnless { editor.replay }, env.label).distinct()) {
                 Text(value, Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = ink, fontSize = ticketFont(16).sp)
             }
@@ -506,7 +506,7 @@ private fun TicketPaint.tabletHeader(spec: Instrument, env: BrokerEnvironment, c
                 .testTag("order-platform").clickable { info = true }.padding(horizontal = 10.dp),contentAlignment = Alignment.Center) {
                 Label(name,15,if (env.live) red else grey)
             }
-            DropdownMenu(info,{ info = false },containerColor = paper) {
+            WorkspaceDropdown(info,{ info = false },containerColor = paper) {
                 for (text in listOfNotNull(platform,accountName,env.label).distinct()) {
                     Label(text,16,ink,Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
                 }

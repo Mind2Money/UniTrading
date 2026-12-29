@@ -55,9 +55,9 @@ internal fun BrokerAccountChooser(
                 androidx.compose.material3.Text(names.login(plugin.descriptor), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(AppIcons.ExpandMore, contentDescription = "选择交易商")
             }
-            DropdownMenu(expanded, { expanded = false }) {
+            WorkspaceDropdown(expanded, { expanded = false }) {
                 registry.plugins.forEach { broker ->
-                    DropdownMenuItem(text = { androidx.compose.material3.Text(names.login(broker.descriptor)) }, onClick = { expanded = false; onBroker(broker.descriptor.id) })
+                    WorkspaceMenuItem(checked = broker === plugin, text = { androidx.compose.material3.Text(names.login(broker.descriptor)) }, onClick = { expanded = false; onBroker(broker.descriptor.id) })
                 }
             }
         }

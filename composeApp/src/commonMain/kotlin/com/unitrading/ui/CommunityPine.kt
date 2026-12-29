@@ -408,10 +408,10 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                                 Text(if (access.isEmpty()) t("全部类型","All types") else accessLabel(access))
                                 Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp))
                             }
-                            DropdownMenu(menu, { menu = false }) {
-                                for (option in listOf("", "open", "protected", "invite")) DropdownMenuItem(
+                            WorkspaceDropdown(menu, { menu = false }) {
+                                for (option in listOf("", "open", "protected", "invite")) WorkspaceMenuItem(
                                     text = { Text(if (option.isEmpty()) t("全部类型","All types") else accessLabel(option)) },
-                                    modifier = Modifier.testTag("pine-filter-$option"), onClick = { access = option; menu = false })
+                                    checked = access == option, modifier = Modifier.testTag("pine-filter-$option"), onClick = { access = option; menu = false })
                             }
                         }
                         Box {
@@ -420,10 +420,10 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                                 Text(if (mineOnly) t("仅看我的","Mine") else t("全部作者","All authors"))
                                 Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp))
                             }
-                            DropdownMenu(menu, { menu = false }) {
-                                for (mine in listOf(false, true)) DropdownMenuItem(
+                            WorkspaceDropdown(menu, { menu = false }) {
+                                for (mine in listOf(false, true)) WorkspaceMenuItem(
                                     text = { Text(if (mine) t("仅看我的","Mine") else t("全部作者","All authors")) },
-                                    onClick = { mineOnly = mine; menu = false })
+                                    checked = mineOnly == mine, onClick = { mineOnly = mine; menu = false })
                             }
                         }
                         Spacer(Modifier.weight(1f))

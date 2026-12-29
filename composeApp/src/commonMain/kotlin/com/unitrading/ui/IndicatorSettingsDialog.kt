@@ -424,11 +424,11 @@ internal fun LineStylePicker(style: IndicatorLineStyle, widthTag: String, patter
                 shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text("线宽 ${if (style.width == 1.4f) "默认" else style.width.toInt().toString()}", maxLines = 1)
             }
-            DropdownMenu(widthOpen, { widthOpen = false }) {
+            WorkspaceDropdown(widthOpen, { widthOpen = false }) {
                 listOf(1f, 1.4f, 2f, 3f, 4f, 5f).forEach { width ->
-                    DropdownMenuItem(text = { Text(if (width == 1.4f) "默认" else "${width.toInt()}") },
+                    WorkspaceMenuItem(text = { Text(if (width == 1.4f) "默认" else "${width.toInt()}") },
                         onClick = { onChange(style.copy(width = width)); widthOpen = false },
-                        modifier = Modifier.testTag("$widthTag-${if (width == 1.4f) "default" else width.toInt()}"))
+                        checked = style.width == width, modifier = Modifier.testTag("$widthTag-${if (width == 1.4f) "default" else width.toInt()}"))
                 }
             }
         }
@@ -438,10 +438,10 @@ internal fun LineStylePicker(style: IndicatorLineStyle, widthTag: String, patter
                 Text("线型 ", maxLines = 1)
                 Text(style.pattern.label, maxLines = 1)
             }
-            DropdownMenu(patternOpen, { patternOpen = false }) {
+            WorkspaceDropdown(patternOpen, { patternOpen = false }) {
                 IndicatorLinePattern.entries.forEach { pattern ->
-                    DropdownMenuItem(text = { Text(pattern.label) }, onClick = { onChange(style.copy(pattern = pattern)); patternOpen = false },
-                        modifier = Modifier.testTag("$patternTag-${pattern.name}"))
+                    WorkspaceMenuItem(text = { Text(pattern.label) }, onClick = { onChange(style.copy(pattern = pattern)); patternOpen = false },
+                        checked = style.pattern == pattern, modifier = Modifier.testTag("$patternTag-${pattern.name}"))
                 }
             }
         }

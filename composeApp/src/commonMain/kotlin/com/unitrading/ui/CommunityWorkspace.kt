@@ -684,9 +684,9 @@ private fun ShareDialog(feed:CommunityFeed,runtime:TradingRuntime,active:BrokerP
                 WideLabel(pick?.let(::caption)?:"选择已连接的账户",Modifier.weight(1f))
                 Icon(AppIcons.ExpandMore,null,Modifier.size(18.dp))
             }
-            DropdownMenu(expanded,{expanded=false},Modifier.heightIn(max=270.dp)) {
+            WorkspaceDropdown(expanded,{expanded=false},Modifier.heightIn(max=270.dp)) {
                 children.forEach { option->
-                    DropdownMenuItem(text={WideLabel(caption(option),Modifier.widthIn(max=410.dp))},onClick={
+                    WorkspaceMenuItem(checked = pick == option, text={WideLabel(caption(option),Modifier.widthIn(max=410.dp))},onClick={
                         expanded=false;selectedBroker=option.broker.descriptor.id;selectedId=option.child.id
                         confirmRemove=false;message=""
                     })

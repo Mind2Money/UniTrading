@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -50,7 +51,14 @@ internal class OrderFlowWorkspace(val chart: String, initial: Instrument, period
     val preferences: FlowViewStore? = null,
 ) {
     val toolsId = flowToolsId(chart, id)
-    var instrument by mutableStateOf(initial)
+    private var selected by mutableStateOf(initial)
+    var instrument: Instrument
+        get() = selected
+        set(value) {
+            if (selected.symbol != value.symbol) controls.frozen = null
+            preferences?.switch(controls, value.flowProduct())
+            selected = value
+        }
     var lineGesture: FlowLineGesture? = null
     var focused by mutableStateOf(false)
     var marketOpen by mutableStateOf(false)
@@ -61,7 +69,7 @@ internal class OrderFlowWorkspace(val chart: String, initial: Instrument, period
         tab = FlowTool.BUBBLES
         this.period = period
         details = false
-        preferences?.restore(this)
+        preferences?.restore(this, initial.flowProduct())
     }
     fun toggleFocus() { focused = !focused }
 }
@@ -191,7 +199,7 @@ internal fun FlowText(
 internal fun FlowChip(label: String, active: Boolean, tag: String, onClick: () -> Unit) {
     val c = TradingColors
     Box(Modifier.height(32.dp).clip(MaterialTheme.shapes.small).background(if (active) c.Selection else c.Shell)
-        .semantics { selected = active }.testTag(tag).clickable(onClick = onClick)
+        .menuFeedback(enabled = !active).semantics { selected = active }.testTag(tag).clickable(onClick = onClick)
         .padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
         FlowText(label, color = if (active) c.Accent else c.Muted, strong = active)
     }
@@ -471,27 +479,62 @@ private fun FlowHeader(
                     color = c.Accent, size = 12, strong = true)
             }
         }
-        val shelf = workspace?.preferences?.templates
+        val shelf = workspace?.preferences?.shelf
         if (settings || shelf != null || reload != null) Box {
-            var show by remember { mutableStateOf(false) }
-            var templates by remember { mutableStateOf(false) }
+            var show by remember(shelf, s.tab) { mutableStateOf(false) }
+            var templates by remember(shelf) { mutableStateOf(false) }
             if (templates && shelf != null) FlowTemplateDialog(shelf, s) { templates = false }
             ActionIcon(AppIcons.Settings, "显示设置", "flow-settings", iconSize = 19.dp) { show = true }
             FlowDropdown(show, { show = false }, Modifier.width(if (s.tab == FlowTool.BUBBLES) 384.dp else 312.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChartPanelIcon(s.tab.glyph)
+                    FlowText(s.tab.title, Modifier.weight(1f), size = 14, strong = true, align = TextAlign.Start)
+                    if (shelf != null) ReviewLabel(shelf.product.orEmpty())
+                }
                 if (shelf != null || reload != null) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        if (shelf != null) TextButton({ show = false; templates = true },
-                            Modifier.testTag("flow-templates")) { Text("本地模板") }
-                        if (reload != null) TextButton({ show = false; s.frozen = null; reload() },
-                            Modifier.testTag("flow-reload-open")) { Text("从开盘重新回补") }
+                    if (shelf != null) {
+                        val selected = remember(shelf) { runCatching { shelf.shelf().selected }.getOrNull() }
+                        WorkspaceMenuItem(text = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("本地模板", color = c.Ink, fontSize = 13.sp)
+                                if (selected != null) FlowText(selected, Modifier.weight(1f), color = c.Accent, size = 12)
+                            }
+                        }, onClick = { show = false; templates = true }, modifier = Modifier.testTag("flow-templates"),
+                            trailingIcon = { Icon(AppIcons.ChevronRight, null, Modifier.size(17.dp), c.Muted) })
                     }
-                    DividerLine()
+                    if (reload != null) WorkspaceMenuItem(text = { Text("从开盘重新回补", fontSize = 13.sp) },
+                        onClick = { show = false; s.frozen = null; reload() }, modifier = Modifier.testTag("flow-reload-open"),
+                        trailingIcon = { Icon(AppIcons.Sync, null, Modifier.size(17.dp), c.Muted) })
+                    ChartToolDivider()
                 }
                 if (s.tab == FlowTool.DELTA || !settings) {
                     Column(Modifier.padding(horizontal = 12.dp)) {
-                        if (s.tab == FlowTool.DELTA) {
-                            StudyVisibility(s)
-                            CvdMode(s)
+                        when (s.tab) {
+                            FlowTool.DELTA -> {
+                                StudyVisibility(s)
+                                CvdMode(s)
+                            }
+                            FlowTool.PROFILE -> {
+                                SegmentedChoice(listOf(false, true), s.net, { if (it) "净差分布" else "买卖分布" },
+                                    { "flow-settings-profile-$it" }, { s.net = it }, Modifier.fillMaxWidth())
+                                Spacer(Modifier.height(8.dp))
+                                SegmentedChoice(listOf(1L, 2L, 4L, 8L), s.ticks, { "$it tick" },
+                                    { "flow-settings-ticks-$it" }, { s.ticks = it }, Modifier.fillMaxWidth())
+                            }
+                            FlowTool.TAPE -> {
+                                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FlowText("自定义过滤手数", Modifier.weight(1f), align = TextAlign.Start)
+                                    FlowLotsPicker("flow-settings-tape-min", s.threshold.toLongOrNull()?.coerceAtLeast(1L) ?: 1L,
+                                        listOf(1L, 5L, 10L, 20L, 50L), maximum = 999999L) {
+                                        s.threshold = it.toString()
+                                        s.frozen = null
+                                    }
+                                }
+                                SegmentedChoice(FlowSide.entries, s.tapeSide, { it.label },
+                                    { "flow-settings-tape-$it" }, { s.tapeSide = it; s.frozen = null }, Modifier.fillMaxWidth())
+                            }
+                            else -> Unit
                         }
                         TextButton({ show = false }, Modifier.align(Alignment.End).testTag("flow-settings-done")) { Text("完成") }
                     }
@@ -511,7 +554,7 @@ private fun FlowTabs(s: FlowControls, modifier: Modifier, icons: Boolean) {
             val active = s.tab == tool
             val color = if (active) c.Accent else c.Muted
             Box(Modifier.height(if (icons) 40.dp else 36.dp).testTag("flow-tab-$tool")
-                .semantics { selected = active }.clickable { s.tab = tool }, contentAlignment = Alignment.Center) {
+                .menuFeedback(enabled = !active).semantics { selected = active; role = Role.Tab }.clickable { s.tab = tool }, contentAlignment = Alignment.Center) {
                 Row(Modifier.padding(horizontal = if (icons) 9.dp else 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (icons) Icon(tool.glyph, null, Modifier.padding(end = 5.dp).size(17.dp), color)
                     FlowText(tool.title, color = color, strong = active, size = 13)

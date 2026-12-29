@@ -249,7 +249,7 @@ internal fun WorkspaceTabStrip(
                         detectDragGestures(onDragStart = start, onDragEnd = finish,
                             onDragCancel = { drag = null }, onDrag = move)
                     }
-                }.clickable(interactionSource = remember(tab.id) { MutableInteractionSource() },
+                }.menuFeedback(enabled = !active).clickable(interactionSource = remember(tab.id) { MutableInteractionSource() },
                     indication = if (active) null else LocalIndication.current) { onSelect(tab.id) }.testTag("workspace-tab-${tab.id}")
                 .semantics {
                     customActions = listOfNotNull(
@@ -293,7 +293,7 @@ internal fun WorkspaceTabStrip(
             val ink = if (active) colors.primary else colors.onSurfaceVariant
             Row(Modifier.height(if (titleBarStyle || touchSized) 40.dp else 32.dp).activeTab(active)
                 .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
-                .background(if (active) colors.surface else colors.surfaceContainerHigh)
+                .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
                 .clickable { onSelect(flow.id) }.testTag("workspace-tab-${flow.id}")
                 .padding(start = 10.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -311,7 +311,7 @@ internal fun WorkspaceTabStrip(
             val active = selected == REPLAY_TAB
             val shape = if (titleBarStyle) RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp) else RoundedCornerShape(7.dp)
             Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).activeTab(active).clip(shape)
-                .background(if (active) colors.surface else colors.surfaceContainerHigh)
+                .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
                 .pointerInput(detachable) {
                     if (detachable) {
                         var dy = 0f
@@ -340,7 +340,7 @@ internal fun WorkspaceTabStrip(
             val ink = if (active) colors.primary else colors.onSurfaceVariant
             Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).activeTab(active)
                 .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
-                .background(if (active) colors.surface else colors.surfaceContainerHigh)
+                .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
                 .clickable { onSelect(COMMUNITY_TAB) }.testTag("workspace-tab-community")
                 .padding(start = 13.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -214,14 +214,14 @@ internal fun <T> AlertSelect(
                     overflow = TextOverflow.Ellipsis)
                 Icon(AppIcons.ExpandMore, null, Modifier.size(18.dp), TradingColors.Muted)
             }
-            DropdownMenu(expanded, { expanded = false },
+            WorkspaceDropdown(expanded, { expanded = false },
                 containerColor = if (desktopReview) TradingColors.Surface else MaterialTheme.colorScheme.surfaceContainer,
                 shape = if (desktopReview) MaterialTheme.shapes.medium else RoundedCornerShape(4.dp)) {
                 items.forEach { option ->
-                    DropdownMenuItem({ Text(label(option), color = if (option == selected) TradingColors.Accent else TradingColors.Ink) },
-                        onClick = { expanded = false; choose(option) }, modifier = Modifier.testTag("$tag-$option")
-                            .then(if (desktopReview) Modifier.heightIn(max = LocalDesktopUi.current.rowDp.dp)
-                                .background(if (selected == option) TradingColors.Selection else Color.Transparent) else Modifier),
+                    WorkspaceMenuItem({ Text(label(option), color = if (option == selected) TradingColors.Accent else TradingColors.Ink) },
+                        onClick = { expanded = false; choose(option) }, checked = selected == option,
+                        modifier = Modifier.testTag("$tag-$option")
+                            .then(if (desktopReview) Modifier.heightIn(max = LocalDesktopUi.current.rowDp.dp) else Modifier),
                         trailingIcon = { if (selected == option) Icon(AppIcons.Check, null, Modifier.size(16.dp), TradingColors.Accent) })
                 }
             }

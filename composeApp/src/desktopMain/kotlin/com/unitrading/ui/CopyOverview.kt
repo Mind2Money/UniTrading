@@ -69,8 +69,7 @@ internal fun CopyFollowerControl(g: CopyGroup, view: CopyView, f: CopyFollower, 
 internal fun CopyFlattenMenu(g: CopyGroup, active: Boolean, open: Boolean, close: () -> Unit, review: (CopyAction) -> Unit) {
     val t = copyWords()
     val c = TradingColors
-    DropdownMenu(open, close, modifier = Modifier.width(340.dp), shape = AlertShape, containerColor = c.Surface,
-        tonalElevation = 0.dp, shadowElevation = 3.dp) {
+    WorkspaceDropdown(open, close, modifier = Modifier.width(340.dp)) {
         Text(t("选择平仓范围", "Choose flatten scope"), Modifier.padding(14.dp, 8.dp),
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         for (followers in listOf(true, false)) {

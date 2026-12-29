@@ -101,7 +101,7 @@ private fun ZoneScale(tag: String, name: String, scale: Float, change: (Float) -
 
 /** Keep a blank edit local while typing. An empty or invalid field never disables filtering. */
 @Composable
-internal fun FlowLotsPicker(tag: String, value: Long, presets: List<Long>, change: (Long) -> Unit) {
+internal fun FlowLotsPicker(tag: String, value: Long, presets: List<Long>, maximum: Long = Long.MAX_VALUE, change: (Long) -> Unit) {
     val c = TradingColors
     var focused by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf(false) }
@@ -114,7 +114,7 @@ internal fun FlowLotsPicker(tag: String, value: Long, presets: List<Long>, chang
             FlowText("≥", color = c.Muted)
             BasicTextField(draft, { next ->
                 if (next.isEmpty()) draft = ""
-                else if (next.all { it in '0'..'9' }) next.toLongOrNull()?.takeIf { it > 0L }?.let {
+                else if (next.all { it in '0'..'9' }) next.toLongOrNull()?.takeIf { it in 1L..maximum }?.let {
                     draft = it.toString()
                     change(it)
                 }
