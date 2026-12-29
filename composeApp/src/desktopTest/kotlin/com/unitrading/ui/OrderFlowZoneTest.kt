@@ -77,6 +77,7 @@ class OrderFlowZoneTest {
                     Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
                 }
             }
+            if (onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty()) onNodeWithText("跳过").performClick()
             onNodeWithTag("rail-order-flow").performClick()
             awaitTag("flow-history-progress")
             onNodeWithText("06:05 UTC+8").assertExists()
@@ -92,6 +93,7 @@ class OrderFlowZoneTest {
             onNodeWithTag(focus).assertTextContains("09:40:00 UTC+8")
             onNodeWithTag("flow-tab-FOOTPRINT").performScrollTo().performClick()
             val header = "flow-footprint-time-$bar"
+            waitForIdle()
             awaitTag(header)
             onNodeWithTag(header).assertTextContains("09:30")
             zone(ChartTimeZone.NEW_YORK)
