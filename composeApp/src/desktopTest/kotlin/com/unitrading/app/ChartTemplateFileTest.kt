@@ -45,6 +45,22 @@ plot(ta.ema(close, n))"""
         assertEquals("#123456", ThemeController(store).settings.value.colors["UP"])
     }
 
+    @Test fun applyingAQuoteTemplateToASplitDoesNotModifyTheMainLayout() = runBlocking {
+        val store = MemorySnapshotStore()
+        val runtime = TradingRuntime(store, includeDemoBrokers = true)
+        val axis = PriceAxisSettings(bidAskLines = true, inverted = true)
+        val source = ChartTemplate("Quotes", emptyList(), axis)
+        val file = ChartTemplateFile.decode(transfer(runtime).export(source))
+        val transfer = ChartTransfer(runtime, "c1s1", Timeframe.M1, false, { true }, { _, _ -> })
+        transfer.apply(file)
+        val saved = ChartPreferencesController(store).preferences.value
+        assertEquals(axis, saved.axisForLayout("c1s1"))
+        assertEquals(PriceAxisSettings(), saved.axisForLayout("c1"))
+        assertEquals(PriceAxisSettings(), saved.axisForLayout("main"))
+        assertEquals(PriceAxisSettings(), runtime.chartPreferences.priceAxis.value)
+        assertFalse(saved.priceAxisConfigured)
+    }
+
     @Test fun rejectsInvalidOrUnsupportedFilesBeforeChangingSettings() = runBlocking {
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
         val original = runtime.chartPreferences.preferences.value

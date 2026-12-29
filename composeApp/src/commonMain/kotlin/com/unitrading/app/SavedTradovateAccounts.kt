@@ -55,6 +55,13 @@ private class LocalBudgetStore(private val store: SnapshotStore, session: Tradov
     override suspend fun write(value: String) = store.write(key, value)
 }
 
+/** Keep file names short and distinct even when two login names have the same display slug. */
+internal fun rithmicChartIdentity(credentials: RithmicCredentials): String {
+    val system = credentials.systemName.trim()
+    val key = "chart/v1/${credentials.environment.wire}/${system.length}:$system/${credentials.user.trim()}"
+    return Sha256.digest(key.encodeToByteArray()).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+}
+
 /** Saved remote logins (Tradovate sessions and remembered Rithmic credentials) and their restoration. */
 class SavedTradovateAccounts(
     private val registry: BrokerRegistry,
@@ -63,6 +70,7 @@ class SavedTradovateAccounts(
     candleCacheStore: CandleCacheStore? = null,
     chartCacheBars: Int = 2_500,
     cacheSize: () -> Int = { chartCacheBars },
+    rithmicCacheSize: () -> Int = { chartCacheBars },
     automaticHistoryLimit: Int = Int.MAX_VALUE,
     rithmicHistoryScheduler: HistoryReplayScheduler = HistoryReplayScheduler(),
     tradovateHistoryScheduler: HistoryReplayScheduler = HistoryReplayScheduler(),
@@ -70,6 +78,8 @@ class SavedTradovateAccounts(
     budgetSnapshots: SnapshotStore? = null,
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
         val broker = RithmicBroker(credentials, chartCacheBars = chartCacheBars,
+            candleCacheStore = candleCacheStore?.newSession(), chartCacheCapacity = rithmicCacheSize(),
+            cacheIdentity = rithmicChartIdentity(credentials), onDemandHistory = true,
             automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = rithmicHistoryScheduler,
             ratioStore = budgetSnapshots?.let(::LocalRithmicRatios))
         try { broker.connect(progress); broker }

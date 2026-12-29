@@ -2,7 +2,101 @@
 
 ## 简体中文
 
+- 普通 K 线和订单流之间的十字光标在首根 K 线之前、末根 K 线之后继续同步。时间超出另一屏的显示范围时，边缘标注时间和方向，不移动图表。留白处不生成 K 线或成交。
+- 订单流气泡图、网格和足迹图的主绘图区沿用当前布局的水印开关，显示本图品种和周期。
+- 同时打开多个云布局时，保存和重新加载只处理目标标签页及其分屏的图表视图、品种、价格轴和交易时段。切换标签页后，过期的加载结果不会覆盖当前布局。
+- 水平射线和普通射线的文字支持九宫格定位。选择「自动」可恢复原有位置。
+- 改善桌面标签页切换，点击时轻微移动鼠标也能选中标签页。拖动排序和拆窗仍然可用。
+- 缩放或平移订单流气泡图时，主图、CVD、Delta 和底部时间轴沿用同一组时间刻度，右侧留白不再导致网格错位。
+- 新增分屏时，首次打开的窗格从第一屏复制品种和指标。各屏可以单独修改，重开时保留已保存的配置，包括主动清空的指标列表。已开启的品种和周期同步继续生效。
+- 普通 K 线和订单流气泡图根据价格、买卖报价和字体宽度预留价格轴空间，避免分屏时标签末位被截断。相同到期月的 NQ 与 MNQ 等对应合约可以双向同步十字光标价格，其他品种仍按时间联动。
+- 订单流气泡图和足迹图左上角采用普通图表的图例，显示品种、周期、市场状态、光标所在 K 线的价格与成交量、买卖报价和指标读数，支持折叠。足迹图为图例预留独立空间，气泡图的统计条会避开持仓和挂单标签。
+- Rithmic 的 5 分钟 K 线收线后，只有原生数据与每分钟数据合成的开盘价、最高价、最低价、收盘价和成交量全部一致，才会写入可信缓存。升级后按时间自动复核旧记录，切换周期、重连及重启后继续补缺。右键可重新核对当前、可见或当日的 K 线。
+- 订单流气泡图的主图、CVD 和 Delta 副图沿用普通图表的分隔线和高度拖动方式。时间轴统一放在图表底部。
+- 普通图和订单流分屏共用布局中的十字光标、时间和日期范围同步设置。左侧绘图工具跟随选中的窗格，收藏绘图栏可拖动并避开气泡统计栏。
+- 限制品种的开仓面板变灰，仍可管理已有仓位和挂单。订单流副图折叠后保留分界线，气泡图自动价格轴在连续突破时预留空间。
+- 普通图表和订单流气泡图默认用一条点线跟随最新 K 线的实时收盘价。打开「设置 → 外观与图表 → 按布局设置 → 显示 Bid / Ask」可切换为买一价和卖一价两条线。价格轴菜单也可切换。选中右屏后切换只影响右屏。点「应用到全部」可将当前模式一次性应用到所有已打开的窗格。下单和盈亏计算仍使用原有报价。
+- 桌面普通图表和订单流的顶部工具栏随窗口宽度调整。标准和舒适模式都优先保留平仓与账户按钮。窗口较窄时，可从周期下拉菜单和「更多图表工具」使用收起的功能。
+- 修复同一窗口内分屏图表的十字光标同步。光标移入时间图表两侧的留白后仍能联动，新 K 线到来或价格轴自动缩放时，其他分屏会跟随更新。平板切换分屏后拖动图表，不再残留上一次点按的光标。
+- 桌面端的跨账户交易功能统一命名为「复制」，同步更新面板、设置、日志和帮助文档。复制规则与交易流程保持不变。
+- 桌面和平板的订单流模板可以按品种自动加载，换月继续使用同一品种的设置。统一菜单层级、选中提示和触控样式。
+- 登录后新增 Rithmic 品种时，若只收到最近的成交，订单流会自动重查早段。设置里可从开盘重新回补、管理本地模板和输入自定义手数。主图双击只切换窗格，持仓、止盈和止损价格跟随普通图表显示在价格轴上。
+- 桌面和平板选中窗格后，点右侧「订单流」可在原位切换，再点一次恢复普通图表。分屏布局保持不变。点标签栏「＋」选择「打开订单流」可新建独立标签。支持足迹、成交量分布、Delta / CVD、逐笔成交和大单气泡。每个标签在本机记住周期、聚合间隔、各区气泡规则、透明度和副图布局。
+- Tradovate 和 Rithmic 先显示实时与最近成交，再回补当前交易日的逐笔数据。桌面按合约、行情源和交易日复用缓存。
+- 气泡支持跨价扫单和上针尖、下针尖、实体独立设置。悬停查看最高价、最低价、两端的末笔和同价合计张数、幅度、总量和笔数。气泡图可叠加左侧分布、价格标记和联动的 CVD 与 Delta 副图。
+- 订单流沿用普通图表的时区、指标、绘图、右键菜单、草稿盈亏底色、价格轴标签和底部资金栏。可从图上编辑手数、提交草稿、调整保护价、撤单及平仓。点击盈亏即可切换金额和 ticks，与设置同步。
+- 普通图表和订单流副图右上角的箭头可折叠或展开副图。鼠标悬停在箭头上或长按箭头可放大或删除副图。Delta 和 CVD 折叠后仍显示数值。折叠保留指标在主图上的绘制。隐藏会收起副图并隐藏该指标的全部绘制。
+
+- 减少复杂 Pine 指标加载、盘中更新和收线时的历史页分配及状态复制。对于限制请求根数的指标，若目标行情和收线状态一致，开出新柱时可复用已核验的主图历史。
+- 优化 Pine 指标历史加载。符合条件的跨周期数值结果可在本机重启后复用，切回近期品种或周期时会先校验历史再恢复计算。
+- 对部分固定日内周期请求，历史修正、补柱和向前回放只重算受影响的尾段。安装无关的库或移动未被脚本读取的视口时减少重复计算。
+- 扩充离线 Pine 库，支持导入 TradingView/ta 第 7 至 12 版及更多社区库的常用函数。指标与依赖库可分别使用 v5 或 v6 语义。缺少库时显示完整引用路径。
+- 多张图表可按实际使用的库版本和源码共享编译结果。快速保存时保留源码行号变动后的输入设置。
+- 加快多周期 Pine 指标的实时更新和收线计算，复用已确认的数据、周月线和部分函数计算结果。性能面板显示重算原因、请求耗时与缓存占用估算。
+- 优化 Pine 低周期请求和自绘 K 线的实时更新，减少重复计算和内存分配。多图表可共享只读行情和预热历史。
+- 优化密集标记和表格绘制。Pine 性能面板新增计算 P95、调度与准备时间、执行根数、缓存统计和受支持桌面环境下的内存分配量。
+- 补充数组、填充、表格和周期函数的可选参数，修复跨周期收线及等待行情时盘中状态重复更新的问题。可按指标开启严格动态请求检查。
+- 新增 Pine v5 指标导入检查、兼容模式和恢复原稿功能。开发者可分批导出 TA 对照脚本，定位到具体柱和结果列。
+- Pine 指标新增公司资料、财报和分红字段，支持读取已提供的汇率、经济指标、财务数据、Quandl 和 Pine Seeds 数据。缺少数据时按脚本参数返回缺值或明确报错。
+- 支持构造 Renko、Kagi、Line Break 和点数图标识。读取价格需要对应的非标准图行情。修复 VWAP 选择公司事件时在期货上中断的问题。
+
+- Tradovate 和 Rithmic 图表新增周线。选择 1W 后，工具栏显示 W。电子时段按券商交易日期合并日线，常规时段单独汇总。日线修订会同步更新本周的价格和成交量。
+- Rithmic 的 CME 电子盘日线改用各品种的交易日历和 12 小时图的行情合成。日线和周线可在原生日线接口不可用时加载。提前收市按实际时间收线，跨日暂停后继续同一交易日。日线收盘价取最后成交价，可能与结算价不同。
+- 首次打开 Rithmic 1 分钟图时，订阅所在秒结束就回补开头的成交，优先合成后一次显示。回补较慢时先画出已收到的真实成交，补齐后整根替换。临时值仅用于显示。
+- Rithmic 合成分钟线会记住已核对的收线，切换周期和重启后只复核未确认或有变化的部分。
+- 修复 Rithmic 从 1 分钟切到 5 分钟等周期后，已收线的开盘价、最高价、最低价或成交量可能仍显示合成值的问题。图表先显示本地数据，再用对应周期的原生 K 线校准。迟到的分钟数据不会覆盖已校准的 K 线。
+- Rithmic 图表在本机保存已确认的 K 线，重开时先显示历史，再补缺口。设置中的「图表 K 线缓存」同时显示 Tradovate 和 Rithmic 各自的根数上限。点选任一家即可调整上限、查看占用和清理缓存。桌面端导出的 API 日志增加 Rithmic 缓存命中与回补统计。
+- 桌面和平板资金栏显示 Rithmic 当前登录近一小时的 API 请求次数。桌面端原有的「导出 API 日志」同时导出 Tradovate 和 Rithmic 的脱敏明细、接口和分钟统计，按券商区分。
+- Rithmic 使用自选行情的实时成交在本地合成日内 K 线。多窗口共用行情，首次订阅时尝试通过秒线或逐笔历史补齐当前周期，收到官方收线后同步修正相关周期。
+
 ## English
+
+- Linked crosshairs between candles and order flow now follow the pointer before the first bar and beyond the last. Off-screen times appear at the chart edge with a direction arrow. The view stays in place and empty slots contain no fabricated trades or bars.
+- Bubble, grid and footprint price panes now use the current layout’s watermark setting to show their own symbol and interval.
+- Saving or reloading an open cloud layout keeps chart views, symbols, price axes and trading sessions scoped to that tab and its panes. Stale responses cannot overwrite a different active layout.
+- Position horizontal and sloped ray labels using a nine-position grid. Choose Auto to restore the original placement.
+- Desktop tabs accept clicks with slight pointer movement while retaining drag-to-reorder and drag-to-detach.
+- The order flow bubble chart, CVD, Delta and bottom time axis share time ticks when zooming or panning, including when there is empty space on the right.
+- New panes copy the first chart’s symbol and indicators once. Each pane keeps its saved settings, even if you removed all indicators. Explicit symbol and interval synchronization still applies.
+- Candlestick and order flow bubble charts reserve space for price and Bid/Ask labels based on text width. Matching mini and micro contracts such as NQ and MNQ now share crosshair prices in both directions for the same expiry. Unrelated instruments still share only the time.
+- Bubble and footprint charts now use the standard collapsible legend in the upper left, with instrument, interval, session status, OHLC, volume, quotes and indicator values. The footprint legend has its own header. Bubble statistics move aside for position and pending order labels.
+- Rithmic now saves a closed five-minute candle only when its prices and volume match the complete set of one-minute candles. Old entries are rechecked automatically. You can also recheck a selected candle, the visible range or a trading day from the chart menu.
+- The order flow bubble chart uses the standard chart dividers and resize handles, with a shared time axis below the CVD and Delta panes.
+- Order flow and regular charts share the layout’s crosshair, time and date range settings. The drawing toolbar follows the selected pane. Drag the favorites bar to reposition it clear of bubble statistics.
+- Entry controls are greyed out for restricted symbols. Existing positions and orders remain manageable. Collapsed studies retain a divider, and the bubble chart leaves room for continuing breakouts.
+- Regular charts and order flow bubble charts now follow the current candle’s close with a single dotted line by default. Turn on Show Bid / Ask in Layout settings or the price axis menu to show only the best bid and ask. Each pane keeps its own mode. Apply to all copies this choice once across open panes. Orders and P&L still use the original quotes.
+- Desktop chart and order flow toolbars now adapt to the window width in both standard and comfortable modes. Account and flatten controls stay accessible. On narrow windows, use the interval picker and More chart tools to reach the remaining shortcuts.
+- Fixed crosshair synchronization across split charts in the same window. Time-based charts stay linked in the margins and update when a new bar arrives or the price axis rescales. On tablets, panning after switching panes clears the previous tap.
+- The Chinese desktop interface now labels copy trading as “复制” across panels, settings, logs and help. Copy rules and trade execution are unchanged.
+- Desktop and tablet order flow templates follow the product across contract rolls. Improved menu hierarchy, selection feedback and touch controls.
+- Order flow rechecks missing early trades when a newly added Rithmic symbol returns only recent prints. Reload from the open, save local templates and enter custom volume thresholds in settings. Double-clicking the price pane keeps the workspace visible. Positions and exits use the regular chart’s axis labels.
+- On desktop and tablet, select a pane and click Order Flow on the right to switch it in place. Click again to restore the chart. The split layout stays intact. Choose Open order flow from the + menu for a separate tab. Each tab remembers its interval, aggregation, marker rules, transparency and pane layout locally. Footprints, volume profile, Delta / CVD, time and sales, and large trades share one workspace.
+- Tradovate and Rithmic show live and recent prints while earlier trades in the current session load. Desktop caches are separated by feed, contract and trading day.
+- Configure cross-price sweeps and wick and body markers. Hover to inspect traded highs and lows, last and total size at each extreme, range in ticks, volume and print count. Overlay a volume profile and view synchronized CVD and Delta panes below the candles.
+- Order flow shares the chart time zone, indicators, drawing tools, context actions, draft shading, axis prices and account bar. Edit quantity, submit the ticket, adjust protection, cancel or close from the chart. Click P&L to change the shared money/ticks setting.
+- Use the top-right arrow to collapse or expand a chart or order flow pane. Hover over the arrow or press and hold to maximize or remove the pane. Delta and CVD values remain visible when collapsed. Collapsing preserves the study’s price overlays. Hiding the indicator folds its pane and removes its plots from both areas.
+
+- Reduced history allocations and state copying when loading, updating and closing bars for complex Pine indicators. Scripts with limited requests can reuse a verified chart prefix on append when target feeds and confirmation states match.
+- Reduced work during Pine history loading. Eligible confirmed numeric requests can be reused after restart. Chart switches validate recent sessions against the current candles before reuse.
+- Eligible fixed intraday requests now recalculate only the affected tail for recent corrections, gap fills and forward replay. Changes to unrelated libraries and unused viewport bounds trigger fewer recalculations.
+- Added offline support for common functions from TradingView/ta releases 7 through 12 and more community libraries. Indicators and libraries can use different Pine v5 and v6 semantics. Missing dependencies now show their import chain.
+- Charts reuse compiled scripts when the source and all imported libraries match. Quick saves retain Pine inputs after source lines move.
+- Improved live updates and bar closes for multi-timeframe Pine indicators by reusing confirmed data, calendar bars and eligible function results. The performance panel now shows update reasons, request timing and estimated cache usage.
+- Reduced repeated calculations and allocations for Pine lower-timeframe requests and custom candles. Charts on the same feed can share read-only market snapshots and warm-up history.
+- Improved rendering of dense markers and tables. The Pine performance panel now shows P95 calculation time, scheduling and preparation time, bars evaluated, cache statistics and memory allocated in KiB on supported desktop runtimes.
+- Added optional arguments for arrays, fills, tables and timeframes. Fixed cross-timeframe closes and duplicate intrabar state updates while waiting for data. Strict checks for dynamic requests are available per indicator.
+- Added Pine v5 import checks, a compatibility mode and an option to restore the original draft. Developers can export TA reference scripts in batches and trace differences to a specific bar and output column.
+- Pine indicators can read optional company metadata, corporate events, exchange rates, economic and financial series, Quandl and Pine Seeds snapshots. Missing data returns a missing value or raises a diagnostic according to the request options.
+- Added Renko, Kagi, Line Break and Point & Figure ticker constructors. Reading prices requires the matching chart feed. A missing issuer event on a futures contract no longer interrupts VWAP.
+
+- Tradovate and Rithmic now offer weekly charts. Select 1W to see W in the toolbar. Electronic hours use each provider's trading dates. Regular hours are aggregated separately. Revisions to daily prices and volume update the weekly candle.
+- Rithmic CME electronic daily and weekly charts now share the hourly data behind the 12-hour chart and work without native daily bars. Each product’s trading calendar determines early closes and split sessions. The last traded price can differ from settlement.
+- Rithmic 1-minute charts request the missing opening trades as soon as the subscription second ends. A fast replay produces one complete first candle. If replay lags, the chart previews actual trades until the complete candle replaces it. Preview values are for display only.
+- Rithmic charts remember verified minute-based closes across interval changes and restarts. Only missing or changed bars need another check.
+- Fixed Rithmic charts keeping incorrect prices or volume after switching from 1-minute to 5-minute or other locally aggregated intervals. Charts display local data first and reconcile closed bars with the requested interval. Late minute updates no longer overwrite a verified close.
+- Rithmic charts restore confirmed candles locally and backfill gaps on demand. Chart candle cache settings now show the Tradovate and Rithmic limits together. Select either provider to change its limit, inspect storage or clear cached symbols. The desktop API log includes Rithmic cache hits and replay request counts.
+- The desktop and tablet account strip shows the last hour of Rithmic requests for the current login. The existing desktop API log export now includes redacted Tradovate and Rithmic requests with separate endpoint and minute totals by broker.
+- Rithmic now builds intraday candles from live watchlist trades and shares them across charts. When a subscription starts mid-bar, the client tries to recover earlier trades from second bars or tick history and applies official closing corrections across timeframes.
 
 # v2.1.0
 
@@ -10,16 +104,16 @@
 
 本次更新增加了桌面本地COPY，优化整体UI，修复部分设备无法保存TDV账户密码BUG，新增帮助文档，新增交易日历服务端支持，优化交易分析，优化下单界面，新增子账户亏损冷静期。
 
-### 桌面本地跟单 · 测试功能
+### 桌面本地复制交易 · 测试功能
 
-- 在右侧「跟单」中建立跟单组。TDV 和 Rithmic 支持同通道或跨通道跟随，可按相同手数或倍数跟随。**目前请仅使用模拟或测试账户。**
+- 在右侧「复制」中建立复制组。TDV 和 Rithmic 支持同通道或跨通道跟随，可按相同手数或倍数跟随。**目前请仅使用模拟或测试账户。**
 - 只跟随主账户确认后的新成交。主账户挂出、修改或撤销入场委托时不会复制该委托，也不会补跟历史成交。
 - 可多选到期合约和已绑定的连续合约。连续合约按当前绑定月份执行，同一合约只跟一次。绑定发生变化时请重新核对选约。各合约共用组额度，面板会列出持仓、挂单、在途和剩余额度。
-- 新组默认允许无止损成交，也可开启「必须设置止损才跟单」。支持开仓后设置、修改或撤销止盈止损。加减仓后会核对保护单剩余数量与净仓是否一致。单项保护切换为双项保护时可能短暂无保护，请检查实际委托。
+- 新组默认允许无止损成交，也可开启「必须设置止损才复制」。支持开仓后设置、修改或撤销止盈止损。加减仓后会核对保护单剩余数量与净仓是否一致。单项保护切换为双项保护时可能短暂无保护，请检查实际委托。
 - 多组运行时可直接选择主账户。当前已是主账户时直接打开对应组。主从账户可以在「持仓对照」中切换，下方「订单详情」同时显示本组各合约的仓位、均价、止损、止盈和挂单。
 - 主账户手动平仓遇到回执不明时，先核对持仓、成交和剩余委托。核实已平仓后继续跟随。结果仍不确定时暂停相关跟随，不重复发单。
 - 跟随账户先触发止盈或止损时，该合约暂停跟随，不自动补开。「核对并恢复」按跟随账户和合约分别检查。空仓、无残留挂单、无未决委托且数据完整的合约可恢复。主账户尚有本轮持仓时，须等本轮结束后再跟随新开仓。手动暂停的组或账户保持暂停。
-- 面板内可打开「交易指南」。从「设置 → 更多」可导出最近 250 条本机跟单日志。
+- 面板内可打开「交易指南」。从「设置 → 更多」可导出最近 250 条本机复制日志。
 
 ### 下单、持仓与风控
 
@@ -31,7 +125,7 @@
 ### 图表、行情与工作区
 
 - 时间周期和 Range K 改用网格选择。时间周期可以筛选收藏，Range K 按当前品种换算跳数与点数。图表开休市卡片显示交易时段和倒计时。
-- 跟单开平仓和拖动保护线不再自动改变价格轴范围。TDV 交易结果提示改为浮层，避免提示出现或消失时挤动图表。需要找回视野外的交易线时可重置图表。
+- 复制交易中的开平仓和拖动保护线不再自动改变价格轴范围。TDV 交易结果提示改为浮层，避免提示出现或消失时挤动图表。需要找回视野外的交易线时可重置图表。
 - 软件激活后自动同步 24 个 CME Group 期货品种的电子交易日历，无需登录社区。支持提前收盘和分段交易。改进 Rithmic 休市时的历史行情读取，遇到历史服务不可用时可在图表重试。
 - 绘图工具条可拖动并记住位置。支持组合图形、对象树文件夹、矩形预设和图上文字编辑。「图表可见性」可分别隐藏绘图、指标、持仓、交易记录与警报。隐藏警报标记不会关闭规则或通知。
 - 桌面可选三档界面密度并调整右侧导航。优化行情栏、布局管理、主图放大和价格轴缩放，修复 Windows 托盘菜单中文显示问题。
@@ -50,7 +144,7 @@
 
 ### 升级前请留意
 
-- 本地跟单仅限桌面。使用旧版合约转换、固定手数、固定风险或独立保护等配置的组，请重新核对并保存。暂停跟单或退出软件不会自动撤单或平仓。
+- 本地复制交易仅限桌面。使用旧版合约转换、固定手数、固定风险或独立保护等配置的组，请重新核对并保存。暂停复制或退出软件不会自动撤单或平仓。
 - 普通图表与回放的分屏布局默认只同步十字线，需要时可手动开启时间同步。绘图保留当前内容、撤销和重做，停止保存独立历史版本。
 
 ## English

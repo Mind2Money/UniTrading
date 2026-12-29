@@ -55,14 +55,14 @@ internal val pineTableSignatures = mapOf(
     "table.cell" to pineSignature(3, "table_id", "column", "row", "text", "width", "height", "text_color", "text_halign", "text_valign", "text_size", "bgcolor", "tooltip", "text_font_family", "text_formatting"),
     "table.cell_set_text_font_family" to pineSignature(4, "table_id", "column", "row", "text_font_family"),
     "table.cell_set_text_formatting" to pineSignature(3, "table_id", "column", "row", "text_formatting"),
-    "table.cell_set_tooltip" to pineSignature(4, "table_id", "column", "row", "tooltip"),
-    "table.cell_set_text" to pineSignature(4, "table_id", "column", "row", "text"),
-    "table.cell_set_bgcolor" to pineSignature(4, "table_id", "column", "row", "bgcolor"),
-    "table.cell_set_width" to pineSignature(4, "table_id", "column", "row", "width"),
-    "table.cell_set_height" to pineSignature(4, "table_id", "column", "row", "height"),
-    "table.cell_set_text_color" to pineSignature(4, "table_id", "column", "row", "text_color"),
-    "table.cell_set_text_halign" to pineSignature(4, "table_id", "column", "row", "text_halign"),
-    "table.cell_set_text_valign" to pineSignature(4, "table_id", "column", "row", "text_valign"),
+    "table.cell_set_tooltip" to pineSignature(3, "table_id", "column", "row", "tooltip"),
+    "table.cell_set_text" to pineSignature(3, "table_id", "column", "row", "text"),
+    "table.cell_set_bgcolor" to pineSignature(3, "table_id", "column", "row", "bgcolor"),
+    "table.cell_set_width" to pineSignature(3, "table_id", "column", "row", "width"),
+    "table.cell_set_height" to pineSignature(3, "table_id", "column", "row", "height"),
+    "table.cell_set_text_color" to pineSignature(3, "table_id", "column", "row", "text_color"),
+    "table.cell_set_text_halign" to pineSignature(3, "table_id", "column", "row", "text_halign"),
+    "table.cell_set_text_valign" to pineSignature(3, "table_id", "column", "row", "text_valign"),
     "table.cell_set_text_size" to pineSignature(3, "table_id", "column", "row", "text_size"),
     "table.clear" to pineSignature(3, "table_id", "start_column", "start_row", "end_column", "end_row"),
     "table.merge_cells" to pineSignature(5, "table_id", "start_column", "start_row", "end_column", "end_row"),
@@ -134,13 +134,15 @@ internal class PineTables(private val overlay: Boolean) {
                 val row = args.integer("row", 0, 0, table.rows - 1)
                 val index = row * table.columns + column
                 val cell = entry.cells[index] ?: defaultPineTableCell
+                // Omitting the new value resets just that field to the local cell default.
+                // An explicit na for a color clears it, including the foreground.
                 entry.cells[index] = when (name) {
                     "table.cell_set_tooltip" -> cell.copy(tooltip = args.text("tooltip").take(MAX_PINE_STRING))
                     "table.cell_set_text" -> cell.copy(text = args.text("text").take(MAX_PINE_TEXT))
                     "table.cell_set_bgcolor" -> cell.copy(background = args.color("bgcolor"))
                     "table.cell_set_text_font_family" -> cell.copy(monospace = args.monospace())
                     "table.cell_set_text_formatting" -> cell.copy(textFormatting = args.textFormatting())
-                    "table.cell_set_text_color" -> cell.copy(color = args.color("text_color"))
+                    "table.cell_set_text_color" -> cell.copy(color = args.color("text_color", defaultPineTableCell.color))
                     "table.cell_set_width" -> cell.copy(width = args.cellExtent("width"))
                     "table.cell_set_height" -> cell.copy(height = args.cellExtent("height"))
                     "table.cell_set_text_size" -> cell.copy(size = args.cellTextSize())

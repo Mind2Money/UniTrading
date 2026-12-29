@@ -73,7 +73,7 @@ internal fun StandaloneOrderDialog(
             preview?.warnings?.forEach { Text(it, color = if ("反向" in it) colors.Loss else colors.Muted, style = type.bodySmall) }
         } },
         confirmButton = {
-            Button({ if (price != null && lots != null) onConfirm(price, lots) }, Modifier.testTag("confirm-standalone-order"),
+            Button({ if (price != null && lots != null) onConfirm(price, lots) }, Modifier.testTag("confirm-standalone-order").dialogButtonSize(), shape = dialogButtonShape,
                 enabled = !busy && validVersion && preview?.valid == true, colors = brandButtonColors()) { Text(if (skipConfirmation) "应用修改" else "确认修改") }
         },
         dismissButton = { DialogCancelButton(onDismiss, enabled = !busy) { Text("取消") } },

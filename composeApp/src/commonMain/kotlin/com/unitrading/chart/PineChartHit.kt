@@ -72,6 +72,8 @@ internal class PineVisualHit(private val first: Offset?, private val second: Off
     var secondHit = false
         private set
 
+    private val complete: Boolean get() = (first == null || firstHit) && (second == null || secondHit)
+
     private inline fun test(contains: (Offset) -> Boolean) {
         if (!firstHit && first != null && contains(first)) firstHit = true
         if (!secondHit && second != null && contains(second)) secondHit = true
@@ -82,6 +84,7 @@ internal class PineVisualHit(private val first: Offset?, private val second: Off
             (!secondHit && second != null && bounds.contains(second))
 
     fun rect(bounds: Rect, padded: Boolean = false) {
+        if (complete) return
         val area = if (padded) bounds.inflate(tolerance) else bounds
         test(area::contains)
     }
@@ -89,6 +92,7 @@ internal class PineVisualHit(private val first: Offset?, private val second: Off
     fun circle(center: Offset, radius: Float) = test { (it - center).getDistance() <= radius + tolerance }
 
     fun border(bounds: Rect, width: Float) {
+        if (complete) return
         segment(bounds.topLeft, bounds.topRight, width)
         segment(bounds.topRight, bounds.bottomRight, width)
         segment(bounds.bottomRight, bounds.bottomLeft, width)
@@ -105,6 +109,7 @@ internal class PineVisualHit(private val first: Offset?, private val second: Off
     }
 
     fun path(path: Path, filled: Boolean, strokeWidth: Float = 0f) {
+        if (complete) return
         val bounds = path.getBounds().inflate(tolerance + strokeWidth / 2f)
         if (!near(bounds)) return
         if (filled) {
@@ -124,7 +129,7 @@ internal class PineVisualHit(private val first: Offset?, private val second: Off
             val end = measure.getPosition(length * (index.toFloat() / count))
             segment(start, end, strokeWidth)
             start = end
-            if ((first == null || firstHit) && (second == null || secondHit)) break
+            if (complete) break
         }
     }
 }

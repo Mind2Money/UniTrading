@@ -88,6 +88,7 @@ internal class PineCollections(private val objects: PineObjects) {
         }
     }
     private val maps = mutableMapOf<PineMapRef, LinkedHashMap<Any, Any?>>()
+    private val sharedMaps = mutableSetOf<PineMapRef>()
     private val matrices = mutableMapOf<PineMatrixRef, Matrix>()
     private var nextId = 0
     private var elements = 0
@@ -102,6 +103,7 @@ internal class PineCollections(private val objects: PineObjects) {
 
     fun retain(live: Set<Any>) {
         maps.keys.retainAll(live)
+        sharedMaps.retainAll(live)
         matrices.keys.retainAll(live)
         elements = maps.values.sumOf { it.size } + matrices.values.sumOf { it.values.size }
     }
@@ -151,6 +153,7 @@ internal class PineCollections(private val objects: PineObjects) {
         if (next > MAX_COLLECTION_ELEMENTS || prior == null && maps.size + matrices.size >= MAX_COLLECTIONS)
             throw PineException("映射容量超过限制", line)
         nextId = maxOf(nextId, value.reference.id + 1)
+        sharedMaps.remove(value.reference)
         maps[value.reference] = LinkedHashMap(value.values)
         elements = next
     }
@@ -180,9 +183,15 @@ internal class PineCollections(private val objects: PineObjects) {
         copy.nextId = nextId; copy.elements = elements
         fun clone(value: Any?) = if (value is PineArray) arrays[value] ?: value else value
         maps.forEach { (ref, data) ->
-            val result = linkedMapOf<Any, Any?>()
-            data.forEach { (key, value) -> result[key] = clone(value) }
-            copy.maps[ref] = result
+            if (arrays.isNotEmpty() && data.values.any { it is PineArray }) {
+                val result = linkedMapOf<Any, Any?>()
+                data.forEach { (key, value) -> result[key] = clone(value) }
+                copy.maps[ref] = result
+            } else {
+                sharedMaps.add(ref)
+                copy.sharedMaps.add(ref)
+                copy.maps[ref] = data
+            }
         }
         matrices.forEach { (ref, data) -> copy.matrices[ref] = data.fork() }
     }
@@ -209,8 +218,13 @@ internal class PineCollections(private val objects: PineObjects) {
         }
         return when (val ref = args["id"]) {
             is PineMapRef -> {
-                val data = maps[ref] ?: args.error("映射不存在")
+                val current = maps[ref] ?: args.error("映射不存在")
                 val action = name.substringAfter('.')
+                val data = when (action) {
+                    "put", "remove", "clear", "put_all" -> if (sharedMaps.remove(ref))
+                        LinkedHashMap(current).also { maps[ref] = it } else current
+                    else -> current
+                }
                 val key = if (args.has("key")) args["key"] else args["index"]
                 if (action in setOf("get", "put", "remove", "contains")) {
                     if (pineNa(key)) args.error("映射键不能为 na")

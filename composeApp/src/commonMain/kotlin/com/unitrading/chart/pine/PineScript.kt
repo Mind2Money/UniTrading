@@ -22,9 +22,13 @@ internal const val MAX_PINE_STRING = 4_096
 internal class PineSignature(
     val required: Int, val fixedParameters: List<String>, val unsupported: Set<String> = emptySet(),
     val positionalVararg: String? = null, val namedVararg: String? = null, val varargLimit: Int = 0,
+    requiredNames: List<String>? = null,
 ) {
     val parameters = if (namedVararg == null) fixedParameters
         else fixedParameters + List(varargLimit) { "$namedVararg$it" }
+    // A required argument can follow an optional one. Positional arguments still
+    // bind in declaration order, so omitting a middle slot needs a named argument.
+    val requiredNames = requiredNames ?: parameters.take(required)
 }
 private fun visual(required: Int, parameters: String, unsupported: String = "") =
     PineSignature(required, parameters.split(' '), unsupported.split(' ').filter(String::isNotEmpty).toSet())
@@ -78,6 +82,8 @@ internal val pineConstants: Map<String, Any> = buildMap {
     PineExtend.entries.forEach { put("extend.${it.name.lowercase()}", it) }
     PineXloc.entries.forEach { put("xloc.${it.name.lowercase()}", it) }
     pineWeekdays.forEachIndexed { index, name -> put("dayofweek.$name", (index + 1).toDouble()) }
+    put("aggressor.buy", 1.0)
+    put("aggressor.sell", 2.0)
     PineDisplayFlag.entries.forEach { put("display.${it.name.lowercase()}", PineDisplay(it.bits)) }
     PineTablePosition.entries.forEach { put("position.${it.name.lowercase()}", it.name.lowercase()) }
     PineTextVertical.entries.forEach { put("text.align_${it.name.lowercase()}", it.name.lowercase()) }
@@ -114,20 +120,21 @@ internal val pineConstants: Map<String, Any> = buildMap {
     for (option in listOf("on", "off", "inherit")) put("backadjustment.$option", option)
     for (option in listOf("none", "splits", "dividends")) put("adjustment.$option", option)
     for (name in listOf("freq_once_per_bar", "freq_once_per_bar_close", "freq_all")) put("alert.$name", name)
-    for (field in listOf("earnings.actual", "earnings.standardized", "dividends.gross", "splits.denominator", "splits.numerator"))
+    for (field in listOf("earnings.actual", "earnings.estimate", "earnings.standardized",
+        "dividends.gross", "dividends.net", "splits.denominator", "splits.numerator"))
         put(field, field)
 }
 
 internal val pineTaVariables = setOf("ta.accdist", "ta.iii", "ta.nvi", "ta.obv", "ta.pvi", "ta.pvt",
     "ta.tr", "ta.vwap", "ta.wad", "ta.wvad")
 
-internal val pineQuoteNames = setOf("bid", "ask")
+internal val pineQuoteNames = setOf("bid", "ask", "aggressor_side")
 
 internal val pineNumericMarketNames = setOf(
     "open", "high", "low", "close", "volume", "time", "time_close", "time_tradingday", "timenow", "hl2", "hlc3", "ohlc4", "hlcc4", "bar_index", "last_bar_index",
     "last_bar_time", "syminfo.mintick", "timeframe.multiplier",
     "syminfo.pointvalue", "syminfo.mincontract", "syminfo.minmove", "syminfo.pricescale",
-) + pineDateFields + pineTaVariables + pineChartViewportNames + pineQuoteNames
+) + pineDateFields + pineTaVariables + pineChartViewportNames + pineQuoteNames + pineMetadataNumbers.keys
 
 internal val pineSeriesBooleanMarkets = setOf(
     "barstate.isfirst", "barstate.islast", "barstate.isnew", "barstate.ishistory", "barstate.isrealtime", "barstate.isconfirmed",
@@ -146,7 +153,7 @@ internal val pineSimpleStringMarkets = setOf(
     "syminfo.main_tickerid", "syminfo.root", "syminfo.prefix", "syminfo.type", "syminfo.session",
     "timeframe.period", "timeframe.main_period", "syminfo.description", "syminfo.current_contract", "syminfo.volumetype",
     "syminfo.basecurrency", "syminfo.country",
-)
+) + pineMetadataStrings
 internal val pineMarketNames = pineNumericMarketNames + pineSeriesBooleanMarkets + pineSimpleBooleanMarkets +
     pineSimpleStringMarkets + setOf("chart.fg_color", "chart.bg_color", "syminfo.expiration_date")
 
@@ -154,6 +161,7 @@ internal val indicatorSignature = visual(1,
     "title shorttitle overlay format precision scale max_bars_back timeframe timeframe_gaps explicit_plot_zorder max_lines_count max_labels_count max_boxes_count calc_bars_count max_polylines_count dynamic_requests behind_chart")
 
 internal val pineRequestSignatures = mapOf(
+    "request.seed" to visual(3, "source symbol expression ignore_invalid_symbol calc_bars_count"),
     "request.security" to visual(3, "symbol timeframe expression gaps lookahead ignore_invalid_symbol currency calc_bars_count"),
     "request.security_lower_tf" to visual(3, "symbol timeframe expression ignore_invalid_symbol currency ignore_invalid_timeframe calc_bars_count"),
 )
@@ -161,7 +169,7 @@ internal val pineRequestSignatures = mapOf(
 internal val visualSignatures = mapOf(
     "plot" to visual(1, "series title color linewidth style trackprice histbase offset join editable show_last display format precision force_overlay linestyle"),
     "hline" to visual(1, "price title color linestyle linewidth editable display"),
-    "fill" to visual(3, "plot1 plot2 color title editable show_last fillgaps display"),
+    "fill" to visual(2, "plot1 plot2 color title editable show_last fillgaps display"),
     "plotcandle" to visual(4, "open high low close title color wickcolor editable show_last bordercolor display format precision force_overlay"),
     "plotbar" to visual(4, "open high low close title color editable show_last display format precision force_overlay"),
     "plotarrow" to visual(1, "series title colorup colordown offset minheight maxheight editable show_last display format precision force_overlay"),
@@ -190,8 +198,8 @@ internal val pineInputSignatures = mapOf(
 )
 
 internal val numericInputOptionsSignature = pineSignature(1, "defval", "title", "options", "tooltip", "inline", "group", "confirm", "display", "active")
-internal val pineHlineFillSignature = visual(3, "hline1 hline2 color title editable fillgaps display")
-internal val pineGradientFillSignature = visual(6, "plot1 plot2 top_value bottom_value top_color bottom_color title display fillgaps editable")
+internal val pineHlineFillSignature = visual(2, "hline1 hline2 color title editable fillgaps display")
+internal val pineGradientFillSignature = visual(2, "plot1 plot2 top_value bottom_value top_color bottom_color title display fillgaps editable")
 internal val pineFillSignatures = listOf(visualSignatures.getValue("fill"), pineHlineFillSignature, pineGradientFillSignature)
 internal val pineGenericArraySignature = pineSignature(0, "size", "initial_value")
 internal val pineGenericMapSignature = pineSignature(0)
@@ -246,6 +254,7 @@ internal data class PineScript(
     val referenceLookbacks: Map<String, Int> = emptyMap(),
     val alertConditions: List<Pair<String, String>> = emptyList(),
     val styleCalls: List<PineExpr.Call> = emptyList(),
+    val usesIntrabarContext: Boolean = false,
 ) {
     val hasManyDeclarations get() = declarationCount > 512
     fun chartContext(context: PineChartContext): PineChartContext {
@@ -288,8 +297,6 @@ private class PineCompiler(
     private val arguments = mutableMapOf<Int, List<String>>()
     private val alertConditions = mutableListOf<Pair<String, String>>()
     private val styleCalls = mutableListOf<PineExpr.Call>()
-    private var usesChartViewport = false
-    private var usesChartType = false
     private var variables = 0
     private var visuals = 0
     private val booleanIfLines = mutableSetOf<Int>()
@@ -323,7 +330,7 @@ private class PineCompiler(
         block(program.statements, Scope(null))
         val values = arguments.getValue(first.id).zip(first.arguments.map { constant(it.value) }).toMap()
         val args = PineArgs(first.line, values)
-        val dynamicRequests = args.bool("dynamic_requests", true)
+        val dynamicRequests = args.bool("dynamic_requests", program.version >= 6)
         val typeAnalysis = PineTypeChecker(program, arguments, functionCandidates, userMethods, enumValues, userTypes,
             dynamicRequests, observeCallType).check()
         val title = args.text("title").trim()
@@ -354,21 +361,26 @@ private class PineCompiler(
                 calculatedBars.toString(), min = 0.0, max = Int.MAX_VALUE.toDouble(), step = 1.0, line = first.line,
                 tooltip = pineCalculationHelp, group = "Calculation"))
         }
-        return PineScript(program, args.text("shorttitle").trim().ifEmpty { title }.take(96), overlay,
+        // Uncalled library exports must not invalidate replay checkpoints.
+        val executable = if (program.libraryLocations.isEmpty()) program else program.copy(
+            usesWallClock = typeAnalysis.usesWallClock, usesRightEdge = typeAnalysis.usesRightEdge)
+        return PineScript(executable, args.text("shorttitle").trim().ifEmpty { title }.take(96), overlay,
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
             args.integer("max_boxes_count", 50, 1, 500), args.integer("max_polylines_count", 50, 1, 100),
             arguments.toMap(), booleanIfLines.toSet(), inputs.toList(),
             typeAnalysis.callBindings, booleanFunctions.toSet(), typeAnalysis.arrayTypes, enumValues.toMap(), userTypes.toMap(),
             typeAnalysis.booleanConditionals, typeAnalysis.booleanCalls, typeAnalysis.securityTypes,
-            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, program.usesWallClock,
+            valueFormat, precision, explicitPlotZorder, behindChart, typeAnalysis.usesMatrixRows, typeAnalysis.usesFootprint, executable.usesWallClock,
             temporaryArrayCalls.toSet(), declaredTimeframe, timeframeGaps, typeAnalysis.usesRequestBarLimit,
             maxOf(variables, typeAnalysis.runtimeVariables), calculatedBars,
             securityCaptures = typeAnalysis.securityCaptures, integerHistoryOffsets = typeAnalysis.integerHistoryOffsets,
             integerPlotOffsets = typeAnalysis.integerPlotOffsets, tupleTypes = typeAnalysis.tupleTypes,
             numericVariables = typeAnalysis.numericVariables, localHistoryVariables = typeAnalysis.localHistoryVariables,
             dynamicRequests = dynamicRequests, staticRequestCaptures = typeAnalysis.staticRequestCaptures,
-            taCalls = typeAnalysis.taCalls, usesChartViewport = usesChartViewport, usesChartType = usesChartType, priceScale = priceScale,
-            referenceLookbacks = referenceLookbacks.toMap(), alertConditions = alertConditions.toList(), styleCalls = styleCalls.toList())
+            taCalls = typeAnalysis.taCalls, usesChartViewport = typeAnalysis.usesChartViewport,
+            usesChartType = typeAnalysis.usesChartType, priceScale = priceScale,
+            referenceLookbacks = referenceLookbacks.toMap(), alertConditions = alertConditions.toList(), styleCalls = styleCalls.toList(),
+            usesIntrabarContext = typeAnalysis.usesIntrabarContext)
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -423,7 +435,10 @@ private class PineCompiler(
                     val reference = statement.declaredType?.let { isPineReferenceType(it, userTypes) } == true
                     val constantValue = if (reference) DynamicInput else staticInput(statement.initializer)
                     if (statement.qualifier == "const") scope.readOnly.add(statement.name)
-                    if (scope.parent == null && constantValue !== DynamicInput) globalConstants[statement.name] = constantValue
+                    if (scope.parent == null && constantValue !== DynamicInput) {
+                        globalConstants[statement.name] = constantValue
+                        constants.rememberType(statement)
+                    }
                     if (boolean) scope.booleans.add(statement.name)
                     if (statement.qualifier == "series" || isSeries(statement.initializer, scope)) scope.series.add(statement.name)
                 }
@@ -532,14 +547,15 @@ private class PineCompiler(
     private fun isSeries(expr: PineExpr, scope: Scope): Boolean = when (expr) {
         is PineExpr.Literal, is PineExpr.ColorLiteral -> false
         is PineExpr.Name -> scope.isSeries(expr.path) || expr.isMarket &&
-            !expr.path.startsWith("syminfo.") && !expr.path.startsWith("timeframe.") && !expr.path.startsWith("chart.")
+            (pineMetadataNumbers[expr.path]?.qualifier == Qualifier.SERIES ||
+                !expr.path.startsWith("syminfo.") && !expr.path.startsWith("timeframe.") && !expr.path.startsWith("chart."))
         is PineExpr.Field -> true
         is PineExpr.Unary -> isSeries(expr.value, scope)
         is PineExpr.Binary -> isSeries(expr.left, scope) || isSeries(expr.right, scope)
         is PineExpr.Choose -> isSeries(expr.condition, scope) || isSeries(expr.yes, scope) || isSeries(expr.no, scope)
         is PineExpr.Tuple -> expr.values.any { isSeries(it, scope) }
         is PineExpr.History, is PineExpr.IfValue, is PineExpr.SwitchValue, is PineExpr.LoopValue -> true
-        is PineExpr.Call -> expr.name.startsWith("ta.") || expr.name.startsWith("array.") || expr.name == "request.security" || expr.name in userFunctions ||
+        is PineExpr.Call -> expr.name.startsWith("ta.") || expr.name.startsWith("array.") || expr.name.startsWith("request.") || expr.name in userFunctions ||
             expr.arguments.any { isSeries(it.value, scope) }
     }
 
@@ -549,7 +565,7 @@ private class PineCompiler(
         block(statement.elseBranch, Scope(scope))
     }
 
-    private val constants = PineStaticValues(arguments, enumValues, globalConstants)
+    private val constants = PineStaticValues(arguments, enumValues, globalConstants, program = program)
     private fun staticInput(expr: PineExpr): Any? = constants.staticInput(expr)
 
     private fun registerInputs(variable: String, initializer: PineExpr) {
@@ -734,13 +750,15 @@ private class PineCompiler(
             is PineExpr.ColorLiteral -> Unit
             is PineExpr.Name -> {
                 val path = expr.path
-                // Keep existing user declarations of bid and ask bound to their own scopes.
+                // Keep existing user declarations of tick-only variables bound to their own scopes.
                 if (path in pineQuoteNames && scope.contains(path)) {
                     expr.isMarket = false
                     expr.isNumericMarket = false
                 }
-                if (path in pineChartViewportNames) usesChartViewport = true
-                if (path in pineChartTypeNames) usesChartType = true
+                if (expr.parts != null && !expr.isMarket && expr.drawingEnumeration == null) {
+                    expr.constant = enumValues[path] ?: pineConstants[path]
+                    expr.recordPath = expr.constant == null && !scope.contains(path)
+                }
                 if (!readsArray || expr.parts != null) scope.arrayCall(path.substringBefore('.'))?.let(temporaryArrayCalls::remove)
                 if (path != "na" && path !in pineConstants && path !in pineMarketNames && path !in enumValues &&
                     path !in pineDrawingEnumerations && !scope.contains(path) &&
@@ -825,6 +843,7 @@ private class PineCompiler(
                 val names = when (expr.name) {
                     "timestamp" -> bindPineOverloads(expr, pineTimestampSignatures)
                     "fill" -> bindPineOverloads(expr, pineFillSignatures)
+                    "ticker.kagi" -> bindPineOverloads(expr, pineKagiSignatures)
                     else -> pinePointDrawingSignatures[expr.name]?.let { alternate ->
                     try { bindPineArguments(expr, signature) } catch (numeric: PineException) {
                         try { bindPineArguments(expr, alternate) } catch (_: PineException) { throw numeric }
@@ -904,7 +923,7 @@ internal fun bindPineArguments(call: PineExpr.Call, signature: PineSignature): L
         if (!seen.add(name)) throw PineException("参数 $name 重复", call.line)
         name
     }
-    for (name in signature.parameters.take(signature.required)) {
+    for (name in signature.requiredNames) {
         if (name !in seen && !(call.name in pineExtremeFunctions && name == "source" && "length" in seen)) {
             throw PineException("${call.name} 缺少参数 $name", call.line)
         }

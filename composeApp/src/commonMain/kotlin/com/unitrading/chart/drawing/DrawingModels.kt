@@ -225,6 +225,8 @@ data class DrawingStyle(
     val captionWrap: Boolean = true,
     val captionBackground: String? = null,
     val zoneFields: Set<String> = emptySet(),
+    /** Row-major projected ray position. Null preserves the original anchor-based placement. */
+    val rayCaptionSlot: Int? = null,
 )
 
 @Serializable

@@ -248,7 +248,7 @@ public final class Layouts extends JDialog {
                 String date=Instant.ofEpochSecond(Long.parseLong(f[2])).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy年M月d日 HH:mm"));
                 model.addElement(new Item(f[0],f[1],date,Integer.parseInt(f[3])));
                 if(f[0].equals(selected))list.setSelectedIndex(model.size()-1);
-                if(b!=null&&f[1].equals(b.item.revision))changed=false;
+                if(b!=null&&f[0].equals(b.item.title)&&f[1].equals(b.item.revision))changed=false;
             }
             cachedText=text;cachedSession=LayoutTabs.activeSession();indexed=true;name.setText(typed);this.message=changed?"云端已更新，请重新打开或另存":"";renderMenu();
             status.setText(changed?"云端布局已更新或删除，本地图表未改变。请重新加载或另存。":full?" ":message+"    ·    "+model.size()+" / 20");
@@ -326,6 +326,7 @@ public final class Layouts extends JDialog {
         String rev="";
         for(int i=0;i<model.size();i++)if(model.get(i).title.equals(title))rev=model.get(i).revision;
         Binding b=bound.get(tab);
+        if(!creating&&(b==null||!b.item.title.equals(title))){formError.setText("布局已切换，请重新打开");return;}
         if(b!=null&&b.item.title.equals(title)&&!b.item.revision.equals(rev)){formError.setText("云端版本已变化，请另存或重新加载");return;}
 
         if(creating&&!rev.isEmpty()){formError.setText("名称已存在，请使用其他名称");return;}
@@ -349,9 +350,12 @@ public final class Layouts extends JDialog {
             poll.start();reload("已上传并开启自动保存");
         });
     }
-    void choose(boolean delete){
-        var item=list.getSelectedValue();
-        if(item==null){status.setText("请先选中布局");return;}
+    void choose(Item item,boolean delete){
+        // A refresh can leave JList pointing at a different row from the one pressed.
+        if(item==null||!model.contains(item)){status.setText("布局列表已更新，请重新选择");return;}
+        if(token==null||!token.equals(Community.token)||!tab.equals(Live.id())){dispose();return;}
+        Binding original=bound.get(tab);
+        long session=LayoutTabs.activeSession();
         if(delete){
             if(confirm("删除云端布局「"+item.title+"」？"))work(()->new String(call("delete"+item.query(),token,new byte[0]),UTF_8),s->{
               bound.entrySet().removeIf(e->e.getValue().item.title.equals(item.title));sync();reload("已删除");});
@@ -360,23 +364,30 @@ public final class Layouts extends JDialog {
             if (Live.focusTab(other)) dispose();
             else status.setText("此布局已打开，请先完成当前操作再切换");
         }else work(()->Snapshot.decode(call("get"+item.query(),token,new byte[0])),data->{
-            if(!confirm("立即将「"+item.title+"」加载到当前标签页？\n请先保存当前修改。加载会重建图表界面。\n共享视图、全局绘图及工具收藏会同步。"+
+            if(!confirm("立即将「"+item.title+"」加载到当前标签页？\n请先保存当前修改。加载会重建图表界面。\n仅替换当前标签页的视图。全局绘图及工具收藏会同步。"+
              ((data.flags()&1)>0?"\n全局指标收藏和脚本将同步。":"")+((data.flags()&2)>0?"\n全局自选和主题将同步。":"")))return;
+            if(!accepts(tab,item,original,session)){status.setText("布局已改变，请重新选择");return;}
             apply(data,item);
         });
     }
     record Change(java.util.Map<String,byte[]> original, Snapshot.Data next) {}
+    static boolean accepts(String id,Item item,Binding expected,long session){
+        return session>=0 && session==LayoutTabs.activeSession() && id.equals(Live.id()) && bound.get(id)==expected &&
+            bound.entrySet().stream().noneMatch(e->!id.equals(e.getKey())&&e.getValue().item.title.equals(item.title));
+    }
     void apply(Snapshot.Data data,Item item){
+        Binding initial=bound.get(tab);
+        long session=LayoutTabs.activeSession();
         work(()->{
             Live.flush();
-            if(!Live.id().equals(tab))throw new IOException("标签页已改变，请重新打开");
+            if(!accepts(tab,item,initial,session))throw new IOException("标签页已改变，请重新打开");
 
             var original = Snapshot.capture(data.flags());
             var files = Tab.transplant(data.files(),original,tab);
             return new Change(original, new Snapshot.Data(data.flags(),files));
         },next->{
             try{
-                if(!Live.id().equals(tab))throw new IOException("请重新选择标签页");
+                if(!accepts(tab,item,initial,session))throw new IOException("请重新选择标签页");
                 Live.apply(tab,next.original(),next.next());
                 if(item.title.isEmpty())LayoutTabs.closed(tab);else bind(item,data.flags(),false);
                 dispose();
@@ -460,7 +471,7 @@ public final class Layouts extends JDialog {
                 list.setSelectedValue(item,false);
                 var pt=button.getMousePosition();
                 if(pt!=null&&pt.x>button.getWidth()-45){favorite();renderMenu();}
-                else dialog(()->choose(false));
+                else dialog(()->choose(item,false));
             });
             ui.add(menu,button,49);
         }
@@ -539,7 +550,7 @@ public final class Layouts extends JDialog {
             if(busy)return;
             list.setSelectedValue(item,false);
             if(op.equals("star")){favorite();picker.refresh(false);}
-            else dialog(()->choose(op.equals("delete")));
+            else dialog(()->choose(item,op.equals("delete")));
         });
         content.removeAll();content.setLayout(new BorderLayout());content.setOpaque(false);
         content.add(picker);
@@ -609,7 +620,7 @@ public final class Layouts extends JDialog {
         work(()->new String(call((rename?"rename":"copy")+now.query()+"&dest="+URLEncoder.encode(t,UTF_8),token,new byte[0]),UTF_8),rev->{
             if(rename){
                 Binding old=bound.get(tab);
-                if(old!=null && old.item.revision.equals(now.revision))bind(new Item(t,rev,now.date,now.bytes),old.flags,old.auto);
+                if(old!=null && old.item.title.equals(now.title) && old.item.revision.equals(now.revision))bind(new Item(t,rev,now.date,now.bytes),old.flags,old.auto);
                 else {bound.remove(tab);sync();}
                 if(favorites.remove(now.title))favorites.add(t);
             }

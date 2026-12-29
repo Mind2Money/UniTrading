@@ -95,10 +95,13 @@ class PineIndicatorsNineToThirteenTest {
         assertTrue(result.plots[1].displayed)
         assertFalse(result.plots[3].displayed)
         val anchor = script.inputs.single { it.title == "Anchor Period" }
-        val error = assertFailsWith<PineException> {
-            runPine(script, candles, instrument, Timeframe.M1, inputOverrides = mapOf(anchor.key to "Earnings"))
+        // The script explicitly opts into ignore_invalid_symbol. No issuer event
+        // may be invented for a futures contract to start an otherwise empty VWAP.
+        for (period in listOf("Earnings", "Dividends", "Splits")) {
+            val missing = runPine(script, candles, instrument, Timeframe.M1, inputOverrides = mapOf(anchor.key to period))
+            assertTrue(missing.plots[0].values.all { it.isNaN() }, period)
+            assertTrue(missing.logs.single().let { it.level == PineLogLevel.WARNING && "财报" in it.message })
         }
-        assertTrue(error.message.orEmpty().contains("财报"))
         assertTrue(script.inputs.any { it.title == "Hide VWAP on 1D or Above" })
     }
 

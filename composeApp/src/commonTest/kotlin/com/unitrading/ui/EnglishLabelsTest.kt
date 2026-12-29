@@ -25,6 +25,7 @@ class EnglishLabelsTest {
             "拖动调整行情栏宽度" to "Drag to resize the watchlist",
             "成交均价／委托价 6421.50" to "Average fill／Order price 6421.50",
             "回放 · @NQ · 5分钟" to "Replay · @NQ · 5m",
+            "@MNQ · 1周" to "@MNQ · 1W",
         )) {
             assertEquals(en, UiLanguage.ENGLISH.render(zh))
             assertEquals(zh, UiLanguage.CHINESE.render(zh))

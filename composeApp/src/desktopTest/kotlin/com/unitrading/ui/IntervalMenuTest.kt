@@ -12,6 +12,26 @@ import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
 class IntervalMenuTest {
+    @Test fun weeklyPresetIsSelectableBesideDailyAndCanBeStarred() = runDesktopComposeUiTest(width = 780, height = 700) {
+        val selected = mutableStateOf(Timeframe.D1)
+        val favorites = mutableStateListOf(Timeframe.D1)
+        setContent {
+            TradingTheme {
+                IntervalControl(selected.value, { selected.value = it },
+                    IntervalOptions(favorites = favorites, onToggleFavorite = { favorites.add(it) }))
+            }
+        }
+        onNodeWithTag("interval-menu").performClick()
+        onNodeWithTag("interval-option-1440").assertTextEquals("1D")
+        onNodeWithTag("interval-favorite-10080").performClick()
+        onNodeWithTag("interval-filter").performClick()
+        onNodeWithTag("interval-option-10080").assertTextEquals("1W").performClick()
+        onNodeWithTag("interval-inline-10080").assertTextEquals("W")
+        assertEquals(Timeframe.W1, selected.value)
+        onNodeWithTag("interval-inline-1440").performClick()
+        assertEquals(Timeframe.D1, selected.value)
+    }
+
     @Test fun rangePreviewUsesTheExactTickSizeAndNeverRoundsSmallStepsToZero() {
         val quarter = tdv.copy(displayPriceDecimals = 2)
         assertEquals("25.00", rangeDistance(quarter, 100))

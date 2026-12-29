@@ -29,9 +29,23 @@ internal fun DetachedWorkspace(
     floatingOrder: Boolean = false,
     toggleFloatingOrder: (() -> Unit)? = null,
     onTicketOpened: () -> Unit = {},
+    flow: OrderFlowWorkspace? = null,
 ) {
-    var side by remember(id) { mutableStateOf<DetachedSidePanel?>(DetachedSidePanel.MARKET) }
-    var tradeOpen by remember(id) { mutableStateOf(false) }
+    // A flow tab keeps its own panels when moving between the title strip and a window.
+    var side by remember(id, flow) { mutableStateOf(when {
+        flow == null -> DetachedSidePanel.MARKET
+        flow.orderOpen -> DetachedSidePanel.ORDER
+        flow.marketOpen -> DetachedSidePanel.MARKET
+        else -> null
+    }) }
+    var tradeOpen by remember(id, flow) { mutableStateOf(flow?.terminalOpen == true) }
+    if (flow != null) SideEffect {
+        if (flow.detached) {
+            flow.orderOpen = side == DetachedSidePanel.ORDER
+            flow.marketOpen = side == DetachedSidePanel.MARKET
+            flow.terminalOpen = tradeOpen
+        }
+    }
     var enlarged by remember(id, fullscreen) { mutableStateOf(false) }
     fun setTerminalOpen(open: Boolean) {
         onActivate()

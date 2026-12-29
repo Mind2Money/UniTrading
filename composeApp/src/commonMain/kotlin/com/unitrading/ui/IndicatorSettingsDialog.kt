@@ -196,19 +196,22 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
     }
     fun save() {
         if (saving || pineFailure != null) return
-        val pending = candidate ?: return
+        // Preview compilation can rebind the inputs before the next recomposition.
+        // Take the source and its overrides from the same draft at click time.
         val submitted = draft
+        val pending = submitted.toConfig() ?: return
+        val submittedSource = submitted.pineSource ?: DEFAULT_PINE_SOURCE
         val previous = preview
-        val needsBinding = isPine && previewSource != source && draft.pineSource != config.pineSource
+        val needsBinding = isPine && previewSource != submittedSource && submitted.pineSource != config.pineSource
         val pine = isPine && (pending.pineSource != config.pineSource || pending.pineInputs != config.pineInputs)
         savePhase = if (pine) IndicatorSavePhase.CHECKING_PINE else IndicatorSavePhase.SAVING
         scope.launch {
             try {
                 // Saving during debounce must use the submitted source, not a preview still in flight.
                 val next = if (!needsBinding) pending else {
-                    val compiled = try { controller.pineLibrary.compileDraft(source, pineLibraries) }
+                    val compiled = try { controller.pineLibrary.compileDraft(submittedSource, pineLibraries) }
                     catch (bad: PineException) {
-                        pineFailure = if (licensed) "社区指标运行失败" else bad.message
+                        pineFailure = if (submittedSource.startsWith(LICENSED_PINE)) "社区指标运行失败" else bad.message
                         return@launch
                     }
                     submitted.rebindPine(previous, compiled).toConfig() ?: run {
@@ -257,11 +260,16 @@ internal fun IndicatorSettingsDialog(controller: IndicatorController, id: String
                         Spacer(Modifier.width(4.dp))
                         Text("恢复默认", maxLines = 1)
                     }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(dismiss, Modifier.testTag("indicators-cancel"), enabled = !saving) { Text("取消") }
-                    Button(::save, Modifier.testTag("indicators-save"), shape = MaterialTheme.shapes.small,
-                        enabled = candidate != null && !saving && pineFailure == null) {
-                        Text(if (savePhase == IndicatorSavePhase.CHECKING_PINE) "校验中" else "保存")
+                    val saveEnabled = candidate != null && !saving && pineFailure == null
+                    val saveLabel = if (savePhase == IndicatorSavePhase.CHECKING_PINE) "校验中" else "保存"
+                    if (workspaceDialogs) DialogActions(Modifier.weight(1f)) {
+                        DialogCancelButton(dismiss, Modifier.testTag("indicators-cancel"), enabled = !saving) { Text("取消") }
+                        DialogActionButton(::save, Modifier.testTag("indicators-save"), enabled = saveEnabled) { Text(saveLabel) }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(dismiss, Modifier.testTag("indicators-cancel"), enabled = !saving) { Text("取消") }
+                        Button(::save, Modifier.testTag("indicators-save"), shape = MaterialTheme.shapes.small,
+                            enabled = saveEnabled) { Text(saveLabel) }
                     }
                 }
             }) { side ->
@@ -424,11 +432,11 @@ internal fun LineStylePicker(style: IndicatorLineStyle, widthTag: String, patter
                 shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text("线宽 ${if (style.width == 1.4f) "默认" else style.width.toInt().toString()}", maxLines = 1)
             }
-            DropdownMenu(widthOpen, { widthOpen = false }) {
+            WorkspaceDropdown(widthOpen, { widthOpen = false }) {
                 listOf(1f, 1.4f, 2f, 3f, 4f, 5f).forEach { width ->
-                    DropdownMenuItem(text = { Text(if (width == 1.4f) "默认" else "${width.toInt()}") },
+                    WorkspaceMenuItem(text = { Text(if (width == 1.4f) "默认" else "${width.toInt()}") },
                         onClick = { onChange(style.copy(width = width)); widthOpen = false },
-                        modifier = Modifier.testTag("$widthTag-${if (width == 1.4f) "default" else width.toInt()}"))
+                        checked = style.width == width, modifier = Modifier.testTag("$widthTag-${if (width == 1.4f) "default" else width.toInt()}"))
                 }
             }
         }
@@ -438,10 +446,10 @@ internal fun LineStylePicker(style: IndicatorLineStyle, widthTag: String, patter
                 Text("线型 ", maxLines = 1)
                 Text(style.pattern.label, maxLines = 1)
             }
-            DropdownMenu(patternOpen, { patternOpen = false }) {
+            WorkspaceDropdown(patternOpen, { patternOpen = false }) {
                 IndicatorLinePattern.entries.forEach { pattern ->
-                    DropdownMenuItem(text = { Text(pattern.label) }, onClick = { onChange(style.copy(pattern = pattern)); patternOpen = false },
-                        modifier = Modifier.testTag("$patternTag-${pattern.name}"))
+                    WorkspaceMenuItem(text = { Text(pattern.label) }, onClick = { onChange(style.copy(pattern = pattern)); patternOpen = false },
+                        checked = style.pattern == pattern, modifier = Modifier.testTag("$patternTag-${pattern.name}"))
                 }
             }
         }

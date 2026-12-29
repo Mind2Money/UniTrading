@@ -33,8 +33,8 @@ internal fun interface CopyRiskReservation {
     fun validForSend(): Boolean = true
 }
 
-internal const val COPY_RISK_LOCK = "该账户已加入跟单组，移除后才能修改交易风控。暂停跟单不会解除限制。"
-internal const val COPY_ENTRY_LOCK = "跟随账户禁止手动开仓、加仓和反手。可撤单、市价减仓或平仓，手动操作会暂停该账户跟单。"
+internal const val COPY_RISK_LOCK = "该账户已加入复制组，移除后才能修改交易风控。暂停复制不会解除限制。"
+internal const val COPY_ENTRY_LOCK = "跟随账户禁止手动开仓、加仓和反手。可撤单、市价减仓或平仓，手动操作会暂停该账户复制。"
 
 /**
  * A manual exit must remain an exit on the latest snapshot. A new resting order on these net

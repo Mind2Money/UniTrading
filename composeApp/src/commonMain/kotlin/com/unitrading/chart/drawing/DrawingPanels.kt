@@ -1,5 +1,7 @@
 package com.unitrading.chart.drawing
 
+import com.unitrading.ui.WorkspaceDropdown
+import com.unitrading.ui.WorkspaceMenuItem
 import com.unitrading.ui.PercentSlider
 import com.unitrading.app.canAlert
 import com.unitrading.broker.Instrument
@@ -93,7 +95,7 @@ private fun ColorButton(label: String, hex: String?, tag: String, opacity: Float
         Box(Modifier.size(32.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { open = true }.testTag(tag).semantics { contentDescription = language.render(label) }, contentAlignment = Alignment.Center) {
             Box(Modifier.size(20.dp).background(color ?: Color.Transparent, CircleShape).border(1.dp, MaterialTheme.colorScheme.outline, CircleShape))
         }
-        DropdownMenu(open, { open = false }) {
+        WorkspaceDropdown(open, { open = false }) {
             SwatchPalette(hex?.take(7), tag, { onColor(it + hex.orEmpty().drop(7)); open = false }, { custom = true })
             if (onOpacity != null && opacity != null) {
                 Box(Modifier.width(244.dp).padding(horizontal = 10.dp)) {
@@ -116,7 +118,7 @@ private fun MenuButton(label: String, tag: String, content: @Composable (close: 
     var open by remember { mutableStateOf(false) }
     Box {
         Box(Modifier.heightIn(min = 32.dp).widthIn(min = 32.dp).clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { open = true }.testTag(tag).semantics { contentDescription = language.render(label) }, contentAlignment = Alignment.Center) { button() }
-        DropdownMenu(open, { open = false }) { content { open = false } }
+        WorkspaceDropdown(open, { open = false }) { content { open = false } }
     }
 }
 
@@ -174,12 +176,12 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
                     if (d.tool.hasText || d.tool == DrawingTool.TABLE) ColorButton("文字颜色", d.style.textColor ?: d.style.color, "drawing-bar-text") { hex -> style { copy(textColor = hex) } }
                     MenuButton("线宽", "drawing-bar-width", { close ->
                         listOf(1f, 2f, 3f, 4f).forEach { width ->
-                            DropdownMenuItem(text = { Text("${width.roundToInt()} px") }, onClick = { style { copy(width = width) }; close() }, modifier = Modifier.testTag("drawing-width-${width.roundToInt()}"))
+                            WorkspaceMenuItem(text = { Text("${width.roundToInt()} px") }, onClick = { style { copy(width = width) }; close() }, checked = d.style.width == width, modifier = Modifier.testTag("drawing-width-${width.roundToInt()}"))
                         }
                     }) { Text("${d.style.width.roundToInt()}px", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 4.dp)) }
                     MenuButton("线型", "drawing-bar-dash", { close ->
                         DrawingDash.entries.forEach { dash ->
-                            DropdownMenuItem(text = { Text(dash.label) }, onClick = { style { copy(dash = dash) }; close() }, modifier = Modifier.testTag("drawing-dash-${dash.name}"))
+                            WorkspaceMenuItem(text = { Text(dash.label) }, onClick = { style { copy(dash = dash) }; close() }, checked = d.style.dash == dash, modifier = Modifier.testTag("drawing-dash-${dash.name}"))
                         }
                     }) { Text(d.style.dash.label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 4.dp)) }
                     if (d.tool.hasText) ActionIcon(AppIcons.Edit, "编辑文字", "drawing-bar-edit", button, iconSize = 18.dp) { drawings.openText(d.id) }

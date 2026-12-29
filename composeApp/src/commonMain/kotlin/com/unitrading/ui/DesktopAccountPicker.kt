@@ -97,10 +97,12 @@ internal fun DesktopAccountPicker(
     var open by remember(active, accountId, enabled) { mutableStateOf(false) }
     val colors = TradingColors
     val env = active.descriptor.environment
-    val shape = RoundedCornerShape(9.dp)
+    val toolbar = desktopReview || LocalTabletWorkspace.current
+    val shape = if (toolbar) MaterialTheme.shapes.small else RoundedCornerShape(9.dp)
+    val height = if (toolbar) chartToolHeight() else 39.dp
     fun close() { open = false; state.edit = null }
     Box(modifier.guideAnchor(GuideTarget.ACCOUNT)) {
-        Row(Modifier.widthIn(max = 280.dp).height(39.dp).clip(shape).background(colors.Surface)
+        Row(Modifier.widthIn(max = 280.dp).height(height).clip(shape).background(colors.Surface)
             .border(1.dp, if (open) colors.Accent else colors.Border, shape)
             .testTag("quick-account-picker").clickable(enabled, role = Role.Button) { state.edit = null; open = true }
             .padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically,

@@ -529,7 +529,7 @@ class CopyLifecycleEngineTest {
         repeat(2) { link.step() }
         a.fill(0)
         repeat(2) { link.step() }
-        val rows = audits.filter { it.startsWith("跟单耗时") }
+        val rows = audits.filter { it.startsWith("复制耗时") }
         assertEquals(2, rows.size)
         for (row in rows) {
             for (label in listOf("主成交", "本机首见", "入队", "提交通道", "受理回报", "跟随成交",

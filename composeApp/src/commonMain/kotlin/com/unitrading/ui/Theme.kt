@@ -12,6 +12,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.unitrading.app.ThemeColor
 import com.unitrading.app.ThemeColor.*
 
 data class TradingPalette(
@@ -121,6 +122,19 @@ fun themePalette(settings: com.unitrading.app.ThemeSettings, systemDark: Boolean
 internal val LocalTradingPalette = androidx.compose.runtime.staticCompositionLocalOf { themePalette(com.unitrading.app.ThemeSettings()) }
 val TradingColors: TradingPalette @Composable get() = LocalTradingPalette.current
 
+/** The active chart and its order flow share the workspace's candle overrides. */
+@Composable
+internal fun rememberChartPalette(candleColors: Map<String, String>): TradingPalette {
+    val palette = TradingColors
+    return remember(palette, candleColors) {
+        if (candleColors.isEmpty()) return@remember palette
+        fun part(role: ThemeColor) = com.unitrading.chart.parseHexColor(candleColors[role.name]) ?: palette.color(role)
+        palette.copy(UpBody = part(ThemeColor.UP), DownBody = part(ThemeColor.DOWN),
+            UpBorder = part(ThemeColor.UP_BORDER), DownBorder = part(ThemeColor.DOWN_BORDER),
+            UpWick = part(ThemeColor.UP_WICK), DownWick = part(ThemeColor.DOWN_WICK))
+    }
+}
+
 fun TradingPalette.pnl(value: Long?): Color = when { value == null || value == 0L -> Ink; value > 0 -> Profit; else -> Loss }
 
 /** Amber between profit and loss. The palette has no role for it, so it follows the panel's brightness. */
@@ -205,7 +219,14 @@ fun TradingTheme(settings: com.unitrading.app.ThemeSettings = com.unitrading.app
             labelMedium = type(body - 1, body + 5, FontWeight.Medium),
             labelSmall = type((body - 2).coerceAtLeast(11), body + 4, FontWeight.Medium))
     }
-    androidx.compose.runtime.CompositionLocalProvider(LocalTradingPalette provides palette) {
+    // Resolve this once on the application window, before an anchored popup or IME
+    // can change the constraints seen by a nested form.
+    val tabletHost = !desktop && with(androidx.compose.ui.platform.LocalDensity.current) {
+        val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+        minOf(window.width, window.height).toDp() >= 600.dp
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalTradingPalette provides palette,
+        LocalTabletDialogHost provides tabletHost) {
         MaterialTheme(scheme, shapes = if (desktop) DesktopShapes else TradingShapes, typography = typography, content = content)
     }
 }

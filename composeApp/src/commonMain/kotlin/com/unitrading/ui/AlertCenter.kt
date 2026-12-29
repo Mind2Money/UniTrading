@@ -174,7 +174,7 @@ internal fun AlertCenter(controller: AlertController, entry: AlertEntry, player:
             @Composable fun tab(label: String, tag: String, count: Int, past: Boolean) {
                 val active = history == past
                 val color = if (active) c.Accent else c.Muted
-                Column(Modifier.testTag(tag).selectable(active, role = Role.Tab) { history = past }.drawBehind {
+                Column(Modifier.testTag(tag).menuFeedback(enabled = !active).selectable(active, role = Role.Tab) { history = past }.drawBehind {
                     if (active) drawLine(color, Offset(0f, size.height - 1.dp.toPx()), Offset(size.width, size.height - 1.dp.toPx()), 2.dp.toPx())
                 }) {
                     Row(Modifier.height(48.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,

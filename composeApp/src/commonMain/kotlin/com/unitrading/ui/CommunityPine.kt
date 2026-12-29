@@ -122,6 +122,14 @@ internal class CommunityPine(
 }
 
 @Composable
+private fun PineRemoval(confirm: Boolean, enabled: Boolean, label: String, click: () -> Unit) {
+    if (!workspaceDialogs) TextButton(click, enabled = enabled) { Text(label) }
+    else if (confirm) DialogActionButton(click, enabled = enabled, danger = true) { Text(label) }
+    else TextButton(click, Modifier.dialogButtonSize(false), enabled = enabled,
+        colors = ButtonDefaults.textButtonColors(contentColor = TradingColors.Loss)) { Text(label) }
+}
+
+@Composable
 internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndicator>, query: String,
     draft: String, chartFull: Boolean, enabled: Boolean, login: () -> Unit, onQuery: (String) -> Unit = {}, add: (String) -> Unit) {
     val en = LocalLanguage.current == UiLanguage.ENGLISH
@@ -292,7 +300,10 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                             if (published.access == "invite") selected=published
                             status=t("已发布","Published")
                         }
-                    },Modifier.testTag("pine-publish"),shape = RoundedCornerShape(8.dp),enabled=ready && mode.isNotEmpty()) {
+                    }, Modifier.testTag("pine-publish").dialogButtonSize(),
+                        shape = if (workspaceDialogs) dialogButtonShape else RoundedCornerShape(8.dp),
+                        colors = if (workspaceDialogs) brandButtonColors() else ButtonDefaults.buttonColors(),
+                        enabled=ready && mode.isNotEmpty()) {
                         Text(when {
                             mode == "open" -> t("确认公开源码","Publish source")
                             detailedReview && mode == "protected" -> t("确认加密发布","Publish protected")
@@ -324,12 +335,15 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                             }
                         },
                             Modifier.testTag("pine-use"),shape = RoundedCornerShape(8.dp),enabled=ready && !chartFull && (item.access != "invite" || item.mine || item.allowed)) { Text(t("添加到图表","Add to chart")) }
-                        else TextButton({ deleting=false }) { Text(t("取消","Cancel")) }
-                        if (item.mine) TextButton({
+                        else if (workspaceDialogs) {
+                            DialogCancelButton({ deleting=false }) { Text(t("取消","Cancel")) }
+                            Spacer(Modifier.width(10.dp))
+                        } else TextButton({ deleting=false }) { Text(t("取消","Cancel")) }
+                        if (item.mine) PineRemoval(deleting, ready, if (deleting) t("确认撤回","Confirm") else t("撤回","Remove")) {
                             if (!deleting) deleting=true else work { id ->
                                 api.remove(id,item); entries=entries-item; reset()
                             }
-                        },enabled=ready) { Text(if (deleting) t("确认撤回","Confirm") else t("撤回","Remove")) }
+                        }
                     }
                     if (item.access == "invite" && item.mine && !deleting) {
                         HorizontalDivider(Modifier.padding(vertical=10.dp),color=TradingColors.Border)
@@ -346,7 +360,9 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                             api.change(id,item,username,days.toInt())
                             username=""; revoke=""; members=api.members(id,item)
                             status=t("授权已更新","Access updated")
-                        } },Modifier.testTag("pine-grant"),enabled=ready && username.isNotBlank() && (days.toIntOrNull() ?: -1) in 0..3650) {
+                        } }, Modifier.testTag("pine-grant").dialogButtonSize(), shape = dialogButtonShape,
+                            colors = if (workspaceDialogs) brandButtonColors() else ButtonDefaults.buttonColors(),
+                            enabled=ready && username.isNotBlank() && (days.toIntOrNull() ?: -1) in 0..3650) {
                             Text(t("添加或更新授权","Grant or update"))
                         }
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max=240.dp)) {
@@ -362,13 +378,14 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                                         Text(expiry,style=MaterialTheme.typography.bodySmall,color=TradingColors.Muted)
                                     }
                                     TextButton({ username=member.username; revoke="" },enabled=ready) { Text(t("修改","Edit")) }
-                                    TextButton({
+                                    val confirming = revoke == member.username
+                                    PineRemoval(confirming, ready, if (confirming) t("确认撤销","Confirm") else t("撤销","Revoke")) {
                                         if (revoke != member.username) revoke=member.username
                                         else work { id ->
                                             api.change(id,item,member.username,null)
                                             revoke=""; members=members-member
                                         }
-                                    },enabled=ready) { Text(if (revoke == member.username) t("确认撤销","Confirm") else t("撤销","Revoke")) }
+                                    }
                                 }
                             }
                         }
@@ -408,10 +425,10 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                                 Text(if (access.isEmpty()) t("全部类型","All types") else accessLabel(access))
                                 Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp))
                             }
-                            DropdownMenu(menu, { menu = false }) {
-                                for (option in listOf("", "open", "protected", "invite")) DropdownMenuItem(
+                            WorkspaceDropdown(menu, { menu = false }) {
+                                for (option in listOf("", "open", "protected", "invite")) WorkspaceMenuItem(
                                     text = { Text(if (option.isEmpty()) t("全部类型","All types") else accessLabel(option)) },
-                                    modifier = Modifier.testTag("pine-filter-$option"), onClick = { access = option; menu = false })
+                                    checked = access == option, modifier = Modifier.testTag("pine-filter-$option"), onClick = { access = option; menu = false })
                             }
                         }
                         Box {
@@ -420,10 +437,10 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
                                 Text(if (mineOnly) t("仅看我的","Mine") else t("全部作者","All authors"))
                                 Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp))
                             }
-                            DropdownMenu(menu, { menu = false }) {
-                                for (mine in listOf(false, true)) DropdownMenuItem(
+                            WorkspaceDropdown(menu, { menu = false }) {
+                                for (mine in listOf(false, true)) WorkspaceMenuItem(
                                     text = { Text(if (mine) t("仅看我的","Mine") else t("全部作者","All authors")) },
-                                    onClick = { mineOnly = mine; menu = false })
+                                    checked = mineOnly == mine, onClick = { mineOnly = mine; menu = false })
                             }
                         }
                         Spacer(Modifier.weight(1f))

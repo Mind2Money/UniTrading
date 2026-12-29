@@ -6,7 +6,7 @@ private val words = Regex("[一-鿿]+")
 private val removeItems = Regex("""移除 (\d+) 个(指标|绘图)""")
 private val orderPanel = Regex("""以 (.+) 打开下单面板""")
 private val horizontalLine = Regex("""在 (.+) 画水平线""")
-private val interval = Regex("""(\d+)(秒|分钟|分|小时|天)""")
+private val interval = Regex("""(\d+)(秒|分钟|分|小时|天|周)""")
 private val oneContract = Regex("""(?<![\d.])1 张""")
 private val chartCacheLimit = Regex("""每个品种、周期和时段最多 (\d+) 根""")
 private val stepLabel = Regex("""(\d+[smhd])/步""")
@@ -27,6 +27,7 @@ internal fun englishLabel(text: String): String {
             "秒" -> "s"
             "小时" -> "h"
             "天" -> "d"
+            "周" -> "W"
             else -> "m"
         }
     }
@@ -133,6 +134,9 @@ private fun populate(addLabels: (String) -> Unit) {
 按下单面板的数量市价买入当前合约。|Buy the current contract at market using the order panel quantity.
 按下单面板的数量市价卖出当前合约。|Sell the current contract at market using the order panel quantity.
 买一挂买|Join bid
+重新核对当前 K 线|Recheck selected bar
+重新核对当日 K 线|Recheck trading day
+重新核对可见 K 线|Recheck visible bars
 卖一挂卖|Join ask
 按当前最优买价提交限价买单。|Place a buy limit at the current best bid.
 按当前最优卖价提交限价卖单。|Place a sell limit at the current best ask.
@@ -270,6 +274,13 @@ Pine 性能|Pine performance
 首次计算|First run
 最近计算|Latest run
 历史根数|History bars
+计算 P95|P95 time
+调度与准备|Queue & prep
+主图 / 请求|Chart / target
+目标缓存命中率|Target hit rate
+累计淘汰|Evictions
+本次分配|Allocated
+P95 取最近 64 次计算，主图和请求显示本次执行根数。|P95 uses up to 64 runs. Chart / target shows bars evaluated in the latest run.
 跨周期请求|Timeframe requests
 运行出错|Error
 后台运行|Hidden · running
@@ -277,6 +288,11 @@ Pine 性能|Pine performance
 运行中|Running
 正在计算历史数据|Calculating history
 搜索参数或分组|Search fields or groups
+检查并转换 v5|Check and convert v5
+恢复 v5 原稿|Restore v5 draft
+已转换为 Pine v6 并通过编译。请检查后添加到图表。|Converted to Pine v6 and compiled. Review the draft before adding it to your chart.
+已按 Pine v5 兼容模式编译。请复核以下差异后添加到图表。|Compiled in Pine v5 compatibility mode. Review the differences before adding it to your chart.
+Pine v5 转换失败，已保留原稿。|Could not convert Pine v5. Your draft has been kept.
 计算历史根数|Bars to calculate
 仅看已修改|Modified only
 本页没有已修改项|No changes on this tab
@@ -311,6 +327,7 @@ TL 订单记录|TL order history
 TL 账户与订单|TL account & orders
 TP 止盈|TP Take profit
 Traders Launch 账户|Traders Launch account
+图表 K 线缓存|Chart candle cache
 Tradovate 图表 K 线缓存|Tradovate chart cache
 Tradovate 的平仓请求本身也会撤掉该合约的挂单|Tradovate also cancels orders for that contract when flattening
 UTC / 雷克雅未克|UTC / Reykjavik
@@ -1202,6 +1219,7 @@ SL 盈亏|SL P/L
 多选时|When selecting multiple symbols
 大循环|Supercycle
 天|days
+周|week
 失败|Failed
 头肩形态|Head and shoulders
 头部|Head
@@ -1922,6 +1940,7 @@ SL 盈亏|SL P/L
 显示|Show
 显示中点|Show midpoint
 显示买卖价|Show bid and ask
+显示 Bid / Ask|Show Bid / Ask
 显示交易日分割线|Show session dividers
 显示价格|Show prices
 显示价格标签|Show price labels

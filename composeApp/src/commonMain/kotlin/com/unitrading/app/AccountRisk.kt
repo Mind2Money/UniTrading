@@ -379,10 +379,10 @@ internal class AccountRiskController(
         val key = broker.descriptor.id to id
         val rule = rule(broker, id)
         return when {
-            session.account.readOnly -> "只读账户无法加入跟单"
+            session.account.readOnly -> "只读账户无法加入复制组"
             session.state.value.accountId != id -> "账户已变化，请重新核对"
             key in manualWrites.value || key in bulkTargets.value -> "账户指令尚未处理完毕"
-            frozen(broker, id) -> "风控冻结期间无法加入或恢复跟单"
+            frozen(broker, id) -> "风控冻结期间无法加入复制组或恢复复制"
             else -> restriction(broker, session) ?: when {
                 follower && (rule.cooldown != null || rule.brackets.enabled || rule.orderLimits.maxLots != null ||
                     rule.orderLimits.blockedSymbols.isNotEmpty() || pnlRule(broker, id)?.limits != null) ->
@@ -402,7 +402,7 @@ internal class AccountRiskController(
         if (check is RiskCheck.Place) {
             val room = policy.room(broker, session, check.request) ?: return null
             if (check.request.lotsHundredths > room && !newOrderExposure(session.state.value, broker.capabilities.hedging, check.request).reduces)
-                return "超过跟单组剩余可开额度，请减少手数。"
+                return "超过复制组剩余可开额度，请减少手数。"
         }
         return null
     }
@@ -865,7 +865,7 @@ internal class AccountRiskController(
         val context = currentCoroutineContext()
         if (context[CopyOrderOrigin.Key] != null) {
             if (context[CopyWriteFence]?.allowsSend() == false)
-                return TradeResult(false, "跟单已暂停或交易状态已变化", outcome = CommandOutcome.NOT_SENT)
+                return TradeResult(false, "复制已暂停或交易状态已变化", outcome = CommandOutcome.NOT_SENT)
             return dispatch()
         }
         if (copyPolicy.value == null && ready == null) return dispatch()
@@ -874,7 +874,7 @@ internal class AccountRiskController(
         // Keep the policy decision and the pending-write marker atomic with a new binding.
         storageMutex.withLock {
             if (ready?.invoke() == false)
-                return TradeResult(false, "跟单组或账户已变化，请重新核对", outcome = CommandOutcome.NOT_SENT)
+                return TradeResult(false, "复制组或账户已变化，请重新核对", outcome = CommandOutcome.NOT_SENT)
             val policy = copyPolicy.value
             if (policy != null) {
                 follower = policy.isFollower(broker, raw.account.id)
@@ -887,7 +887,7 @@ internal class AccountRiskController(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        return TradeResult(false, e.message ?: "无法核对跟单组额度，请稍后重试。")
+                        return TradeResult(false, e.message ?: "无法核对复制组额度，请稍后重试。")
                     }
                 }
             }
@@ -947,7 +947,7 @@ internal class AccountRiskController(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    return TradeResult(false, e.message ?: "无法核对跟单额度", outcome = CommandOutcome.NOT_SENT)
+                    return TradeResult(false, e.message ?: "无法核对复制额度", outcome = CommandOutcome.NOT_SENT)
                 }
             } else null
             return commands(broker, account.id).withLock {

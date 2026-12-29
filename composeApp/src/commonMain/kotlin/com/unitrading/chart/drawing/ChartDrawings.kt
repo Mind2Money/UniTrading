@@ -293,6 +293,9 @@ class ChartDrawings internal constructor(
     internal fun setEditingBarPosition(x: Float, y: Float) {
         if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(editingBarPosition = DrawingToolbarPosition(x, y)) }
     }
+    internal fun resetFavoritePosition() {
+        defaultsLibrary.updatePrefs { it.copy(favoritesWorkspacePosition = null, favoritesChartOffset = null) }
+    }
     internal fun setFavoriteWorkspacePosition(x: Float, y: Float) {
         if (x.isFinite() && y.isFinite()) defaultsLibrary.updatePrefs { it.copy(favoritesWorkspacePosition = DrawingToolbarPosition(x, y)) }
     }

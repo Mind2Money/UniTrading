@@ -126,6 +126,8 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
         return null
     }
 
+    internal fun orderFlowStore(): SnapshotStore = chartStore("order-flow-preferences")
+
     private fun chartStore(id: String): SnapshotStore {
         val files = workspace.files
         val safeId = id.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
@@ -176,6 +178,7 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     internal val accountRisk by lazy { AccountRiskController(store) }
     internal val analyticsCache by lazy { AnalyticsTradeCache(store) }
     internal var replayHistoryArchive: ReplayHistoryArchive? = null
+    internal val pineHistory by lazy { com.unitrading.chart.pine.PineHistoryArchive(replayStore) }
     internal val replayHistory by lazy { ReplayHistoryCache(replayStore, replayHistoryArchive) }
     internal val helpProgress by lazy { HelpProgress(store) }
     internal val replayRecords by lazy { ReplayRecords(store) }
@@ -193,7 +196,9 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     }
     val registry = BrokerRegistry(brokers + additionalPlugins)
     val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = candleCacheSettings.cacheStore,
-        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value }, automaticHistoryLimit = automaticHistoryLimit,
+        chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value },
+        rithmicCacheSize = { candleCacheSettings.sizeFor(CandleCacheProvider.RITHMIC).value },
+        automaticHistoryLimit = automaticHistoryLimit,
         verifiedFillFeeItemsHost = verifiedFillFeeItemsHost, budgetSnapshots = store)
     private val candleReset = Mutex()
     internal val candleResetRevision = MutableStateFlow(CandleResetRevision())

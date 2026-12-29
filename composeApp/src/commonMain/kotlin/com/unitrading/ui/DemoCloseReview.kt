@@ -60,7 +60,7 @@ internal fun DemoCloseReview(p: Position, spec: Instrument, quote: Quote?, accou
             },
             confirmButton = {
                 Button(onClick = { if (qty != null) onConfirm(qty) }, enabled = !busy && qty != null && exit != null,
-                    modifier = Modifier.testTag("confirm-action").reviewConfirmation(),
+                    modifier = Modifier.testTag("confirm-action").reviewConfirmation().dialogButtonSize(), shape = dialogButtonShape,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
                     Text(reviewText("确认平仓", "Close position"))
                 }

@@ -20,6 +20,8 @@ interface BrokerPlugin {
     val accounts: List<AccountInfo>
     val catalog: StateFlow<BrokerCatalog>
     val market: StateFlow<MarketSnapshot>
+    /** Opt-in, read-only exchange prints. Independent of account fills, charts and depth. */
+    val marketData: com.unitrading.broker.marketdata.MarketDataSource? get() = null
     /** Individual updates when available. Other plugins use the existing market snapshot. */
     val quoteEvents: kotlinx.coroutines.flow.SharedFlow<QuoteEvent>? get() = null
     /** A quote socket can disconnect while the account session remains online. */

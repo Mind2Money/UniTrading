@@ -1,5 +1,13 @@
 package com.unitrading.chart.pine
 
+// A historical snapshot cannot replay side effects or fix a mark whose offset
+// pointed beyond the old right edge. Include positional and named offsets.
+internal fun pineRequiresFreshHistory(name: String, args: List<String>): Boolean = when (name) {
+    "alert", "math.random" -> true
+    "barcolor", "bgcolor", "plotshape", "plotchar", "plotarrow" -> "offset" in args
+    else -> name.startsWith("log.")
+}
+
 /** Qualifier strength follows Pine's const < input < simple < series hierarchy. */
 internal enum class Qualifier { CONST, INPUT, SIMPLE, SERIES }
 private data class Qualification(
@@ -77,7 +85,9 @@ internal data class PineTypeAnalysis(val arrayTypes: Map<String, String>, val bo
     val integerHistoryOffsets: Set<String>, val integerPlotOffsets: Set<String>, val tupleTypes: Map<String, PineSecurityType.Tuple>,
     val runtimeVariables: Int, val numericVariables: Map<String, Set<String>>,
     val localHistoryVariables: Map<String, Set<String>>, val staticRequestCaptures: Map<String, PineSecurityCapturePlan>,
-    val taCalls: Map<String, PineTaCallOptions>, val drawingLine: Int?, val usesRequestBarLimit: Boolean)
+    val taCalls: Map<String, PineTaCallOptions>, val drawingLine: Int?, val usesRequestBarLimit: Boolean,
+    val usesWallClock: Boolean, val usesRightEdge: Boolean, val usesChartViewport: Boolean, val usesChartType: Boolean,
+    val usesIntrabarContext: Boolean)
 
 internal data class PineResolvedCall(
     val name: String, val arguments: List<String>, val function: PineStmt.Function? = null,
@@ -131,6 +141,12 @@ internal class PineTypeChecker(
     private var usesFootprint = false
     private var usesRequestBarLimit = false
     private var drawingLine: Int? = null
+    private var usesWallClock = false
+    private var usesRightEdge = false
+    private var usesChartViewport = false
+    private var usesChartType = false
+    private var usesIntrabarContext = false
+    private var checkingDefinition = false
     private val activeFunctions = mutableSetOf<Int>()
     private var activeLibraryExports = 0
     private var changed = false
@@ -168,14 +184,36 @@ internal class PineTypeChecker(
             securityTypes.toMap(), callBindings.toMap(), usesMatrixRows, usesFootprint, securityCaptures.toMap(),
             integerHistoryOffsets.toSet(), integerPlotOffsets.toSet(), tupleTypes.toMap(), variablesByRuntimeScope.values.sum(),
             numericVariables.toMap(), localHistoryVariables.mapValues { it.value.toSet() }, staticRequestCaptures.toMap(),
-            taCalls.toMap(), drawingLine, usesRequestBarLimit)
+            taCalls.toMap(), drawingLine, usesRequestBarLimit, usesWallClock, usesRightEdge, usesChartViewport, usesChartType,
+            usesIntrabarContext)
+    }
+
+    // Uncalled function bodies and type declarations must still type-check. Their defaults are
+    // evaluated in global scope at call sites, so the scope path alone cannot identify a live read.
+    private inline fun <T> definitionOnly(block: () -> T): T {
+        val old = checkingDefinition
+        checkingDefinition = true
+        return try { block() } finally { checkingDefinition = old }
+    }
+
+    private fun observeContext(path: String) {
+        if (!checking || checkingDefinition) return
+        when (path) {
+            "timenow" -> usesWallClock = true
+            "last_bar_index", "last_bar_time" -> usesRightEdge = true
+            in pineChartViewportNames -> usesChartViewport = true
+            in pineChartTypeNames -> usesChartType = true
+            // Only isfirst is fixed by the validated beginning of the sample.
+            else -> if (path.startsWith("barstate.") && path != "barstate.isfirst") usesIntrabarContext = true
+        }
     }
 
     private fun report(message: String, line: Int) { if (checking) throw PineException(message, line) }
-    private fun accepts(expected: String, actual: ValueType): Boolean = expected == "unknown" || actual.kind == "unknown" || actual.kind == expected ||
-        expected == "float" && actual.kind == "int" || actual.kind == "na" && expected !in setOf("bool", "void")
+    private fun accepts(expected: String, actual: ValueType, line: Int): Boolean = expected == "unknown" || actual.kind == "unknown" || actual.kind == expected ||
+        expected == "float" && actual.kind == "int" || actual.kind == "na" && expected !in setOf("bool", "void") ||
+        program.legacyAt(line) && expected == "bool" && actual.numericOrNa
     private fun requireType(actual: ValueType, expected: String, line: Int, label: String) {
-        if (!accepts(expected, actual)) report("$label 需要 $expected 类型，实际为 ${actual.kind}", line)
+        if (!accepts(expected, actual, line)) report("$label 需要 $expected 类型，实际为 ${actual.kind}", line)
     }
     private fun requireNumeric(actual: ValueType, line: Int, label: String) {
         if (actual.kind !in setOf("int", "float", "na", "unknown")) report("$label 需要数值，实际为 ${actual.kind}", line)
@@ -215,14 +253,14 @@ internal class PineTypeChecker(
         return type(kind, qualification)
     }
 
-    private fun acceptsBuiltin(actual: ValueType, expected: PineArgumentContract): Boolean =
-        expected.kinds.any { kind -> accepts(kind, actual) || kind.endsWith("<>") && actual.kind.startsWith(kind.dropLast(1)) }
+    private fun acceptsBuiltin(actual: ValueType, expected: PineArgumentContract, line: Int): Boolean =
+        expected.kinds.any { kind -> accepts(kind, actual, line) || kind.endsWith("<>") && actual.kind.startsWith(kind.dropLast(1)) }
 
     private fun requireBuiltinArguments(name: String, args: Map<String, ValueType>, line: Int) {
         for ((parameter, actual) in args) {
             val contract = pineBuiltinArgumentContract(name, parameter) ?: continue
             val label = "$name 的 $parameter"
-            if (!acceptsBuiltin(actual, contract))
+            if (!acceptsBuiltin(actual, contract, line))
                 report("$label 需要 ${contract.kinds.joinToString(" 或 ")} 类型，实际为 ${actual.kind}", line)
             requireQualifier(actual, contract.limit, line, label)
         }
@@ -258,8 +296,8 @@ internal class PineTypeChecker(
     private fun merged(a: ValueType, b: ValueType, line: Int): ValueType {
         val q = stronger(a, b)
         if (a.kind == "unknown" || b.kind == "unknown") return ValueType("unknown", q)
-        if (a.kind == "na" && b.kind != "bool") return b.with(q)
-        if (b.kind == "na" && a.kind != "bool") return a.with(q)
+        if (a.kind == "na" && (program.legacyAt(line) || b.kind != "bool")) return b.with(q)
+        if (b.kind == "na" && (program.legacyAt(line) || a.kind != "bool")) return a.with(q)
         if (a.kind == b.kind && a.kind == "tuple") {
             if (a.items.size != b.items.size) { report("不同分支的元组长度必须一致", line); return ValueType("unknown", q) }
             return ValueType("tuple", q, a.items.zip(b.items) { x, y -> merged(x, y, line) })
@@ -278,6 +316,7 @@ internal class PineTypeChecker(
             is PineStmt.Declare -> {
                 val initial = expression(statement.initializer, scope, flow)
                 if (checking && "/definition:" !in scope.path) {
+                    if (statement.intrabar) usesIntrabarContext = true
                     statement.numericInitializer = statement.numericInitializer != false && initial.numericOrNa
                 }
                 val specified = statement.declaredType
@@ -368,7 +407,7 @@ internal class PineTypeChecker(
                     local.variables[parameter.name] = TypeVariable(parameter.name, "${local.path}:${parameter.name}",
                         value, null, true, exportedParameter = statement.exported)
                 }
-                analyzeFunction(statement, local, Qualification(), resultUsed = false, statement.line)
+                definitionOnly { analyzeFunction(statement, local, Qualification(), resultUsed = false, statement.line) }
                 ValueType("void")
             }
             is PineStmt.Enum -> ValueType("void")
@@ -383,7 +422,8 @@ internal class PineTypeChecker(
                             it is PineExpr.Unary && it.operator in setOf("-", "+") && it.value is PineExpr.Literal
                         val builtin = it is PineExpr.Name && (it.path in pineMarketNames || it.path in pineConstants || it.path == "na")
                         if (!literal && !builtin) report("字段 ${field.name} 的默认值需要字面量或内置变量", field.line)
-                        requireType(expression(it, scope, flow), field.type, field.line, "字段 ${field.name}")
+                        val default = definitionOnly { expression(it, scope, flow) }
+                        requireType(default, field.type, field.line, "字段 ${field.name}")
                     }
                 }
                 ValueType("void")
@@ -480,7 +520,10 @@ internal class PineTypeChecker(
             else -> type("unknown")
         }
         is PineExpr.ColorLiteral -> type("color")
-        is PineExpr.Name -> name(expr.path, scope, expr.line)
+        is PineExpr.Name -> {
+            observeContext(expr.path)
+            name(expr.path, scope, expr.line)
+        }
         is PineExpr.Field -> field(expression(expr.receiver, scope, flow), expr.name, expr.line)
         is PineExpr.Unary -> {
             val value = expression(expr.value, scope, flow)
@@ -494,6 +537,10 @@ internal class PineTypeChecker(
             val left = expression(expr.left, scope, flow); val right = expression(expr.right, scope, flow)
             if (checking && "/definition:" !in scope.path && expr.operator != "and" && expr.operator != "or") {
                 expr.numericOperands = expr.numericOperands != false && left.numericOrNa && right.numericOrNa
+                if (program.legacyAt(expr.line) && expr.operator == "/") {
+                    expr.v5IntegerDivision = expr.v5IntegerDivision != false && left.kind == "int" && right.kind == "int" &&
+                        left.qualifier == Qualifier.CONST && right.qualifier == Qualifier.CONST
+                }
             }
             val q = stronger(left, right)
             if (left.kind == "display" && right.kind == "display" && expr.operator in setOf("+", "-")) type("display", q)
@@ -533,10 +580,10 @@ internal class PineTypeChecker(
             if (checking && it.kind == "bool") booleanConditionals.add("${scope.path}:${expr.line}")
         }
         is PineExpr.History -> {
-            if (expr.value is PineExpr.Literal || expr.value is PineExpr.ColorLiteral)
+            if (!program.legacyAt(expr.line) && (expr.value is PineExpr.Literal || expr.value is PineExpr.ColorLiteral))
                 report("Pine v6 不允许直接引用字面量的历史", expr.line)
-            if (expr.value is PineExpr.Field || expr.value is PineExpr.Name && '.' in expr.value.path &&
-                scope.find(expr.value.path.substringBefore('.'))?.type?.kind in userTypes)
+            if (!program.legacyAt(expr.line) && (expr.value is PineExpr.Field || expr.value is PineExpr.Name && '.' in expr.value.path &&
+                scope.find(expr.value.path.substringBefore('.'))?.type?.kind in userTypes))
                 report("Pine v6 不允许直接引用自定义对象字段的历史", expr.line)
             val offset = expression(expr.offset, scope, flow); requireType(offset, "int", expr.line, "历史偏移")
             if (checking) {
@@ -576,6 +623,9 @@ internal class PineTypeChecker(
         if (path in pineSeriesBooleanMarkets) return type("bool", Qualifier.SERIES)
         if (path in pineSimpleBooleanMarkets) return type("bool", Qualifier.SIMPLE)
         if (path in pineChartViewportNames) return type("int", Qualifier.INPUT)
+        if (path == "aggressor_side") return type("int", Qualifier.SERIES)
+        if (path == "aggressor.buy" || path == "aggressor.sell") return type("int", Qualifier.CONST)
+        pineMetadataNumbers[path]?.let { return type(it.kind, it.qualifier) }
         if (path in setOf("session.regular", "session.extended") || path.startsWith("currency.") ||
             path.substringBefore('.') in setOf("earnings", "dividends", "splits"))
             return type("string", Qualifier.CONST)
@@ -718,7 +768,7 @@ internal class PineTypeChecker(
             for (parameter in fn.parameters) {
                 val value = actual[parameter.name] ?: continue
                 val expected = parameter.type
-                if (expected != null && !accepts(expected, value)) return@mapNotNull null
+                if (expected != null && !accepts(expected, value, parameter.line)) return@mapNotNull null
                 val limit = parameterLimit(parameter)
                 if (!supportsQualifier(value, limit)) rejected += parameter to value
                 if (expected == null) generic++ else if (expected != value.kind) promotions++
@@ -822,8 +872,8 @@ internal class PineTypeChecker(
             val typed = builtinOverloads.asSequence().mapNotNull { tryBind(call, it) }
                 .firstOrNull { parameters ->
                     parameters.zip(values).all { (parameter, actual) ->
-                        if (call.name == "timestamp") accepts(if (parameter in pineTimestampFields) "int" else "string", actual)
-                        else pineBuiltinArgumentContract(call.name, parameter)?.let { acceptsBuiltin(actual, it) } == true
+                        if (call.name == "timestamp") accepts(if (parameter in pineTimestampFields) "int" else "string", actual, call.line)
+                        else pineBuiltinArgumentContract(call.name, parameter)?.let { acceptsBuiltin(actual, it, call.line) } == true
                     }
                 }
             if (typed != null) {
@@ -840,6 +890,10 @@ internal class PineTypeChecker(
             report("dynamic_requests=false 时，条件和循环作用域不能调用行情请求", call.line)
         val reachable = checking && "/definition:" !in scope.path
         if (reachable) {
+            // Ordinary builtins usually use boundArguments directly. Keep these
+            // sites visible to the chart's history-resume eligibility check too.
+            if (resolved == null && pineRequiresFreshHistory(call.name, names))
+                callBindings["${scope.path}:${source.id}"] = PineResolvedCall(call.name, names)
             if (call.name == "matrix.row") usesMatrixRows = true
             if (drawingLine == null && call.name in pineDrawingConstructors) drawingLine = call.line
         }
@@ -871,11 +925,26 @@ internal class PineTypeChecker(
             integer("max_polylines_count"); integer("calc_bars_count")
             return type("void")
         }
+        if (call.name in pineFinancialRequests) {
+            requireBuiltinArguments(call.name, args, call.line)
+            if (!dynamicRequests) for ((name, value) in args)
+                requireQualifier(value, Qualifier.SIMPLE, call.line, "${call.name} 的 $name")
+            if (reachable) {
+                val site = "${scope.path}:${call.id}"
+                securityTypes[site] = PineSecurityType.Value("float")
+                if (!dynamicRequests && scope.parent != null)
+                    staticRequestCaptures[site] = captureSecurity(call, scope)
+            }
+            return type("float", Qualifier.SERIES)
+        }
         if (call.name in pineRequestSignatures) {
             requireBuiltinArguments(call.name, args, call.line)
             if (reachable && "calc_bars_count" in args) usesRequestBarLimit = true
-            requireType(arg("symbol"), "string", call.line, "request.security 的 symbol")
-            requireType(arg("timeframe"), "string", call.line, "request.security 的 timeframe")
+            requireType(arg("symbol"), "string", call.line, "${call.name} 的 symbol")
+            if (call.name == "request.seed") {
+                requireType(arg("source"), "string", call.line, "request.seed 的 source")
+                args["ignore_invalid_symbol"]?.let { requireQualifier(it, Qualifier.INPUT, call.line, "ignore_invalid_symbol") }
+            } else requireType(arg("timeframe"), "string", call.line, "${call.name} 的 timeframe")
             for (name in listOf("gaps", "lookahead")) args[name]?.let { requireType(it, "enum", call.line, "request.security 的 $name") }
             args["ignore_invalid_timeframe"]?.let { requireType(it, "bool", call.line, "ignore_invalid_timeframe") }
             args["ignore_invalid_symbol"]?.let { requireType(it, "bool", call.line, "ignore_invalid_symbol") }
@@ -902,8 +971,9 @@ internal class PineTypeChecker(
                 val expression = call.arguments[names.indexOf("expression")].value
                 if (activeLibraryExports > 0 && dependsOnExportedParameter(expression, scope))
                     report("库导出函数的跨周期表达式不能依赖它的参数", call.line)
-                securityTypes[site] = resultType(value)
-                if (scope.parent != null && "/definition:" !in scope.path) {
+                // Validate every definition, but reserve target caches only for executable sites.
+                if (reachable) securityTypes[site] = resultType(value)
+                if (reachable && scope.parent != null) {
                     securityCaptures[site] = captureSecurity(expression, scope)
                     if (!dynamicRequests) staticRequestCaptures[site] = captureSecurity(call, scope)
                 }
@@ -924,7 +994,7 @@ internal class PineTypeChecker(
                 val argumentScope = if (argument == null) scope.global() else scope
                 val actual = args[parameter.name]
                     ?: parameter.default?.let { expression(it, argumentScope, Qualification()) } ?: type("unknown")
-                parameter.type?.let { requireType(actual, it, call.line, "参数 ${parameter.name}") }
+                parameter.type?.let { requireType(actual, it, parameter.line, "参数 ${parameter.name}") }
                 val limit = parameterLimit(parameter)
                 requireQualifier(actual, limit, call.line, "${call.name} 的参数 ${parameter.name}")
                 val expression = argument ?: parameter.default
@@ -938,9 +1008,14 @@ internal class PineTypeChecker(
         }
         requireBuiltinArguments(call.name, args, call.line)
         userTypes[call.name.substringBeforeLast('.', "")]?.let { definition ->
+            if (reachable && definition.intrabarFields.isNotEmpty()) usesIntrabarContext = true
             when (call.name.substringAfterLast('.')) {
                 "new" -> {
-                    definition.fields.forEach { field -> args[field.name]?.let { requireType(it, field.type, call.line, "字段 ${field.name}") } }
+                    definition.fields.forEach { field ->
+                        val provided = args[field.name]
+                        if (provided != null) requireType(provided, field.type, call.line, "字段 ${field.name}")
+                        else (field.default as? PineExpr.Name)?.let { observeContext(it.path) }
+                    }
                     return type(definition.name)
                 }
                 "copy" -> { requireType(arg("id"), definition.name, call.line, "对象复制"); return type(definition.name) }
@@ -1113,10 +1188,18 @@ internal class PineTypeChecker(
         }
         if (call.name in pineTickerFunctions) {
             for ((name, value) in args) {
-                requireType(value, "string", call.line, name)
+                when (name) {
+                    "request_wicks" -> requireType(value, "bool", call.line, name)
+                    "number_of_lines" -> integer(name)
+                    "reversal" -> if (call.name == "ticker.kagi") numeric(name) else integer(name)
+                    "param" -> numeric(name)
+                    else -> requireType(value, "string", call.line, name)
+                }
                 if (name == "backadjustment" || name == "settlement_as_close") requireQualifier(value, Qualifier.SIMPLE, call.line, name)
             }
-            return type("string", q.with(Qualifier.SIMPLE))
+            // The three-argument Kagi overload accepts a series style even with a simple result.
+            val result = if (call.name == "ticker.kagi" && "style" in args) qualificationOf(listOf(arg("symbol"), arg("param"))) else q
+            return type("string", result.with(Qualifier.SIMPLE))
         }
         if (call.name == "ta.pivot_point_levels") {
             requireType(arg("type"), "string", call.line, "type")
@@ -1193,13 +1276,21 @@ internal class PineTypeChecker(
             }
             return result
         }
-        if (call.name == "na") { if (arg("x").kind == "bool") report("Pine v6 的 bool 不支持 na()", call.line); return type("bool", q) }
+        if (call.name == "na") { if (!program.legacyAt(call.line) && arg("x").kind == "bool") report("Pine v6 的 bool 不支持 na()", call.line); return type("bool", q) }
         if (call.name == "nz") {
-            if (arg("source").kind == "bool") report("Pine v6 的 bool 不支持 nz()", call.line)
+            if (arg("source").kind == "bool") {
+                if (!program.legacyAt(call.line)) report("Pine v6 的 bool 不支持 nz()", call.line)
+                else {
+                    if (checking) booleanCalls.add("${scope.path}:${call.id}")
+                    if (args["replacement"]?.kind !in setOf(null, "bool", "na", "unknown"))
+                        report("nz() 的布尔替代值需要 bool 类型", call.line)
+                }
+            }
             return arg("source").with(q)
         }
         if (call.name == "fixnan") {
-            if (arg("source").kind !in setOf("int", "float", "color", "na", "unknown")) report("fixnan 需要数值或颜色", call.line)
+            if (arg("source").kind !in setOf("int", "float", "color", "na", "unknown") &&
+                !(program.legacyAt(call.line) && arg("source").kind == "bool")) report("fixnan 需要数值或颜色", call.line)
             return arg("source").with(Qualifier.SERIES)
         }
         if (call.name == "max_bars_back") {
@@ -1234,7 +1325,10 @@ internal class PineTypeChecker(
             integer("seconds")
             return type("string", q)
         }
-        if (call.name == "timeframe.change") { requireType(arg("timeframe"), "string", call.line, "timeframe.change 的 timeframe"); return type("bool", Qualifier.SERIES) }
+        if (call.name == "timeframe.change") {
+            args["timeframe"]?.let { requireType(it, "string", call.line, "timeframe.change 的 timeframe") }
+            return type("bool", Qualifier.SERIES)
+        }
         if (call.name.startsWith("request.")) return type("float", Qualifier.SERIES)
         if (call.name == "runtime.error") { requireType(arg("message"), "string", call.line, "runtime.error 的 message"); return type("void") }
         if (call.name in pineLogLevels) {

@@ -164,7 +164,7 @@ internal class IndicatorMonitor {
                 val result = session.update(bars, time, confirmed, feeds)
                 val alert = result?.alerts?.getOrNull(signal.pineIndex)
                 require(alert != null && alert.title == signal.pineTitle)
-                return test(if (alert.values.lastOrNull() == true) 1.0 else 0.0, 0.5)
+                return test(if (alert.samples[alert.samples.lastIndex]) 1.0 else 0.0, 0.5)
             }
             SignalMode.VOLUME -> {
                 val values = prefix.takeLast(signal.period).mapNotNull { it.volume?.takeIf { v -> v >= 0 } }

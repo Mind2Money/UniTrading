@@ -51,7 +51,7 @@ internal class AxisPopupState {
 internal val LocalAxisWorkspace = androidx.compose.runtime.staticCompositionLocalOf { "main" }
 
 @Composable
-internal fun rememberAxisPopup(): AxisPopupState {
+internal fun rememberAxisPopup(bidAsk: Boolean): AxisPopupState {
     val workspace = LocalAxisWorkspace.current
     val controller = LocalAxisPreferences.current
     val popup = remember(controller, workspace) { AxisPopupState() }
@@ -62,7 +62,7 @@ internal fun rememberAxisPopup(): AxisPopupState {
     if (popup.editingColors) DesktopContextScale { AxisColorEditor(popup.colors, null, save = { next ->
         if (controller != null) controller.updateDisplay(workspace) { it.copy(axisColors = next) }
         else { popup.colors = next; true }
-    }, close = { popup.editingColors = false }) }
+    }, bidAsk = bidAsk, close = { popup.editingColors = false }) }
     return popup
 }
 
@@ -184,11 +184,8 @@ internal fun PriceAxisMenu(
                 onChange(settings.copy(showCountdown = !settings.showCountdown))
             }
             ChartPopupDivider()
-            ChartPopupItem("最新价格线", "axis-menu-line", checked = settings.showPriceLine) {
-                onChange(settings.copy(showPriceLine = !settings.showPriceLine))
-            }
-            ChartPopupItem("卖价线", "axis-menu-ask", checked = settings.showBidAsk) {
-                onChange(settings.copy(showBidAsk = !settings.showBidAsk))
+            ChartPopupItem("显示 Bid / Ask", "axis-menu-bid-ask", checked = settings.bidAskLines) {
+                onChange(settings.copy(bidAskLines = !settings.bidAskLines))
             }
             ChartPopupDivider()
             ChartPopupItem("标签与线条样式", "axis-menu-colors", AppIcons.Palette, submenu = true) {

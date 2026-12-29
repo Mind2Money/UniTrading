@@ -1,0 +1,61 @@
+//@version=6
+// SPDX-License-Identifier: MPL-2.0
+// UniTrading 独立实现的 PineCoders VisibleChart/5 可见区间统计子集，不包含上游源码。
+// https://www.tradingview.com/script/j7vCseM2-VisibleChart/
+library("VisibleChart")
+
+export barIsVisible() =>
+    time >= chart.left_visible_bar_time and time <= chart.right_visible_bar_time
+
+export bars() =>
+    var int count = 0
+    if barIsVisible()
+        count += 1
+    count
+
+export open() =>
+    var float firstPrice = na
+    if time == chart.left_visible_bar_time
+        firstPrice := open
+    firstPrice
+
+export close() =>
+    var float lastPrice = na
+    if barIsVisible()
+        lastPrice := close
+    lastPrice
+
+export volume() =>
+    var float total = 0.0
+    if barIsVisible()
+        total += volume
+    total
+
+// 相同极值取最后出现的时间。右边界以后继续返回完整可见区间的结果。
+extreme(series float price, simple bool highest) =>
+    var float best = na
+    var int stamp = na
+    if barIsVisible() and (na(best) or (highest ? price >= best : price <= best))
+        best := price
+        stamp := time
+    [best, stamp]
+
+export high() =>
+    [price, stamp] = extreme(high, true)
+    price
+
+export low() =>
+    [price, stamp] = extreme(low, false)
+    price
+
+export highBarTime() =>
+    [price, stamp] = extreme(high, true)
+    stamp
+
+export lowBarTime() =>
+    [price, stamp] = extreme(low, false)
+    stamp
+
+export ohlcv() =>
+    float total = volume()
+    [open(), high(), low(), close(), time < chart.left_visible_bar_time ? na : total]

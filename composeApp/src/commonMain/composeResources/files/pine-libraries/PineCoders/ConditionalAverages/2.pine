@@ -1,0 +1,67 @@
+//@version=6
+// SPDX-License-Identifier: MPL-2.0
+// UniTrading 独立实现的 PineCoders ConditionalAverages/2 条件统计接口，不包含上游源码。
+// https://www.tradingview.com/script/9l0ZpuQU-ConditionalAverages/
+library("ConditionalAverages")
+
+mean(series float source, series bool include, series bool reset) =>
+    var float sumValue = 0.0
+    var int samples = 0
+    if reset
+        sumValue := 0.0
+        samples := 0
+    if include and not na(source)
+        samples += 1
+        sumValue += source
+    samples > 0 ? sumValue / samples : na
+
+export avgWhen(series float source, series bool condition) =>
+    mean(source, condition, false)
+
+export avgSince(series float source, series bool condition) =>
+    mean(source, true, condition)
+
+export avgWhenInLast(series float source, series bool condition, simple int count) =>
+    bool include = condition and not na(source)
+    float divisor = math.sum(include ? 1 : 0, count)
+    float dividend = math.sum(include ? source : 0.0, count)
+    divisor > 0 ? dividend / divisor : na
+
+// 用同一队列分别表达最近 count 次和过去 ms 毫秒的窗口。时间恰好到期的样本会出队，
+// 保留的最少条数按满足条件的 K 线计算，na 占位置但不参与求和与平均。
+window(series float source, series bool condition, simple int keep, simple int ms) =>
+    var map<int, float> values = map.new<int, float>()
+    var map<int, int> stamps = map.new<int, int>()
+    var int head = 0
+    var int tail = 0
+    var int samples = 0
+    var float sumValue = 0.0
+    if condition
+        map.put(values, tail, source)
+        map.put(stamps, tail, time)
+        tail += 1
+        if not na(source)
+            samples += 1
+            sumValue += source
+    while tail - head > math.max(keep, 0) and time - map.get(stamps, head) >= ms
+        float oldValue = map.remove(values, head)
+        map.remove(stamps, head)
+        head += 1
+        if not na(oldValue)
+            samples -= 1
+            sumValue -= oldValue
+    if samples == 0
+        sumValue := 0.0
+    [sumValue, samples]
+
+export avgWhenLast(series float source, series bool condition, simple int count) =>
+    [total, n] = window(source, condition, count, 0)
+    n > 0 ? total / n : na
+
+export avgForTimeWhen(series float source, simple int ms, series bool condition = true, simple int minBars = 1) =>
+    [total, n] = window(source, condition, minBars, ms)
+    n > 0 ? total / n : na
+
+export totalForTimeWhen(series float source, simple int ms, series bool condition = true, simple int minBars = 1) =>
+    [total, n] = window(source, condition, minBars, ms)
+    n > 0 ? total : na

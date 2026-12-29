@@ -127,7 +127,7 @@ internal fun ChartColorButton(label: String, hex: String, tag: String, enabled: 
                 Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), tint = colors.Muted)
             }
         }
-        DropdownMenu(open, { open = false }, containerColor = colors.Surface, shape = MaterialTheme.shapes.medium) {
+        WorkspaceDropdown(open, { open = false }, containerColor = colors.Surface, shape = MaterialTheme.shapes.medium) {
             var text by remember { mutableStateOf(hex) }
             Column(Modifier.width(284.dp).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

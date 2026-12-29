@@ -43,8 +43,9 @@ data class PriceAxisSettings(
     val left: Boolean = false,
     val chartOnly: Boolean = false,
     val showLastPrice: Boolean = true,
-    val showPriceLine: Boolean = true,
-    val showBidAsk: Boolean = true,
+    // One source for both the horizontal guides and their labels. Old templates
+    // used separate showPriceLine/showBidAsk flags for the Bid and Ask lines.
+    val bidAskLines: Boolean = false,
     val showCountdown: Boolean = true,
     val lockRatio: Boolean = false,
     val fitAllBars: Boolean = false,

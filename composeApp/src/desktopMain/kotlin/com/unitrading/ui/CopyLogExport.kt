@@ -16,7 +16,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun DesktopCopyExportRow(snapshot: () -> List<String>, choose: (String) -> File? = ::chooseCopyLog) {
     val english = LocalLanguage.current == UiLanguage.ENGLISH
-    val title = if (english) "Export copy trading log" else "导出跟单日志"
+    val title = if (english) "Export copy trading log" else "导出复制日志"
     val hint = if (english) "CSV · Last 250 local events · Includes account and order IDs"
         else "CSV · 最近 250 条本机记录 · 含账户和订单编号"
     var status by remember(english) { mutableStateOf<String?>(null) }
@@ -29,14 +29,14 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, choose: (String)
             try {
                 val events = snapshot()
                 if (events.isEmpty()) {
-                    status = if (english) "No copy trading activity to export" else "暂无可导出的跟单日志"
+                    status = if (english) "No copy trading activity to export" else "暂无可导出的复制日志"
                     return@launch
                 }
                 status = null
                 val file = awaitLogDestination(title, choose) ?: return@launch
                 status = if (english) "Exporting…" else "正在导出…"
                 withContext(Dispatchers.IO) { exportCopyLog(file, events) }
-                status = (if (english) "Exported ${events.size} events" else "已导出 ${events.size} 条跟单记录") +
+                status = (if (english) "Exported ${events.size} events" else "已导出 ${events.size} 条复制记录") +
                     "\n" + file.absolutePath
             } catch (e: CancellationException) {
                 throw e

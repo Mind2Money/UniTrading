@@ -41,7 +41,8 @@ internal fun ReplayRecordsPicker(
                         Text("全部删除")
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onDismiss) { Text("关闭") }
+                    if (workspaceDialogs) DialogCancelButton(onDismiss) { Text("关闭") }
+                    else TextButton(onDismiss) { Text("关闭") }
                 }
             }) { side ->
             val colors = TradingColors

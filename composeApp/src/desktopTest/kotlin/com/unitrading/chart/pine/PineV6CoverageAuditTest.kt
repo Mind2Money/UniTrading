@@ -63,6 +63,35 @@ class PineV6CoverageAuditTest {
         assertEquals("assertion_mismatch", fail.value("category"))
     }
 
+    @Test fun namedExternalFixtureHasDistinctEvidenceAndIsNotAnImplicitFallback() {
+        val supplied = PineV6ProbeExecution(includeExternal = true)
+        assertTrue(supplied.fixtureHash != runner.fixtureHash)
+        assertEquals(supplied.fixtureHash, PineV6ProbeExecution(includeExternal = true).fixtureHash)
+        for ((expression, expected) in mapOf(
+            """request.dividends("NASDAQ:AAPL")""" to 0.25,
+            """request.splits("NASDAQ:AAPL", splits.numerator)""" to 2.0,
+            """request.earnings("NASDAQ:AAPL")""" to 1.2,
+            """request.financial("NASDAQ:AAPL", "TOTAL_REVENUE", "FY")""" to 12345.0,
+            """request.economic("US", "GDPQQ")""" to -0.5,
+            """request.currency_rate(currency.USD, currency.EUR)""" to 0.8,
+            """request.quandl("CFTC/SB_FO_ALL")""" to 101.0,
+            """fixnan(request.seed("seed_crypto_santiment", "BTC_SENTIMENT_POSITIVE_TOTAL", close))""" to 0.61,
+        )) {
+            val row = buildJsonObject {
+                put("id", "numeric-audit")
+                put("name", expression.substringBefore('('))
+                put("source", header + "plot($expression)")
+                put("target_line", 3)
+                put("intent", "positive")
+                put("assertion", buildJsonObject { put("plot", expected) })
+            }
+            assertEquals("runtime_exception", runner.execute(row).value("category"), expression)
+            val result = supplied.execute(row)
+            assertEquals("behavior", result.value("category"), "$expression $result")
+            assertEquals("passed", result.value("behavior"))
+        }
+    }
+
     @Test fun absentSyntheticRequestFeedIsRecordedSeparately() {
         val result = evaluate("request.security", "plot(request.security(syminfo.tickerid, \"120\", close))")
         assertEquals("data_unavailable", result.value("execute"))

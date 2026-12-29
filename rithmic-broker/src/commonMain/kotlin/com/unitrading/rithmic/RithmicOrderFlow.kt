@@ -2,7 +2,7 @@ package com.unitrading.rithmic
 
 import com.unitrading.broker.*
 
-internal const val ORDER_FLOW_TRADE_LIMIT = 20_000
+internal const val ORDER_FLOW_TRADE_LIMIT = com.unitrading.broker.marketdata.TAPE_CAPACITY
 private const val ORDER_FLOW_DEPTH_LIMIT = 10_000
 
 /** Mutated only under the broker lock. Lists are copied at publication, never on each market tick. */
@@ -34,11 +34,7 @@ internal class RithmicOrderFlow {
 
     fun trade(price: Long, size: Long, time: Long, side: Int?) {
         if (size <= 0) return
-        trades.addLast(MarketTrade(time, price, size, when (side) {
-            RithmicEnums.BUY -> Side.BUY
-            RithmicEnums.SELL -> Side.SELL
-            else -> null
-        }))
+        trades.addLast(rithmicTrade(price, size, time, side))
         if (trades.size > ORDER_FLOW_TRADE_LIMIT) { trades.removeFirst(); truncated = true }
     }
 

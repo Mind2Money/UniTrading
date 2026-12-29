@@ -11,8 +11,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
 import com.unitrading.ui.CommunityActions
+import com.unitrading.ui.DialogActions
 import com.unitrading.ui.TradingColors
+import com.unitrading.ui.WorkspaceMenuItem
 import com.unitrading.ui.LocalLanguage
+import com.unitrading.ui.brandButtonColors
+import com.unitrading.ui.contentOn
+import com.unitrading.ui.dialogButtonShape
+import com.unitrading.ui.dialogButtonSize
+import com.unitrading.ui.tabletDialogs
+import com.unitrading.ui.workspaceDialogs
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.Json
 
@@ -117,12 +125,13 @@ internal fun DeviceMenu(runtime: TradingRuntime, disk: DeviceLayouts, actions: C
         dismiss()
     }
     val active = !busy && list != null
-    DropdownMenu(true,{ if(!busy)dismiss() },Modifier.width(288.dp).heightIn(max=430.dp).testTag("device-layout-menu"),
+    val workspace = workspaceDialogs && !phone
+    DropdownMenu(true,{ if(!busy)dismiss() },Modifier.width(if (workspace) 336.dp else 288.dp).heightIn(max=430.dp).testTag("device-layout-menu"),
         shape=RoundedCornerShape(12.dp),containerColor=TradingColors.Surface,border=BorderStroke(1.dp,TradingColors.Border),
         tonalElevation=0.dp,shadowElevation=8.dp) {
         @Composable fun row(label: String, tag: String, action: () -> Unit) {
-            DropdownMenuItem({ Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium) },
-                action,Modifier.height(40.dp).testTag(tag),enabled=active)
+            WorkspaceMenuItem({ Text(label,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium) },
+                action,Modifier.height(if (workspace && tabletDialogs) 48.dp else 40.dp).testTag(tag),enabled=active)
         }
         if (page=="list") {
             row(t("保存到本地","Save locally"),"device-save") { page="name"; error="" }
@@ -142,21 +151,39 @@ internal fun DeviceMenu(runtime: TradingRuntime, disk: DeviceLayouts, actions: C
                     "replace" -> t("覆盖本地布局","Replace local layout")
                     else -> t("保存到本地","Save locally")
                 }
-                Text(label,style=MaterialTheme.typography.titleSmall)
+                val warning = workspace && (page == "replace" || page == "delete")
+                Text(label,style=if (workspace) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall)
                 if (page=="name") OutlinedTextField(name,{name=it.take(48)},Modifier.fillMaxWidth().testTag("device-name"),
                     enabled=active,label={ Text(t("布局名称","Layout name")) },singleLine=true)
-                else Text(name,style=MaterialTheme.typography.bodyMedium)
+                else Text(name,style=if (workspace) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
                 Text(t("仅操作本机副本，云端保持不变","Only this device is affected"),style=MaterialTheme.typography.bodySmall,color=TradingColors.Muted)
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                    TextButton({ page="list"; error=""; name=actions.localNames[tab].orEmpty() },enabled=active) { Text(t("返回","Back")) }
-                    if (page=="open") TextButton({ page="delete" },enabled=active) { Text(t("删除","Delete"),color=MaterialTheme.colorScheme.error) }
+                val footer: @Composable () -> Unit = {
+                    TextButton({ page="list"; error=""; name=actions.localNames[tab].orEmpty() },enabled=active,
+                        modifier = if (workspace) Modifier.dialogButtonSize(false) else Modifier,
+                        border = if (workspace) BorderStroke(1.dp, TradingColors.Border) else null,
+                        shape = if (workspace) dialogButtonShape else ButtonDefaults.textShape,
+                        colors = if (workspace) ButtonDefaults.textButtonColors(contentColor = TradingColors.Ink)
+                            else ButtonDefaults.textButtonColors()) { Text(t("返回","Back")) }
+                    if (page=="open") TextButton({ page="delete" },enabled=active,
+                        shape = if (workspace) dialogButtonShape else ButtonDefaults.textShape) {
+                        Text(t("删除","Delete"),color=if (workspace) TradingColors.Loss else MaterialTheme.colorScheme.error)
+                    }
                     Button({
                         val matching=list.orEmpty().firstOrNull { it.equals(name.trim(),true) }
                         if (page=="name" && matching!=null) { name=matching;page="replace" } else commit()
-                    },Modifier.testTag("device-confirm"),enabled=active && name.trim().matches(CloudArchive.name)) {
+                    },Modifier.testTag("device-confirm").then(if (workspace) Modifier.dialogButtonSize() else Modifier),
+                        enabled=active && name.trim().matches(CloudArchive.name),
+                        shape = if (workspace) dialogButtonShape else ButtonDefaults.shape,
+                        colors = when {
+                            warning -> ButtonDefaults.buttonColors(containerColor = TradingColors.Loss, contentColor = contentOn(TradingColors.Loss))
+                            workspace -> brandButtonColors()
+                            else -> ButtonDefaults.buttonColors()
+                        }) {
                         Text(if(page=="name")t("保存","Save") else t("确认","Confirm"))
                     }
                 }
+                if (workspace) DialogActions(content = footer)
+                else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { footer() }
             }
         }
         if(error.isNotBlank()) Text(error,Modifier.padding(12.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
