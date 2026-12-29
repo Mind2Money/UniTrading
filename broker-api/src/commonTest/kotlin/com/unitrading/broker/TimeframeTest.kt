@@ -46,6 +46,32 @@ class TimeframeTest {
         assertEquals(CachedCandleHistory(listOf(rows.first().copy(volume = 40)), listOf(CandleHistorySpan(m, m + 7*d))),
             cachedTradingWeeks(daily, empty, m + 9*d))
     }
+    @Test fun nextMondaySessionCanStartBeforeTheWeekendWithoutHidingThursdaysClose() {
+        val d = Timeframe.D1.millis
+        val h = Timeframe.H1.millis
+        val thu = kotlinx.datetime.LocalDate(2026, 6, 18)
+        val mon = kotlinx.datetime.LocalDate(2026, 6, 22)
+        val week = mon.toEpochDays() * d - 7 * d
+        val close = thu.toEpochDays() * d + 21 * h
+        val schedule = CmeSchedule(listOf(
+            CmeTradeDate(thu, listOf(CmeElectronicSession(close - 23 * h, close))),
+            CmeTradeDate(mon, listOf(CmeElectronicSession(close + h, close + 20 * h),
+                CmeElectronicSession(close + 73 * h, close + 96 * h)))
+        ))
+        val bars = CachedCandleHistory((0..3).map { Candle(week + it * d, 50, 60, 40, 54, 10) },
+            listOf(CandleHistorySpan(week, week + 4 * d)))
+        val previous = CmeTradingCalendars.snapshots.value
+        try {
+            CmeTradingCalendars.install(CmeSnapshot("test", mapOf("MNQ" to schedule)))
+            fun cached(at: Long) = cachedTradingWeeks(bars, CachedCandleHistory(), at, "@MNQ").candles
+            assertTrue(cached(close - 1).isEmpty())
+            assertEquals(listOf(Candle(week, 50, 60, 40, 54, 40)), cached(close))
+            assertEquals(cached(close), cached(close + 2 * h))
+        } finally {
+            CmeTradingCalendars.install(previous)
+        }
+    }
+
     @Test fun presetsAreSortedDistinctAndContainTheDefaultFavorites() {
         assertEquals(Timeframe.presets.sortedBy { it.seconds }, Timeframe.presets)
         assertEquals(Timeframe.presets.distinct(), Timeframe.presets)

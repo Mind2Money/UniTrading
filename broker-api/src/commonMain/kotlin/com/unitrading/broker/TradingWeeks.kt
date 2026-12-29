@@ -51,11 +51,14 @@ fun cachedTradingWeeks(daily: CachedCandleHistory, weekly: CachedCandleHistory, 
             while (i < windows.size && windows[i].end <= week) i++
             if (week != tradingWeekStart(week) || i >= windows.size || windows[i].start > week) return@filter false
             val next = week + Timeframe.W1.millis
-            // Sunday 00:00 UTC precedes the next Globex opening. A D1 cache ends
-            // just after Friday's label (or Thursday's on a Friday holiday).
-            val finalDay = calendar?.dayAtOrBefore(next - Timeframe.D1.millis)
+            // A holiday session labelled next Monday can already be underway on
+            // Friday. Search trade dates, not the session active over the weekend.
+            val finalDay = if (fromDaily && calendar != null && calendar.covers(next - Timeframe.D1.millis)) {
+                val index = calendar.days.binarySearchBy(next) { it.date.toEpochDays() * Timeframe.D1.millis }
+                calendar.days.getOrNull(if (index >= 0) index - 1 else -index - 2)
+            } else null
             val lastLabel = finalDay?.date?.toEpochDays()?.times(Timeframe.D1.millis)
-            if (fromDaily && finalDay != null && lastLabel != null && lastLabel in week until next) {
+            if (finalDay != null && lastLabel != null && lastLabel in week until next) {
                 finalDay.end <= nowMs && windows[i].end >= lastLabel + Timeframe.D1.millis
             } else next <= nowMs && windows[i].end >= next
         }
