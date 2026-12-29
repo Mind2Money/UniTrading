@@ -391,10 +391,7 @@ fun TradingChart(
     val pineClock = chrome.pineReplayTime ?: quote?.timeMs
     val pineConfirmed = pineLastBarConfirmed(candles.lastOrNull(), timeframe, pineClock, pineRealtime,
         instrument, chrome.regularSession, chrome.pineElectronicSession)
-    // Detached workspaces can change trading accounts while sharing a single quote feed.
-    val pineFrame = if (rangeBars == null) rememberChartPine(
-        Triple(marketDataSource to accountKey, chrome.pineHistoryRevision, calendar.revision),
-        instrument, timeframe, configuredIndicators, activePineIds, candles,
+    val pineFrame = if (rangeBars == null) rememberChartPine(Triple(marketDataSource, chrome.pineHistoryRevision, calendar.revision), instrument, timeframe, configuredIndicators, activePineIds, candles,
         colors.Ink.toArgb(), colors.Chart.toArgb(), pineConfirmed, pineRealtime, chrome.replayAxisSession,
         chrome.pineSecurityFeeds, chrome.regularSession, chrome.pineElectronicSession,
         pineClock, chrome.pineReplayPartialFrames, chrome.pineUnavailableFrames, chrome.onPineSecurityRequests,

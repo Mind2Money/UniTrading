@@ -18,8 +18,8 @@ import kotlin.test.assertTrue
 class PineChartSwitchTest {
     private val instrument = Instrument("TEST", "Test", "Stock", 2, tickValueMicrosPerLot = 1)
     private val feed = Any()
-    private fun source(market: Any = feed, account: String = "broker/A", revision: Long = 1L) =
-        Triple(market to account, revision, 2L)
+    private fun source(market: Any = feed, calendar: Long = 2L, revision: Long = 1L) =
+        Triple(market, revision, calendar)
     private val primary = ChartPineState.Context(source(), instrument, Timeframe.M1, 0, -1, null, false, false)
     private val secondary = primary.copy(source = source(), frame = Timeframe.M5)
     private val other = primary.copy(source = source(), instrument = instrument.copy(symbol = "OTHER"))
@@ -87,7 +87,7 @@ class PineChartSwitchTest {
 
             state.show(secondary.copy(source = source(market = Any())))
             assertEquals(600L, state.show(primary, revised).statistics!!.chartBars)
-            state.show(secondary.copy(source = source(account = "broker/B")))
+            state.show(secondary.copy(source = source(calendar = 3L)))
             assertEquals(600L, state.show(primary, revised).statistics!!.chartBars)
             state.show(secondary.copy(source = source(revision = 2L)))
             assertEquals(600L, state.show(primary, revised).statistics!!.chartBars)
