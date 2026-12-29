@@ -27,29 +27,41 @@ internal fun SceneBuilder.statsBox(lines: List<String>, at: Offset, h: HAlign = 
     label(lines.joinToString("\n"), at, color = ctx.ink, h = h, v = v, background = ctx.surface.copy(alpha = .86f), padding = 4f * px, corner = 3f * px, hit = false)
 }
 
-/** Keep the caption on the visible part of the ray. The renderer rotates about the
+/** Keep the caption on the visible part of the line. The renderer rotates about the
  * box centre, so the offset from the line must be along its normal, not screen Y. */
-private fun SceneBuilder.rayCaption(from: Offset, to: Offset, slot: Int) {
+private fun SceneBuilder.lineCaption(from: Offset, to: Offset, slot: Int) {
     val (p, q) = visibleSegment(from, to, plot) ?: return
-    val forward = p.x < q.x || p.x == q.x && p.y <= q.y
+    val vertical = d.tool == DrawingTool.VERTICAL_LINE
+    val forward = if (vertical) p.y >= q.y else p.x < q.x || p.x == q.x && p.y <= q.y
     val a = if (forward) p else q
     val b = if (forward) q else p
     val length = distance(a, b)
     val tangent = if (length > 0f) (b - a) / length else Offset(1f, 0f)
-    val size = ctx.measure(d.text, textSize, s.bold, s.italic, null)
+    val size = ctx.measure(caption, textSize, s.bold, s.italic, null)
     val inset = minOf(length / 2, size.width / 2 + 8f * px)
-    val field = slot.coerceIn(0, 8)
+    // Vertical text reads bottom to top, but the nine buttons still correspond to screen positions.
+    val cell = slot.coerceIn(0, 8)
+    val field = if (vertical) (cell % 3) * 3 + (2 - cell / 3) else cell
     val along = when (field % 3) { 0 -> inset; 2 -> length - inset; else -> length / 2 }
     val normal = Offset(-tangent.y, tangent.x)
-    val gap = size.height / 2 + maxOf(2f * px, stroke.width / 2)
+    val gap = size.height / 2 + maxOf(d.captionGap * px, stroke.width / 2)
     val center = a + tangent * along + normal * ((field / 3 - 1) * gap)
     // Keep a short visible tail and a line against a plot edge editable, even after zooming.
     val halfW = minOf(plot.width / 2, (size.width * abs(tangent.x) + size.height * abs(tangent.y)) / 2)
     val halfH = minOf(plot.height / 2, (size.width * abs(tangent.y) + size.height * abs(tangent.x)) / 2)
     val at = Offset(center.x.coerceIn(plot.left + halfW, maxOf(plot.left + halfW, plot.right - halfW)),
         center.y.coerceIn(plot.top + halfH, maxOf(plot.top + halfH, plot.bottom - halfH)))
-    label(d.text, at, editable = true, sizeSp = textSize, bold = s.bold, italic = s.italic,
+    label(caption, at, editable = true, sizeSp = textSize, bold = s.bold, italic = s.italic,
         angle = (angleOf(a, b) * 180 / PI).toFloat())
+}
+
+private fun SceneBuilder.lineCaptionOrAnchor(a: Offset, b: Offset, from: Offset, to: Offset) {
+    val slot = s.rayCaptionSlot
+    when {
+        slot != null -> lineCaption(from, to, slot)
+        CAPTION_GAP in d.params -> lineCaption(a, b, 1)
+        else -> captionAlong(a, b)
+    }
 }
 
 internal fun SceneBuilder.trendLine() {
@@ -66,9 +78,7 @@ internal fun SceneBuilder.trendLine() {
         label(ctx.price(d.points[0].price), a, h = HAlign.CENTER, v = VAlign.BOTTOM)
         label(ctx.price(d.points[1].price), b, h = HAlign.CENTER, v = VAlign.BOTTOM)
     }
-    val slot = s.rayCaptionSlot
-    if (d.tool == DrawingTool.RAY && slot != null) rayCaption(from, to, slot)
-    else captionAlong(a, b)
+    lineCaptionOrAnchor(a, b, from, to)
     if (s.showStats) statsBox(statsLines(d.points[0], d.points[1], a, b, withAngle = true), Offset(b.x + 8f * px, b.y + 8f * px))
 }
 
@@ -90,7 +100,9 @@ internal fun SceneBuilder.horizontalLine() {
     handle(0, Offset(pts.getOrNull(0)?.x ?: return, pts[0].y))
     val y = pts[0].y
     line(Offset(view.left, y), Offset(view.right, y))
-    label(d.text, at = Offset(plot.center.x, y - 2f * px), editable = true, h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
+    val slot = s.rayCaptionSlot
+    if (slot != null) lineCaption(Offset(view.left, y), Offset(view.right, y), slot)
+    else label(caption, at = Offset(plot.center.x, y - d.captionGap * px), editable = true, h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
     if (s.showPrices) markPrice(d.points[0].price, always = true)
 }
 
@@ -101,8 +113,8 @@ internal fun SceneBuilder.horizontalRay() {
     val end = Offset(view.right, a.y)
     line(a, end)
     val slot = s.rayCaptionSlot
-    if (slot != null) rayCaption(a, end, slot)
-    else label(d.text, at = Offset(a.x + 8f * px, a.y - 2f * px), editable = true, h = HAlign.LEFT, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
+    if (slot != null) lineCaption(a, end, slot)
+    else label(caption, at = Offset(a.x + 8f * px, a.y - d.captionGap * px), editable = true, h = HAlign.LEFT, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic)
     if (s.showPrices) markPrice(d.points[0].price, always = true)
     markTime(d.points[0])
 }
@@ -111,7 +123,10 @@ internal fun SceneBuilder.verticalLine() {
     if (pts.isEmpty()) return
     handle(0, Offset(pts[0].x, plot.center.y))
     fullHeightLine(pts[0].x)
-    label(d.text, at = Offset(pts[0].x, plot.center.y), editable = true, h = HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = -90f)
+    val slot = s.rayCaptionSlot
+    if (slot != null || CAPTION_GAP in d.params)
+        lineCaption(Offset(pts[0].x, plot.top), Offset(pts[0].x, plot.bottom), slot ?: 5)
+    else label(caption, at = Offset(pts[0].x, plot.center.y), editable = true, h = HAlign.LEFT, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = -90f)
     markTime(d.points[0], always = true)
 }
 
@@ -154,7 +169,8 @@ internal fun SceneBuilder.parallelChannel() {
     }
     handle(2, at(1.0, a)); handle(3, at(1.0, b))
     handle(4, mid(a, b)); handle(5, mid(at(1.0, a), at(1.0, b)))
-    captionAlong(a, b)
+    val (start, end) = extendSegment(a, b, view, s.extendLeft, s.extendRight)
+    lineCaptionOrAnchor(a, b, start, end)
 }
 
 /** Least-squares fit of closes over a bar range: `value(bar) = intercept + slope * (bar - first)`. */
@@ -227,7 +243,7 @@ internal fun SceneBuilder.flatTopBottom() {
     fillArea(listOf(l1, r1, r2, l2), area, hit = true)
     line(l1, r1); line(l2, r2)
     handle(2, Offset(a.x, flatY)); handle(3, Offset(b.x, flatY))
-    captionAlong(a, b)
+    lineCaptionOrAnchor(a, b, l1, r1)
 }
 
 /** The second line starts level with a at the third anchor's height and runs with the opposite slope, so the two lines fan apart. */
@@ -245,7 +261,7 @@ internal fun SceneBuilder.disjointChannel() {
     fillArea(listOf(l1, r1, r2, l2), area, hit = true)
     line(l1, r1); line(l2, r2)
     handle(2, start); handle(3, end)
-    captionAlong(a, b)
+    lineCaptionOrAnchor(a, b, l1, r1)
 }
 
 internal fun SceneBuilder.pitchfork() {

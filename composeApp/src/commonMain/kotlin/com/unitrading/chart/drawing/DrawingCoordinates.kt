@@ -26,6 +26,10 @@ internal class DrawingCoordinates(
 ) {
     val total: Int get() = candles.size
     val isRange: Boolean get() = rangeBars != null
+    // Range panes pass a view key ending in |<ticks>r, while their indicator timeframe is a 1m surrogate.
+    val rangeIntervalLabel: String?
+        get() = if (isRange) rangeSeriesKey.substringAfterLast('|')
+            .takeIf { it.endsWith('r') && it.dropLast(1).toIntOrNull() != null } ?: "Range" else null
     val step: Float = plot.width / viewport.count.toFloat()
     private val start = viewport.start(total)
     private val rangeIndices by lazy { rangeBars.orEmpty().mapIndexed { i, bar -> bar.key to i }.toMap() }

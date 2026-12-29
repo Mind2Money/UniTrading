@@ -267,6 +267,32 @@ class DrawingToolbarUiTest {
         assertEquals(saved.copy(text = "支撑位"), drawings.drawings.single())
     }
 
+    @Test fun horizontalLineQuickCaptionCanBeRepositionedAndUndone() {
+        show()
+        compose.runOnIdle { drawings.chooseTool(DrawingTool.HORIZONTAL_LINE) }
+        clickChart(.42f, .55f)
+        val original = drawings.drawings.single()
+        compose.waitUntil(timeoutMillis = 10_000) { compose.onAllNodesWithTag("bar-captions-false-1").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("bar-captions-false-1").performClick()
+        val marked = drawings.drawings.single()
+        assertEquals("PDL", marked.text)
+        assertEquals(8, marked.style.rayCaptionSlot)
+        assertEquals(original.points, marked.points)
+        compose.runOnIdle { drawings.openSettings(marked.id) }
+        compose.onNodeWithTag("drawing-settings-tab-1").performClick()
+        compose.onNodeWithTag("settings-text-insert-price").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-align-0").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.runOnIdle {
+            assertEquals("PDL{{price}}", drawings.drawings.single().text)
+            assertEquals(0, drawings.drawings.single().style.rayCaptionSlot)
+            drawings.undo()
+            assertEquals(marked, drawings.drawings.single())
+            drawings.undo()
+            assertEquals(original, drawings.drawings.single())
+        }
+    }
+
     @Test fun rayLabelPositionSavesAndCanBeResetFromTextTab() {
         show()
         compose.runOnIdle { drawings.chooseTool(DrawingTool.HORIZONTAL_RAY) }

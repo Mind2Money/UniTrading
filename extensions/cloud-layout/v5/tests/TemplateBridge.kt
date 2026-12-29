@@ -72,8 +72,34 @@ fun main(args: Array<String>) = runBlocking {
         check(phone.edit(mobileEpoch,tool,name,changed.entries.single().revision,null).entries.isEmpty())
         check(win.list(desktopEpoch,tool).entries.isEmpty())
         check(calls==7)
+        // Captions use the same account transport, in a separate revisioned collection.
+        val device = CaptionLibrary(MemorySnapshotStore())
+        val other = CaptionLibrary(MemorySnapshotStore())
+        device.sync(win, desktopEpoch)
+        val initial = checkNotNull(device.cloud(win, desktopEpoch))
+        check(initial.book.items.isEmpty())
+        val pair = CaptionBook(listOf(
+            CaptionTemplate("PDH", "PDH {{price}}", "#ff0022", 2, 10, favorite = true),
+            CaptionTemplate("PDL", "{{symbol}} PDL", "#229988", 8)))
+        device.sync(win, desktopEpoch, initial, pair)
+        val savedCaptions = checkNotNull(device.cloud(win, desktopEpoch))
+        other.restorePins(phone, mobileEpoch)
+        val afterRestoring = calls
+        other.restorePins(phone, mobileEpoch)
+        check(calls == afterRestoring)
+        val remote = checkNotNull(other.cloud(phone, mobileEpoch))
+        check(remote.book == pair)
+        val reordered = pair.move(1, 0)
+        other.sync(phone, mobileEpoch, remote, reordered)
+        val stale = runCatching { device.sync(win, desktopEpoch, savedCaptions, pair.remove(0)) }.exceptionOrNull()
+        check((stale as TemplateFailure).status == 409)
+        device.sync(win, desktopEpoch)
+        check(device.cloud(win, desktopEpoch)?.book == reordered)
+        check(win.list(desktopEpoch, tool).entries.isEmpty())
+        val beforeLogout = calls
         android.clear()
-        check(runCatching { phone.list(mobileEpoch,tool) }.isFailure && calls==7)
-        println("PASS Windows -> Flask/SQLite -> Android -> Windows, stale delete blocked, current delete synced. 7 mock sends.")
+        check(runCatching { phone.list(mobileEpoch,tool) }.isFailure && calls == beforeLogout)
+        check(other.cloud(phone, mobileEpoch) == null)
+        println("PASS Windows -> Flask/SQLite -> Android -> Windows, private styles and captions, stale writes blocked. $calls mock sends.")
     } finally { backend.destroy() }
 }

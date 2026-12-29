@@ -68,7 +68,8 @@ internal data class DrawingDefaults(
     val position: PositionOptions = PositionOptions(),
 ) {
     fun applyTo(drawing: Drawing): Drawing = drawing.copy(style = style, levels = levels, levels2 = levels2, levels3 = levels3,
-        params = drawing.params + params.filterKeys { it in settingParams(drawing.tool) }, hiddenIntervals = hiddenIntervals,
+        params = (if (drawing.tool.lineCaption) drawing.params - CAPTION_GAP else drawing.params) +
+            params.filterKeys { it in settingParams(drawing.tool) }, hiddenIntervals = hiddenIntervals,
         visibility = visibility, position = position, timeVisibility = DrawingTimeVisibility.ALL, visibilityReferenceSeconds = null)
 
     companion object {

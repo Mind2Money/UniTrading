@@ -204,6 +204,9 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
                     ToolChip("切换 ${drawings.overlapIds.indexOf(d.id) + 1}/${drawings.overlapIds.size}", "drawing-cycle") { drawings.cycleSelection() }
             }
             if (!batch && d.tool == DrawingTool.RECTANGLE) RectangleActions(drawings, d, locked, onAlert)
+            if (!batch && !locked && d.tool.hasText && drawings.settingsId == null) {
+                CaptionTools(drawings.templates.captions, d, "bar-captions", drawings::update)
+            }
         }
     }
 }

@@ -24,13 +24,17 @@ internal class AccountDrawingTemplates(
 
     private val json = Json { encodeDefaults = true }
     private val rev = Regex("[a-f0-9]{24}")
-    private suspend fun send(epoch: Long, command: Command): Page = withContext(Dispatchers.Default) {
+    internal suspend fun exchange(epoch: Long, body: ByteArray): ByteArray {
         if (session() != epoch) throw TemplateFailure(401)
-        val body = json.encodeToString(command).encodeToByteArray()
         if (body.size > 128 * 1024) throw TemplateFailure(413)
         val response = post(epoch,body)
         if (session() != epoch) throw TemplateFailure(401)
         require(response.size <= 3 * 1024 * 1024)
+        return response
+    }
+
+    private suspend fun send(epoch: Long, command: Command): Page = withContext(Dispatchers.Default) {
+        val response = exchange(epoch, json.encodeToString(command).encodeToByteArray())
         val page = json.decodeFromString<Page>(response.decodeToString(throwOnInvalidSequence = true))
         require(page.tool == command.tool && page.entries.size <= 100)
         val names = mutableSetOf<String>()

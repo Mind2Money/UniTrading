@@ -5,7 +5,8 @@
 - 普通 K 线和订单流之间的十字光标在首根 K 线之前、末根 K 线之后继续同步。时间超出另一屏的显示范围时，边缘标注时间和方向，不移动图表。留白处不生成 K 线或成交。
 - 订单流气泡图、网格和足迹图的主绘图区沿用当前布局的水印开关，显示本图品种和周期。
 - 同时打开多个云布局时，保存和重新加载只处理目标标签页及其分屏的图表视图、品种、价格轴和交易时段。切换标签页后，过期的加载结果不会覆盖当前布局。
-- 水平射线和普通射线的文字支持九宫格定位。选择「自动」可恢复原有位置。
+- 普通图表和订单流共用文字模板。选中绘图，点击「文字模板」即可新建、编辑、排序、收藏和删除。收藏后可从浮动工具栏直接应用。可选择仅替换内容、同时应用文字格式或再应用线条样式。本机模板保存在设备上，登录社区后可复制到云端并跨设备使用。
+- 水平线、射线、趋势线、垂直线和通道等支持九宫格文字定位与间距调节。选择「自动」沿用原来的定位方式。文字中可插入价格、日期、品种及周期，价格和日期取自首个锚点，品种和周期跟随当前图表。
 - 改善桌面标签页切换，点击时轻微移动鼠标也能选中标签页。拖动排序和拆窗仍然可用。
 - 缩放或平移订单流气泡图时，主图、CVD、Delta 和底部时间轴沿用同一组时间刻度，右侧留白不再导致网格错位。
 - 新增分屏时，首次打开的窗格从第一屏复制品种和指标。各屏可以单独修改，重开时保留已保存的配置，包括主动清空的指标列表。已开启的品种和周期同步继续生效。
@@ -55,7 +56,8 @@
 - Linked crosshairs between candles and order flow now follow the pointer before the first bar and beyond the last. Off-screen times appear at the chart edge with a direction arrow. The view stays in place and empty slots contain no fabricated trades or bars.
 - Bubble, grid and footprint price panes now use the current layout’s watermark setting to show their own symbol and interval.
 - Saving or reloading an open cloud layout keeps chart views, symbols, price axes and trading sessions scoped to that tab and its panes. Stale responses cannot overwrite a different active layout.
-- Position horizontal and sloped ray labels using a nine-position grid. Choose Auto to restore the original placement.
+- Charts and order flow now share text templates. Select a drawing and open Text templates to add, edit, reorder, favorite or delete entries. Favorites appear on the floating toolbar. Apply just the text, include its formatting or also apply the line style. Device templates stay local until you copy them to your community account.
+- Position labels on horizontal lines, rays, trend lines, vertical lines and channels with nine alignment choices and adjustable spacing. Auto preserves the original placement. Insert dynamic price and date fields from the first anchor, or the symbol and interval of the current chart.
 - Desktop tabs accept clicks with slight pointer movement while retaining drag-to-reorder and drag-to-detach.
 - The order flow bubble chart, CVD, Delta and bottom time axis share time ticks when zooming or panning, including when there is empty space on the right.
 - New panes copy the first chart’s symbol and indicators once. Each pane keeps its saved settings, even if you removed all indicators. Explicit symbol and interval synchronization still applies.

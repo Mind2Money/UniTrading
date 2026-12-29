@@ -217,6 +217,7 @@ internal class SceneBuilder(
     val view: Rect = Rect(plot.left - 2f, plot.top - 2f, plot.right + 2f, plot.bottom + 2f)
     val area: Color? = s.fill?.let { colorOf(it).copy(alpha = s.fillAlpha) }
     val textSize: Float get() = s.fontSize.toFloat()
+    val caption: String = d.captionFor(ctx)
 
     fun line(a: Offset, b: Offset, spec: StrokeSpec = stroke, hit: Boolean = true, fullHeight: Boolean = false) {
         parts += PolyPart(listOf(a, b), spec, null, closed = false, hit, fullHeight)
@@ -268,12 +269,12 @@ internal class SceneBuilder(
         val center = mid(a, b)
         var angle = angleOf(a, b) * 180 / PI
         if (angle > 90) angle -= 180 else if (angle < -90) angle += 180
-        label(d.text, center, editable = true, h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = angle.toFloat())
+        label(caption, center, editable = true, h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = angle.toFloat())
     }
 
     /** The drawing's caption centred in [box]. */
     fun captionIn(box: Rect) {
-        label(d.text, box.center, editable = true, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, maxWidth = max(box.width, 80f * px), hit = false)
+        label(caption, box.center, editable = true, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, maxWidth = max(box.width, 80f * px), hit = false)
     }
 
     fun handle(id: Int, position: Offset) { handleList += DrawingHandle(id, position) }

@@ -30,6 +30,7 @@ import kotlinx.serialization.json.Json
 
 /** The default settings and a user's named presets have separate lifetimes. */
 internal class DrawingTemplates(private val store: SnapshotStore) {
+    val captions by lazy { CaptionLibrary(store) }
     private val lock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private fun key(tool: DrawingTool) = "drawing-templates-v1-" + tool.name

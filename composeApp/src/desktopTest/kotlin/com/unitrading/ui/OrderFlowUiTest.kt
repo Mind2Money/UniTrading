@@ -1523,6 +1523,16 @@ class OrderFlowUiTest {
         waitForIdle()
         assertEquals(1, controller.drawings.size)
         val original = controller.drawings.first()
+        loaded("bar-captions-false-0")
+        onNodeWithTag("bar-captions-false-0").performClick()
+        runOnIdle {
+            val annotated = controller.drawings.single()
+            assertEquals("PDH", annotated.text)
+            assertEquals(2, annotated.style.rayCaptionSlot)
+            assertEquals(original.points, annotated.points)
+            controller.undo()
+            assertEquals(original, controller.drawings.single())
+        }
         chooseTool("TREND_LINE")
         plot.performMouseInput {
             click(Offset(width * .25f, height * .22f))
