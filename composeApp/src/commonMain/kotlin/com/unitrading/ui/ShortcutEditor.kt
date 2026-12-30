@@ -34,7 +34,6 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
     var draft by remember(controller) { mutableStateOf(initial.effectiveShortcuts) }
     var recording by remember { mutableStateOf<TradingAction?>(null) }
     var recordingHold by remember { mutableStateOf(false) }
-    var modifiersOnly by remember { mutableStateOf(false) }
     var warning by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf("") }
     val saving by controller.saving.collectAsState()
@@ -45,7 +44,6 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
     val language = LocalLanguage.current
     fun record(next: TradingAction?) {
         warning = null
-        modifiersOnly = false
         recordingHold = false
         recording = next
     }
@@ -55,18 +53,12 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
     }
     fun capture(event: KeyEvent): Boolean {
         if (!recordingHold && recording == null) return false
-        // Wait for release so a valid chord never flashes a warning or loses its conflict message.
-        if (event.key in modifiers) {
-            if (event.type == KeyEventType.KeyDown) {
-                modifiersOnly = true
-            } else if (event.type == KeyEventType.KeyUp && modifiersOnly) {
-                modifiersOnly = false
-                warning = "不能只绑定 Shift、Alt、Win 或 Ctrl，请搭配其他按键。"
-            }
+        if (event.type != KeyEventType.KeyDown) return true
+        // Check before Backspace/Delete so a modified key cannot clear the previous binding.
+        if (event.key in modifiers || event.isCtrlPressed || event.isShiftPressed || event.isAltPressed || event.isMetaPressed) {
+            warning = SINGLE_KEY_REQUIRED
             return true
         }
-        if (event.type != KeyEventType.KeyDown) return true
-        modifiersOnly = false
         if (recordingHold) {
             val chord = event.replayChord()
             when {
@@ -119,8 +111,9 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
             val message = when {
                 error != null -> error.orEmpty()
                 warning != null -> warning.orEmpty()
-                recording != null || recordingHold -> "按下组合键，Esc 取消，Backspace 清除。"
+                recording != null || recordingHold -> "按下单个按键，Esc 取消，Backspace 清除。"
                 !draft.valid -> "预设数量必须大于零，最多两位小数。"
+                initial.effectiveShortcuts.hasCombinationsMissingFrom(draft) -> "保存后，已更改或清除的组合键将无法重新绑定。"
                 !initial.keyboardTrading -> "键盘下单已关闭。回放快进可单独开启。"
                 else -> "仅图表获得焦点时响应。点击按键可重新绑定。"
             }

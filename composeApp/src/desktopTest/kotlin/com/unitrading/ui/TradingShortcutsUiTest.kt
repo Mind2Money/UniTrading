@@ -19,8 +19,10 @@ class TradingShortcutsUiTest {
     private val held = riskPosition(Side.BUY, 200)
     private val pending = riskOrder("one", Side.BUY, OrderKind.LIMIT, 100, 540000)
 
-    private fun ComposeUiTest.render(vararg keys: Pair<TradingAction, String>): TradingRuntime {
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker))
+    private fun ComposeUiTest.render(vararg keys: Pair<TradingAction, String>, saved: String? = null): TradingRuntime {
+        val store = MemorySnapshotStore()
+        if (saved != null) store.write(TradingPreferencesController.KEY, saved)
+        val runtime = TradingRuntime(store, listOf(broker))
         runtime.paused.value = true
         runBlocking {
             runtime.tradingPreferences.finishGuide(InterfaceGuide.WORKSPACE)
@@ -50,7 +52,7 @@ class TradingShortcutsUiTest {
         onAllNodes(hasTestTag("review-order") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
     }
 
-    @Test fun modifiersAloneKeepRecordingWithoutChangingTradingOrReplay() =
+    @Test fun modifierKeysAndChordsCannotBindOrClearTradingOrReplay() =
         runDesktopComposeUiTest(width = 1400, height = 900) {
             val runtime = render()
             onNodeWithTag("open-settings").performClick()
@@ -61,22 +63,60 @@ class TradingShortcutsUiTest {
                     Key.AltLeft, Key.AltRight, Key.MetaLeft, Key.MetaRight)) {
                     onNodeWithTag(tag).performClick()
                     press(key)
-                    onNodeWithTag("shortcuts-status").assertTextContains("不能只绑定", substring = true)
+                    onNodeWithTag("shortcuts-status").assertTextContains("新快捷键不能包含", substring = true)
+                    onNodeWithTag("shortcuts-save").assertIsNotEnabled()
+                    onAllNodes(isRoot()).onLast().performKeyInput { withKeyDown(key) { pressKey(Key.B) } }
+                    onNodeWithTag("shortcuts-status").assertTextContains("新快捷键不能包含", substring = true)
                     onNodeWithTag("shortcuts-save").assertIsNotEnabled()
                     press(Key.Escape)
                     onNodeWithTag(tag).assertTextContains(if (tag == "shortcut-BUY") "W" else "Space")
                 }
                 onNodeWithTag(tag).performClick()
                 press(Key.ShiftRight, ctrl = true)
-                onNodeWithTag("shortcuts-status").assertTextContains("不能只绑定", substring = true)
+                onNodeWithTag("shortcuts-status").assertTextContains("新快捷键不能包含", substring = true)
                 onNodeWithTag("shortcuts-save").assertIsNotEnabled()
-                if (tag == "shortcut-BUY") press(Key.B, ctrl = true) else press(Key.F8)
+                press(Key.Backspace, ctrl = true)
+                press(Key.Delete, ctrl = true)
+                onNodeWithTag("shortcuts-save").assertIsNotEnabled()
+                if (tag == "shortcut-BUY") press(Key.B) else press(Key.F8)
             }
             onNodeWithTag("shortcuts-save").performClick()
             waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.shortcuts != null }
             val saved = runtime.tradingPreferences.preferences.value.effectiveShortcuts
-            assertEquals("Ctrl+B", saved.bindings[TradingAction.BUY])
+            assertEquals("B", saved.bindings[TradingAction.BUY])
             assertEquals("F8", saved.replayHoldKey)
+            assertTrue(broker.events.isEmpty())
+        }
+
+    @Test fun oldCombinationsStayOnTheirOriginalActionsWhenEditingAnotherKey() =
+        runDesktopComposeUiTest(width = 1400, height = 900) {
+            val runtime = render(saved = """{"shortcuts":{"bindings":{"BUY":"Ctrl+B"},"replayHoldKey":"Shift+F8"}}""")
+            onNodeWithTag("open-settings").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_TRADING").performClick()
+            onNodeWithTag("settings-shortcuts").performScrollTo().performClick()
+            for (tag in listOf("shortcut-BUY", "shortcut-replay-record")) {
+                onNodeWithTag(tag).performClick()
+                press(Key.K, ctrl = true)
+                onNodeWithTag("shortcuts-save").assertIsNotEnabled()
+                press(Key.Escape)
+            }
+            onNodeWithTag("shortcut-BUY").assertTextContains("Ctrl+B")
+            onNodeWithTag("shortcut-replay-record").assertTextContains("Shift+F8")
+            onNodeWithTag("shortcut-SELL").performClick()
+            press(Key.F6)
+            onNodeWithTag("shortcuts-save").performClick()
+            waitUntil(timeoutMillis = 5000) {
+                runtime.tradingPreferences.preferences.value.effectiveShortcuts.bindings[TradingAction.SELL] == "F6"
+            }
+            val profile = runtime.tradingPreferences.preferences.value
+            assertFalse(profile.keyboardTrading)
+            assertEquals("Ctrl+B", profile.effectiveShortcuts.bindings[TradingAction.BUY])
+            assertEquals("Shift+F8", profile.effectiveShortcuts.replayHoldKey)
+            onNodeWithTag("settings-shortcuts").performScrollTo().performClick()
+            onNodeWithTag("shortcut-clear-BUY").performClick()
+            onNodeWithTag("shortcuts-status").assertTextContains("将无法重新绑定", substring = true)
+            onNodeWithTag("shortcuts-back").performClick()
+            assertEquals(profile, runtime.tradingPreferences.preferences.value)
             assertTrue(broker.events.isEmpty())
         }
 
@@ -91,10 +131,10 @@ class TradingShortcutsUiTest {
         onNodeWithTag("shortcuts-status").assertTextContains("快捷键已占用 · S · 市价卖出", substring = true)
         onNodeWithTag("shortcuts-save").assertIsNotEnabled()
         onAllNodes(isRoot()).onLast().performKeyInput { withKeyDown(Key.AltLeft) { pressKey(Key.H) } }
-        onNodeWithTag("shortcuts-status").assertTextContains("Alt+H · 绘图快捷键", substring = true)
+        onNodeWithTag("shortcuts-status").assertTextContains("新快捷键不能包含", substring = true)
         onNodeWithTag("shortcuts-save").assertIsNotEnabled()
-        press(Key.B, ctrl = true)
-        onNodeWithTag("shortcut-BUY").assertTextContains("Ctrl+B")
+        press(Key.B)
+        onNodeWithTag("shortcut-BUY").assertTextContains("B")
         onNodeWithTag("shortcut-clear-SELL").performClick()
         onNodeWithTag("shortcut-SELL").assertTextContains("设置快捷键")
         onNodeWithTag("shortcut-quantity-PRESET_1").performScrollTo().performTextReplacement("0")
@@ -104,7 +144,7 @@ class TradingShortcutsUiTest {
         onNodeWithTag("shortcuts-save").performClick()
         waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.shortcuts != null }
         val saved = runtime.tradingPreferences.preferences.value
-        assertEquals(mapOf(TradingAction.BUY to "Ctrl+B"), saved.effectiveShortcuts.bindings)
+        assertEquals(mapOf(TradingAction.BUY to "B"), saved.effectiveShortcuts.bindings)
         assertEquals("8", saved.effectiveShortcuts.quantities.first())
         assertFalse(saved.keyboardTrading)
         onNodeWithTag("settings-shortcuts").performScrollTo().performClick()
@@ -140,8 +180,8 @@ class TradingShortcutsUiTest {
 
     @Test fun focusedChartUsesExactChordLiveQuotesAndPanelQuantityOnlyOncePerPress() =
         runDesktopComposeUiTest(width = 1400, height = 900) {
-            val runtime = render(TradingAction.BUY to "Ctrl+B", TradingAction.BID to "J", TradingAction.ASK to "K",
-                TradingAction.PRESET_3 to "P", TradingAction.INCREASE to "I", TradingAction.DECREASE to "D")
+            val runtime = render(saved = """{"keyboardTrading":true,"skipConfirmation":true,
+                "shortcuts":{"bindings":{"BUY":"Ctrl+B","BID":"J","ASK":"K","PRESET_3":"P","INCREASE":"I","DECREASE":"D"}}}""")
             focus()
             press(Key.W)
             press(Key.B)

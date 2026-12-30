@@ -7,7 +7,7 @@ class TradingPreferencesTest {
     @Test fun modifierOnlyBindingsCannotReplaceOrTriggerTradingOrReplayShortcuts() = runTest {
         val store = MemorySnapshotStore()
         val controller = TradingPreferencesController(store)
-        val original = TradingShortcuts(mapOf(TradingAction.BUY to "Ctrl+B"), replayHoldKey = "F8")
+        val original = TradingShortcuts(mapOf(TradingAction.BUY to "B"), replayHoldKey = "F8")
         assertTrue(controller.setShortcuts(original))
         for (chord in listOf("Shift", "Alt", "Win", "Ctrl", "Meta", "Ctrl+Alt", "Shift+Meta", "Ctrl+Alt+Shift+Meta")) {
             for (action in TradingAction.entries) {
@@ -44,7 +44,7 @@ class TradingPreferencesTest {
         val controller = TradingPreferencesController(store)
         val arrows = TradingShortcuts.from(TradingKeys.ARROWS)
         assertEquals(arrows, controller.preferences.value.effectiveShortcuts)
-        val custom = TradingShortcuts(mapOf(TradingAction.BID to "Ctrl+B", TradingAction.ASK to "Shift+F4"),
+        val custom = TradingShortcuts(mapOf(TradingAction.BID to "B", TradingAction.ASK to "F4"),
             listOf("0.15", "2", "5", "12"))
         assertTrue(controller.setShortcuts(custom))
         val restored = TradingPreferencesController(store)
@@ -56,14 +56,51 @@ class TradingPreferencesTest {
         assertNull(restored.preferences.value.shortcuts)
     }
 
-    @Test fun formerSellLimitKeyIsUnboundUnlessAssignedAndStillChecksConflicts() = runTest {
-        val controller = TradingPreferencesController(MemorySnapshotStore())
-        val key = "Alt+Shift+S"
-        assertNull(controller.preferences.value.effectiveShortcuts.actionFor(key))
-        val custom = TradingShortcuts(mapOf(TradingAction.LATEST to key))
-        assertTrue(controller.setShortcuts(custom))
-        assertEquals(TradingAction.LATEST, controller.preferences.value.effectiveShortcuts.actionFor(key))
-        assertFalse(controller.setShortcuts(custom.copy(bindings = custom.bindings + (TradingAction.SELL to key))))
+    @Test fun everyActionAndReplayRejectNewModifiedKeysWithoutReplacingExistingSettings() = runTest {
+        val store = MemorySnapshotStore()
+        val controller = TradingPreferencesController(store)
+        val plain = TradingShortcuts(mapOf(TradingAction.BUY to "B"), replayHoldKey = "F8")
+        assertTrue(controller.setShortcuts(plain))
+        val stored = store.read(TradingPreferencesController.KEY)
+        for (key in listOf("Shift+B", "Ctrl+B", "Alt+B", "Meta+B", "Ctrl+Alt+Shift+Meta+F8", "Alt+Shift+S")) {
+            assertTrue(availableTradingKey(key)) // Valid in an older profile, never a new assignment.
+            for (action in TradingAction.entries) {
+                assertFalse(controller.setShortcuts(plain.copy(bindings = mapOf(action to key))))
+            }
+            for (enabled in listOf(true, false)) {
+                assertFalse(controller.setShortcuts(plain.copy(replayHoldEnabled = enabled, replayHoldKey = key)))
+            }
+        }
+        assertEquals(stored, store.read(TradingPreferencesController.KEY))
+        assertEquals(plain, controller.preferences.value.effectiveShortcuts)
+        assertNull(plain.actionFor("Ctrl+B"))
+        assertTrue(controller.setShortcuts(plain.copy(bindings = mapOf(TradingAction.INCREASE to "NumAdd"))))
+    }
+
+    @Test fun savedChordsSurviveUnrelatedEditsButCannotMoveOrReturnAfterRemoval() = runTest {
+        val store = MemorySnapshotStore()
+        store.write(TradingPreferencesController.KEY,
+            """{"keyboardTrading":true,"shortcuts":{"bindings":{"BUY":"Ctrl+B","LATEST":"Alt+Shift+S"},"replayHoldKey":"Meta+F8"}}""")
+        val controller = TradingPreferencesController(store)
+        val old = assertNotNull(controller.preferences.value.shortcuts)
+        assertEquals(TradingAction.BUY, old.actionFor("Ctrl+B"))
+        assertEquals(TradingAction.LATEST, old.actionFor("Alt+Shift+S"))
+        assertNull(old.actionFor("B"))
+        assertFalse(controller.setShortcuts(old.copy(bindings = mapOf(TradingAction.SELL to "Ctrl+B"))))
+        assertFalse(controller.setShortcuts(old.copy(bindings = mapOf(TradingAction.BUY to "Alt+B"))))
+        assertFalse(controller.setShortcuts(old.copy(bindings = mapOf(TradingAction.SELL to "Meta+F8"))))
+        assertFalse(controller.setShortcuts(old.copy(replayHoldKey = "Ctrl+B")))
+        val edited = old.copy(bindings = old.bindings + (TradingAction.SELL to "S"),
+            quantities = listOf("2", "3", "4", "5"), replayHoldEnabled = true)
+        assertTrue(controller.setShortcuts(edited))
+        val restored = TradingPreferencesController(store)
+        assertTrue(restored.preferences.value.keyboardTrading)
+        assertEquals(edited, restored.preferences.value.effectiveShortcuts)
+        val singleKeys = edited.copy(bindings = mapOf(TradingAction.BUY to "B"), replayHoldKey = "Space")
+        assertTrue(restored.setShortcuts(singleKeys))
+        assertFalse(restored.setShortcuts(edited))
+        assertFalse(restored.setShortcuts(singleKeys.copy(replayHoldKey = "Meta+F8")))
+        assertEquals(singleKeys, TradingPreferencesController(store).preferences.value.effectiveShortcuts)
     }
 
     @Test fun duplicateReservedAndInvalidBindingsAreNeverActivated() = runTest {
@@ -83,7 +120,7 @@ class TradingPreferencesTest {
 
     @Test fun everyActionRejectsDuplicatesAndReservedKeysAtSaveAndDispatch() = runTest {
         val controller = TradingPreferencesController(MemorySnapshotStore())
-        val original = TradingShortcuts(mapOf(TradingAction.CLOSE to "Ctrl+K"))
+        val original = TradingShortcuts(mapOf(TradingAction.CLOSE to "Y"))
         assertTrue(controller.setShortcuts(original))
         for (action in TradingAction.entries) {
             val other = if (action == TradingAction.BUY) TradingAction.SELL else TradingAction.BUY
@@ -98,12 +135,12 @@ class TradingPreferencesTest {
             }
         }
         assertEquals(original, controller.preferences.value.shortcuts)
-        val editable = mutableMapOf(TradingAction.CLOSE to "K", TradingAction.SELL to "Ctrl+K")
+        val editable = mutableMapOf(TradingAction.CLOSE to "K", TradingAction.SELL to "F9")
         assertTrue(controller.setShortcuts(TradingShortcuts(editable)))
-        editable[TradingAction.CLOSE] = "Ctrl+K"
+        editable[TradingAction.CLOSE] = "F9"
         val saved = assertNotNull(controller.preferences.value.shortcuts)
         assertEquals(TradingAction.CLOSE, saved.actionFor("K"))
-        assertEquals(TradingAction.SELL, saved.actionFor("Ctrl+K"))
+        assertEquals(TradingAction.SELL, saved.actionFor("F9"))
         assertNull(saved.actionFor("Shift+K"))
     }
 

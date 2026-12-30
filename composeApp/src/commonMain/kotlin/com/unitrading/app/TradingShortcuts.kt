@@ -29,6 +29,8 @@ enum class TradingAction(val title: String, val help: String, val preset: Int? =
 private val quantityPattern = Regex("""[0-9]{1,10}(?:[.][0-9]{1,2})?""")
 internal fun validShortcutQuantity(value: String) = quantityPattern.matches(value) && value.any { it in '1'..'9' }
 
+internal const val SINGLE_KEY_REQUIRED = "新快捷键不能包含 Shift、Alt、Win 或 Ctrl，请按单键。"
+
 /** Store portable key names, never a platform's native key codes. An empty map deliberately unbinds everything. */
 @Serializable
 data class TradingShortcuts(
@@ -40,6 +42,11 @@ data class TradingShortcuts(
     val valid: Boolean get() = (replayHoldKey == "Space" || availableTradingKey(replayHoldKey)) &&
         quantities.size == 4 && quantities.all(::validShortcutQuantity) &&
         bindings.values.toSet().size == bindings.size && bindings.values.all(::availableTradingKey)
+
+    // In the stored format '+' only separates modifiers. The keypad plus key is named NumAdd.
+    internal fun hasCombinationsMissingFrom(other: TradingShortcuts): Boolean =
+        bindings.any { (action, key) -> '+' in key && other.bindings[action] != key } ||
+            ('+' in replayHoldKey && replayHoldKey != other.replayHoldKey)
 
     fun ownerOf(chord: String): TradingAction? = bindings.entries.singleOrNull { it.value == chord }?.key
 
