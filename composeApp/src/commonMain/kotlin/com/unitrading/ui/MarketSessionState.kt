@@ -289,7 +289,7 @@ internal fun MarketSessionBadge(state: MarketSessionState, instrument: Instrumen
             var details by remember(instrument.priceSymbol) { mutableStateOf(false) }
             DropdownMenu(expanded = true, onDismissRequest = { expanded = false },
                 modifier = Modifier.testTag("cme-calendar-info").width(356.dp),
-                offset = DpOffset(0.dp, 4.dp), shape = MaterialTheme.shapes.medium,
+                offset = DpOffset(0.dp, 4.dp), shape = if (workspaceDialogs) RoundedCornerShape(12.dp) else MaterialTheme.shapes.medium,
                 containerColor = colors.Surface, tonalElevation = 0.dp, shadowElevation = 8.dp,
                 border = BorderStroke(1.dp, colors.Border)) {
                 val reopening = remember(instrument, context, snapshot, zone) {

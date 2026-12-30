@@ -3,6 +3,152 @@ package com.unitrading.ui
 // Presentation strings only. Keep numeric values, symbols and identifiers outside translations.
 internal fun addEnglishMessages(addLabels: (String) -> Unit) {
     addLabels("""
+新建订单流|New order flow
+本地模板|Local templates
+本地订单流模板|Local order flow templates
+保存或应用后，切回该品种时自动加载。周期和指标保持不变。|Saving or applying a template sets it as the default for this product. Timeframe and indicators stay unchanged.
+记住上次设置|Remember last settings
+自动加载|Load automatically
+改为记住上次设置|Use last settings
+旧版通用模板 · 载入后可另存到当前品种|Legacy templates · Load one to save it for this product
+载入|Load
+从开盘重新回补|Reload from open
+自定义过滤手数|Custom minimum volume
+常用手数|Volume presets
+无法读写模板，请重新打开并检查本地存储。|Cannot access templates. Reopen this dialog and check local storage.
+确认用当前设置覆盖模板？|Replace the template with your current settings?
+确认删除本地模板？|Delete this local template?
+保存气泡、足迹、过滤和副图设置。应用时保留当前品种和周期。|Save bubbles, footprints, filters and panes. Applying keeps your current symbol and timeframe.
+模板名称|Template name
+覆盖|Replace
+订单流设置未能保存，请检查本地存储空间。|Could not save order flow settings. Check local storage.
+左侧成交量分布|Volume profile on left
+下方 Delta 副图|Delta pane below
+全时段|All
+缩小|Zoom out
+上一段|Previous page
+下一段|Next page
+达标|Qualified
+明细|Details
+返回主图|Back
+专注模式|Focus mode
+退出专注|Exit focus
+历史回补中|Loading history
+历史重试中|Retrying history
+历史无返回|No history returned
+历史请求被拒|History request rejected
+历史请求超时|History timed out
+历史数据异常|Invalid history
+历史回补失败|History failed
+重试历史|Retry history
+回补中 · 暂计|Loading · partial totals
+已回补至|Loaded back to
+正在计算订单流…|Calculating order flow…
+首柱|First bar
+对角失衡|Diagonal
+最新|Latest
+仅价格图|Price chart only
+订单流仅提供当前合约的本交易日数据|Order flow only has the current contract and trading day
+同档失衡|Same price
+Delta 热力|Delta heat
+价档着色|Cell color
+失衡比例|Imbalance ratio
+强侧最低量|Min. dominant volume
+连续档数|Stack length
+允许对侧为零|Allow zero opposite volume
+300% 表示强侧至少是对侧的 3 倍。竖线标记连续失衡，缺档会中断比较。|300% means at least three times the opposite volume. Vertical lines mark stacked levels. Gaps break a stack.
+高低点信号|High and low signals
+A 吸收候选 · E 衰竭候选 · U 未完成拍卖。仅在 1 tick 且数据完整时显示，未收盘前可能变化。|A possible absorption · E possible exhaustion · U unfinished auction. Only shown at 1 tick without flagged gaps. Signals can change before the bar closes.
+单柱分价量条|Bar volume by price
+单柱 Delta %|Bar Delta %
+单柱|Bar
+单柱 POC 边框|Bar POC outline
+显示设置|Display settings
+足迹显示设置|Footprint settings
+气泡显示设置|Bubble settings
+CVD 图形|CVD style
+底部 CVD|CVD pane
+折线|Line
+拖动调整Delta 副图高度，双击恢复默认|Drag to resize Delta, double-click to reset
+聚合筛选|Filters
+分区规则|Zones
+图表模式|Chart type
+成交方式|Trade mode
+聚合方式|Grouping
+时间窗口|Timing
+标记价格|Marker price
+成交方向|Trade side
+气泡透明度|Bubble transparency
+分布宽度|Profile width
+分布透明度|Profile transparency
+隐藏重叠气泡|Hide overlapping bubbles
+拖动副图上边缘调整高度，双击恢复默认。|Drag the top edge to resize Delta. Double-click to reset.
+热力强度|Heat level
+气泡大小|Bubble size
+气泡内显示张数|Volume inside bubbles
+右侧成交量分布|Right volume profile
+底部 CVD 曲线|CVD below footprint
+K 线轮廓|Candle outline
+跨价扫单按时间、方向和相邻价位推断。位置按所选价格及该价最后成交的 K 线判断，收盘前可能变化。|Sweeps are inferred from timing, side and adjacent prices. Location uses the selected price and the candle of its last fill and may change until the candle closes.
+上针尖|Upper wick
+下针尖|Lower wick
+实体 Body|Body
+最低张数|Min. lots
+气泡门槛|Min. lots
+数字门槛|Label min.
+显示张数|Show lots
+气泡数字总开关|Show bubble labels
+整体气泡大小|Overall size
+气泡门槛留空时跟随聚合筛选。显示张数只控制气泡内数字，留空时从 5 张起显示。|Blank bubble minimum uses the aggregation filter. Show lots only controls marker text. Blank label minimum starts at 5 lots.
+成交位置|Location
+清空数值后跟随工具栏门槛。|Clear a value to use the toolbar minimum.
+重叠|Overlaps
+圆形|Circle
+上三角|Triangle up
+下三角|Triangle down
+方形|Square
+菱形|Diamond
+跨价扫单|Sweep
+同价聚合|Same price
+首笔价|First price
+逐价|By price
+缩放价格轴查看每档|Zoom price axis for individual levels
+首末中价|Midpoint
+相邻间隔|Trade gap
+自动估算|Estimate automatically
+根据当日同向成交估算 1–50 ms，样本不足时使用 5 ms。|Use this session’s same-side trades to estimate 1–50 ms. Defaults to 5 ms with limited data.
+同向成交间隔小于所设毫秒数、单次最多顺向跨 8 跳时合并。点击毫秒数可自动估算或手动设置。|Group same-side fills below the selected time gap with moves of up to 8 ticks per step. Tap the milliseconds to estimate or set the gap.
+同向扫单按相邻成交间隔小于 5 毫秒、单次最多跨 8 跳聚合。按末笔确定 K 线及分区，放大可看逐价成交。|Same-side sweeps allow gaps under 5 ms and moves up to 8 ticks per print. The last print sets the candle and zone. Zoom in for volume at each price.
+末笔价|Last price
+加权均价|VWAP
+跟随主题|Use theme
+窄面板自动收起右侧分布，完整数据可在分布页查看。|On narrow panels, use the Profile tab for the full distribution.
+本档买 ÷ 下档卖|Ask ÷ lower bid
+本档卖 ÷ 上档买|Bid ÷ higher ask
+本档买 ÷ 本档卖|Ask ÷ bid
+本档卖 ÷ 本档买|Bid ÷ ask
+缺档|Missing level
+失衡|Imbalance
+连续失衡|Stacked
+高点|High
+低点|Low
+吸收候选|Possible absorption
+衰竭候选|Possible exhaustion
+未完成拍卖|Unfinished auction
+极端价双向成交|Both sides traded at the extreme
+单侧放量后价格回撤|Price retreated after high one-sided volume
+单侧缩量后价格回撤|Price retreated after low one-sided volume
+滑动窗口|Sliding
+固定窗口|Fixed
+聚合|Group
+单笔|Single
+气泡|Bubbles
+每档|Per row
+档|levels
+大单明细|Large trades
+单柱 POC|Bar POC
+""")
+    addLabels("""
 平仓被中断|Flattening interrupted
 指令未受理|Command not accepted
 同一登录收到|This login received
@@ -336,8 +482,8 @@ Bearer Token（可选）|Bearer token (optional)
 管理交易确认与成交音效。|Manage order confirmations and fill sounds.
 管理交易确认、键盘快捷键与成交音效。|Manage order confirmations, keyboard shortcuts and fill sounds.
 查看并管理所选子账户的风控规则。|Review and manage risk limits for the selected subaccount.
-更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。|Change the theme, chart time zone, watermark and session dividers. Manage the Tradovate chart cache.
-更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。回放 K 线缓存有独立的保留和清理设置。|Change the theme, time zone, watermark and session dividers. Manage the Tradovate chart cache and separate replay cache.
+更改主题、图表时区、水印和交易日分割线。可分别管理 Tradovate 和 Rithmic 图表 K 线缓存。|Change the theme, chart time zone, watermark and session dividers. Manage the Tradovate and Rithmic chart caches separately.
+更改主题、图表时区、水印和交易日分割线。可分别管理 Tradovate 和 Rithmic 图表 K 线缓存。回放 K 线缓存有独立的保留和清理设置。|Change the theme, time zone, watermark and session dividers. Manage Tradovate and Rithmic chart caches and the separate replay cache.
 选择退出时是否保存窗口与图表布局。|Choose whether to save the window and chart layout on exit.
 管理持仓盈亏通知。|Manage notifications for open position P&L.
 暂停或继续模拟行情，或按需重置本地模拟账户。|Pause or resume simulated quotes, or reset the local demo account.
@@ -1672,6 +1818,7 @@ Bearer Token（可选）|Bearer token (optional)
 静态跨周期请求的依赖超过限制|Static request dependency limit exceeded
 静态请求依赖可变的局部变量|Static request depends on a mutable local variable
 每个指标最多同时读取|Maximum simultaneous requests per indicator
+同周期与低周期合计最多读取|Maximum combined requests at the chart interval or lower
 组品种周期数据|symbol and interval pairs
 回放时间尚不可用|Replay time unavailable
 无法安全读取跨周期数据|Cannot safely read other intervals

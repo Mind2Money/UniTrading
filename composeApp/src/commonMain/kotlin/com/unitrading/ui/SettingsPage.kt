@@ -56,6 +56,7 @@ import com.unitrading.app.AccountBrackets
 import com.unitrading.app.AppUpdates
 import com.unitrading.app.InterfaceGuide
 import com.unitrading.app.CandleCacheProvider
+import com.unitrading.app.CandleCacheSettings
 import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.chartWorkspaceId
 import com.unitrading.app.ChartSession
@@ -124,6 +125,8 @@ internal fun SettingsPage(
     workspace: String = "main",
     activeChartId: String = workspace,
     openChartIds: Set<String> = setOf(activeChartId),
+    priceChartId: String = activeChartId,
+    openPriceCharts: Set<String> = openChartIds,
 ) = DesktopPanelTheme {
     val language = LocalLanguage.current
     val colors = TradingColors
@@ -138,6 +141,8 @@ internal fun SettingsPage(
         }
     }
     val historyVisible by runtime.chartPreferences.historyVisible.collectAsState()
+    val selectedAxis by runtime.chartPreferences.priceAxis.collectAsState()
+    val layoutAxis = chartPreferences.axisForLayout(priceChartId, chartPreferences.axisForScreen(phone, selectedAxis))
     val appearance = chartPreferences.displayFor(workspace)
     val marketTime = if (market.connected) market.quotes.values.maxOfOrNull { it.timeMs } else null
     val tradingPreferences by runtime.tradingPreferences.preferences.collectAsState()
@@ -179,10 +184,9 @@ internal fun SettingsPage(
     val activeSession = if (enforceRange && activeChartId in chartPreferences.chartRangeTicks)
         ChartSession.ELECTRONIC else chartPreferences.sessionForChart(activeChartId)
     val candleSettings = runtime.candleCacheSettings
-    val candleCount by candleSettings.size.collectAsState()
-    val cacheUsage by candleSettings.usage.collectAsState()
+    var cacheProvider by remember { mutableStateOf(CandleCacheProvider.TRADOVATE) }
+    val cacheUsage by key(cacheProvider) { candleSettings.usageFor(cacheProvider).collectAsState() }
     val connectedPlugins by runtime.registry.state.collectAsState()
-    val cacheProvider = CandleCacheProvider.TRADOVATE
     val cacheSymbols = (cacheUsage.keys + connectedPlugins
         .filter { candleCacheProviderForBroker(it.descriptor.id) == cacheProvider }.flatMap { it.chartSymbols() }).sorted()
     val candleError by candleSettings.error.collectAsState()
@@ -191,6 +195,13 @@ internal fun SettingsPage(
     var clearAllCandles by remember { mutableStateOf(false) }
     var confirmCleanCandles by remember { mutableStateOf(false) }
     var clearingCandles by remember { mutableStateOf(false) }
+    fun selectCacheProvider(provider: CandleCacheProvider) {
+        cacheProvider = provider
+        countInput = candleSettings.sizeFor(provider).value.toString()
+        selectedSymbols = emptySet()
+        clearAllCandles = false
+        confirmCleanCandles = false
+    }
 
     val showRisk = riskUnreadable || tradingChild != null
     val tradingTitle = "交易与风控"
@@ -199,7 +210,7 @@ internal fun SettingsPage(
         if (runtime.savedLogins.available) add(settingsGuideStep("已保存的登录", "查看和管理本机保存的账户登录。", GuideTarget.SETTINGS_LOGINS))
         add(settingsGuideStep(tradingTitle, if (phone) "管理交易确认与成交音效。" else "管理交易确认、键盘快捷键与成交音效。", GuideTarget.SETTINGS_TRADING))
         if (showRisk) add(settingsGuideStep("子账户风控", "查看并管理所选子账户的风控规则。", GuideTarget.SETTINGS_RISK))
-        add(settingsGuideStep("外观与图表", "更改主题、图表时区、水印和交易日分割线。可管理 Tradovate 图表 K 线缓存。" +
+        add(settingsGuideStep("外观与图表", "更改主题、图表时区、水印和交易日分割线。可分别管理 Tradovate 和 Rithmic 图表 K 线缓存。" +
             if (showReplayCache) "回放 K 线缓存有独立的保留和清理设置。" else "", GuideTarget.SETTINGS_APPEARANCE))
         if (showDesktopExitSetting) add(settingsGuideStep("保存布局", "选择退出时是否保存窗口与图表布局。", GuideTarget.SETTINGS_LAYOUT))
         if (notificationsAvailable) add(settingsGuideStep("通知", "管理持仓盈亏通知。", GuideTarget.SETTINGS_NOTIFICATIONS))
@@ -246,12 +257,12 @@ internal fun SettingsPage(
                 feature("settings-floating", "盈亏显示 金额 跳数 ticks floating P&L")
             }
             if (showRisk) group("子账户风控", "交易与风控 trading risk") {
-                if (copyLocked) feature("copy-risk-locked", "跟单组 跟随账户 锁定 手数 倍数 跟随合约 copy group follower locked contracts")
+                if (copyLocked) feature("copy-risk-locked", "复制组 跟随账户 锁定 手数 倍数 跟随合约 copy group follower locked contracts")
                 if (riskUnreadable) feature("reset-account-risk", "重置风控设置 reset risk")
                 if (tradingChild != null) {
                     feature("edit-account-risk", "交易锁定 风控 亏损上限 盈利目标 冻结 自动平仓 risk lock daily loss profit")
                     feature("edit-loss-cooldown", "亏损后冷静期 平仓后余额降幅 余额减少 余额下降 减仓 金额 阈值 门槛 冷静时长 止损 软冻结 硬冻结 暂停开仓 balance drop partial close loss threshold cooldown freeze")
-                    feature("edit-account-order-limits", "手数与品种限制 手数与品控限制 手数上限 单笔上限 最大持仓 品种限制 禁止交易品种 数量限制 风控 lots size quantity symbol limits")
+                    feature("edit-account-order-limits", "手数与品种限制 手数与品控限制 手数上限 单笔上限 最大持仓 品种限制 禁止交易品种 数量限制 风控 冻结交易手数 硬冻结最大持仓 冻结到下一交易日 下周一 lots size quantity symbol limits hard freeze position cap")
                 }
             }
             group(globalTitle, "界面与布局 global settings") {
@@ -259,7 +270,7 @@ internal fun SettingsPage(
                 feature("settings-language", "语言 Language 中文 英文 English")
                 if (!phone) feature("settings-font", "字体大小 缩放 font size")
                 if (desktopAppearance) {
-                    feature("settings-ui-density", "界面密度 紧凑 标准 舒适 UI density compact standard comfortable")
+                    feature("settings-ui-density", "界面密度 标准 舒适 UI interface density standard comfortable roomy")
                     feature("settings-rail-items", "右侧导航 排序 隐藏 自定义 侧栏 sidebar reorder navigation")
                     feature("settings-icons-only", "右侧导航 仅图标 侧栏 icons only navigation")
                     feature("settings-prefer-chart", "优先保证图表宽度 图表优先 面板 chart width panels")
@@ -273,13 +284,14 @@ internal fun SettingsPage(
                 feature("settings-chart-timezone", "图表时区 时间 timezone time zone")
                 feature("settings-candle-colors", "K线颜色 K线配色 影线 实体 边框 蜡烛图 candle colors")
                 feature("settings-axis-colors", "标签与线条样式 颜色 坐标轴 axis labels lines")
+                feature("settings-bid-ask", "显示 Bid / Ask Bid/Ask BidAsk 买价 卖价 买一 卖一 盘口 K线最新价 价格线 last price")
                 feature("settings-chart-margins", "图表留白 价格轴 顶部 底部 右侧 K线间距 重置 chart margins padding bars")
                 feature("settings-chart-watermark", "图表水印 商品代码与周期水印 watermark")
                 feature("settings-trading-day-divider", "交易日分割线 分隔线 trading day divider")
             }
             group(toolsTitle) {
                 if (onTemplates != null) feature("settings-templates", "图表模板 模版 导入 导出 template")
-                feature("settings-candle-cache", "Tradovate 图表 K线缓存 TDV 数据 根数 清理 candle cache")
+                feature("settings-candle-cache", "$candleCacheAliases 数据 根数 上限 占用 清理 candle cache limit storage")
                 if (showReplayCache) feature("settings-replay-cache", "回放 K线缓存 根数 清理 replay cache")
             }
             if (notificationsAvailable) group("通知") { feature("live-pnl", "持仓盈亏通知 notifications") }
@@ -293,9 +305,13 @@ internal fun SettingsPage(
             }
             group("其他") {
                 if (onWorkspaceGuide != null) feature("settings-interface-guide", "新手引导 导览 教程 guide")
-                if (exportAvailable) feature(API_LOG_EXPORT_TAG, "导出 Tradovate API 日志 导出日志 导出API日志 脱敏 诊断日志 TDV export logs")
-                if (copyExport != null) feature(COPY_EXPORT_TAG, "导出跟单日志 本地跟单 跟随 复制交易 export copy trading logs csv")
+                if (exportAvailable) feature(API_LOG_EXPORT_TAG, "导出 Tradovate API 日志 导出日志 导出API日志 脱敏 诊断日志 TDV Rithmic export API log logs")
+                if (copyExport != null) feature(COPY_EXPORT_TAG, "导出复制日志 本地复制 跟随 复制交易 export copy trading logs csv")
                 feature("open-activity", "活动记录 交易记录 操作记录 activity logs")
+                if (!phone) {
+                    feature("settings-developers", "开发者 RedSTARCheng XAU真爱粉 developers")
+                    feature("settings-discord", "Discord 社区 邀请链接 community")
+                }
             }
         }
     }
@@ -326,14 +342,10 @@ internal fun SettingsPage(
     val caches: @Composable () -> Unit = {
         if (onTemplates != null) SettingsRow("图表模板", "导入或导出图表设置", SettingsGlyph.template,
             "settings-templates", onTemplates, navigates = true)
-        SettingsRow("Tradovate 图表 K 线缓存", "每个品种、周期和时段最多 $candleCount 根 · 查看占用与清理", SettingsGlyph.cache,
-            "settings-candle-cache", {
-                countInput = candleCount.toString()
-                selectedSymbols = emptySet()
-                clearAllCandles = false
-                navigation.detail = SettingsDetail.CHART_CACHE
-                preferenceScope.launch { candleSettings.refresh(cacheProvider) }
-            }, navigates = true)
+        if (showFeature("settings-candle-cache")) CandleCacheSettingsRow(candleSettings) { provider ->
+            selectCacheProvider(provider)
+            navigation.detail = SettingsDetail.CHART_CACHE
+        }
         if (showReplayCache) ReplayCacheSettingsRow(runtime.replayHistory) {
             navigation.detail = SettingsDetail.REPLAY_CACHE
         }
@@ -347,6 +359,25 @@ internal fun SettingsPage(
         }
         SettingsRow("K 线颜色", "实体、边框与影线", SettingsGlyph.candles, "settings-candle-colors",
             { navigation.detail = SettingsDetail.CANDLE_COLORS }, navigates = true)
+        if (showFeature("settings-bid-ask")) PreferenceRow(
+            headlineContent = { Text("显示 Bid / Ask") },
+            supportingContent = { Text(if (layoutAxis.bidAskLines) reviewText("只显示买一价和卖一价", "Best bid and ask only")
+                else reviewText("跟随最新 K 线的收盘价", "Follow the current candle’s close")) },
+            leadingContent = { Icon(SettingsGlyph.label, contentDescription = null) },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ApplyCurrentSetting("settings-bid-ask-all", priceChartId to layoutAxis.bidAskLines) {
+                        runtime.chartPreferences.applyPriceSourceToAll(priceChartId, openPriceCharts)
+                    }
+                    CompactSwitch(layoutAxis.bidAskLines, onCheckedChange = null)
+                }
+            },
+            modifier = Modifier.toggleable(layoutAxis.bidAskLines, role = Role.Switch, onValueChange = { enabled ->
+                preferenceScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    runtime.chartPreferences.setLayoutAxis(priceChartId, layoutAxis.copy(bidAskLines = enabled))
+                }
+            }).testTag("settings-bid-ask"),
+        )
         SettingsRow("标签与线条样式", if (appearance.axisColors == AxisColors()) "默认设置" else "自定义",
             SettingsGlyph.label, "settings-axis-colors", { navigation.detail = SettingsDetail.AXIS_COLORS }, navigates = true)
         SettingsRow(reviewText("图表留白", "Chart margins"), marginSummary(chartPreferences.marginsFor(activeChartId)),
@@ -629,7 +660,6 @@ internal fun SettingsPage(
                                 DesktopDensity.entries, ui.density, "settings-ui-density", !savingTradingPreferences,
                                 hint = reviewText("调整桌面控件和间距，保留字体缩放。", "Adjust desktop controls and spacing independently of text zoom."),
                                 label = { when (it) {
-                                    DesktopDensity.COMPACT -> if (language == UiLanguage.ENGLISH) "Compact" else "紧凑"
                                     DesktopDensity.STANDARD -> if (language == UiLanguage.ENGLISH) "Standard" else "标准"
                                     DesktopDensity.COMFORTABLE -> if (language == UiLanguage.ENGLISH) "Roomy" else "舒适"
                                 } },
@@ -725,6 +755,21 @@ internal fun SettingsPage(
                     if (showFeature(API_LOG_EXPORT_TAG)) LocalApiExportRow.current?.invoke()
                     if (showFeature(COPY_EXPORT_TAG)) copyExport?.invoke()
                     SettingsRow("活动记录", "查看当前账户的交易与操作记录", AppIcons.History, "open-activity", onActivity, navigates = true)
+                        if (!phone) {
+                            if (showFeature("settings-developers")) PreferenceRow(
+                                headlineContent = { Text(reviewText("开发者", "Developers")) },
+                                supportingContent = { Text("RedSTARCheng · XAU真爱粉") },
+                                leadingContent = { Icon(AppIcons.Info, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                modifier = Modifier.testTag("settings-developers"))
+                            val invite = "https://discord.gg/9su9qkRX5"
+                            val uri = androidx.compose.ui.platform.LocalUriHandler.current
+                            var linkUnavailable by remember { mutableStateOf(false) }
+                            SettingsRow(reviewText("Discord 社区", "Discord community"),
+                                if (linkUnavailable) reviewText("请在浏览器打开 $invite", "Open $invite in your browser") else invite,
+                                SettingsGlyph.group, "settings-discord", {
+                                    linkUnavailable = runCatching { uri.openUri(invite) }.isFailure
+                                }, navigates = true)
+                        }
                 }
             }
         }
@@ -764,7 +809,7 @@ internal fun SettingsPage(
                 }
                 SettingsDetail.THEME -> ThemeEditor(runtime.theme, navigation)
                 SettingsDetail.CANDLE_COLORS -> key(workspace) { ThemeEditor(runtime.theme, navigation, runtime.chartPreferences, workspace, openWorkspaces) }
-                SettingsDetail.AXIS_COLORS -> AxisColorEditor(appearance.axisColors, navigation,
+                SettingsDetail.AXIS_COLORS -> AxisColorEditor(appearance.axisColors, navigation, bidAsk = layoutAxis.bidAskLines,
                     save = { value -> runtime.chartPreferences.updateDisplay(workspace) { it.copy(axisColors = value) } },
                     saveAll = { value -> runtime.chartPreferences.updateDisplays(openWorkspaces) { it.copy(axisColors = value) } },
                     close = navigation::finish)
@@ -799,23 +844,28 @@ internal fun SettingsPage(
                     }
                 }
                 SettingsDetail.CHART_CACHE -> {
+                    val candleCount by key(cacheProvider) { candleSettings.sizeFor(cacheProvider).collectAsState() }
                     var savingSize by remember { mutableStateOf(false) }
                     val valid = (countInput.toIntOrNull() ?: 0) in candleSettings.minimum..candleSettings.maximum
-                    SettingsPane("Tradovate 图表 K 线缓存", navigation, !clearingCandles && !savingSize, scroll = false, saveAction = {
+                    LaunchedEffect(cacheProvider) { candleSettings.refresh(cacheProvider) }
+                    SettingsPane("图表 K 线缓存", navigation, !clearingCandles && !savingSize, scroll = false, saveAction = {
                         SettingsSave("candle-cache-count-save", valid && countInput.toIntOrNull() != candleCount && !savingSize && !clearingCandles) {
                             val amount = countInput.toIntOrNull() ?: return@SettingsSave
                             savingSize = true
                             preferenceScope.launch {
                                 try {
-                                    if (candleSettings.setSize(amount)) countInput = candleSettings.size.value.toString()
+                                    if (candleSettings.setSize(amount, cacheProvider)) countInput = amount.toString()
                                 } finally { savingSize = false }
                             }
                         }
                     }) {
                         val english = language == UiLanguage.ENGLISH
                         fun t(cn: String, en: String) = if (english) en else cn
-                        var query by remember { mutableStateOf("") }
+                        var query by remember(cacheProvider) { mutableStateOf("") }
                         var bySize by remember { mutableStateOf(true) }
+                        DisplayOptions(CandleCacheProvider.entries, cacheProvider, "candle-cache-provider",
+                            !savingSize && !clearingCandles, { it.label }, ::selectCacheProvider,
+                            Modifier.fillMaxWidth().padding(horizontal = if (phone) 12.dp else 20.dp))
                         val shown = remember(cacheSymbols, cacheUsage, query, bySize) {
                             val found = cacheSymbols.filter { it.contains(query.trim(), ignoreCase = true) }
                             if (bySize) found.sortedByDescending { cacheUsage[it] ?: 0L } else found
@@ -828,6 +878,30 @@ internal fun SettingsPage(
                             else -> ToggleableState.Indeterminate
                         }
                         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (phone) 12.dp else 20.dp)) {
+                            if (cacheProvider == CandleCacheProvider.RITHMIC) item {
+                                val active = (plugin as? com.unitrading.rithmic.RithmicBroker)
+                                    ?: connectedPlugins.filterIsInstance<com.unitrading.rithmic.RithmicBroker>().firstOrNull()
+                                if (active != null) {
+                                    val states by active.reviewStatus.collectAsState()
+                                    val filtered = states.filter { it.symbol.contains(query.trim(), ignoreCase = true) }
+                                    Column(Modifier.padding(top = 12.dp).testTag("rithmic-review-status")) {
+                                        Text(t("当前连接 · 分钟 K 线核对", "Current connection · Minute bar checks"),
+                                            fontWeight = FontWeight.Bold)
+                                        val good = filtered.sumOf { it.verified }
+                                        val pending = filtered.sumOf { it.pending }
+                                        val conflicts = filtered.sumOf { it.conflicts }
+                                        val repaired = filtered.sumOf { it.repaired }
+                                        Text(t("已核对 $good   待核对 $pending   异常 $conflicts   本次修复 $repaired",
+                                            "Verified $good   Pending $pending   Conflicts $conflicts   Repaired $repaired"),
+                                            style = MaterialTheme.typography.bodySmall, color = colors.Muted)
+                                        filtered.filter { it.conflicts > 0 }.forEach {
+                                            Text("${it.symbol} · ${it.timeframe.seconds / 60}m   " +
+                                                t("异常 ${it.conflicts} 根", "${it.conflicts} conflicts"),
+                                                color = colors.Loss, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
                             item {
                                 Column(Modifier.padding(top = 14.dp).fillMaxWidth().background(colors.Raised, RoundedCornerShape(12.dp))
                                     .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -923,31 +997,48 @@ internal fun SettingsPage(
         }
     }
     if (showRangeRthNotice) RangeRthNotice { showRangeRthNotice = false }
-    if (confirmCleanCandles) AlertDialog(
-        onDismissRequest = { if (!clearingCandles) confirmCleanCandles = false },
-        shape = RoundedCornerShape(16.dp), containerColor = colors.Surface,
-        title = { Text(if (language == UiLanguage.ENGLISH) "Clear ${selectedSymbols.size} symbols?" else "清理这 ${selectedSymbols.size} 个品种？") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text((if (clearAllCandles) (if (language == UiLanguage.ENGLISH) "All symbols" else "全部品种")
-                else selectedSymbols.sorted().joinToString("、")) + " · " + candleCacheSizeLabel(selectedSymbols.sumOf { cacheUsage[it] ?: 0L }))
-            Text(if (language == UiLanguage.ENGLISH)
-                "Also clears linked contracts across all intervals, sessions and Range charts. Open Tradovate charts will reload. Replay records are unchanged."
-                else "同时清理关联连续合约和当前月份的各周期、时段及 Range 缓存。已打开的 Tradovate 图表会重新加载，回放记录不受影响。")
-            candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
-        } },
-        confirmButton = { Button(shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = colors.Loss),
-            onClick = { preferenceScope.launch {
-            clearingCandles = true
-            try {
-                if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols, cacheProvider, plugin.descriptor.id)) {
-                    selectedSymbols = emptySet()
-                    clearAllCandles = false
-                    confirmCleanCandles = false
-                }
-            } finally { clearingCandles = false }
-        } }, enabled = !clearingCandles, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text(if (clearingCandles) "正在清理…" else "确认清理") } },
-        dismissButton = { TextButton(enabled = !clearingCandles, onClick = { confirmCleanCandles = false }) { Text("取消") } },
-    )
+    if (confirmCleanCandles) {
+        val count = selectedSymbols.size
+        val title = reviewText("清理 ${cacheProvider.label} 下 $count 个品种的缓存？",
+            "Clear ${cacheProvider.label} cache for $count ${if (count == 1) "symbol" else "symbols"}?")
+        val amount = (if (clearAllCandles) (if (language == UiLanguage.ENGLISH) "All symbols" else "全部品种")
+            else selectedSymbols.sorted().joinToString("、")) + " · " + candleCacheSizeLabel(selectedSymbols.sumOf { cacheUsage[it] ?: 0L })
+        val hint = if (language == UiLanguage.ENGLISH)
+            "Also clears linked contracts across all intervals, sessions and Range charts. Open ${cacheProvider.label} charts will reload. Replay records are unchanged."
+            else "同时清理关联连续合约和当前月份的各周期、时段及 Range 缓存。已打开的 ${cacheProvider.label} 图表会重新加载，回放记录不受影响。"
+        val label = if (clearingCandles) "正在清理…" else "确认清理"
+        val clear: () -> Unit = {
+            preferenceScope.launch {
+                clearingCandles = true
+                try {
+                    if (runtime.clearCandleCache(if (clearAllCandles) null else selectedSymbols, cacheProvider, plugin.descriptor.id)) {
+                        selectedSymbols = emptySet()
+                        clearAllCandles = false
+                        confirmCleanCandles = false
+                    }
+                } finally { clearingCandles = false }
+            }
+        }
+        if (workspaceDialogs) {
+            ActionDialog(title, AppIcons.DeleteSweep, label, { confirmCleanCandles = false }, clear,
+                danger = true, tag = "candle-cache-confirm-delete", busy = clearingCandles) {
+                ReviewSummary(amount)
+                Text(hint, color = colors.Muted)
+                candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
+            }
+        } else AlertDialog(
+            onDismissRequest = { if (!clearingCandles) confirmCleanCandles = false },
+            shape = RoundedCornerShape(16.dp), containerColor = colors.Surface, title = { Text(title) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(amount)
+                Text(hint)
+                candleError?.let { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
+            } },
+            confirmButton = { Button(shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = colors.Loss),
+                onClick = clear, enabled = !clearingCandles, modifier = Modifier.testTag("candle-cache-confirm-delete")) { Text(label) } },
+            dismissButton = { TextButton(enabled = !clearingCandles, onClick = { confirmCleanCandles = false }) { Text("取消") } },
+        )
+    }
 }
 
 @Composable
@@ -1219,6 +1310,7 @@ private fun SettingsLayout(
                 val size = if (wide) Modifier.fillMaxWidth() else Modifier
                 Row(size.heightIn(min = if(landscape) 38.dp else if (tablet) 48.dp else 42.dp).clip(RoundedCornerShape(8.dp))
                     .background(if (chosen) colors.Selection else Color.Transparent)
+                    .menuFeedback(enabled = !chosen)
                     .testTag("settings-nav-${target.name}")
                     .selectable(chosen, role = Role.Tab) { selected = target; query = "" }
                     .padding(horizontal = if(landscape) 8.dp else 12.dp, vertical = if(landscape) 6.dp else 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1306,7 +1398,7 @@ private fun RiskAccountPicker(plugin: BrokerPlugin, account: AccountInfo, plugin
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), colors.Muted)
         }
-        DropdownMenu(open && enabled, { open = false }, containerColor = colors.Surface) {
+        WorkspaceDropdown(open && enabled, { open = false }, containerColor = colors.Surface) {
             Text(reviewText("切换当前交易账户", "Switch trading account"), Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 style = MaterialTheme.typography.labelMedium, color = colors.Muted)
             for (login in if (picker == null) listOf(plugin) else plugins) {
@@ -1314,7 +1406,7 @@ private fun RiskAccountPicker(plugin: BrokerPlugin, account: AccountInfo, plugin
                 for (child in catalog.accounts.filterNot { it.readOnly }) {
                     val id = login.descriptor.id
                     val active = login === plugin && account.id == child.id
-                    DropdownMenuItem(text = {
+                    WorkspaceMenuItem(text = {
                         Column {
                             Text(listOf(names.account(id, child), child.id).distinct().joinToString(" · "), style = MaterialTheme.typography.labelLarge)
                             Text(names.login(login.descriptor) + " · " + login.descriptor.environment.badgeLabel(),
@@ -1325,7 +1417,7 @@ private fun RiskAccountPicker(plugin: BrokerPlugin, account: AccountInfo, plugin
                         if (!active && enabled) {
                             if (login === plugin) onAccount(child.id) else picker?.select?.invoke(id, child.id)
                         }
-                    }, trailingIcon = { if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), colors.Accent) },
+                    }, checked = active, trailingIcon = { if (active) Icon(AppIcons.Check, null, Modifier.size(16.dp), colors.Accent) },
                         modifier = Modifier.testTag("risk-account-$id-${child.id}"))
                 }
             }
@@ -1380,10 +1472,51 @@ internal fun SettingsRow(
         trailingContent = if (trailing == null && !navigates) null else { {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 trailing?.invoke()
-                if (navigates) Icon(AppIcons.ChevronRight, contentDescription = null)
+                if (navigates) Icon(AppIcons.ChevronRight, contentDescription = null,
+                    modifier = if (workspaceMenus) Modifier.size(17.dp) else Modifier, tint = tint)
             }
         } },
         modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag),
+    )
+}
+
+// Search also accepts a provider and the cache name typed together, e.g. Rithmic缓存.
+private val candleCacheAliases = (CandleCacheProvider.entries.map { it.label } + "TDV").joinToString(" ") {
+    "$it 缓存 $it K线缓存 $it 图表 K线缓存 $it cache"
+}
+
+@Composable
+private fun CandleCacheSettingsRow(settings: CandleCacheSettings, onOpen: (CandleCacheProvider) -> Unit) {
+    val colors = TradingColors
+    @Composable
+    fun ProviderButton(provider: CandleCacheProvider, modifier: Modifier) {
+        val limit by settings.sizeFor(provider).collectAsState()
+        val tag = if (provider == CandleCacheProvider.TRADOVATE) "settings-candle-cache" else "settings-candle-cache-${provider.name}"
+        Row(modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).background(colors.Shell)
+            .clickable(role = Role.Button) { onOpen(provider) }.testTag(tag).padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(provider.label, color = colors.Ink, fontWeight = FontWeight.Medium)
+                Text(reviewText("上限 $limit 根", "$limit bars max"), style = MaterialTheme.typography.labelSmall)
+            }
+            Icon(AppIcons.ChevronRight, null, Modifier.size(14.dp))
+        }
+    }
+    PreferenceRow(
+        headlineContent = { Text("图表 K 线缓存") },
+        leadingContent = { Icon(SettingsGlyph.cache, null) },
+        supportingContent = {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val gap = Arrangement.spacedBy(6.dp)
+                if (maxWidth >= 220.dp * LocalDensity.current.fontScale) {
+                    Row(horizontalArrangement = gap) {
+                        CandleCacheProvider.entries.forEach { ProviderButton(it, Modifier.weight(1f)) }
+                    }
+                } else Column(verticalArrangement = gap) {
+                    CandleCacheProvider.entries.forEach { ProviderButton(it, Modifier.fillMaxWidth()) }
+                }
+            }
+        },
     )
 }
 
@@ -1437,6 +1570,8 @@ private fun ReplayCacheEditor(cache: ReplayHistoryCache, navigation: SettingsNav
                     Text(symbol, Modifier.weight(1f))
                     Text(candleCacheSizeLabel(bytes), color = TradingColors.Muted)
                     TextButton(onClick = { deleting = symbol }, enabled = !busy,
+                        colors = if (workspaceDialogs) ButtonDefaults.textButtonColors(contentColor = TradingColors.Loss)
+                            else ButtonDefaults.textButtonColors(),
                         modifier = Modifier.testTag("replay-cache-delete-$symbol")) { Text("清理") }
                 }
             }

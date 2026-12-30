@@ -248,9 +248,9 @@ class DrawingToolbarUiTest {
         field.assertIsFocused()
         compose.onNodeWithTag("drawing-text-save").assertDoesNotExist()
         field.performTextInput("突破位")
-        field.performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.Enter) } }
-        field.performTextInput("MCL")
         field.performKeyInput { pressKey(Key.Enter) }
+        field.performTextInput("MCL")
+        field.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Enter) } }
         compose.waitForIdle()
         field.assertDoesNotExist()
         val saved = drawings.drawings.single()
@@ -265,6 +265,113 @@ class DrawingToolbarUiTest {
         clickChart(.2f, .75f)
         field.assertDoesNotExist()
         assertEquals(saved.copy(text = "支撑位"), drawings.drawings.single())
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun dragTextBoxReflowsLiveAndSavesInlineWidthWithTheText() {
+        show()
+        compose.onNodeWithTag("drawing-group-ANNOTATION-menu").performClick()
+        compose.onNodeWithTag("drawing-tool-TEXT_BOX").performScrollTo().performClick()
+        val chart = compose.onNodeWithTag("trading-chart")
+        chart.performMouseInput {
+            moveTo(Offset(width * .21f, height * .32f))
+            press()
+            moveBy(Offset(185f, 10f))
+            release()
+        }
+        val field = compose.onNodeWithTag("drawing-text")
+        field.assertIsFocused()
+        val first = "缺口是背景的核心！ Market structure and price levels"
+        field.performTextInput(first)
+        field.performKeyInput { pressKey(Key.Enter) }
+        field.performTextInput("second")
+        val before = field.fetchSemanticsNode().size
+        val grip = compose.onNodeWithTag("drawing-text-resize")
+        grip.performMouseInput {
+            moveTo(center)
+            press()
+            moveBy(Offset(-28f, 0f))
+            moveBy(Offset(-72f, 0f))
+            release()
+        }
+        compose.waitForIdle()
+        val after = field.fetchSemanticsNode().size
+        assertTrue(after.width < before.width - 50, "width $before to $after")
+        assertTrue(after.height > before.height, "soft wrapping $before to $after")
+        field.assertIsFocused().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Enter) } }
+        compose.waitForIdle()
+        field.assertDoesNotExist()
+        val saved = drawings.drawings.single()
+        assertEquals(DrawingTool.TEXT_BOX, saved.tool)
+        assertEquals("$first\nsecond", saved.text)
+        assertTrue(saved.param("textWidth") in 80.0..200.0)
+        compose.runOnIdle { drawings.undo() }
+        assertTrue(drawings.drawings.isEmpty())
+        compose.runOnIdle { drawings.redo() }
+        assertEquals(saved, drawings.drawings.single())
+        compose.runOnIdle { drawings.openSettings(saved.id) }
+        compose.onNodeWithTag("settings-text-border").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-settings-tab-1").performClick()
+        compose.onNodeWithTag("settings-paragraph-CENTER").performScrollTo().performClick()
+        compose.onNodeWithTag("settings-face-MONO").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.waitForIdle()
+        val styled = drawings.drawings.single()
+        assertFalse(styled.style.textBorder)
+        assertEquals("CENTER", styled.style.paragraph.align.name)
+        assertEquals("MONO", styled.style.paragraph.font.name)
+        assertEquals(saved.params, styled.params)
+    }
+
+    @Test fun horizontalLineQuickCaptionCanBeRepositionedAndUndone() {
+        show()
+        compose.runOnIdle { drawings.chooseTool(DrawingTool.HORIZONTAL_LINE) }
+        clickChart(.42f, .55f)
+        val original = drawings.drawings.single()
+        compose.waitUntil(timeoutMillis = 10_000) { compose.onAllNodesWithTag("bar-captions-false-1").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("bar-captions-false-1").performClick()
+        val marked = drawings.drawings.single()
+        assertEquals("PDL", marked.text)
+        assertEquals(8, marked.style.rayCaptionSlot)
+        assertEquals(original.points, marked.points)
+        compose.runOnIdle { drawings.openSettings(marked.id) }
+        compose.onNodeWithTag("drawing-settings-tab-1").performClick()
+        compose.onNodeWithTag("settings-text-insert-price").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-align-0").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.runOnIdle {
+            assertEquals("PDL{{price}}", drawings.drawings.single().text)
+            assertEquals(0, drawings.drawings.single().style.rayCaptionSlot)
+            drawings.undo()
+            assertEquals(marked, drawings.drawings.single())
+            drawings.undo()
+            assertEquals(original, drawings.drawings.single())
+        }
+    }
+
+    @Test fun rayLabelPositionSavesAndCanBeResetFromTextTab() {
+        show()
+        compose.runOnIdle { drawings.chooseTool(DrawingTool.HORIZONTAL_RAY) }
+        clickChart(.42f, .55f)
+        val ray = drawings.drawings.single()
+        fun settings() {
+            compose.runOnIdle { drawings.openSettings(ray.id) }
+            compose.onNodeWithTag("drawing-settings-tab-1").performClick()
+        }
+        settings()
+        compose.onNodeWithTag("settings-text").performScrollTo().performTextReplacement("PDH")
+        compose.onNodeWithTag("drawing-align-8").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.waitForIdle()
+        val saved = drawings.drawings.single()
+        assertEquals("PDH", saved.text)
+        assertEquals(8, saved.style.rayCaptionSlot)
+        assertEquals(ray.points, saved.points)
+        settings()
+        compose.onNodeWithTag("drawing-align-auto").performScrollTo().performClick()
+        compose.onNodeWithTag("drawing-settings-save").performClick()
+        compose.waitForIdle()
+        assertEquals(ray.copy(text = "PDH"), drawings.drawings.single())
     }
 
     @OptIn(ExperimentalTestApi::class)

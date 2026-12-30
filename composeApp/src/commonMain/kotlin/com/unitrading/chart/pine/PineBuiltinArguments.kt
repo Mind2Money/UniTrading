@@ -46,8 +46,9 @@ private val horizontalLineArguments = buildMap {
 }
 
 private val financialArguments = buildMap {
-    parameters(contract("string"), "ticker")
-    parameters(contract("string"), "field currency")
+    parameters(contract("string"), "ticker symbol field currency financial_id period country_code from to")
+    parameters(contract("int"), "index")
+    parameters(contract("bool"), "ignore_invalid_currency")
     parameters(contract("enum", limit = Qualifier.SIMPLE), "gaps lookahead")
     parameters(contract("bool", limit = Qualifier.INPUT), "ignore_invalid_symbol")
 }
@@ -90,4 +91,12 @@ internal fun pineBuiltinArgumentContract(call: String, parameter: String): PineA
     else -> null
 }
 
-internal val pineFinancialRequests = setOf("request.earnings", "request.dividends", "request.splits")
+internal val pineFinancialRequests = buildMap {
+    for (name in listOf("request.earnings", "request.dividends"))
+        put(name, pineSignature(1, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol", "currency"))
+    put("request.splits", pineSignature(2, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol"))
+    put("request.currency_rate", pineSignature(2, "from", "to", "ignore_invalid_currency"))
+    put("request.economic", pineSignature(2, "country_code", "field", "gaps", "ignore_invalid_symbol"))
+    put("request.financial", pineSignature(3, "symbol", "financial_id", "period", "gaps", "ignore_invalid_symbol", "currency"))
+    put("request.quandl", pineSignature(1, "ticker", "gaps", "index", "ignore_invalid_symbol"))
+}

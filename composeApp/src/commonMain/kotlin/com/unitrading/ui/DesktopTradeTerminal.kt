@@ -244,6 +244,9 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
     val colors = TradingColors
     val controls = LocalTerminalControls.current
     val focus = LocalFocusManager.current
+    val status = LocalFlowFooter.current
+    val foldedFlow = status != null
+    val toolbarHeight = if (foldedFlow) 34.dp else 48.dp
     val tablet = LocalTabletTerminal.current
     val touchSize = if (tablet) 40.dp else 30.dp
     val regular = width >= 860f
@@ -253,7 +256,7 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
         view.change(tab)
         controls?.reveal()
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("desktop-terminal-bar")
+    Row(Modifier.fillMaxWidth().heightIn(min = toolbarHeight).testTag("desktop-terminal-bar")
         .padding(start = if (regular) 14.dp else 6.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showSearch) {
             TerminalSearch(view, Modifier.weight(1f))
@@ -285,21 +288,22 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
                         }
                     }
                 }
-            } else Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).testTag("desktop-trade-actions"),
+            } else Row((if (foldedFlow) Modifier.widthIn(max = (width * .48f).dp) else Modifier.weight(1f))
+                .horizontalScroll(rememberScrollState()).testTag("desktop-trade-actions"),
                 horizontalArrangement = Arrangement.spacedBy(if (regular) 21.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 TerminalSection.entries.forEachIndexed { index, tab ->
                     val active = tab == view.section
                     val tone = if (active) colors.Accent else colors.Muted
                     val label = tabLabel(tab)
-                    Box(Modifier.heightIn(min = 48.dp).testTag("desktop-trade-tab-${tab.name}")
+                    Box(Modifier.heightIn(min = toolbarHeight).testTag("desktop-trade-tab-${tab.name}")
                         .drawBehind {
                             if (active) {
                                 val y = size.height - 1.dp.toPx()
                                 drawLine(colors.Brand, Offset(0f, y), Offset(size.width, y), 2.dp.toPx())
                             }
-                        }.selectable(active, role = Role.Tab, onClick = { selectTab(tab) }), contentAlignment = Alignment.Center) {
-                        Row(Modifier.padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                        }.menuFeedback(enabled = !active).selectable(active, role = Role.Tab, onClick = { selectTab(tab) }), contentAlignment = Alignment.Center) {
+                        Row(Modifier.padding(vertical = if (foldedFlow) 4.dp else 11.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(label, color = tone, fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
                             if (tablet || width >= 520f || active) {
                                 Spacer(Modifier.width(5.dp))
@@ -313,25 +317,30 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
                     TerminalButton(reviewText("TL 账户与订单", "TL account"), "hyperprop-open-account-details", true, onClick = it)
                 }
             }
-            if (regular) TerminalSearch(view, Modifier.width(if (width >= 1000f) 152.dp else 120.dp))
+            if (status != null) {
+                Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(16.dp).background(colors.Border))
+                Box(Modifier.weight(1f)) {
+                    status.value?.let { FlowStatusBar(it, Modifier.fillMaxWidth(), width < 1100f) }
+                }
+            } else if (regular) TerminalSearch(view, Modifier.width(if (width >= 1000f) 152.dp else 120.dp))
             else ActionIcon(AppIcons.Search, reviewText("搜索合约", "Search contracts"), "terminal-show-search",
                 Modifier.size(touchSize), iconSize = 17.dp, tint = colors.Muted) {
                 view.searchVisible = true
                 controls?.reveal()
             }
         }
-        if (!showSearch) {
+        if (!showSearch && !foldedFlow) {
             Spacer(Modifier.width(5.dp))
             TerminalFilterPicker(view, width)
         }
-        if (!showSearch && width >= 640f) HelpShortcut(when (view.section) {
+        if (!foldedFlow && !showSearch && width >= 640f) HelpShortcut(when (view.section) {
             TerminalSection.POSITIONS -> "09-07"
             TerminalSection.ORDERS -> "08-06"
             TerminalSection.EXECUTIONS -> "10-09"
             TerminalSection.CLOSED_TRADES -> "10-08"
         }, "help-terminal", touchSize, reviewText("交易记录与持仓帮助", "Trading panel help"))
-        TerminalSettings(view, ticks, controls)
-        controls?.maximize?.let { toggle ->
+        if (!foldedFlow) TerminalSettings(view, ticks, controls)
+        if (!foldedFlow) controls?.maximize?.let { toggle ->
             ActionIcon(if (controls.maximized) AppIcons.FullscreenExit else AppIcons.Fullscreen,
                 if (controls.maximized) reviewText("恢复图表", "Restore chart") else reviewText("放大交易面板", "Maximize panel"),
                 "terminal-maximize", Modifier.size(touchSize), tint = colors.Muted, iconSize = 20.dp) {
@@ -339,7 +348,7 @@ private fun TerminalToolbar(view: TerminalView, width: Float, counts: List<Int>,
                 toggle()
             }
         }
-        if (controls?.maximize != null) Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(18.dp)
+        if (!foldedFlow && controls?.maximize != null) Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(18.dp)
             .background(colors.Border))
         if (controls != null) ActionIcon(if (controls.open) AppIcons.ExpandMore else AppIcons.ExpandLess,
             if (controls.open) reviewText("收起交易面板", "Collapse panel") else reviewText("展开交易面板", "Expand panel"),
@@ -415,9 +424,10 @@ private fun TerminalOption(label: String, tag: String, checked: Boolean? = null,
         text = { Text(label, color = when {
             !enabled -> colors.Muted.copy(alpha = .55f)
             checked == false -> colors.Muted
+            checked == true -> colors.Accent
             else -> colors.Ink
         }) },
-        modifier = Modifier.testTag(tag),
+        modifier = Modifier.testTag(tag), checked = checked,
         trailingIcon = if (checked == true) ({
             Icon(AppIcons.Check, reviewText("已选中", "Selected"), Modifier.size(22.dp),
                 tint = if (enabled) colors.Accent else colors.Muted.copy(alpha = .55f))

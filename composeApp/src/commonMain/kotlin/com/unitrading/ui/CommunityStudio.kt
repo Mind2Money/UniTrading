@@ -100,8 +100,8 @@ internal fun StudioSession(feed:CommunityFeed,runtime:TradingRuntime,bridge:Comm
     }
     if(feed.pending!=null) FeedDialog("已有草稿",{feed.pending=null;bridge?.pending=null}) {
         Text("当前社区账户还有未发布的内容。继续原草稿会取消这次分享。")
-        FeedButton("继续原草稿") { feed.pending=null;bridge?.pending=null;feed.write=true }
-        FeedButton("丢弃原草稿并预览新分享",soft=true) {
+        FeedButton("继续原草稿",action=FeedAction.SECONDARY) { feed.pending=null;bridge?.pending=null;feed.write=true }
+        FeedButton("丢弃原草稿并预览新分享",soft=true,action=FeedAction.DESTRUCTIVE) {
             val next=feed.pending ?: return@FeedButton
             feed.pending=null;bridge?.pending=null;feed.restoreDraft()
             feed.composeDraft(StudioDraft(card=next.redacted(),tags=next.symbol.removePrefix("@").take(20)),next)
@@ -148,7 +148,7 @@ internal fun StudioHeader(feed:CommunityFeed) {
     }
     if(q.page=="profile" && q.author==feed.viewer) {
         var confirm by remember { mutableStateOf(false) }
-        FeedButton(if(confirm)"确认删除全部历史榜单记录" else "清除我的历史参榜数据",enabled=!feed.sending) {
+        FeedButton(if(confirm)"确认删除全部历史榜单记录" else "清除我的历史参榜数据",action=if (confirm) FeedAction.DESTRUCTIVE else FeedAction.WARNING,enabled=!feed.sending) {
             if(confirm)feed.change(scope,"forgetStats"){ confirm=false;feed.notice="已清除历史参榜数据" }
             else confirm=true
         }

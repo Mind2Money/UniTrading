@@ -15,9 +15,9 @@ class ChartTemplatesTest {
         val controller = ChartPreferencesController(store)
         val old = controller.preferences.value.axisColors
         assertEquals("#12345680", old.priceLine)
-        assertEquals(IndicatorLinePattern.SOLID, old.priceLinePattern)
+        assertEquals(IndicatorLinePattern.DOTTED, old.priceLinePattern)
         assertEquals(IndicatorLinePattern.DASHED, old.askLinePattern)
-        val updated = old.copy(priceLinePattern = IndicatorLinePattern.DOTTED, askLinePattern = IndicatorLinePattern.SOLID)
+        val updated = old.copy(priceLinePattern = IndicatorLinePattern.SOLID, askLinePattern = IndicatorLinePattern.SOLID)
         assertTrue(controller.setAxisColors(updated))
         val reopened = ChartPreferencesController(store)
         assertEquals(updated, reopened.preferences.value.axisColors)
@@ -44,7 +44,7 @@ class ChartTemplatesTest {
         val store = MemorySnapshotStore()
         val pine = IndicatorConfig("pine", IndicatorKind.PINE, visible = false,
             pineSource = "//@version=6\nindicator(\"自定义指标\", overlay=true)\nplot(close, color=#FF8800)")
-        val template = ChartTemplate("Pine layout", listOf(pine), PriceAxisSettings())
+        val template = ChartTemplate("Pine layout", listOf(pine), PriceAxisSettings(bidAskLines = true))
         assertTrue(ChartTemplateController(store).save(template))
         val saved = ChartTemplateController(store).templates.value.single()
         assertEquals(template, saved)

@@ -261,6 +261,53 @@ class PineCoverageToolTest(unittest.TestCase):
         self.assertNotIn("anchor", anchored["arguments"])
         self.assertIn("stdev_mult", anchored["arguments"])
 
+    def test_positional_calls_keep_optional_slots_before_the_last_required_argument(self):
+        sample = api("function", "sample", [param("first", False), param("second"), param("tail", False)])
+        cases = {q["mode"]: q for q in make_plan([sample])}
+        self.assertEqual(["first", "second"], cases["minimum_positional"]["arguments"])
+        self.assertEqual(["second"], cases["minimum_named"]["arguments"])
+        self.assertEqual(cases["minimum_positional"]["source"], cases["unknown_named"]["control"])
+
+        entries = read_json(ROOT / "docs/pine-v6-coverage/reference.json")["entries"]
+        for entry in (item for item in entries if item["name"] == "array.insert"):
+            cases = {q["mode"]: q for q in make_plan([entry])}
+            receiver = ["id"] if entry["kind"] == "function" else []
+            self.assertEqual(receiver + ["index", "value"], cases["minimum_positional"]["arguments"])
+            self.assertEqual(receiver + ["value"], cases["minimum_named"]["arguments"])
+            self.assertIn("-1, 2.0)", cases["minimum_positional"]["source"])
+            self.assertNotEqual(cases["minimum_positional"]["source"], cases["all_positional"]["source"])
+            self.assertEqual("negative", cases["arity_below_min"]["intent"])
+            self.assertIn("value=2.0", cases["minimum_named"]["source"])
+
+    def test_market_probes_use_domain_values_in_positive_calls_and_negative_controls(self):
+        entries = read_json(ROOT / "docs/pine-v6-coverage/reference.json")["entries"]
+        samples = {
+            "request.earnings": {"ticker": "NASDAQ:AAPL"},
+            "request.dividends": {"ticker": "NASDAQ:AAPL"},
+            "request.splits": {"ticker": "NASDAQ:AAPL"},
+            "request.financial": {"symbol": "NASDAQ:AAPL", "financial_id": "TOTAL_REVENUE", "period": "FY"},
+            "request.quandl": {"ticker": "CFTC/SB_FO_ALL"},
+            "request.seed": {"source": "seed_crypto_santiment", "symbol": "BTC_SENTIMENT_POSITIVE_TOTAL"},
+            "request.currency_rate": {"from": "USD", "to": "EUR"},
+            "request.economic": {"country_code": "US", "field": "GDPQQ"},
+            "ticker.renko": {"style": "ATR", "source": "OHLC"},
+            "ticker.pointfigure": {"style": "ATR", "source": "hl"},
+            "ticker.kagi": {"style": "ATR"},
+        }
+        cases = make_plan([entry for entry in entries if entry["name"] in samples])
+        self.assertEqual(set(samples), {q["name"] for q in cases})
+        controls = {(q["overload_id"], q["source"]) for q in cases if q["intent"] == "positive"}
+        for case in cases:
+            with self.subTest(probe=case["id"]):
+                if case["intent"] == "negative":
+                    self.assertIn((case["overload_id"], case["control"]), controls)
+                    continue
+                self.assertNotIn('"Sample"', case["source"])
+                self.assertNotIn("line.style_solid", case["source"])
+                for name, value in samples[case["name"]].items():
+                    if name in case["arguments"]:
+                        self.assertIn(f'"{value}"', case["source"])
+
     def test_currency_and_annotation_probes_do_not_share_evidence_levels(self):
         entries = read_json(ROOT / "docs/pine-v6-coverage/reference.json")["entries"]
         relevant = [row for row in entries if row["name"].startswith("currency.") or

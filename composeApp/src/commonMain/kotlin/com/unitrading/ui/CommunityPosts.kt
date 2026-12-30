@@ -133,10 +133,10 @@ private fun Composer(feed:CommunityFeed) {
     var clear by remember { mutableStateOf(false) }
     val title=when {feed.editId.isNotEmpty()->"编辑动态";feed.card.kind=="review"->"发布复盘";feed.card.kind=="chart"->"分享图表";else->"发布动态"}
     FeedDialog(title,close,{
-        if(feed.page.studio)FeedButton(if(clear)"确认清空" else "清空",enabled=!feed.uploading&&!feed.sending) {
+        if(feed.page.studio)FeedButton(if(clear)"确认清空" else "清空",action=if (clear) FeedAction.DESTRUCTIVE else FeedAction.WARNING,enabled=!feed.uploading&&!feed.sending) {
             if(clear){feed.restoreDraft();close()} else clear=true
         }
-        FeedButton("保留草稿",enabled=!feed.uploading,click=close)
+        FeedButton("保留草稿",action=FeedAction.SECONDARY,enabled=!feed.uploading,click=close)
         FeedButton("发布",AppIcons.Send,primary=true,tag="social-publish",
             enabled=valid && (feed.tradeReport==null || preview!=null) && !feed.uploading && !feed.sending && (feed.draft.isNotBlank()||feed.photos.isNotEmpty()||feed.card.kind!="note")) {
             val request=buildJsonObject {
@@ -248,7 +248,7 @@ private fun NoteMenu(feed:CommunityFeed,p:SocialPost) {
             CompactOptions(privacyText,privacyChoices.indexOf(p.visibility),"post-visibility"){
                 feed.change(scope,"visibility",{put("item",p.item);put("visibility",privacyChoices[it])},done)
             }
-            FeedButton(if(confirm)"确认删除这条动态" else "删除动态",AppIcons.Delete,soft=confirm) {
+            FeedButton(if(confirm)"确认删除这条动态" else "删除动态",AppIcons.Delete,soft=confirm,action=if (confirm) FeedAction.DESTRUCTIVE else FeedAction.WARNING) {
                 if(confirm)feed.change(scope,"remove",{put("item",p.item)},done) else confirm=true
             }
         }
@@ -256,7 +256,7 @@ private fun NoteMenu(feed:CommunityFeed,p:SocialPost) {
             FeedButton("隐藏这条动态",AppIcons.VisibilityOff){
                 feed.change(scope,"hide",{put("item",p.item);put("on",true)}){feed.hidden=p.item;done()}
             }
-            FeedButton(if(confirm)"确认屏蔽并取消互相关注" else "屏蔽 @"+p.author,AppIcons.RemoveCircle) {
+            FeedButton(if(confirm)"确认屏蔽并取消互相关注" else "屏蔽 @"+p.author,AppIcons.RemoveCircle,action=if (confirm) FeedAction.DESTRUCTIVE else FeedAction.WARNING) {
                 if(confirm)feed.change(scope,"block",{put("author",p.author);put("on",true)}){
                     if(feed.route.page=="profile")feed.go(SocialQuery())
                     done()

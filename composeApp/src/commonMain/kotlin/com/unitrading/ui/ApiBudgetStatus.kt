@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.UiLanguage
+import com.unitrading.rithmic.RithmicApiUsage
 import com.unitrading.tradovate.ApiPressure
 import com.unitrading.tradovate.ApiUsage
 import com.unitrading.tradovate.GLOBAL_HOURLY_WARNING
@@ -37,6 +38,13 @@ internal fun apiTone(current: ApiUsage): Color {
         ApiPressure.ORANGE -> if (dark) Color(0xFFFFA44D) else Color(0xFFAF4E00)
         ApiPressure.RED -> if (dark) Color(0xFFFF7373) else Color(0xFFC52029)
     }
+}
+
+/** Rithmic has no configured warning threshold. Do not apply Tradovate's budget here. */
+@Composable
+internal fun RithmicApiCount(usage: StateFlow<RithmicApiUsage>) {
+    val current by usage.collectAsState()
+    Metric("API", "${current.total}/h", valueTag = "api-hourly")
 }
 
 /** A trade with an unknown outcome needs an independent, persistent warning. */

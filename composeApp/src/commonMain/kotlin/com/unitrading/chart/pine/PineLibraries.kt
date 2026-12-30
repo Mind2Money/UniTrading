@@ -20,9 +20,9 @@ internal fun pineLibraryPath(path: String): String? {
 private data class PineImport(val path: String, val alias: String, val line: Int)
 private data class PineSourceFile(val tokens: List<Token>, val imports: List<PineImport>, val version: Int)
 
-private fun pineSourceFile(source: String): PineSourceFile {
+private fun pineSourceFile(source: String, library: Boolean = false): PineSourceFile {
     if (source.length > MAX_PINE_SOURCE_LENGTH) throw PineException("脚本长度不能超过 $MAX_PINE_SOURCE_LENGTH 个字符", 1)
-    val lexer = PineLexer(source)
+    val lexer = PineLexer(source, importingV5 = library)
     val tokens = lexer.lex()
     val version = lexer.version ?: 6
     if (tokens.none { it.isSyntax("import") }) return PineSourceFile(tokens, emptyList(), version)
@@ -57,15 +57,46 @@ private fun pineSourceFile(source: String): PineSourceFile {
     return PineSourceFile(body, imports.values.toList(), version)
 }
 
+// Token lists are read-only. Each link still creates fresh parser IDs, expressions and type annotations.
+private val bundledFiles by lazy {
+    pineBundledLibraries.mapValues { (_, source) -> lazy { pineSourceFile(source, library = true) } }
+}
+
+private fun libraryFile(path: String, source: String): PineSourceFile =
+    bundledFiles[path]?.value ?: pineSourceFile(source, library = true)
+
+private fun PineImport.resolve(installed: Map<String, String>, parent: String?): String? {
+    val bundled = pineBundledLibraries[path]
+    val saved = installed[path]
+    if (bundled != null && saved != null && bundled != saved)
+        throw PineException("已保存的库 $path 与随应用提供的版本不同，请为本地源码使用独立版本号", line, parent)
+    return bundled ?: saved
+}
+
 /** Stage every available dependency before compilation, while reporting all known missing paths together. */
 internal suspend fun stagePineLibraries(
     source: String, installed: Map<String, String>, packed: suspend (String) -> String?,
 ): Map<String, String> {
-    if ("import" !in source) return emptyMap()
+    val added = linkedMapOf<String, String>()
+    visitPineLibraries(source, installed) { path -> packed(path)?.also { added[path] = it } }
+    return added
+}
+
+/** Keep only the actual dependency closure in the compiled-program key, including transitive imports. */
+internal suspend fun pineCompileDependencies(source: String, installed: Map<String, String>): Map<String, String> {
+    val dependencies = linkedMapOf<String, String>()
+    visitPineLibraries(source, installed, dependencies) { null }
+    return dependencies
+}
+
+private suspend fun visitPineLibraries(
+    source: String, installed: Map<String, String>, selected: MutableMap<String, String>? = null,
+    packed: suspend (String) -> String?,
+) {
+    if ("import" !in source) return
     val loading = linkedSetOf<String>()
     val seen = mutableSetOf<String>()
-    val added = linkedMapOf<String, String>()
-    val missing = linkedMapOf<String, Pair<PineImport, String?>>()
+    val missing = linkedMapOf<String, Pair<PineImport, List<String>>>()
     var sourceLength = 0
 
     suspend fun visit(spec: PineImport, parent: String?) {
@@ -74,16 +105,17 @@ internal suspend fun stagePineLibraries(
         if (!seen.add(path)) return
         if (seen.size > MAX_LINKED_LIBRARIES)
             throw PineException("单个脚本最多链接 $MAX_LINKED_LIBRARIES 个 Pine 库", spec.line, parent)
-        val body = pineBundledLibraries[path] ?: installed[path] ?: packed(path)?.also { added[path] = it }
+        val body = spec.resolve(installed, parent) ?: packed(path)
         if (body == null) {
-            missing[path] = spec to parent
+            missing[path] = spec to loading.toList()
             return
         }
+        selected?.put(path, body)
         sourceLength += body.length
         if (sourceLength > MAX_LINKED_LIBRARY_SOURCE)
             throw PineException("此脚本依赖的 Pine 库源码总量超过限制", spec.line, parent)
         val file = try {
-            pineSourceFile(body)
+            libraryFile(path, body)
         } catch (error: PineException) {
             throw PineException(error.detail, error.line, path)
         }
@@ -94,14 +126,14 @@ internal suspend fun stagePineLibraries(
 
     for (spec in pineSourceFile(source).imports) visit(spec, null)
     if (missing.isNotEmpty()) {
-        val (first, parent) = missing.values.first()
+        val (first, chain) = missing.values.first()
         val paths = missing.entries.joinToString("、") { (path, origin) ->
-            val (request, importer) = origin
-            "$path（${importer ?: "指标"}第 ${request.line} 行）"
+            val (request, parents) = origin
+            val importer = parents.lastOrNull() ?: "指标"
+            "${(parents + path).joinToString(" → ")}（${importer}第 ${request.line} 行）"
         }
-        throw PineException("未找到 Pine 库 $paths。请在「Pine 库」导入所需版本源码后重试。", first.line, parent)
+        throw PineException("未找到 Pine 库 $paths。请在「Pine 库」导入所需版本源码后重试。", first.line, chain.lastOrNull())
     }
-    return added
 }
 
 private enum class PineExport { FUNCTION, TYPE, ENUM, CONSTANT }
@@ -178,14 +210,14 @@ private class PineLibraryLinker(private val libraries: Map<String, String>, sour
         if (path in loading) throw PineException("Pine 库循环依赖 ${(loading + path).joinToString(" → ")} → $path", spec.line)
         if (loading.size + linked.size >= MAX_LINKED_LIBRARIES)
             throw PineException("单个脚本最多链接 $MAX_LINKED_LIBRARIES 个 Pine 库", spec.line)
-        val source = pineBundledLibraries[path] ?: libraries[path]
-            ?: throw PineException("未找到 Pine 库 $path，可先在「Pine 库」导入该版本源码", spec.line)
+        val source = spec.resolve(libraries, loading.lastOrNull())
+            ?: throw PineException("未找到 Pine 库 ${(loading + path).joinToString(" → ")}，可先在「Pine 库」导入该版本源码", spec.line)
         sourceLength += source.length
         if (sourceLength > MAX_LINKED_LIBRARY_SOURCE) throw PineException("此脚本依赖的 Pine 库源码总量超过限制", spec.line)
         loading += path
         var offset = 0
         try {
-            val file = pineSourceFile(source)
+            val file = libraryFile(path, source)
             val imports = resolve(file)
             offset = lastLine
             lastLine += file.tokens.last().line
@@ -202,7 +234,7 @@ private class PineLibraryLinker(private val libraries: Map<String, String>, sour
             for (name in listOf("overlay", "dynamic_requests")) arguments[name]?.let {
                 if ((it as? PineExpr.Literal)?.value !is Boolean) throw PineException("library 的 $name 须为布尔常量", it.line)
             }
-            val dynamic = (arguments["dynamic_requests"] as? PineExpr.Literal)?.value != false
+            val dynamic = ((arguments["dynamic_requests"] as? PineExpr.Literal)?.value as? Boolean) ?: (file.version >= 6)
             if (parser.exports.isEmpty()) throw PineException("Pine 库至少需要一个 export 声明", header.line)
             val exports = parser.exports.associate { statement ->
                 checkNotNull(statement.symbol()) to when (statement) {
@@ -238,12 +270,13 @@ private class PineLibraryLinker(private val libraries: Map<String, String>, sour
             }
             val owned = sourceStatements.mapNotNull { it.symbol() }.associateWith { moduleSymbol(path, it) } +
                 globals.keys.associateWith { moduleSymbol(path, it) }
-            val scope = PineNamespace(path, owned, imports, parser.exports, dynamic, globals.filterValues { !it }.keys)
+            val scope = PineNamespace(path, owned, imports, parser.exports, dynamic, globals.filterValues { !it }.keys,
+                retained.filterIsInstance<PineStmt.Function>().map { it.name }.toSet() - globals.keys)
             val statements = scope.block(retained, atModuleRoot = true)
             usesWallClock = usesWallClock || scope.usesWallClock
             usesRightEdge = usesRightEdge || scope.usesRightEdge
             return PineModule(path, exports, statements, imports.values.map { it.path }.toSet(),
-                PineLibraryLocation(path, offset + 1..lastLine)).also { linked[path] = it }
+                PineLibraryLocation(path, offset + 1..lastLine, file.version)).also { linked[path] = it }
         } catch (error: PineException) {
             if (error.library != null) throw error
             throw PineException(error.detail, error.line - offset, path)
@@ -359,6 +392,7 @@ private class PineNamespace(
     private val exports: Set<PineStmt> = emptySet(),
     private val dynamic: Boolean = true,
     private val mutableGlobals: Set<String> = emptySet(),
+    private val functions: Set<String> = emptySet(),
 ) {
     var usesWallClock = false
         private set
@@ -436,7 +470,9 @@ private class PineNamespace(
     private fun expression(expr: PineExpr, locals: Set<String>): PineExpr = when (expr) {
         is PineExpr.Literal, is PineExpr.ColorLiteral -> expr
         is PineExpr.Name -> {
-            val name = path(expr.path, expr.line, locals)
+            // A library can export high() while also reading the chart's high series.
+            val name = if (expr.path in functions && expr.path in pineMarketNames) expr.path
+                else path(expr.path, expr.line, locals)
             if (name == "timenow") usesWallClock = true
             if (name == "last_bar_index" || name == "last_bar_time") usesRightEdge = true
             if (name == expr.path) expr else expr.copy(path = name)

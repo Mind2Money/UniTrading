@@ -7,6 +7,7 @@ import com.unitrading.broker.Quote
 import com.unitrading.broker.RegularChartDay
 import com.unitrading.broker.Timeframe
 import com.unitrading.broker.aggregateRegularMinutes
+import com.unitrading.broker.aggregateTradingWeeks
 import com.unitrading.broker.cmeElectronicSessionAt
 import com.unitrading.broker.isRegularSessionTime
 import com.unitrading.broker.supportsRegularHistory
@@ -32,9 +33,24 @@ internal fun regularChartSession(symbol: String, timeMs: Long, custom: ReplaySes
 internal fun isRegularChartTime(symbol: String, timeMs: Long, custom: ReplaySession? = null) =
     regularChartSession(symbol, timeMs, custom) != null
 
+internal fun Timeframe.regularSourcePeriod() = if (this == Timeframe.W1) Timeframe.D1 else this
+
+/** Providers maintain a separate regular D1 feed. A scheduled RTH closure must not leak
+ * into a weekly chart through a daily snapshot built with the normal-hours template. */
+internal fun regularTradingWeeks(symbol: String, days: List<Candle>, coveredFrom: Long? = null): List<Candle> {
+    val skipped = pineCmeSchedule(symbol, regular = true)?.skippedDates.orEmpty()
+    val openDays = if (skipped.isEmpty()) days else days.filterNot {
+        com.unitrading.chart.pine.utcPineTradingDate(it.timeMs) in skipped
+    }
+    return aggregateTradingWeeks(openDays, coveredFrom)
+}
+
 internal fun aggregateChartMinutes(symbol: String, timeframe: Timeframe, candles: List<Candle>,
-    coverageStartMs: Long? = null, custom: ReplaySession? = null, checkActive: () -> Unit = {}): List<Candle> =
-    aggregateRegularMinutes(symbol, timeframe, candles, { regularChartDay(symbol, it, custom) }, coverageStartMs, checkActive)
+    coverageStartMs: Long? = null, custom: ReplaySession? = null, checkActive: () -> Unit = {}): List<Candle> {
+    val source = aggregateRegularMinutes(symbol, timeframe.regularSourcePeriod(), candles,
+        { regularChartDay(symbol, it, custom) }, coverageStartMs, checkActive)
+    return if (timeframe == Timeframe.W1) regularTradingWeeks(symbol, source, coverageStartMs) else source
+}
 
 internal val BrokerEnvironment.isRithmicChartSource: Boolean get() = when (this) {
     BrokerEnvironment.RITHMIC_TEST, BrokerEnvironment.RITHMIC_PAPER, BrokerEnvironment.RITHMIC_LIVE -> true
@@ -90,27 +106,47 @@ internal fun tradingDayDividerSlots(candles: List<Candle>, range: IntRange, symb
     }
 }
 
-/** The chart's reference line is separate from the bid and ask used by trading. */
-internal data class ChartPriceDisplay(val bid: Long, val ask: Long?, val rthClose: Boolean)
+/** Only for painting. A non-null ask identifies the two-sided quote, even for a locked market. */
+internal data class ChartPriceDisplay(val price: Long, val ask: Long? = null, val rthClose: Boolean = false) {
+    val distinctAsk get() = ask?.takeUnless { it == price }
+    val side get() = when (ask) {
+        null -> null
+        price -> "Bid/Ask"
+        else -> "Bid"
+    }
+    val description get() = when {
+        ask != null -> "quote/$price/$ask"
+        rthClose -> "close/$price"
+        else -> "candle/$price"
+    }
+}
+
+/** Never invent a second side from a trade or fall back to a different price source. */
+internal fun chartGuide(bidAskLines: Boolean, close: Long?, quote: Quote?): ChartPriceDisplay? {
+    if (!bidAskLines) return close?.let { ChartPriceDisplay(it) }
+    if (quote == null || quote.bid <= 0L || quote.ask < quote.bid) return null
+    return ChartPriceDisplay(quote.bid, quote.ask)
+}
 
 internal fun chartPriceDisplay(symbol: String, regularSession: Boolean, nowMs: Long?, close: Long?, quote: Quote?,
-    custom: ReplaySession? = null): ChartPriceDisplay? {
+    custom: ReplaySession? = null, bidAskLines: Boolean = false): ChartPriceDisplay? {
     if (regularSession && (nowMs == null || (custom == null && !isChicagoWeekday(nowMs)) || !isRegularChartTime(symbol, nowMs, custom))) {
-        return close?.let { ChartPriceDisplay(it, null, true) }
+        // A regular-hours chart must not be rescaled by an overnight quote.
+        return if (bidAskLines) null else close?.let { ChartPriceDisplay(it, rthClose = true) }
     }
-    return quote?.let { ChartPriceDisplay(it.bid, it.ask, false) }
+    return chartGuide(bidAskLines, close, quote)
 }
 
 internal fun chartSessionSource(symbol: String, timeframe: Timeframe, regular: Boolean): Timeframe =
-    if (regular && supportsRegularHistory(symbol, timeframe))
+    if (regular && supportsRegularHistory(symbol, timeframe.regularSourcePeriod()))
         if (timeframe.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1 else timeframe
 
 internal fun chartSessionCandles(candles: List<Candle>, symbol: String, timeframe: Timeframe, regular: Boolean,
     custom: ReplaySession? = null, checkActive: () -> Unit = {}): Pair<List<Candle>, String?> {
     if (!regular) return candles to null
-    if (timeframe.seconds > Timeframe.DAY) return emptyList<Candle>() to "多日周期暂不支持常规时段，请切换电子交易时间或日线。"
+    if (timeframe.regularSourcePeriod().seconds > Timeframe.DAY) return emptyList<Candle>() to "多日周期暂不支持常规时段，请切换电子交易时间或日线。"
     if (!supportsRegularSymbol(symbol)) return emptyList<Candle>() to "该品种暂无常规时段模板，请切换电子交易时间。"
-    if (!supportsRegularHistory(symbol, timeframe)) return emptyList<Candle>() to "该周期暂不支持常规时段，请切换电子交易时间。"
+    if (!supportsRegularHistory(symbol, timeframe.regularSourcePeriod())) return emptyList<Candle>() to "该周期暂不支持常规时段，请切换电子交易时间。"
     val result = aggregateChartMinutes(symbol, timeframe, candles, custom = custom, checkActive = checkActive)
     return result to if (result.isEmpty() && candles.isNotEmpty()) "常规时段历史尚未完整加载，请稍候或切换电子交易时间。" else null
 }

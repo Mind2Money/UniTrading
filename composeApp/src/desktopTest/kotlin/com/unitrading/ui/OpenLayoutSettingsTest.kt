@@ -134,6 +134,23 @@ class OpenLayoutSettingsTest {
             onNodeWithText("按布局设置").assertExists()
             onNodeWithTag("settings-chart-history").assert(hasAnyAncestor(hasTestTag("settings-appearance-section")))
             onNodeWithTag("settings-chart-watermark").assert(hasAnyAncestor(hasTestTag("settings-chart-section")))
+            onNodeWithTag("settings-bid-ask").assert(hasAnyAncestor(hasTestTag("settings-chart-section"))).assertIsOff()
+            click("settings-bid-ask")
+            saved { it.axisForLayout("c2").bidAskLines }
+            assertFalse(prefs.preferences.value.axisForLayout("main").bidAskLines)
+            assertFalse(prefs.preferences.value.axisForLayout("c1").bidAskLines)
+            click("settings-bid-ask-all")
+            val openAxes = setOf("main", "c1", "c2")
+            saved { p -> openAxes.all { p.axisForLayout(it).bidAskLines } }
+            onNodeWithTag("settings-bid-ask").assertIsOn()
+            assertTrue(prefs.priceAxis.value.bidAskLines)
+            // Changing the source tab later does not keep the other layouts linked.
+            click("settings-bid-ask")
+            saved { !it.axisForLayout("c2").bidAskLines }
+            assertTrue(prefs.preferences.value.axisForLayout("main").bidAskLines)
+            assertTrue(prefs.preferences.value.axisForLayout("c1").bidAskLines)
+            click("settings-bid-ask")
+            saved { it.axisForLayout("c2").bidAskLines }
             val previousSampling = desktopSampling
             try {
                 runOnIdle { desktopSampling = ChartSamplingSettings(store) { com.unitrading.DesktopChartSampler(it) } }
@@ -193,6 +210,8 @@ class OpenLayoutSettingsTest {
             click("chart-new-workspace")
             waitUntil(timeoutMillis = 8000) { runtime.desktopLayoutTarget?.invoke() == "c3" }
             val fresh = prefs.preferences.value
+            assertFalse(fresh.axisForLayout("c3").bidAskLines)
+            assertTrue(fresh.axisForLayout("c2").bidAskLines)
             assertTrue(fresh.displayFor("c3").showChartWatermark)
             assertEquals(ChartTimeZone.SHANGHAI, fresh.displayFor("c3").chartTimeZone)
             assertNull(fresh.marginsFor("c3"))

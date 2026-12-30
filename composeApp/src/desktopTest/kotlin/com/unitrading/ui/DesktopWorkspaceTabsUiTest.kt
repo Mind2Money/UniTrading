@@ -115,6 +115,30 @@ class DesktopWorkspaceTabsUiTest {
         assertEquals(ChartStyle.LINE, runtime.chartPreferences.preferences.value.styleForChart("main"))
         assertEquals(ChartStyle.HOLLOW, runtime.chartPreferences.preferences.value.styleForChart("c1"))
     }
+    @Test fun reloadingASecondLayoutFromAnotherFeedKeepsItsSymbolAndTheFirstTab() {
+        val id = broker.descriptor.id
+        fun loadLayout() {
+            store.write("chart-v1", """{"lastSymbols":{"$id":"TESTZ6"},"lastTimeframeSeconds":60,
+                "extraCharts":[{"id":"c1","symbols":{"other":"OTHRZ6"},"timeframeSeconds":300}],
+                "workspaceOrder":["main","c1"],"selectedWorkspace":"c1"}""")
+        }
+        loadLayout()
+        runtime = newRuntime()
+        render()
+        repeat(2) {
+            compose.onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
+            assertEquals(2, runtime.desktopWorkspaceCount.value)
+            compose.onNodeWithTag("workspace-tab-main").performClick()
+            compose.onNodeWithTag("chart-symbol").assertTextContains("TESTZ6", substring = true)
+            compose.onNodeWithTag("workspace-tab-c1").performClick()
+            compose.onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
+            if (it == 0) {
+                compose.runOnIdle { loadLayout(); runtime.reloadChartWorkspace(false) }
+                compose.waitForIdle()
+            }
+        }
+    }
+
     @Test fun tabsKeepIndependentLayoutsCanDetachAndRestoreOnRestart() {
         render()
         compose.onNodeWithTag("rail-windows").assertDoesNotExist()

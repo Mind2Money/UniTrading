@@ -174,17 +174,17 @@ GeckoView 的版本写在 `androidApp/build.gradle.kts`，内置内核不会随�
 4. 提交 `chore: release vX.Y.Z`，创建附注标签 `git tag -a vX.Y.Z -m vX.Y.Z`。
 5. 先推 `main`，确认 workflow 能解析、Android 构建通过，再推标签。两次 push 各自触发一次 CI，Telegram 会收到两条消息。
 
-标签 CI 构建并签名 Android 基础版，打包 Windows、macOS 和 iOS。全部成功后创建 GitHub Release，附带基础版签名 APK、Windows zip、macOS zip 和未签名的 iOS IPA。当前 Android 包未启用 R8 压缩，因此没有 mapping 文件。iOS IPA 含主应用与小组件，需要使用有效的 Apple 证书和描述文件分别签名后才能安装；未经过真机验证。
+标签 CI 构建并签名 Android 基础版，打包 Windows、macOS 和 iOS。全部成功后创建 GitHub Release，附带基础版签名 APK、Windows x64 zip、macOS arm64 和 x64 zip 及未签名的 iOS IPA。当前 Android 包未启用 R8 压缩，因此没有 mapping 文件。iOS IPA 含主应用与小组件，需要使用有效的 Apple 证书和描述文件分别签名后才能安装；未经过真机验证。
 标签必须等于 `v<versionName>`，否则 Android 构建失败，不会创建 Release。重跑失败的 job 时，已有 Release 的正文和附件会被覆盖更新。
 
-每次常规标签发布还会从最终的 Windows 和 macOS ZIP 生成两个 `.zip.index.json` 附件，供桌面客户端增量更新。重新打包后必须同步生成并上传对应清单。不要编辑正式 ZIP 或用另一次打包生成的清单替换它。详见[应用内更新](app-update.md)。
+每次常规标签发布还会从最终的 Windows 和 macOS ZIP 生成三个 `.zip.index.json` 附件，供桌面客户端增量更新。重新打包后必须同步生成并上传对应清单。不要编辑正式 ZIP 或用另一次打包生成的清单替换它。详见[应用内更新](app-update.md)。
 
 `createDistributable` 只打包 `build/appResources/{common,windows,windows-x64}`。Tradovate 登录 host 放在 `appResources/windows/`，
 打包后的应用从 `app/resources/` 读取。JDK 模块由 `nativeDistributions.modules` 声明，新增依赖后用 `:composeApp:suggestRuntimeModules` 检查。
 
 Compose 按字节复制 `appResources`，不保留可执行位，macOS 登录 host 由 `createDistributable` 的收尾步骤恢复。
 
-macOS 包只有 Apple Silicon，ad-hoc 签名，未公证，只在推 `v*` 标签时打包。`build-macos` 失败会阻止 Release；Windows 回归覆盖不到 macOS 代码，这些改动要到标签运行才会被编译和测试。
+macOS 分别在 Apple 芯片和 Intel 构建机打包并验证启动器、运行时和登录程序。两种包均为 ad-hoc 签名，未公证。`build-macos` 失败会阻止 Release；Windows 回归覆盖不到 macOS 代码，这些改动要到标签运行才会被编译和测试。
 
 ### Discord 公告
 

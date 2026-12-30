@@ -10,17 +10,16 @@ import kotlinx.serialization.json.put
 import java.io.File
 import org.junit.Assume.assumeTrue
 import kotlin.math.abs
-import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-private const val CAPTURE_PRICE_DECIMALS = 9
+internal const val CAPTURE_PRICE_DECIMALS = 9
 private const val CAPTURE_PRICE_SCALE = 1_000_000_000.0
 private val captureInstrument = taTestInstrument.copy(priceDecimals = CAPTURE_PRICE_DECIMALS)
-private val outputWidth = pineTaProbes.sumOf { it.values.size }
+internal val outputWidth = pineTaProbes.sumOf { it.values.size }
 
 internal fun pineTaReferenceManifest() = buildJsonArray {
     var offset = 0
@@ -39,53 +38,23 @@ internal fun pineTaReferenceManifest() = buildJsonArray {
     check(offset == outputWidth)
 }
 
-private data class TaCapture(
+internal data class TaCapture(
     val kind: String,
     val confirmed: Boolean,
     val index: Int,
     val candle: Candle,
     val closeMs: Long,
     val outputs: DoubleArray,
+    val line: Int = 0,
+    val update: Int = 1,
 )
 
-private fun readTaCapture(lines: Sequence<String>): List<TaCapture> {
-    val rows = lines.mapNotNull { line ->
-        val marker = line.indexOf("$TV_TA_LOG_PREFIX|")
-        if (marker < 0) return@mapNotNull null
-        val cells = line.substring(marker).trim().trimEnd('"').split('|')
-        require(cells.size == 11 + outputWidth) { "Invalid TA export column count at candle ${cells.getOrNull(3)}" }
-        require(cells[1].removeSuffix("-clean") in listOf("daily", "weekly")) { "Unknown TA export timeframe" }
-        require(cells[2] == "C" || cells[2] == "U") { "Unknown TA update status" }
-        fun price(column: Int) = (cells[column].toDouble() * CAPTURE_PRICE_SCALE).roundToLong()
-        val volume = cells[10].toDouble()
-        require(volume.isNaN() || volume.isFinite() && volume >= 0 &&
-            abs(volume - volume.roundToLong()) <= 5 * Math.ulp(volume)) {
-            "Compare a symbol with integer volume because UniTrading stores whole units in Candle"
-        }
-        val candle = Candle(cells[4].toLong(), price(6), price(7), price(8), price(9),
-            if (volume.isNaN()) null else volume.roundToLong())
-        TaCapture(cells[1], cells[2] == "C", cells[3].toInt(), candle, cells[5].toLong(),
-            DoubleArray(outputWidth) { cells[11 + it].toDouble() })
-    }.toList()
-    require(rows.isNotEmpty()) { "No $TV_TA_LOG_PREFIX records found in the Pine logs CSV" }
-    var nextIndex = 0
-    var previous: TaCapture? = null
-    for (row in rows) {
-        require(row.kind == rows.first().kind) { "Use one capture file per exporter" }
-        require(row.index == nextIndex) { "Expected candle $nextIndex, received ${row.index}. Export the full log range." }
-        require(row.closeMs > row.candle.timeMs) { "Invalid candle interval at $nextIndex" }
-        previous?.let {
-            require(if (it.confirmed) row.candle.timeMs > it.candle.timeMs else row.candle.timeMs == it.candle.timeMs) {
-                "The export is out of order at candle $nextIndex"
-            }
-        }
-        if (row.confirmed) nextIndex++
-        previous = row
-    }
-    return rows
-}
+private fun readTaCapture(lines: Sequence<String>) = parseTaLog(lines, batchesAllowed = false).rows
 
-private class CaptureComparison(private val probe: PineTaProbe, private val offset: Int, private val frame: Timeframe) {
+internal class CaptureComparison(
+    private val probe: PineTaProbe, private val offset: Int, private val frame: Timeframe,
+    private val record: ((TaCapture, Int, Double, Double, Double, Boolean, Boolean) -> Unit)? = null,
+) {
     var observations = 0
         private set
     var mismatches = 0
@@ -111,12 +80,12 @@ private class CaptureComparison(private val probe: PineTaProbe, private val offs
             for (row in rows.drop(confirmedPrefix.size)) {
                 val sample = history + row.candle
                 val result = checkNotNull(realtime.update(sample, realtime = true, lastConfirmed = row.confirmed))
-                compare(row, result, result.plots.first().values.lastIndex)
+                compare(row, result, result.plots.first().samples.lastIndex)
                 val rebuilt = runPine(script, sample, captureInstrument, frame, lastBarConfirmed = row.confirmed)
                 for (column in probe.values.indices) {
-                    check(taValueMatches(rebuilt.plots[column].values.last(), result.plots[column].values.last())) {
-                        "${probe.api} ${probe.values[column]} did not reproduce candle ${row.index} after rollback"
-                    }
+                    val expected = rebuilt.plots[column].samples.let { it[it.lastIndex] }
+                    val actual = result.plots[column].samples.let { it[it.lastIndex] }
+                    compareValue(row, column, expected, actual, rollback = true)
                     rollbackComparisons++
                 }
                 if (row.confirmed) history += row.candle
@@ -134,16 +103,23 @@ private class CaptureComparison(private val probe: PineTaProbe, private val offs
     private fun compare(row: TaCapture, result: PineResult, index: Int) {
         for (column in probe.values.indices) {
             val expected = row.outputs[offset + column]
-            val actual = result.plots[column].values[index]
             observations++
             if (expected.isFinite()) finiteReferences[column]++
-            if (!taValueMatches(expected, actual, absoluteTolerance = absoluteTolerance(row, column))) {
-                mismatchCounts[column]++
-                mismatches++
-                if (!row.confirmed) realtimeMismatches++
-                if (differences[column].size < 4) differences[column] += "bar ${row.index} expected $expected, got $actual"
-            }
+            compareValue(row, column, expected, result.plots[column].samples[index], rollback = false)
         }
+    }
+
+    private fun compareValue(row: TaCapture, column: Int, expected: Double, actual: Double, rollback: Boolean) {
+        val absolute = if (rollback) 1e-8 else absoluteTolerance(row, column)
+        val matches = taValueMatches(expected, actual, absoluteTolerance = absolute)
+        record?.invoke(row, column, expected, actual, absolute, rollback, matches)
+        if (matches) return
+        mismatchCounts[column]++
+        mismatches++
+        if (!row.confirmed) realtimeMismatches++
+        val check = if (rollback) "rebuild" else "reference"
+        if (differences[column].size < 4) differences[column] +=
+            "$check line ${row.line} bar ${row.index} update ${row.update} expected $expected, got $actual"
     }
 
     private fun absoluteTolerance(row: TaCapture, column: Int): Double {
@@ -204,6 +180,7 @@ internal object PineTaTradingViewAudit {
     fun compare(file: File, frame: Timeframe): PineTaPlatformCapture {
         val rows = file.useLines { readTaCapture(it) }
         val confirmed = rows.count(TaCapture::confirmed)
+        require(rows.last().index < MAX_PINE_BARS) { "Export at most $MAX_PINE_BARS candles" }
         require(confirmed >= 60) { "Export at least 60 contiguous confirmed candles" }
         val actualFrame = if (rows.first().kind.startsWith("weekly")) Timeframe.ofMinutes(10_080) else frame
         var offset = 0
@@ -232,13 +209,20 @@ internal object PineTaTradingViewAudit {
     fun main(args: Array<String>) {
         when (args.firstOrNull()) {
             "export" -> export(File(args.singleAfterCommand()))
+            "export-batches" -> exportTaBatches(File(args.singleAfterCommand()))
+            "report" -> {
+                require(args.size >= 3) { "report <chart minutes> <directory> [CSV ...]" }
+                val status = writeTaReport(Timeframe.ofMinutes(args[1].toInt()), File(args[2]), args.drop(3).map(::File))
+                println("TA reference comparison: $status. See ${args[2]}/summary.json")
+                check(status == "matched" || status == "no_reference") { "TA comparison $status" }
+            }
             "compare" -> {
                 require(args.size >= 3) { "compare <chart minutes> <CSV>..." }
                 val frame = Timeframe.ofMinutes(args[1].toInt())
                 val errors = args.drop(2).flatMap { compare(File(it), frame).failures.values.flatten() }
                 check(errors.isEmpty()) { errors.joinToString("\n") }
             }
-            else -> error("Use export <directory> or compare <chart minutes> <CSV>...")
+            else -> error("Use export, export-batches, compare or report")
         }
     }
 

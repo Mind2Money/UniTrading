@@ -506,6 +506,9 @@ class ChartContextMenuUiTest {
         rightClick(549_000)
         listOf("reset", "BUY-MARKET", "SELL-MARKET", "BUY-LIMIT", "SELL-STOP", "open-order", "objects", "templates", "remove-indicators", "remove-drawings", "settings")
             .forEach { compose.onNodeWithTag("plot-icon-$it", useUnmergedTree = true).assertExists() }
+        listOf("plot-review-one", "plot-review-candles", "plot-review-day").forEach {
+            compose.onNodeWithTag(it).assertDoesNotExist()
+        }
         compose.onNodeWithTag("plot-copy-price").assertDoesNotExist()
         compose.onNodeWithTag("plot-paste-drawing").assertDoesNotExist()
         compose.onNodeWithTag("plot-time-lock").assertDoesNotExist()

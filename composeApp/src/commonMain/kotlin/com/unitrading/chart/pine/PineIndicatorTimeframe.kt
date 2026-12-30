@@ -72,46 +72,65 @@ internal class PineIndicatorTimeframe(
 private fun PineResult.toChartBars(
     selection: IntArray, firstChartBar: IntArray, checkCancelled: () -> Unit,
 ): PineResult {
-    fun DoubleArray.align(offset: Int = 0) = DoubleArray(selection.size) { i ->
-        val index = selection[i]
-        if (index < 0) Double.NaN else getOrNull(index - offset) ?: Double.NaN
+    fun PinePlotSamples.align(offset: Int = 0): PinePlotSamples {
+        val mapped = PinePlotSamples(selection.size)
+        for (i in selection.indices) {
+            val index = selection[i]
+            if (index < 0) continue
+            val source = index - offset
+            mapped.write(i, get(source), color(source))
+        }
+        return mapped
     }
-    fun Array<Int?>.align(offset: Int = 0) = if (isEmpty()) this else Array(selection.size) { i ->
-        val index = selection[i]
-        if (index < 0) null else getOrNull(index - offset)
+
+    fun PineColorSamples.align(): PineColorSamples {
+        if (size == 0) return this
+        val mapped = PineColorSamples(selection.size)
+        if (hasColor) for (i in selection.indices) {
+            val color = get(selection[i]) ?: continue
+            mapped.write(i, color)
+        }
+        return mapped
     }
+
+    val pane = backgroundSamples.align()
     return copy(
         plots = plots.map { plot ->
             checkCancelled()
-            val mapped = PinePlotSamples(selection.size)
-            for (i in selection.indices) {
-                val index = selection[i]
-                if (index < 0) continue
-                val source = index - plot.offset
-                mapped.write(i, plot.samples[source], plot.samples.color(source))
-            }
-            plot.copy(samples = mapped, offset = 0)
+            plot.copy(samples = plot.samples.align(plot.offset), offset = 0)
         },
         fills = fills.map { f ->
-            f.copy(colors = f.colors.align(), gradient = f.gradient?.let {
-                PineGradient(it.top.align(), it.bottom.align(), it.topColors.align(), it.bottomColors.align())
+            checkCancelled()
+            f.copy(samples = f.samples.align(), gradient = f.gradient?.let {
+                PineGradient(it.topSamples.align(), it.bottomSamples.align())
             })
         },
         marks = marks.mapNotNull { mark ->
             firstChartBar.getOrNull(mark.index)?.takeIf { it >= 0 }?.let { mark.copy(index = it) }
         },
-        backgrounds = backgrounds.align(),
-        priceBackgrounds = priceBackgrounds.align(),
-        barColors = barColors.align(),
-        candlePlots = candlePlots.map {
-            it.copy(opens = it.opens.align(), highs = it.highs.align(), lows = it.lows.align(), closes = it.closes.align(),
-                colors = it.colors.align(), wickColors = it.wickColors.align(), borderColors = it.borderColors.align())
+        backgroundSamples = pane,
+        priceBackgroundSamples = if (priceBackgroundSamples === backgroundSamples) pane else priceBackgroundSamples.align(),
+        barColorSamples = barColorSamples.align(),
+        candlePlots = candlePlots.map { plot ->
+            checkCancelled()
+            val mapped = PineCandleSamples(selection.size)
+            val source = plot.samples
+            for (i in selection.indices) {
+                val index = selection[i]
+                if (index < 0 || !source.open(index).isFinite()) continue
+                mapped.write(i, source.open(index), source.high(index), source.low(index), source.close(index),
+                    source.color(index), source.wickColor(index), source.borderColor(index))
+            }
+            plot.copy(samples = mapped)
         },
         alerts = alerts.map { alert ->
-            alert.copy(values = BooleanArray(selection.size) { i ->
+            checkCancelled()
+            val mapped = PineAlertSamples(selection.size)
+            for (i in selection.indices) {
                 val index = selection[i]
-                index >= 0 && firstChartBar[index] == i && alert.values.getOrNull(index) == true
-            })
+                if (index >= 0 && firstChartBar[index] == i && alert.samples[index]) mapped.write(i, true)
+            }
+            alert.copy(samples = mapped)
         },
     )
 }

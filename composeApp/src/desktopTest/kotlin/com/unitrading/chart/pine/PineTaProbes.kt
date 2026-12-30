@@ -126,14 +126,18 @@ internal const val TV_TA_LOG_PREFIX = "UTTA1"
 private const val TV_TA_SAMPLE_COUNT = 160
 
 /** The same call catalogue produces the TradingView log exporters and the app-side tests. */
-internal fun pineTaTradingViewProbe(weekly: Boolean, includeMissing: Boolean = true): String = buildString {
+internal fun pineTaTradingViewProbe(
+    weekly: Boolean, includeMissing: Boolean = true, batch: PineTaBatch? = null,
+): String = buildString {
+    val probes = batch?.probes ?: pineTaProbes
     appendLine("//@version=6")
     val count = if (weekly) TV_TA_SAMPLE_COUNT * 7 else TV_TA_SAMPLE_COUNT
-    appendLine("indicator(\"UniTrading TA 69 parity\", calc_bars_count=$count, precision=16)")
-    if (!weekly) appendLine("liveTicks = input.bool(false, \"Include open-bar updates\")")
+    val suffix = if (batch == null) "" else " ${batch.id}"
+    appendLine("indicator(\"UniTrading TA 69 parity$suffix\", calc_bars_count=$count, precision=16)")
+    if (!weekly && batch == null) appendLine("liveTicks = input.bool(false, \"Include open-bar updates\")")
     val fields = listOf("n", "time", "time_close", "open", "high", "low", "close", "volume")
     val aliases = mutableListOf<String>()
-    for ((caseIndex, probe) in pineTaProbes.withIndex()) {
+    for ((caseIndex, probe) in probes.withIndex()) {
         appendLine("probe$caseIndex() =>")
         val names = (probeInputs(includeMissing) + "\n" + probe.setup).lineSequence().filter { it.isNotBlank() }
         names.forEach { appendLine("    $it") }
@@ -145,7 +149,7 @@ internal fun pineTaTradingViewProbe(weekly: Boolean, includeMissing: Boolean = t
     if (weekly) appendLine("    var int firstIndex = bar_index")
     appendLine("${indent}n = bar_index - firstIndex")
     var from = 0
-    for ((index, probe) in pineTaProbes.withIndex()) {
+    for ((index, probe) in probes.withIndex()) {
         val names = aliases.subList(from, from + probe.values.size)
         val destination = if (names.size == 1) names.single() else names.joinToString(", ", "[", "]")
         appendLine("$indent$destination = probe$index()")
@@ -161,9 +165,11 @@ internal fun pineTaTradingViewProbe(weekly: Boolean, includeMissing: Boolean = t
         appendLine("$received = request.security(syminfo.tickerid, \"1W\", measure(), gaps=barmerge.gaps_on, calc_bars_count=$TV_TA_SAMPLE_COUNT)")
     }
     val kind = (if (weekly) "weekly" else "daily") + if (includeMissing) "" else "-clean"
-    val live = if (weekly) "barstate.isconfirmed" else "barstate.isconfirmed or liveTicks"
+    val live = if (weekly || batch != null) "barstate.isconfirmed" else "barstate.isconfirmed or liveTicks"
     appendLine("if not na(${columns[1]}) and ($live)")
-    appendLine("    string row = \"$TV_TA_LOG_PREFIX|$kind\" + (barstate.isconfirmed ? \"|C\" : \"|U\")")
+    if (batch != null) {
+        appendLine("""    string row = "$TV_TA_BATCH_PREFIX|$kind|${batch.id}|" + syminfo.tickerid + "|" + timeframe.period + "|C"""")
+    } else appendLine("    string row = \"$TV_TA_LOG_PREFIX|$kind\" + (barstate.isconfirmed ? \"|C\" : \"|U\")")
     for ((index, name) in columns.withIndex()) {
         val format = if (index < 3) "\"0\"" else "\"0.################\""
         appendLine("    row += \"|\" + str.tostring($name, $format)")

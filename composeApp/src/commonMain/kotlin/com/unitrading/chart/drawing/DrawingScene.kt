@@ -50,6 +50,7 @@ internal class TextPart(
     val angle: Float,
     val maxWidth: Float?,
     override val hit: Boolean,
+    val paragraph: DrawingParagraph? = null,
 ) : ScenePart
 
 internal class ImagePart(val imageId: String, val box: Rect, val angle: Float, override val hit: Boolean = true) : ScenePart
@@ -102,7 +103,14 @@ internal class DrawingContext(
     val zoneId: String = "Asia/Shanghai",
     val english: Boolean = false,
     val chart: Color = surface,
+    val textMeasurer: androidx.compose.ui.text.TextMeasurer? = null,
 ) {
+    fun measureCaption(text: String, size: Float, bold: Boolean, italic: Boolean, width: Float?, paragraph: DrawingParagraph): Size {
+        if (textMeasurer == null || paragraph.font == DrawingFont.DEFAULT) return measure(text, size, bold, italic, width)
+        val result = textMeasurer.layout(text, size, bold, italic, width, paragraph = paragraph)
+        return Size(result.size.width.toFloat(), result.size.height.toFloat())
+    }
+
     fun price(value: Double): String {
         val tick = instrument.tickSize.toDouble()
         return instrument.formatPrice(((value / tick).roundToLong() * instrument.tickSize).coerceAtLeast(0))
@@ -138,11 +146,12 @@ internal fun formatDate(timeMs: Long, zoneId: String = "Asia/Shanghai"): String 
 internal fun mid(a: Offset, b: Offset) = Offset((a.x + b.x) / 2, (a.y + b.y) / 2)
 internal fun distance(a: Offset, b: Offset) = (a - b).getDistance()
 
-/** Lengthens the segment to where its infinite line leaves [view], on the sides asked for. */
-internal fun extendSegment(a: Offset, b: Offset, view: Rect, left: Boolean, right: Boolean): Pair<Offset, Offset> {
+/** Shared clipping math for line extension and the visible segment used by captions. */
+private fun segmentInView(a: Offset, b: Offset, view: Rect, left: Boolean, right: Boolean,
+                          visibleOnly: Boolean): Pair<Offset, Offset>? {
     val dx = b.x - a.x
     val dy = b.y - a.y
-    if (dx == 0f && dy == 0f || !left && !right) return a to b
+    if (dx == 0f && dy == 0f) return if (!visibleOnly || view.contains(a)) a to b else null
     var enter = Double.NEGATIVE_INFINITY
     var exit = Double.POSITIVE_INFINITY
     var outside = false
@@ -152,10 +161,21 @@ internal fun extendSegment(a: Offset, b: Offset, view: Rect, left: Boolean, righ
         if (p < 0) enter = max(enter, r) else exit = min(exit, r)
     }
     clip(-dx, a.x - view.left); clip(dx, view.right - a.x); clip(-dy, a.y - view.top); clip(dy, view.bottom - a.y)
-    if (outside || enter > exit) return a to b
+    if (outside || enter > exit) return null
     fun at(t: Double) = Offset((a.x + dx * t).toFloat(), (a.y + dy * t).toFloat())
+    if (visibleOnly) {
+        if (enter > 1.0 || exit < 0.0) return null
+        return at(max(0.0, enter)) to at(min(1.0, exit))
+    }
     return (if (left) at(min(0.0, enter)) else a) to (if (right) at(max(1.0, exit)) else b)
 }
+
+/** Lengthens the segment to where its infinite line leaves [view], on the sides asked for. */
+internal fun extendSegment(a: Offset, b: Offset, view: Rect, left: Boolean, right: Boolean): Pair<Offset, Offset> =
+    if (!left && !right) a to b else segmentInView(a, b, view, left, right, visibleOnly = false) ?: (a to b)
+
+internal fun visibleSegment(a: Offset, b: Offset, view: Rect) =
+    segmentInView(a, b, view, left = false, right = false, visibleOnly = true)
 
 /** Points along an ellipse; angles in radians with y pointing down, as on the screen. */
 internal fun ellipsePoints(center: Offset, rx: Float, ry: Float, rotation: Double = 0.0, from: Double = 0.0, sweep: Double = 2 * PI, steps: Int = 96): List<Offset> {
@@ -197,7 +217,7 @@ internal class SceneBuilder(
     val plot: Rect get() = c.plot
     val px: Float get() = ctx.density
     val s: DrawingStyle get() = d.style
-    val pts: List<Offset> = d.points.map(c::offset)
+    val pts: List<Offset> = if (d.tool == DrawingTool.ANCHORED_TEXT) emptyList() else d.points.map(c::offset)
     val base: Color = colorOf(s.color)
     val stroke = StrokeSpec(base, s.width * px, s.dash)
     val ink: Color = colorOf(s.textColor ?: s.color)
@@ -205,6 +225,7 @@ internal class SceneBuilder(
     val view: Rect = Rect(plot.left - 2f, plot.top - 2f, plot.right + 2f, plot.bottom + 2f)
     val area: Color? = s.fill?.let { colorOf(it).copy(alpha = s.fillAlpha) }
     val textSize: Float get() = s.fontSize.toFloat()
+    val caption: String = d.captionFor(ctx)
 
     fun line(a: Offset, b: Offset, spec: StrokeSpec = stroke, hit: Boolean = true, fullHeight: Boolean = false) {
         parts += PolyPart(listOf(a, b), spec, null, closed = false, hit, fullHeight)
@@ -238,15 +259,30 @@ internal class SceneBuilder(
         editable: Boolean = false,
     ): Rect {
         if (editable && text.isBlank()) return Rect(at, Size.Zero).also { captionBox = it }
-        val size = ctx.measure(text, sizeSp, bold, italic, maxWidth)
+        val size = if (editable) ctx.measureCaption(text, sizeSp, bold, italic, maxWidth, s.paragraph)
+            else ctx.measure(text, sizeSp, bold, italic, maxWidth)
         val w = size.width + padding * 2
         val tall = size.height + padding * 2
         val left = when (h) { HAlign.LEFT -> at.x; HAlign.CENTER -> at.x - w / 2; HAlign.RIGHT -> at.x - w }
         val top = when (v) { VAlign.TOP -> at.y; VAlign.MIDDLE -> at.y - tall / 2; VAlign.BOTTOM -> at.y - tall }
         val box = Rect(left, top, left + w, top + tall)
         if (editable) captionBox = box
-        if (!editingText || !editable) parts += TextPart(text, box, color, sizeSp, bold, italic, background, border, corner, padding, angle, maxWidth, hit)
+        if (!editingText || !editable) parts += TextPart(text, box, color, sizeSp, bold, italic, background, border, corner, padding, angle, maxWidth, hit, if (editable) s.paragraph else null)
         return box
+    }
+
+    fun textBlock() {
+        if (d.points.isEmpty()) return
+        val value = caption.ifBlank { if (ctx.english) "Text" else "文字" }
+        val bounds = d.textBounds(ctx, value)
+        captionBox = bounds.box
+        if (editingText) return
+        val box = bounds.box
+        parts += TextPart(value, box, ink, textSize, s.bold, s.italic, area, null, 0f,
+            bounds.padding, 0f, bounds.contentWidth, true, s.paragraph)
+        if (s.textBorder) polyline(rectPoints(box.topLeft, box.bottomRight), stroke, closed = true)
+        handle(TEXT_RESIZE, bounds.handle)
+        if (!d.tool.screenAnchored) anchorMarks()
     }
 
     fun image(imageId: String, box: Rect, angle: Float = 0f) { parts += ImagePart(imageId, box, angle) }
@@ -256,12 +292,12 @@ internal class SceneBuilder(
         val center = mid(a, b)
         var angle = angleOf(a, b) * 180 / PI
         if (angle > 90) angle -= 180 else if (angle < -90) angle += 180
-        label(d.text, center, editable = true, h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = angle.toFloat())
+        label(caption, center, editable = true, h = HAlign.CENTER, v = VAlign.BOTTOM, sizeSp = textSize, bold = s.bold, italic = s.italic, angle = angle.toFloat())
     }
 
     /** The drawing's caption centred in [box]. */
     fun captionIn(box: Rect) {
-        label(d.text, box.center, editable = true, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, maxWidth = max(box.width, 80f * px), hit = false)
+        label(caption, box.center, editable = true, h = HAlign.CENTER, v = VAlign.MIDDLE, sizeSp = textSize, bold = s.bold, italic = s.italic, maxWidth = max(box.width, 80f * px), hit = false)
     }
 
     fun handle(id: Int, position: Offset) { handleList += DrawingHandle(id, position) }
@@ -281,7 +317,7 @@ internal class SceneBuilder(
 internal fun buildScene(
     d: Drawing, ctx: DrawingContext, expanded: Boolean = false, editingText: Boolean = false, editingCell: DrawingCell? = null,
 ): DrawingScene = SceneBuilder(ctx, d, expanded, editingText, editingCell).apply {
-    if (ctx.coords.candles.isEmpty()) return@apply
+    if (ctx.coords.candles.isEmpty() && d.tool != DrawingTool.ANCHORED_TEXT) return@apply
     when (d.tool) {
         DrawingTool.TREND_LINE, DrawingTool.RAY, DrawingTool.INFO_LINE, DrawingTool.EXTENDED_LINE, DrawingTool.ARROW -> trendLine()
         DrawingTool.TREND_ANGLE -> trendAngle()
@@ -338,7 +374,7 @@ internal fun buildScene(
         DrawingTool.ARC -> arcShape()
         DrawingTool.CURVE -> curveShape()
         DrawingTool.DOUBLE_CURVE -> doubleCurveShape()
-        DrawingTool.TEXT -> textNote()
+        DrawingTool.TEXT, DrawingTool.TEXT_BOX, DrawingTool.ANCHORED_TEXT -> textBlock()
         DrawingTool.NOTE, DrawingTool.PIN -> markerNote()
         DrawingTool.PRICE_NOTE -> priceNote()
         DrawingTool.TABLE -> tableShape()

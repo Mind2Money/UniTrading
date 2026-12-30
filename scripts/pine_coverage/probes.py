@@ -382,17 +382,23 @@ def declaration_cases(entry, declaration):
     # With bands the anchor occupies the second positional slot even when the reference describes
     # anchor as optional on the scalar form.
     required = [p for p in parameters if p["required"] or vwap_with_bands and p["name"] == "anchor"]
-    sample = build_call(entry, declaration, required, "positional")
+    # A positional call may only omit a suffix. Named calls can also omit optional slots
+    # before a required parameter, e.g. array.insert(id=a, value=x).
+    positional = parameters[:max((i + 1 for i, p in enumerate(parameters) if p["required"]), default=0)]
     trust = "contract" if name in STRICT_NAMES or name.startswith(STRICT_PREFIXES) else "generated"
     probes = []
     planned_sources = set()
-    shapes = [("minimum_positional", required, "positional"), ("minimum_named", required, "named"),
+    shapes = [("minimum_positional", positional, "positional"), ("minimum_named", required, "named"),
               ("all_positional", parameters, "positional"), ("all_named", parameters, "named")]
     shapes.extend((f"omit_{p['name']}", [q for q in parameters if q is not p], "named")
                   for p in parameters if not p["required"])
     name_has_vararg = any(variadic(p) for other in entry["declarations"] for p in other.get("parameters", []))
     for mode, chosen, style in shapes:
         overrides = {}
+        if name == "array.insert" and mode == "minimum_positional":
+            # Both positional shapes require all slots. Exercise v6 reverse indexing
+            # here while the full call continues to check the first index.
+            overrides["index"] = "-1"
         if name == "indicator" and mode == "omit_overlay":
             # scale.none is only legal with explicit overlay=true.
             overrides["scale"] = "scale.right"
@@ -416,8 +422,8 @@ def declaration_cases(entry, declaration):
             probes.append(probe)
             planned_sources.add(probe["source"])
     if not name_has_vararg:
-        explicit = parameters if name.startswith(STRICT_PREFIXES) or name in {"array.insert", "array.slice", "fill", "timeframe.change"} else required
-        positive = build_call(entry, declaration, explicit, "positional") if explicit != required else sample
+        explicit = parameters if name.startswith(STRICT_PREFIXES) or name in {"array.slice", "fill", "timeframe.change"} else positional
+        positive = build_call(entry, declaration, explicit, "positional")
         probes += negative_cases(entry, declaration, entry["declarations"], required, positive, chosen=explicit)
     return probes
 

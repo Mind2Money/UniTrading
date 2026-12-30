@@ -122,7 +122,7 @@ internal fun PendingProtectionDialog(
             else if (!validInput) Text("价格须大于零，并符合该品种的最小变动单位。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             preview?.errors?.forEach { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
         } },
-        confirmButton = { Button({ onConfirm(sl, tp) }, Modifier.testTag("confirm-pending-protection").reviewConfirmation(removeSL || removeTP),
+        confirmButton = { Button({ onConfirm(sl, tp) }, Modifier.testTag("confirm-pending-protection").reviewConfirmation(removeSL || removeTP).dialogButtonSize(), shape = dialogButtonShape,
             enabled = validInput && validVersion && capabilityError == null && preview?.valid == true && !busy, colors = brandButtonColors()) { Text(when {
                 desktop && removeSL && removeTP -> reviewText("移除止损和止盈", "Remove stop and target")
                 desktop && removeSL && tp == request.takeProfit -> reviewText("确认移除止损", "Remove stop")

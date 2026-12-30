@@ -77,6 +77,38 @@ internal fun pineFootprintValue(name: String, args: PineArgs, arrays: PineArrays
     }
 }
 
+/**
+ * Immutable snapshot of the order-flow session. Publish whole chunks by reference on a
+ * live append, copying just the partial tail. Backfills may arrive behind the live tail.
+ * Only a script that requests footprints needs this index.
+ */
+internal class PineSessionPrints private constructor(
+    private val chunks: List<List<MarketTrade>>, override val size: Int,
+) : AbstractList<MarketTrade>() {
+    override fun get(index: Int): MarketTrade {
+        if (index !in indices) throw IndexOutOfBoundsException()
+        return chunks[index / CHUNK][index % CHUNK]
+    }
+
+    fun append(trades: List<MarketTrade>): PineSessionPrints {
+        if (trades.isEmpty()) return this
+        val added = trades.filter { it.size > 0 }.sortedBy { it.timeMs }
+        if (added.isEmpty()) return this
+        if (isNotEmpty() && added.first().timeMs < last().timeMs) return from(this + added)
+        val full = size / CHUNK
+        val tail = if (full == chunks.size) added else chunks.last() + added
+        return PineSessionPrints(chunks.take(full) + tail.chunked(CHUNK), size + added.size)
+    }
+
+    companion object {
+        private const val CHUNK = 1024
+        fun from(trades: List<MarketTrade>): PineSessionPrints {
+            val sorted = trades.filter { it.size > 0 }.sortedBy { it.timeMs }
+            return PineSessionPrints(sorted.chunked(CHUNK), sorted.size)
+        }
+    }
+}
+
 /** Live classified prints when the tape covers the bar, otherwise volume from closed lower-period bars. */
 internal class PineFootprints(
     private val context: PineSecurityContext?,
@@ -103,7 +135,10 @@ internal class PineFootprints(
                 (tape.symbol == instrument.symbol || tape.symbol == instrument.executionSymbol)
         }
     }
-    private val prints by lazy { tape?.trades.orEmpty().filter { it.size > 0 }.sortedBy { it.timeMs } }
+    private val prints by lazy {
+        val trades = tape?.trades.orEmpty()
+        if (trades is PineSessionPrints) trades else trades.filter { it.size > 0 }.sortedBy { it.timeMs }
+    }
 
     fun request(index: Int, candle: Candle, state: PineBarState, args: PineArgs, charge: (Int) -> Unit): PineFootprint? {
         val ticks = args.integer("ticks_per_row", 1, 1, 1_000_000)
@@ -128,7 +163,7 @@ internal class PineFootprints(
         if (end <= window.start || window.end == Long.MAX_VALUE) return null
         val total = candle.volume.takeIf { state.confirmed && end == window.end }
         val preferred = pineFootprintFrame(frame)
-        if (preferred.seconds < frame.seconds) source.requested.add(preferred)
+        if (preferred.seconds < frame.seconds) source.trackFeed(preferred, null, frame, args.line)
 
         val reported = liveTrades(window.start, end, total)
         val trades = reported

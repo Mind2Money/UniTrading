@@ -69,12 +69,12 @@ class CopyDockTest {
             for (density in DesktopDensity.entries) {
                 runOnIdle { appearance.value = DesktopAppearance(density = density) }
                 assertEquals(density.railDp.toFloat(), bounds("desktop-panel-rail").width, 1f)
-                onNodeWithTag("rail-copy").assertIsOn().assertTextContains("跟单")
+                onNodeWithTag("rail-copy").assertIsOn().assertTextContains("复制")
                 onNodeWithTag("desktop-copy").assertIsDisplayed()
             }
             runOnIdle { appearance.value = DesktopAppearance(iconsOnly = true) }
             assertEquals(48f, bounds("desktop-panel-rail").width, 1f)
-            onNodeWithTag("rail-copy").assertContentDescriptionEquals("跟单").assertIsOn().performClick()
+            onNodeWithTag("rail-copy").assertContentDescriptionEquals("复制").assertIsOn().performClick()
             onNodeWithTag("desktop-copy").assertDoesNotExist()
             onNodeWithTag("open-settings").assertContentDescriptionEquals("设置")
             assertEquals(saved, controller.preferences.value)
@@ -94,7 +94,7 @@ class CopyDockTest {
             onNodeWithTag("copy-warning-message").assertDoesNotExist()
             onNodeWithTag("open-alerts").performClick()
             onNodeWithTag("rail-copy").performClick()
-            onNodeWithTag("copy-warning-message").assertIsDisplayed().assertTextEquals("Copy 仍在测试中，请勿使用实盘账户。")
+            onNodeWithTag("copy-warning-message").assertIsDisplayed().assertTextEquals("复制交易仍在测试中，请勿使用实盘账户。")
             onNodeWithTag("copy-warning-cancel").performClick()
             onNodeWithTag("alerts").assertIsDisplayed()
             onNodeWithTag("desktop-copy").assertDoesNotExist()

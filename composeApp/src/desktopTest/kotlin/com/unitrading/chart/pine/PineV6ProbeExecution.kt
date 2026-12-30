@@ -21,7 +21,7 @@ import kotlin.time.Instant
 internal fun pineAuditHash(bytes: ByteArray) =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-internal class PineV6ProbeExecution {
+internal class PineV6ProbeExecution(includeExternal: Boolean = false) {
     private val instrument = Instrument("MESZ6", "Pine audit fixture", "Futures", 2, 25, 1)
     private val beginning = Instant.parse("2026-12-01T15:00:00Z").toEpochMilliseconds()
     private val minutes = candles(Timeframe.M1, 360)
@@ -30,11 +30,14 @@ internal class PineV6ProbeExecution {
         Timeframe.M15 to aggregateCmeElectronicBars(minutes, Timeframe.M15, beginning), Timeframe.D1 to candles(Timeframe.D1, 72))
     private val positiveControls = mutableMapOf<Pair<String, Map<String, String>>, Result<Unit>>()
 
-    val fixtureHash: String = pineAuditHash(data.entries.sortedBy { it.key.millis }.joinToString("\n") { (frame, candles) ->
+    // Old plans intentionally exercise the original OHLCV-only context. A new
+    // plan names the synthetic snapshot and hashes its actual contents as well.
+    private val extra = if (includeExternal) PineV6ExternalFixture(beginning) else null
+    val fixtureHash: String = pineAuditHash((data.entries.sortedBy { it.key.millis }.joinToString("\n") { (frame, candles) ->
         frame.millis.toString() + "\n" + candles.joinToString("\n") { bar ->
             listOf(bar.timeMs, bar.open, bar.high, bar.low, bar.close, bar.volume).joinToString(",")
         }
-    }.toByteArray(UTF_8))
+    } + extra?.identity.orEmpty()).toByteArray(UTF_8))
 
     private fun candles(frame: Timeframe, count: Int) = List(count) { index ->
         val open = 550_000L + ((index * 11) % 53) * 25
@@ -106,7 +109,8 @@ internal class PineV6ProbeExecution {
         val exactException = expectation?.get("exception")?.jsonPrimitive?.contentOrNull
         val partialException = expectation?.get("exception_contains")?.jsonPrimitive?.contentOrNull
         val result = try {
-            runPine(compiled, bars, instrument, Timeframe.M5, security = PineSecurityContext(data, asOf = bars.last().timeMs + 300_000))
+            runPine(compiled, bars, instrument, Timeframe.M5, security = PineSecurityContext(data,
+                asOf = bars.last().timeMs + 300_000, externalData = extra?.data ?: PineExternalData.Empty))
         } catch (error: PineSecurityPending) {
             return outcome("skipped", "missing_data", "passed", "data_unavailable",
                 detail = "${error.symbol ?: instrument.symbol} ${error.frame.seconds}s")

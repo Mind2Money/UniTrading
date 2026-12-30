@@ -226,6 +226,13 @@ private fun HistoryButton(label: String, tag: String, enabled: Boolean, primary:
 }
 
 @Composable
+private fun StatementAction(label: String, tag: String, enabled: Boolean, primary: Boolean = true, click: () -> Unit) {
+    if (!workspaceDialogs) HistoryButton(label, tag, enabled, primary, click)
+    else if (primary) DialogActionButton(click, Modifier.testTag(tag), enabled) { Text(label) }
+    else DialogCancelButton(click, Modifier.testTag(tag), enabled) { Text(label) }
+}
+
+@Composable
 private fun StatementDialog(history: AnalysisHistory, data: AnalysisSnapshot, dismiss: () -> Unit) {
     val c = TradingColors
     var input by remember { mutableStateOf("") }
@@ -305,8 +312,8 @@ private fun StatementDialog(history: AnalysisHistory, data: AnalysisSnapshot, di
                     }
                 }
                 feedback?.let { AnalysisLabel(it, Modifier.testTag("statement-feedback"), c.Ink) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (checked == null) HistoryButton(reviewText("预览核对", "Preview"), "statement-preview", !busy && input.isNotBlank()) {
+                val actions: @Composable () -> Unit = {
+                    if (checked == null) StatementAction(reviewText("预览核对", "Preview"), "statement-preview", !busy && input.isNotBlank()) {
                         busy = true
                         jobs.launch {
                             try { preview = history.preview(input, data); feedback = null }
@@ -315,8 +322,8 @@ private fun StatementDialog(history: AnalysisHistory, data: AnalysisSnapshot, di
                             finally { busy = false }
                         }
                     } else {
-                        HistoryButton(reviewText("返回修改", "Edit"), "statement-edit", !busy, false) { preview = null; feedback = null }
-                        HistoryButton(reviewText("确认新增 ${checked.additions.size} 笔", "Add ${checked.additions.size}"), "statement-confirm",
+                        StatementAction(reviewText("返回修改", "Edit"), "statement-edit", !busy, false) { preview = null; feedback = null }
+                        StatementAction(reviewText("确认新增 ${checked.additions.size} 笔", "Add ${checked.additions.size}"), "statement-confirm",
                             !busy && checked.additions.isNotEmpty()) {
                             busy = true
                             jobs.launch {
@@ -332,6 +339,8 @@ private fun StatementDialog(history: AnalysisHistory, data: AnalysisSnapshot, di
                         }
                     }
                 }
+                if (workspaceDialogs) DialogActions { actions() }
+                else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
             }
         }
     }

@@ -293,7 +293,7 @@ internal fun ModernProfile(feed:CommunityFeed) {
                 if(feed.page.admin)FeedButton("社区管理",AppIcons.Rule){feed.go(SocialQuery("admin"),true)}
             } else {
                 var confirm by remember(p.name){mutableStateOf(false)}
-                FeedButton(if(confirm)"确认屏蔽并取消互相关注" else "屏蔽用户",AppIcons.VisibilityOff){
+                FeedButton(if(confirm)"确认屏蔽并取消互相关注" else "屏蔽用户",AppIcons.VisibilityOff,action=if (confirm) FeedAction.DESTRUCTIVE else FeedAction.WARNING){
                     if(confirm)feed.change(scope,"block",{put("author",p.name);put("on",true)}){feed.section("home")}
                     else confirm=true
                 }
@@ -360,7 +360,12 @@ internal fun LazyListScope.phaseItems(feed:CommunityFeed) {
                     Row(Modifier.horizontalScroll(rememberScrollState())){
                         decisions.filterKeys { k->if(r.decision.isEmpty()) k!="restore" && (k!="remove"||!r.item.startsWith('s'))
                             else r.decision=="mute" && k=="restore" }.forEach{ (action,label)->
-                            FeedButton((if(confirm==action)"确认" else "")+label,soft=confirm==action){
+                            FeedButton((if(confirm==action)"确认" else "")+label,soft=confirm==action,
+                                action=when {
+                                    action!="remove" && action!="mute" -> FeedAction.NORMAL
+                                    confirm==action -> FeedAction.DESTRUCTIVE
+                                    else -> FeedAction.WARNING
+                                }){
                                 if(confirm==action)feed.change(scope,"moderate",{put("id",r.id);put("decision",action)})
                                 else confirm=action
                             }

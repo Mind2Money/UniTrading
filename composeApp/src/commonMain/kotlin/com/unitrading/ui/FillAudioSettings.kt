@@ -69,9 +69,9 @@ private fun <T> AudioChoice(title: String, selected: T, values: List<T>, tag: St
                 Text(label(selected))
                 Icon(AppIcons.ExpandMore, null, Modifier.size(17.dp))
             }
-            DropdownMenu(expanded, { expanded = false }) {
+            WorkspaceDropdown(expanded, { expanded = false }) {
                 values.forEach { item ->
-                    DropdownMenuItem(text = { Text(label(item)) }, modifier = Modifier.testTag("$tag-$item"),
+                    WorkspaceMenuItem(checked = item == selected, text = { Text(label(item)) }, modifier = Modifier.testTag("$tag-$item"),
                         onClick = { expanded = false; change(item) })
                 }
             }

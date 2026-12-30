@@ -47,7 +47,8 @@ class ReplaySessionTest {
         val custom = ReplaySession(540, 660, shanghai)
         val open = at("2026-07-06T01:00:00Z")
         val quote = Quote(103, 105, open)
-        assertEquals(ChartPriceDisplay(103, 105, false), chartPriceDisplay("@MNQ", true, open, 99, quote, custom))
+        assertEquals(ChartPriceDisplay(103, 105, false), chartPriceDisplay("@MNQ", true, open, 99, quote, custom, bidAskLines = true))
+        assertEquals(ChartPriceDisplay(99), chartPriceDisplay("@MNQ", true, open, 99, quote, custom))
         assertEquals(ChartPriceDisplay(99, null, true), chartPriceDisplay("@MNQ", true, open + 120 * minute, 99, quote, custom))
     }
 

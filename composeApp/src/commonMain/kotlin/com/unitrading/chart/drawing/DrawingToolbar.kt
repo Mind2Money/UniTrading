@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -197,7 +198,7 @@ private fun MenuRow(icon: ImageVector?, label: String, tag: String, selected: Bo
         leadingIcon = icon?.let { glyph ->
             { Icon(glyph, null, Modifier.size(22.dp), tint = if (selected) colors.Accent else colors.Muted) }
         },
-        trailingIcon = trailing,
+        trailingIcon = trailing, checked = selected.takeIf { state == null && icon != null },
         modifier = Modifier.height(MenuItemHeight).testTag(tag).then(if (state == null) Modifier else Modifier.semantics { toggleableState = state }),
     )
 }
@@ -376,6 +377,10 @@ internal fun DrawingToolbar(drawings: ChartDrawings, indicatorCount: Int, onRemo
                     "drawing-show-hidden") { drawings.showHidden(); close() }
             }
             ChartToolDivider()
+            if (drawings.favorites.isNotEmpty()) {
+                MenuRow(null, reviewText("重置收藏绘图栏位置", "Reset favorite toolbar position"),
+                    "drawing-favorites-reset") { drawings.resetFavoritePosition(); close() }
+            }
             CheckRow("隐藏所有", "drawing-hide-all", allHidden, partial = layers.isNotEmpty() && !allHidden) {
                 drawings.toggleHideAll(historyVisible, onHistoryChange)
                 close()
@@ -404,15 +409,14 @@ internal fun FavoriteDrawingsBar(drawings: ChartDrawings, modifier: Modifier = M
     if (drawings.favorites.isEmpty() || !drawings.favoritesBarVisible) return
     val density = LocalDensity.current.density
     val savedOffset = drawings.favoriteChartOffset
-    var offset by remember { mutableStateOf(savedOffset?.let { IntOffset((it.x * density).roundToInt(), (it.y * density).roundToInt()) } ?: IntOffset.Zero) }
+    var offset by remember(savedOffset, density) { mutableStateOf(savedOffset?.let { IntOffset((it.x * density).roundToInt(), (it.y * density).roundToInt()) } ?: IntOffset.Zero) }
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentDrawings by rememberUpdatedState(drawings)
     val currentDensity by rememberUpdatedState(density)
     Surface(modifier.offset { if (currentOnDrag != null) IntOffset.Zero else offset }.guideAnchor(GuideTarget.FAVORITES)
         .testTag("drawing-favorites"), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(width = 16.dp, height = 36.dp).testTag("drawing-favorites-drag").pointerInput(Unit) {
+        Row(Modifier.pointerInput(Unit) {
                 fun savePosition() {
                     if (currentOnDrag != null) currentOnDragEnd?.invoke()
                     else currentDrawings.setFavoriteChartOffset(offset.x / currentDensity, offset.y / currentDensity)
@@ -422,7 +426,11 @@ internal fun FavoriteDrawingsBar(drawings: ChartDrawings, modifier: Modifier = M
                     if (currentOnDrag != null) currentOnDrag?.invoke(amount)
                     else offset = IntOffset(offset.x + amount.x.roundToInt(), offset.y + amount.y.roundToInt())
                 }
-            }, contentAlignment = Alignment.Center) { Icon(AppIcons.DragIndicator, contentDescription = "拖动收藏栏", Modifier.size(14.dp), tint = TradingColors.Muted) }
+        }, verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 28.dp, height = 36.dp).testTag("drawing-favorites-drag"),
+                contentAlignment = Alignment.Center) {
+                Icon(AppIcons.DragIndicator, contentDescription = "拖动收藏栏", Modifier.size(18.dp), tint = TradingColors.Muted)
+            }
             drawings.favorites.forEach { tool ->
                 Box(Modifier.size(36.dp).clip(MaterialTheme.shapes.small).background(if (drawings.tool == tool) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                     .clickable(role = Role.Button) { drawings.chooseTool(tool) }.testTag("favorite-${tool.name}").semantics { contentDescription = language.render(tool.label) }, contentAlignment = Alignment.Center) {
@@ -440,23 +448,24 @@ internal fun WorkspaceFavoriteDrawingsBar(drawings: ChartDrawings) {
     val tickets = LocalTicketObstacles.current
     var root by remember { mutableStateOf<Any?>(null) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
-    BoxWithConstraints(Modifier.fillMaxSize().then(if (tickets == null) Modifier else Modifier.onGloballyPositioned {
+    BoxWithConstraints(Modifier.fillMaxSize().zIndex(2f).then(if (tickets == null) Modifier else Modifier.onGloballyPositioned {
         root = it.findRootCoordinates()
         anchor = it.positionInRoot()
     })) {
         val density = LocalDensity.current
         var size by remember { mutableStateOf(IntSize.Zero) }
         val saved = drawings.favoriteWorkspacePosition
-        var position by remember { mutableStateOf(saved?.let { Offset(it.x * density.density, it.y * density.density) }) }
+        var position by remember(saved, density) { mutableStateOf(saved?.let { Offset(it.x * density.density, it.y * density.density) }) }
         val maxX = (constraints.maxWidth - size.width).coerceAtLeast(0).toFloat()
         val maxY = (constraints.maxHeight - size.height).coerceAtLeast(0).toFloat()
         val startX = if (tickets != null) maxX / 2f else (maxX - with(density) { 92.dp.toPx() }).coerceAtLeast(0f)
         val startY = (maxY - with(density) { 38.dp.toPx() }).coerceAtLeast(0f)
         val current = position ?: Offset(startX, startY)
         val obstacleRects = tickets?.values?.filter { it.root === root }?.map { it.rect.translate(-anchor) }.orEmpty()
-        val visible = clearTicket(Offset(current.x.coerceIn(0f, maxX), current.y.coerceIn(0f, maxY)),
-            size.width.toFloat(), size.height.toFloat(), maxX, maxY, obstacleRects, with(density) { 8.dp.toPx() })
         var dragging by remember { mutableStateOf(false) }
+        val bounded = Offset(current.x.coerceIn(0f, maxX), current.y.coerceIn(0f, maxY))
+        val visible = if (dragging) bounded else clearTicket(bounded,
+            size.width.toFloat(), size.height.toFloat(), maxX, maxY, obstacleRects, with(density) { 8.dp.toPx() })
         FavoriteDrawingsBar(drawings,
             Modifier.offset { IntOffset(visible.x.roundToInt(), visible.y.roundToInt()) }.onSizeChanged { size = it },
             onDrag = { delta ->

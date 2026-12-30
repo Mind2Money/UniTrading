@@ -103,6 +103,7 @@ Volume Analysis - Heatmap and Volume Profile
   community-lper4qca.pine | LonesomeTheBlue | MPL-2.0 | TradingView revision 3.0
   https://www.tradingview.com/script/lPEr4QCA-Volume-Analysis-Heatmap-and-Volume-Profile/
   Use integer timestamp arrays, handle an empty daily lower-timeframe result, and call the corresponding box and line deletion functions directly.
+  Draw the heatmap on the last bar, expire complete volume records, bound value area expansion and select the POC by total volume before rounding display widths.
 
 Williams Vix Fix Bottoms and Tops
   community-wybpyvtv.pine | theehoganator | MPL-2.0 | TradingView revision 5.0

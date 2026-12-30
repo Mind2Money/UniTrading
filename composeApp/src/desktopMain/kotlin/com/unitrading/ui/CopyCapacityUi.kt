@@ -50,7 +50,7 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: B
             if (showSelection) {
                 val explicit = setup.selections.map { it.contract }.toSet()
                 val peers = setup.scope.filterNot { copyDelivery(it) in explicit }
-                Text(t("跟单及试算 · ", "Copy & trial · ") + setup.displaySymbol,
+                Text(t("复制及试算 · ", "Copy & trial · ") + setup.displaySymbol,
                     color = c.Ink, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                 if (peers.isNotEmpty()) Text(t("同月配对 · ", "Same-month pairs · ") + peers.joinToString("、"),
                     color = c.Muted, style = MaterialTheme.typography.bodySmall)
@@ -271,13 +271,13 @@ internal fun CopyCapacityDialog(account: CopyAccount, group: CopyGroup, view: Co
             }
             if (value.isNotEmpty() && quantity == null)
                 AlertNote(t("请输入 1 至 $COPY_QTY_CEILING 的整数。", "Enter a whole number from 1 to $COPY_QTY_CEILING."), error = true)
-            ReviewNote(t("请按交易通道允许的额度保守填写。此上限只用于本机跟单，移出组或更换主账户后仍会保留。",
+            ReviewNote(t("请按交易通道允许的额度保守填写。此上限仅用于本机的复制交易，移出组或更换主账户后仍会保留。",
                 "Use a conservative limit permitted by your broker. This local copy limit stays with the account when removed or reassigned."))
             AlertCheck(t("已核对该账户的开仓上限", "I verified this account’s limit"), "copy-limit-ack",
                 confirmed, enabled = quantity != null) { confirmed = it }
         } else ReviewNote(when {
             active -> t("请先暂停整组，再重新试算或修改上限。", "Pause the group to recheck or change this limit.")
-            setup == null || ratio == null -> t("请先在启动跟单时选择试算合约并填写换算比例。",
+            setup == null || ratio == null -> t("请先在启动复制时选择试算合约并填写换算比例。",
                 "Select the trial contract and enter the conversion ratio when starting the group first.")
             else -> t("账户暂不可用，请检查连接及风控状态。", "Check the connection and account risk settings.")
         })

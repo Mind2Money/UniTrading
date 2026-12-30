@@ -43,7 +43,7 @@ class DesktopFloatingTicketTest {
         var height by mutableStateOf(780)
         var profile by mutableStateOf(DesktopDensity.STANDARD)
         var skip by mutableStateOf(false)
-        var copy by mutableStateOf<String?>("跟单主账户 · 2 个跟随")
+        var copy by mutableStateOf<String?>("复制主账户 · 2 个跟随")
         var submits = 0
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP,
@@ -65,7 +65,7 @@ class DesktopFloatingTicketTest {
             val layouts = mutableListOf<TextLayoutResult>()
             contract.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             assertEquals(density.numberSp.sp, layouts.single().layoutInput.style.fontSize)
-            onNodeWithTag("order-copy-status").assertTextContains("跟单主账户 · 2 个跟随")
+            onNodeWithTag("order-copy-status").assertTextContains("复制主账户 · 2 个跟随")
             action.assertTextContains("检查买入 2 张 · MNQH7")
         }
         runOnIdle { width = 260; height = 320; skip = true; copy = null }
@@ -84,7 +84,7 @@ class DesktopFloatingTicketTest {
         val editor = TicketEditor(runtime, broker, broker.accounts.single(), brackets)
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP,
-                LocalTicketEditor provides editor, LocalTicketCopyLabel provides "跟单主账户 · 1 个跟随") {
+                LocalTicketEditor provides editor, LocalTicketCopyLabel provides "复制主账户 · 1 个跟随") {
                 TradingTheme {
                     OrderTicket(spec, Quote(550000, 550025, 0), broker.capabilities, OrderDraft(quantity = "1"), {},
                         null, false, { error("preview only") }, Modifier.fillMaxSize(), accountName = "50K 练习",
@@ -94,7 +94,7 @@ class DesktopFloatingTicketTest {
         }
         onNodeWithTag("order-execution-contract").assertIsDisplayed().assertTextContains("MNQH7")
         onNodeWithTag("order-account-name").assertIsDisplayed().assertTextContains("50K 练习")
-        onNodeWithTag("order-copy-status").assertIsDisplayed().assertTextContains("跟单主账户 · 1 个跟随")
+        onNodeWithTag("order-copy-status").assertIsDisplayed().assertTextContains("复制主账户 · 1 个跟随")
         onNodeWithTag("review-order").assertIsNotEnabled()
     }
 

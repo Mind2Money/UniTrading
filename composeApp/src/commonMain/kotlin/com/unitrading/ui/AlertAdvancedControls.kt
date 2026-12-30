@@ -82,7 +82,9 @@ internal fun TemplateList(templates: List<AlertPreset>, entry: AlertEntry, use: 
                     else if (rule.decimals != entry.spec.priceDecimals || rule.tick != entry.spec.tickSize)
                         AlertNote("价格会按目标品种的最小跳动单位取整，请核对。")
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ remove(preset.id) }, Modifier.testTag("template-remove-${preset.id}")) { Text("删除") }
+                        TextButton({ remove(preset.id) }, Modifier.testTag("template-remove-${preset.id}"),
+                            colors = if (workspaceDialogs) ButtonDefaults.textButtonColors(contentColor = c.Loss)
+                                else ButtonDefaults.textButtonColors()) { Text("删除") }
                         Spacer(Modifier.weight(1f))
                         if (draft != null) AlertAction("套用到当前品种", "template-use-${preset.id}", AppIcons.Add) {
                             use(draft)
