@@ -235,6 +235,9 @@ class RithmicBroker(
     // Capture net quantity before sending. The position stream may already include the fill by notification time.
     private data class SoundIntent(val account: String, val symbol: String, val side: Side, val closing: Long)
     private val soundIntents = linkedMapOf<String, SoundIntent>()
+    private val marketAdds = RithmicMarketAdds { account, symbol ->
+        awaiting.values.any { it.account == account && it.symbol == symbol && it.resizeAccepted }
+    }
     // Only receipts from this connection can authorize increasing protection for a copied entry.
     private val copiedBaskets = linkedMapOf<Pair<String, String>, Long>()
     private var connected = false
@@ -296,7 +299,7 @@ class RithmicBroker(
                 loadAccounts(order)
                 onProgress("服务器已返回 ${accountInfos.size} 个账户，正在读取交易路由、订单和成交…")
                 loadTradeRoutes(order)
-                lock.withLock { synchronizing = true; protectionResizer.reset(); copiedBaskets.clear(); orders.clear(); confirmedCopyTotals.clear(); fills.clear(); brackets.clear() }
+                lock.withLock { synchronizing = true; protectionResizer.reset(); marketAdds.reset(); copiedBaskets.clear(); orders.clear(); confirmedCopyTotals.clear(); fills.clear(); brackets.clear() }
                 for (account in accountInfos) subscribeAccount(order, account.id)
                 lock.withLock { synchronizing = false }
                 onProgress("正在登录盈亏服务…")
@@ -669,7 +672,7 @@ class RithmicBroker(
     override suspend fun resynchronize() = commandLock.withLock {
         val order = orderPlant; val pnl = pnlPlant
         check(!stopped && connected && order != null && pnl != null) { "账户连接已断开，请先恢复连接" }
-        lock.withLock { protectionResizer.reset(); copiedBaskets.clear(); problem = "正在重新读取账户状态；不会重发交易指令"; publish() }
+        lock.withLock { protectionResizer.reset(); marketAdds.reset(); copiedBaskets.clear(); problem = "正在重新读取账户状态；不会重发交易指令"; publish() }
         for (account in accountInfos) {
             order.request(Rt.REQUEST_SHOW_ORDERS, 30_000) { string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, account.id) }
             refreshBrackets(order, account.id)
@@ -725,6 +728,9 @@ class RithmicBroker(
                     parseFill(message, now())?.let { fill ->
                         if (fill.id !in fills) {
                             fills[fill.id] = fill
+                            if (connected && !connecting && !stopped && !synchronizing && message.bool(Rf.IS_SNAPSHOT) != true)
+                                marketAdds.fill(fill)
+                            else marketAdds.forget(fill.accountId, fill.symbol)
                             if (!synchronizing && message.bool(Rf.IS_SNAPSHOT) != true && now() >= liveSince && fill.id !in notifiedFills) {
                                 notifiedFills.add(fill.id)
                                 val role = when {
@@ -754,6 +760,7 @@ class RithmicBroker(
                 }
                 reconcile()
                 rebuild()
+                accountFlows[next.accountId]?.value?.let { marketAdds.check(it, next.symbol, protectionResizer) }
             }
             Rt.BRACKET_UPDATES -> lock.withLock {
                 val id = message.str(Rf.BASKET_ID)?.trim()?.takeIf { it.isNotEmpty() } ?: return@withLock
@@ -791,9 +798,10 @@ class RithmicBroker(
                     reconcile()
                     rebuild()
                     val current = accountFlows[account]?.value
-                    if (previous?.net != next.net && old != null && current != null && connected &&
-                        !connecting && !stopped && !synchronizing && message.bool(Rf.IS_SNAPSHOT) != true) {
-                        protectionResizer.changed(old,current,"$account:$symbol")
+                    if (!connected || connecting || stopped || synchronizing || message.bool(Rf.IS_SNAPSHOT) == true) {
+                        marketAdds.forget(account, symbol)
+                    } else if (previous?.net != next.net && old != null && current != null) {
+                        marketAdds.netChanged(old, current, symbol, protectionResizer)
                     }
                     next
                 }
@@ -3747,7 +3755,8 @@ class RithmicBroker(
                     soundIntents[tag(requestId)] = SoundIntent(accountId, request.symbol, request.side, closing)
                     if (soundIntents.size > 1024) soundIntents.remove(soundIntents.keys.first())
                 }
-                sendWrite(accountId, requestId, "place", null, template, request.symbol, null) { placement ->
+                sendWrite(accountId, requestId, "place", null, template, request.symbol, null,
+                    entry = request) { placement ->
                     string(Rf.USER_TAG, tag(requestId))
                     string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, accountId)
                     string(Rf.SYMBOL, request.symbol); string(Rf.EXCHANGE, spec.exchange)
@@ -4056,7 +4065,8 @@ class RithmicBroker(
                     }
             }
         }, modify = ::resizeProtection, warn = { account, note ->
-            localEvents[account] = (localEvents[account].orEmpty() + ActivityEvent(now(),note)).takeLast(200)
+            val detail = marketAdds.onResizeWarning(accountFlows[account]?.value, note)
+            localEvents[account] = (localEvents[account].orEmpty() + ActivityEvent(now(), detail)).takeLast(200)
             rebuild()
         })
 
@@ -4105,7 +4115,7 @@ class RithmicBroker(
     /** [label] is the user tag the request's orders carry, by which their notifications settle it. */
     private suspend fun sendWrite(account: String, requestId: String, kind: String, entity: String?, template: Int, symbol: String, expectedPrice: Long?,
         baselineSequence: String? = null, label: String = tag(requestId), resize: ProtectionShrink? = null,
-        original: RithmicOrder? = null, encode: ProtoWriter.(placement: Int) -> Unit): TradeResult {
+        original: RithmicOrder? = null, entry: OrderRequest? = null, encode: ProtoWriter.(placement: Int) -> Unit): TradeResult {
         // Capture the origin before handing encoding to the plant. OCO has one placement field per leg.
         val copied = currentCoroutineContext()[CopyOrderOrigin.Key] != null
         val exit = currentCoroutineContext()[CopyLiquidation]?.takeIf { copied && (kind == "close" || kind == "cancel") }
@@ -4114,7 +4124,13 @@ class RithmicBroker(
         val build: ProtoWriter.() -> Unit = { encode(placement) }
         val plant = orderPlant ?: return TradeResult(false, "订单连接不可用")
         val key = "$account/$requestId"
-        lock.withLock { awaiting[key] = Awaiting(account, kind, entity, label, now(), expectedPrice, baselineSequence, symbol, resize?.total); publish() }
+        var add = lock.withLock {
+            awaiting[key] = Awaiting(account, kind, entity, label, now(), expectedPrice, baselineSequence, symbol, resize?.total)
+            publish()
+            if (!copied && template == Rt.REQUEST_NEW_ORDER && entry?.kind == OrderKind.MARKET)
+                accountFlows[account]?.value?.let { marketAdds.begin(it, entry) }
+            else null
+        }
         val copyFence = currentCoroutineContext()[CopyWriteFence]
         var blockedBeforeSend = false
         return try {
@@ -4146,6 +4162,15 @@ class RithmicBroker(
                     // The order notification can beat this reply and settle the wait by its client tag already.
                     if (basket == null && key in awaiting) throw RithmicRemoteException("basket", "缺少订单回执 ID，无法确认结果")
                     awaiting[key]?.let { awaiting[key] = it.copy(entity = basket) }
+                    add?.let { book ->
+                        val id = basket ?: orders.values.singleOrNull { it.accountId == account &&
+                            it.symbol == symbol && it.userTag == label && !it.isProtectionLeg }?.basketId
+                        if (id != null && orderPlant === plant && !synchronizing) {
+                            marketAdds.receipt(book, id, requireNotNull(entry).lotsHundredths)
+                            add = null
+                            accountFlows[account]?.value?.let { marketAdds.check(it, symbol, protectionResizer) }
+                        }
+                    }
                     if (copied && kind == "place" && basket != null && orderPlant === plant && !synchronizing) {
                         copiedBaskets[account to basket] = 0L
                         if (copiedBaskets.size > 1024) copiedBaskets.remove(copiedBaskets.keys.first())
@@ -4180,6 +4205,15 @@ class RithmicBroker(
         } catch (_: Exception) {
             lock.withLock { if (key in awaiting) unknownCommands.add(key); publish() }
             TradeResult(false, "交易结果未知，未自动重试。请在 R | Trader 核对，当前会话已暂停发送交易指令。", outcome = CommandOutcome.UNKNOWN)
+        } finally {
+            add?.let { pending ->
+                withContext(NonCancellable) {
+                    lock.withLock {
+                        marketAdds.receipt(pending, null, 0L)
+                        accountFlows[account]?.value?.let { marketAdds.check(it, symbol, protectionResizer) }
+                    }
+                }
+            }
         }
     }
 

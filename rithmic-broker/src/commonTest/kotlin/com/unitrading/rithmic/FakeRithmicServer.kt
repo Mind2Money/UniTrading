@@ -16,6 +16,8 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
     var afterPlantLogin: ((Int) -> Unit)? = null
     enum class OrderReply { ACCEPT, ACCEPT_WITHOUT_BASKET, REJECT, SILENT }
     var orderReply = OrderReply.ACCEPT
+    var rejectQuantityEdit = false
+    var beforeEntryReceipt: (String) -> Unit = {}
     var maxOrderQuantity: Long? = 10
     var accountBuyLimit: Int? = null
     var accountSellLimit: Int? = null
@@ -351,6 +353,7 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                     OrderReply.ACCEPT -> {
                         // As on the real server: the basket id on a part of its own, then a terminal part without it.
                         val basket = "B${++baskets}"
+                        beforeEntryReceipt(basket)
                         reply(response, terminal = false) { string(Rf.BASKET_ID, basket); string(Rf.USER_TAG, m.str(Rf.USER_TAG) ?: "") }
                         reply(response)
                         socket.push {
@@ -380,7 +383,8 @@ internal class FakeRithmicServer(private val gateway: String = FAKE_GATEWAY) : R
                     }
                 }
             }
-            Rt.REQUEST_MODIFY_ORDER -> reply(Rt.RESPONSE_MODIFY_ORDER) { string(Rf.BASKET_ID, m.str(Rf.BASKET_ID) ?: "") }
+            Rt.REQUEST_MODIFY_ORDER -> if (rejectQuantityEdit) reply(Rt.RESPONSE_MODIFY_ORDER, codes = listOf("9", "quantity rejected"))
+                else reply(Rt.RESPONSE_MODIFY_ORDER) { string(Rf.BASKET_ID, m.str(Rf.BASKET_ID) ?: "") }
             Rt.REQUEST_CANCEL_ORDER -> { reply(Rt.RESPONSE_CANCEL_ORDER) { string(Rf.BASKET_ID, m.str(Rf.BASKET_ID) ?: "") }; onCancel(m.str(Rf.BASKET_ID) ?: "") }
             Rt.REQUEST_UPDATE_STOP_LEVEL -> reply(Rt.RESPONSE_UPDATE_STOP_LEVEL)
             Rt.REQUEST_UPDATE_TARGET_LEVEL -> reply(Rt.RESPONSE_UPDATE_TARGET_LEVEL)

@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Rithmic 普通同向市价加仓后，UniTrading 会在成交记录和净仓一致时，按实际持仓量调整原先足额覆盖的止损和止盈，保留原价格。分批成交时按已成交数量调整。保护单只覆盖部分仓位或归属不清时不会自动扩大。
 - 桌面复制交易在主账户平仓后会持续核对持仓与成交。跟随账户的保护单晚到时，会核对归属，将已确认超出净仓的保护单缩至实际剩余数量。平仓回执不明时不会重复提交。
 - 同一登录下按账户核对复制指令。已受理的关联保护单改量不会单独阻塞该持仓的复制平仓。断线后短时间内原连接恢复时，只有主账户平仓成交明确、跟随仓位和成交记录未变化才自动平掉原复制残仓。主动暂停的账户不参与，恢复复制仍需手动确认。
 - 桌面端可通过「复制」标签旁的弹出按钮或拖出标签，在独立窗口查看和管理复制组。再次点击右侧「复制」可找回窗口。关闭独立窗口或将标签拖回主窗口可收回页面，运行中的复制不中断。
@@ -33,6 +34,7 @@
 
 ## English
 
+- After a regular Rithmic market order adds to a position, UniTrading resizes existing full-coverage stops and targets once the fills match the net position. Partial fills adjust coverage as they arrive. Prices stay unchanged. Partial or ambiguous protection is never scaled up.
 - Desktop Copy keeps checking positions and fills after a leader exits. It rechecks late protective orders and reduces verified oversized legs to the remaining position. A close with an uncertain outcome cannot be sent again while unresolved.
 - Copy checks pending commands by account within each login. An acknowledged resize of a linked protective order no longer holds up its position’s exit. After a brief disconnect, Copy can close an unchanged, verified follower position once the leader’s exit fills are confirmed. Paused followers are excluded. Resuming Copy still requires confirmation.
 - Open Copy in its own desktop window using the pop-out button or by dragging its tab out. Click Copy on the rail to bring the window forward. Close the window or drag the tab back to dock it. Active groups continue copying.

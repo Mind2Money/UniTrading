@@ -204,7 +204,7 @@ class RithmicBrokerTest {
         assertTrue(server.requests(Rt.REQUEST_EXIT_POSITION).isEmpty())
     }
 
-    @Test fun manualBasketCannotAuthorizeCopyGrowth() = runTest {
+    @Test fun manualMarketAddResizesItsStopWithoutAuthorizingCopyGrowth() = runTest {
         val server = FakeRithmicServer().apply {
             positions += positionRow(2, 5500.0)
             openOrders += limitEntry("S", RithmicEnums.SELL, 2, 5490.0, originalBasket = "E", priceType = RithmicEnums.PRICE_STOP_MARKET)
@@ -220,7 +220,223 @@ class RithmicBrokerTest {
         assertFalse(broker.confirmCopiedGrowth("ACC1", before, "MESZ6", id))
         advanceTimeBy(1000)
         runCurrent()
-        assertTrue(server.requests(Rt.REQUEST_MODIFY_ORDER).isEmpty())
+        val edit = server.requests(Rt.REQUEST_MODIFY_ORDER).single()
+        assertEquals("S", edit.str(Rf.BASKET_ID))
+        assertEquals(3, edit.int(Rf.QUANTITY))
+        assertEquals(5490.0, edit.double(Rf.TRIGGER_PRICE))
+        assertEquals(RithmicEnums.PLACEMENT_MANUAL, server.requests(Rt.REQUEST_NEW_ORDER).single().int(Rf.MANUAL_OR_AUTO))
+        assertEquals(RithmicEnums.PLACEMENT_AUTO, edit.int(Rf.MANUAL_OR_AUTO))
+    }
+
+    private fun protectedMarket(short: Boolean = false, coverage: Int = 2) = FakeRithmicServer().apply {
+        val exit = if (short) RithmicEnums.BUY else RithmicEnums.SELL
+        positions += positionRow(if (short) -2 else 2, 5500.0)
+        openOrders += limitEntry("S", exit, coverage, if (short) 5510.0 else 5490.0,
+            originalBasket = "E", priceType = RithmicEnums.PRICE_STOP_MARKET)
+        openOrders += limitEntry("T", exit, coverage, if (short) 5490.0 else 5510.0, originalBasket = "E")
+    }
+
+    private fun FakeRithmicServer.resized(id: String, qty: Int) = notifyOrder(id, "modified") {
+        int32(Rf.QUANTITY, qty)
+        int64(Rf.QUANTITY_64, qty.toLong())
+    }
+
+    private fun FakeRithmicServer.edits() = requests(Rt.REQUEST_MODIFY_ORDER).map {
+        it.str(Rf.BASKET_ID) to it.int(Rf.QUANTITY)
+    }
+
+    @Test fun manualShortMarketAddWaitsForBothStreamsAndTheStopReceipt() = runTest {
+        val server = protectedMarket(short = true)
+        val account = ready(server).openSession("ACC1")
+        val order = OrderRequest("MESZ6", Side.SELL, OrderKind.MARKET, 300)
+        val id = assertNotNull(account.placeOrder("short-add", order).entityId)
+        server.position(-5, 5498.0)
+        advanceTimeBy(600)
+        assertTrue(server.edits().isEmpty())
+        server.fill(id, "short-add", RithmicEnums.SELL, 3, 5498.0)
+        advanceTimeBy(1000)
+        assertEquals(listOf("S" to 5), server.edits())
+        val stop = server.requests(Rt.REQUEST_MODIFY_ORDER).single()
+        assertEquals(5510.0, stop.double(Rf.TRIGGER_PRICE))
+        assertEquals(5L, stop.long(Rf.QUANTITY_64))
+        server.resized("S", 5)
+        advanceTimeBy(500)
+        assertEquals(listOf("S" to 5, "T" to 5), server.edits())
+        assertEquals(5490.0, server.requests(Rt.REQUEST_MODIFY_ORDER).last().double(Rf.PRICE))
+        server.resized("T", 5)
+        server.position(-5, 5498.0)
+        server.fill(id, "short-add", RithmicEnums.SELL, 3, 5498.0)
+        advanceTimeBy(1000)
+        assertEquals(2, server.edits().size)
+        assertTrue(account.state.value.positions.single().protectionEditable)
+        assertTrue(server.requests(Rt.REQUEST_CANCEL_ORDER).isEmpty())
+    }
+
+    @Test fun partialManualMarketFillsUpdateBothLegsAfterEachVerifiedNet() = runTest {
+        val server = protectedMarket()
+        val account = ready(server).openSession("ACC1")
+        val id = assertNotNull(account.placeOrder("add-two", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 200)).entityId)
+        for (n in 3..4) {
+            val count = server.edits().size
+            server.fill(id, "fill-$n", RithmicEnums.BUY, 1, 5501.0)
+            advanceTimeBy(500)
+            assertEquals(count, server.edits().size)
+            server.position(n, 5500.0)
+            advanceTimeBy(500)
+            assertEquals("S" to n, server.edits().last())
+            server.resized("S", n)
+            advanceTimeBy(500)
+            assertEquals("T" to n, server.edits().last())
+            server.resized("T", n)
+            advanceTimeBy(500)
+        }
+        assertEquals(4, server.edits().size)
+    }
+
+    @Test fun twoOrdinaryAddsCanSettleTogetherAndOnlyEditTheLegNotUpdatedByTheBroker() = runTest {
+        val server = protectedMarket()
+        val account = ready(server).openSession("ACC1")
+        val request = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
+        val a = assertNotNull(account.placeOrder("first", request).entityId)
+        runCurrent()
+        val b = assertNotNull(account.placeOrder("second", request).entityId)
+        server.fill(b, "second", RithmicEnums.BUY, 1, 5500.0)
+        server.position(4, 5500.0)
+        server.resized("S", 4)
+        advanceTimeBy(500)
+        assertTrue(server.edits().isEmpty())
+        server.fill(a, "first", RithmicEnums.BUY, 1, 5500.0)
+        advanceTimeBy(500)
+        assertEquals(listOf("T" to 4), server.edits())
+        server.resized("T", 4)
+        advanceTimeBy(500)
+        assertTrue(account.state.value.positions.single().protectionEditable)
+    }
+
+    @Test fun ordinaryAddWithJustATargetNeverCreatesAnotherOrder() = runTest {
+        val server = protectedMarket().apply { openOrders.removeAt(0) }
+        val account = ready(server).openSession("ACC1")
+        val id = assertNotNull(account.placeOrder("add", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)).entityId)
+        server.fill(id, "one", RithmicEnums.BUY, 1, 5500.0)
+        server.position(3, 5500.0)
+        advanceTimeBy(500)
+        assertEquals(listOf("T" to 3), server.edits())
+        server.resized("T", 3)
+        advanceTimeBy(500)
+        assertEquals(1, server.requests(Rt.REQUEST_NEW_ORDER).size)
+        assertTrue(server.requests(Rt.REQUEST_CANCEL_ORDER).isEmpty())
+        assertTrue(account.state.value.positions.single().protectionEditable)
+    }
+
+    @Test fun manualAddDoesNotGuessOrAdoptAChangedPosition() = runTest {
+        for (scenario in listOf("partial", "foreign", "other-exit", "none", "limit", "native", "reverse", "replay", "sync", "copied")) {
+            val server = protectedMarket(coverage = if (scenario == "partial") 1 else 2)
+            if (scenario == "none") server.openOrders.clear()
+            if (scenario == "other-exit") server.openOrders += limitEntry("U", RithmicEnums.SELL, 1, 5520.0)
+            val broker = ready(server)
+            val account = broker.openSession("ACC1")
+            val request = if (scenario == "limit") OrderRequest("MESZ6", Side.BUY, OrderKind.LIMIT, 100, 549500)
+                else OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
+            val receipt = if (scenario == "copied") withContext(CopyOrderOrigin) { account.placeOrder("copy-add", request) }
+                else account.placeOrder("ordinary", request)
+            val id = assertNotNull(receipt.entityId)
+            if (scenario == "sync") broker.resynchronize()
+            if (scenario == "reverse") {
+                server.position(0, 0.0)
+                runCurrent()
+            }
+            server.fill(if (scenario == "foreign") "other" else id, "F", RithmicEnums.BUY, 1, 5500.0)
+            if (scenario == "replay") server.plant(RithmicEnums.INFRA_PNL).push {
+                int32(Rf.TEMPLATE_ID, Rt.INSTRUMENT_PNL_UPDATE)
+                string(Rf.ACCOUNT_ID, "ACC1")
+                string(Rf.SYMBOL, "MESZ6")
+                int32(Rf.NET_QUANTITY, 3)
+                double(Rf.AVG_OPEN_FILL_PRICE, 5500.0)
+                bool(Rf.IS_SNAPSHOT, true)
+            } else server.position(3, 5500.0)
+            if (scenario == "native") {
+                server.resized("S", 3)
+                server.resized("T", 3)
+            }
+            advanceTimeBy(12_000)
+            assertTrue(server.edits().isEmpty(), scenario)
+        }
+    }
+
+    @Test fun ordinaryFillAndNetBeforeReceiptWaitForTheBasketAndNeverResend() = runTest {
+        val server = protectedMarket().apply {
+            beforeEntryReceipt = { basket ->
+                fill(basket, "early", RithmicEnums.BUY, 1, 5500.0)
+                position(3, 5500.0)
+            }
+        }
+        val account = ready(server).openSession("ACC1")
+        assertTrue(account.placeOrder("early", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)).accepted)
+        advanceTimeBy(12_000)
+        assertEquals(listOf("S" to 3), server.edits())
+        assertTrue(account.state.value.events.any { "止损" in it.message && "缺 1 张" in it.message })
+    }
+
+    @Test fun lateStopEditAfterImmediateReductionIsTrimmedBackToTheCurrentNet() = runTest {
+        val server = protectedMarket()
+        val account = ready(server).openSession("ACC1")
+        val id = assertNotNull(account.placeOrder("add", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)).entityId)
+        server.fill(id, "add", RithmicEnums.BUY, 1, 5500.0)
+        server.position(3, 5500.0)
+        advanceTimeBy(500)
+        assertEquals(listOf("S" to 3), server.edits())
+        server.fill("reduce", "reduce", RithmicEnums.SELL, 1, 5500.0)
+        advanceTimeBy(200)
+        server.position(2, 5500.0)
+        advanceTimeBy(500)
+        assertEquals(1, server.edits().size)
+        server.resized("S", 3)
+        advanceTimeBy(500)
+        assertEquals(listOf("S" to 3, "S" to 2), server.edits())
+        server.resized("S", 2)
+        advanceTimeBy(500)
+        assertTrue(account.state.value.positions.single().protectionEditable)
+        assertEquals(2, server.edits().size)
+    }
+
+    @Test fun rapidPartialsWaitForTheFirstStopEditBeforeAdoptingTheLastNet() = runTest {
+        val server = protectedMarket()
+        val account = ready(server).openSession("ACC1")
+        val id = assertNotNull(account.placeOrder("add", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 300)).entityId)
+        for (net in 3..5) {
+            server.fill(id, "fill-$net", RithmicEnums.BUY, 1, 5500.0)
+            server.position(net, 5500.0)
+            advanceTimeBy(500)
+        }
+        assertEquals(listOf("S" to 3), server.edits())
+        server.resized("S", 3)
+        advanceTimeBy(500)
+        assertEquals(listOf("S" to 3, "S" to 5), server.edits())
+        server.resized("S", 5)
+        advanceTimeBy(500)
+        assertEquals("T" to 5, server.edits().last())
+        server.resized("T", 5)
+        advanceTimeBy(500)
+        assertEquals(3, server.edits().size)
+        assertTrue(account.state.value.positions.single().protectionEditable)
+    }
+
+    @Test fun rejectedManualResizeShowsShortfallAndNeverResends() = runTest {
+        val server = protectedMarket().apply { rejectQuantityEdit = true }
+        val account = ready(server).openSession("ACC1")
+        val id = assertNotNull(account.placeOrder("buy", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 300)).entityId)
+        server.fill(id, "F", RithmicEnums.BUY, 3, 5501.0)
+        server.position(5, 5500.0)
+        advanceTimeBy(12_000)
+        assertEquals(listOf("S" to 5), server.edits())
+        assertTrue(account.state.value.events.any { "止损" in it.message && "缺 3 张" in it.message })
+        // The original 2-lot exits are now partial. A new order cannot reuse the failed plan.
+        server.rejectQuantityEdit = false
+        val next = assertNotNull(account.placeOrder("later", OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)).entityId)
+        server.fill(next, "later", RithmicEnums.BUY, 1, 5501.0)
+        server.position(6, 5500.0)
+        advanceTimeBy(500)
+        assertEquals(listOf("S" to 5), server.edits())
     }
 
     @Test fun copyFenceStopsThePlantBeforeSendAndLeavesNoPendingWrite() = runTest {
