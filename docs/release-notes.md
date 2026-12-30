@@ -10,7 +10,7 @@
 
 - macOS 分别提供 Apple 芯片（arm64）和 Intel（x64）版本。应用内更新按运行架构匹配安装包。两个版本均采用本地签名，未经 Apple 公证。
 - iOS 提供包含小组件的未签名 IPA，安装前须为主应用和小组件分别签名。
-
+- 五个发布包均内置 ES、NQ、GC、CL、MES、MNQ、MGC 和 MCL 的 1 分钟及日线回放档案，共 16 份。分钟线截至 2026 年 12 月 2 日，完整日线截至 12 月 1 日。
 - 普通图表和订单流新增「文本框」与「锚定文字」。可拖出框宽或拖动右侧方块调整宽度，文字自动换行。锚定文字随窗口大小调整位置，平移、缩放 K 线时保持原位。
 - 文字、文本框和锚定文字支持 Enter 换行、Ctrl+Enter 或单击框外保存、Esc 取消。绘图文字和模板可设置字体及段落对齐方式。
 - 在「子账户风控 → 手数与品种限制」中，可将最大持仓硬冻结到下一交易日或下周一。到期前无法更改或清空上限，仍可减仓、平仓、撤单和修改禁用品种。此限制仅在本机生效。
@@ -25,7 +25,7 @@
 - 新增分屏时，首次打开的窗格从第一屏复制品种和指标。各屏可以单独修改，重开时保留已保存的配置，包括主动清空的指标列表。已开启的品种和周期同步继续生效。
 - 普通 K 线和订单流气泡图根据价格、买卖报价和字体宽度预留价格轴空间，避免分屏时标签末位被截断。相同到期月的 NQ 与 MNQ 等对应合约可以双向同步十字光标价格，其他品种仍按时间联动。
 - 订单流气泡图和足迹图左上角采用普通图表的图例，显示品种、周期、市场状态、光标所在 K 线的价格与成交量、买卖报价和指标读数，支持折叠。足迹图为图例预留独立空间，气泡图的统计条会避开持仓和挂单标签。
-- Rithmic 的 5 分钟 K 线收线后，只有原生数据与每分钟数据合成的开盘价、最高价、最低价、收盘价和成交量全部一致，才会写入可信缓存。升级后按时间自动复核旧记录，切换周期、重连及重启后继续补缺。右键可重新核对当前、可见或当日的 K 线。
+- Rithmic 的 5 分钟 K 线收线后，只有原生数据与每分钟数据合成的开盘价、最高价、最低价、收盘价和成交量全部一致，才会写入可信缓存。升级后按时间自动复核旧记录，切换周期、重连及重启后继续补缺。
 - 订单流气泡图的主图、CVD 和 Delta 副图沿用普通图表的分隔线和高度拖动方式。时间轴统一放在图表底部。
 - 普通图和订单流分屏共用布局中的十字光标、时间和日期范围同步设置。左侧绘图工具跟随选中的窗格，收藏绘图栏可拖动并避开气泡统计栏。
 - 限制品种的开仓面板变灰，仍可管理已有仓位和挂单。订单流副图折叠后保留分界线，气泡图自动价格轴在连续突破时预留空间。
@@ -68,6 +68,7 @@
 
 - Separate macOS downloads are available for Apple silicon (arm64) and Intel (x64). In-app updates match the running architecture. Both builds are ad hoc signed and have not been notarized by Apple.
 - The iOS IPA is unsigned. Sign both the app and its widget extension before installation.
+- All five packages include 16 replay archives for ES, NQ, GC, CL, MES, MNQ, MGC and MCL. One-minute bars run through December 2, 2026 and completed daily bars through December 1.
 - Charts and order flow now offer Text box and Anchored text. Drag to set the width or resize with the right handle. Text wraps automatically. Anchored text stays in place while you pan or zoom and adapts when the pane is resized.
 - In Text, Text box and Anchored text, use Enter for a new line, Ctrl+Enter or a click outside to save, and Esc to cancel. Drawing labels and templates now support font and paragraph alignment choices.
 - In subaccount risk settings, hard freeze the maximum position until the next trading day or Monday. The cap stays in place after it unlocks. You can still reduce or close positions, cancel orders and edit blocked symbols. The limit applies on this device only.
@@ -82,7 +83,7 @@
 - New panes copy the first chart’s symbol and indicators once. Each pane keeps its saved settings, even if you removed all indicators. Explicit symbol and interval synchronization still applies.
 - Candlestick and order flow bubble charts reserve space for price and Bid/Ask labels based on text width. Matching mini and micro contracts such as NQ and MNQ now share crosshair prices in both directions for the same expiry. Unrelated instruments still share only the time.
 - Bubble and footprint charts now use the standard collapsible legend in the upper left, with instrument, interval, session status, OHLC, volume, quotes and indicator values. The footprint legend has its own header. Bubble statistics move aside for position and pending order labels.
-- Rithmic now saves a closed five-minute candle only when its prices and volume match the complete set of one-minute candles. Old entries are rechecked automatically. You can also recheck a selected candle, the visible range or a trading day from the chart menu.
+- Rithmic now saves a closed five-minute candle only when its prices and volume match the complete set of one-minute candles. Old entries are rechecked automatically.
 - The order flow bubble chart uses the standard chart dividers and resize handles, with a shared time axis below the CVD and Delta panes.
 - Order flow and regular charts share the layout’s crosshair, time and date range settings. The drawing toolbar follows the selected pane. Drag the favorites bar to reposition it clear of bubble statistics.
 - Entry controls are greyed out for restricted symbols. Existing positions and orders remain manageable. Collapsed studies retain a divider, and the bubble chart leaves room for continuing breakouts.

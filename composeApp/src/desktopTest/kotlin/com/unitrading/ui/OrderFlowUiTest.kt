@@ -1559,6 +1559,9 @@ class OrderFlowUiTest {
         assertTrue(controller.symbol == source.instruments.first().symbol)
         onNodeWithTag("flow-drawing-toolbar", true).assertIsDisplayed()
         menu()
+        listOf("plot-review-one", "plot-review-candles", "plot-review-day").forEach {
+            onNodeWithTag(it).assertDoesNotExist()
+        }
         capture("price-menu")
         onNodeWithTag("plot-menu-alert").assertExists()
         onNodeWithTag("plot-settings").assertExists()

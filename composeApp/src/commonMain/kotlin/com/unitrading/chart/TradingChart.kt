@@ -2053,28 +2053,7 @@ fun TradingChart(
                     }
                     plotMenu?.let { menu ->
                         val phoneMenu = chrome.phoneContextMenu && (menu.longPress || menu.desktop)
-                        val review = (marketDataSource as? com.unitrading.rithmic.RithmicBroker)?.takeIf {
-                            connected && chrome.replaySession == null && !chrome.regularSession && rangeBars == null &&
-                                timeframe.seconds in Timeframe.MINUTE..Timeframe.HOUR && Timeframe.HOUR % timeframe.seconds == 0 &&
-                                !range.isEmpty()
-                        }
-                        val selectedTime = menu.timeMs?.takeIf { t -> candles.binarySearchBy(t) { it.timeMs } >= 0 }
                         PlotContextMenu(menu, instrument, actions.entryLots, { plotMenu = null }, onReset = ::resetView,
-                            onReviewOne = if (review != null && selectedTime != null &&
-                                selectedTime + timeframe.millis <= Clock.System.now().toEpochMilliseconds()) ({
-                                review.reviewChart(instrument.symbol, timeframe, selectedTime, selectedTime + timeframe.millis)
-                            }) else null,
-                            onReview = if (review != null) ({
-                                review.reviewChart(instrument.symbol, timeframe, candles[range.first].timeMs,
-                                    candles[range.last].timeMs + timeframe.millis)
-                            }) else null,
-                            onReviewDay = if (review != null) ({
-                                val last = candles.last().timeMs
-                                val day = CmeTradingCalendars.schedule(instrument.symbol)?.dayAtOrBefore(last)
-                                val session = cmeElectronicSessionAt(instrument.symbol, last)
-                                review.reviewChart(instrument.symbol, timeframe, day?.start ?: session?.openMs ?: last,
-                                    day?.end ?: session?.closeMs ?: last + timeframe.millis)
-                            }) else null,
                             onShare = shareChart, onAlert = chrome.onPriceAlert?.let { open -> { open(menu.price) } },
                             onLine = drawingLayer?.let { layer -> { layer.addHorizontalLine(menu.at, menu.price) } },
                             // A market order takes no price: it fills at the quote, as the trading keys' does.
