@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- 普通图表和订单流新增「文本框」与「锚定文字」。可拖出框宽或拖动右侧方块调整宽度，文字自动换行。锚定文字随窗口大小调整位置，平移、缩放 K 线时保持原位。
+- 文字、文本框和锚定文字支持 Enter 换行、Ctrl+Enter 或单击框外保存、Esc 取消。绘图文字和模板可设置字体及段落对齐方式。
+- 在「子账户风控 → 手数与品种限制」中，可将最大持仓硬冻结到下一交易日或下周一。到期前无法更改或清空上限，仍可减仓、平仓、撤单和修改禁用品种。此限制仅在本机生效。
+- Pine 每个指标可同时读取最多 16 组品种与周期数据，其中同周期和低周期合计最多 8 组。引擎跳过结果全部闲置的纯行情元组请求，减少多周期指标的行情订阅。
 - 普通 K 线和订单流之间的十字光标在首根 K 线之前、末根 K 线之后继续同步。时间超出另一屏的显示范围时，边缘标注时间和方向，不移动图表。留白处不生成 K 线或成交。
 - 订单流气泡图、网格和足迹图的主绘图区沿用当前布局的水印开关，显示本图品种和周期。
 - 同时打开多个云布局时，保存和重新加载只处理目标标签页及其分屏的图表视图、品种、价格轴和交易时段。切换标签页后，过期的加载结果不会覆盖当前布局。
@@ -53,6 +57,10 @@
 
 ## English
 
+- Charts and order flow now offer Text box and Anchored text. Drag to set the width or resize with the right handle. Text wraps automatically. Anchored text stays in place while you pan or zoom and adapts when the pane is resized.
+- In Text, Text box and Anchored text, use Enter for a new line, Ctrl+Enter or a click outside to save, and Esc to cancel. Drawing labels and templates now support font and paragraph alignment choices.
+- In subaccount risk settings, hard freeze the maximum position until the next trading day or Monday. The cap stays in place after it unlocks. You can still reduce or close positions, cancel orders and edit blocked symbols. The limit applies on this device only.
+- Pine indicators can now request up to 16 symbol and interval pairs, including up to 8 at the chart interval or below. The engine skips unused tuples of raw market data to avoid unnecessary subscriptions.
 - Linked crosshairs between candles and order flow now follow the pointer before the first bar and beyond the last. Off-screen times appear at the chart edge with a direction arrow. The view stays in place and empty slots contain no fabricated trades or bars.
 - Bubble, grid and footprint price panes now use the current layout’s watermark setting to show their own symbol and interval.
 - Saving or reloading an open cloud layout keeps chart views, symbols, price axes and trading sessions scoped to that tab and its panes. Stale responses cannot overwrite a different active layout.

@@ -183,7 +183,13 @@ internal data class AccountRiskRule(
     val orderLimits: AccountOrderLimits = AccountOrderLimits(),
     val brackets: AccountBrackets = AccountBrackets(),
     val cooldown: LossCooldown? = null,
+    /** Only freezes orderLimits.maxLots. Expiry keeps the cap, making it editable again. */
+    val lotFrozenUntil: LocalDate? = null,
 ) {
+    init {
+        require(lotFrozenUntil == null || orderLimits.maxLots != null && orderLimits.valid())
+    }
+
     /**
      * Whether the P&L limits are frozen on the broker's [tradingDay]. A freeze follows the trading day the lock itself
      * uses and never the device clock: without a fresh broker day (null) the rule stays frozen until one has reached
@@ -382,7 +388,7 @@ internal class AccountRiskController(
             session.account.readOnly -> "只读账户无法加入复制组"
             session.state.value.accountId != id -> "账户已变化，请重新核对"
             key in manualWrites.value || key in bulkTargets.value -> "账户指令尚未处理完毕"
-            frozen(broker, id) -> "风控冻结期间无法加入复制组或恢复复制"
+            frozen(broker, id) || lotFrozen(broker, id) -> "风控冻结期间无法加入复制组或恢复复制"
             else -> restriction(broker, session) ?: when {
                 follower && (rule.cooldown != null || rule.brackets.enabled || rule.orderLimits.maxLots != null ||
                     rule.orderLimits.blockedSymbols.isNotEmpty() || pnlRule(broker, id)?.limits != null) ->
@@ -586,18 +592,66 @@ internal class AccountRiskController(
             }
         }
 
-    suspend fun configureOrders(broker: BrokerPlugin, id: String, limits: AccountOrderLimits): String? =
-        commands(broker, id).withLock {
-            storageMutex.withLock {
-                when {
-                    unreadable.value -> "无法读取风控设置，请检查本机存储。"
-                    follows(broker, id) -> COPY_RISK_LOCK
-                    !limits.valid() -> "手数或品种代码不合法。"
-                    !persist(broker, id, rule(broker, id).copy(orderLimits = limits)) -> "交易限制保存失败，请重试。"
-                    else -> null
-                }
+    fun supportsLotFreeze(broker: BrokerPlugin) = broker.capabilities.tradingDayPnl || broker is BrokerExchangeClock
+
+    /** Tradovate supplies the trade date but disables local P&L rules. Rithmic supplies a wire
+     * timestamp instead. Never infer a new trading day from receipt time or a chart/replay. */
+    private fun lotDay(broker: BrokerPlugin, id: String): LocalDate? {
+        if (!broker.market.value.let { it.connected && it.tradingReady }) return null
+        val session = runCatching { broker.openSession(id) }.getOrNull() ?: return null
+        if (session.account.id != id || session.state.value.accountId != id) return null
+        if (broker.capabilities.tradingDayPnl) return freshPnl(broker, session)?.first
+        val time = (broker as? BrokerExchangeClock)?.exchangeTimeMs?.value ?: return null
+        if (clock.now().toEpochMilliseconds() - time !in 0..120_000L) return null
+        val schedule = CmeTradingCalendars.snapshots.value.schedule("@ES")
+        if (schedule != null && schedule.covers(time)) return schedule.dayAtOrBefore(time)?.date
+        val sessionEnd = cmeElectronicSessionAt(time)?.closeMs ?: return null
+        return LocalDate.fromEpochDays((sessionEnd - 1).floorDiv(Timeframe.D1.millis))
+    }
+
+    fun lotFrozen(broker: BrokerPlugin, id: String): Boolean {
+        val until = rule(broker, id).lotFrozenUntil ?: return false
+        return lotDay(broker, id)?.let { it < until } ?: true
+    }
+
+    /** A visit to a stale editor can request a refresh. The monitor uses existing broker notifications. */
+    suspend fun checkLotFreeze(broker: BrokerPlugin, id: String, refresh: Boolean = false) {
+        if (rules.value[broker.descriptor.id]?.get(id)?.lotFrozenUntil == null) return
+        if (refresh && broker.capabilities.tradingDayPnl && lotDay(broker, id) == null) refreshPnl(broker, id)
+        if (!lotFrozen(broker, id)) storageMutex.withLock { expireLotFreeze(broker, id) }
+    }
+
+    /** Under storageMutex. Clearing the deadline must not change any other account rule. */
+    private suspend fun expireLotFreeze(broker: BrokerPlugin, id: String) {
+        val saved = rules.value[broker.descriptor.id]?.get(id) ?: return
+        val until = saved.lotFrozenUntil ?: return
+        val day = lotDay(broker, id) ?: return
+        if (day >= until && !unreadable.value) persist(broker, id, saved.copy(lotFrozenUntil = null))
+    }
+
+    suspend fun configureOrders(broker: BrokerPlugin, id: String, limits: AccountOrderLimits, freeze: RiskFreeze? = null): String? {
+        if (unreadable.value) return "无法读取风控设置，请检查本机存储。"
+        if (follows(broker, id)) return COPY_RISK_LOCK
+        if (!limits.valid()) return "手数或品种代码不合法。"
+        if (freeze != null && limits.maxLots == null) return "硬冻结前请先设置最大持仓。"
+        if (freeze != null && !supportsLotFreeze(broker)) return "该登录无法核实交易日，暂不能冻结最大持仓。"
+        if (freeze != null && broker.capabilities.tradingDayPnl && lotDay(broker, id) == null) refreshPnl(broker, id)
+        return commands(broker, id).withLock {
+            storageMutex.withLock save@{
+                if (unreadable.value) return@save "无法读取风控设置，请检查本机存储。"
+                if (follows(broker, id)) return@save COPY_RISK_LOCK
+                val saved = rule(broker, id)
+                val day = if (freeze != null || saved.lotFrozenUntil != null) lotDay(broker, id) else null
+                val active = saved.lotFrozenUntil?.takeIf { day == null || day < it }
+                if (active != null && (limits.maxLots != saved.orderLimits.maxLots || freeze != null))
+                    return@save "最大持仓已硬冻结，到期前无法修改或停用。"
+                if (freeze != null && day == null) return@save "等待券商交易日数据，暂不能冻结设置。"
+                val until = if (freeze != null) riskFreezeEnd(checkNotNull(day), freeze) else active
+                if (persist(broker, id, saved.copy(orderLimits = limits, lotFrozenUntil = until))) null
+                else "交易限制保存失败，请重试。"
             }
         }
+    }
 
     suspend fun configureBrackets(broker: BrokerPlugin, id: String, brackets: AccountBrackets): String? =
         commands(broker, id).withLock {
@@ -820,6 +874,7 @@ internal class AccountRiskController(
     private suspend fun evaluate(broker: BrokerPlugin, session: AccountSession): String? = storageMutex.withLock {
         val id = session.account.id
         latchLoss(broker, id, session.state.value)
+        expireLotFreeze(broker, id)
         evaluateDaily(broker, session) ?: cooldownRestriction(broker, session)
     }
 
@@ -1184,9 +1239,36 @@ internal class AccountRiskController(
         }
     }
 
+    /** Persist the end once even for an unselected child. No account refresh on a timer. */
+    private suspend fun monitorLotFreezes(registry: BrokerRegistry) {
+        combine(registry.state, rules) { brokers, saved ->
+            brokers.flatMap { broker ->
+                saved[broker.descriptor.id].orEmpty().mapNotNull { (id, rule) ->
+                    rule.lotFrozenUntil?.let { Triple(broker, id, it) }
+                }
+            }
+        }.distinctUntilChanged().collectLatest { targets ->
+            coroutineScope {
+                for ((broker, id) in targets) launch {
+                    combine(broker.catalog.map { list -> list.accounts.any { it.id == id } }.distinctUntilChanged(),
+                        broker.market.map { it.connected && it.tradingReady }.distinctUntilChanged()) { present, ready ->
+                        present && ready
+                    }.distinctUntilChanged().collectLatest observe@{ ready ->
+                        if (!ready) return@observe
+                        val session = runCatching { broker.openSession(id) }.getOrNull() ?: return@observe
+                        val times = (broker as? BrokerExchangeClock)?.exchangeTimeMs
+                            ?: session.state.map { it.dailyPnl }.distinctUntilChanged()
+                        times.collect { checkLotFreeze(broker, id) }
+                    }
+                }
+            }
+        }
+    }
+
     /** Monitor every configured child on connected logins, including accounts not selected in the UI. */
     suspend fun monitor(registry: BrokerRegistry) = coroutineScope {
         launch { monitorCooldowns(registry) }
+        launch { monitorLotFreezes(registry) }
         val active = mutableMapOf<Pair<String, String>, Job>()
         val lastRefresh = mutableMapOf<Pair<String, String>, Long>()
         while (isActive) {

@@ -17,7 +17,9 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
@@ -30,14 +32,30 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-internal fun drawingTextStyle(sizeSp: Float, bold: Boolean, italic: Boolean, color: Color = Color.Unspecified) = TextStyle(
+internal fun drawingTextStyle(sizeSp: Float, bold: Boolean, italic: Boolean, color: Color = Color.Unspecified,
+                              paragraph: DrawingParagraph? = null) = TextStyle(
+    fontFamily = when (paragraph?.font) {
+        DrawingFont.SERIF -> FontFamily.Serif
+        DrawingFont.MONO -> FontFamily.Monospace
+        else -> null
+    },
+    textAlign = when (paragraph?.align) {
+        ParagraphAlign.CENTER -> TextAlign.Center
+        ParagraphAlign.RIGHT -> TextAlign.Right
+        ParagraphAlign.LEFT -> TextAlign.Left
+        null -> TextAlign.Unspecified
+    },
     color = color, fontSize = sizeSp.sp, fontFeatureSettings = "tnum",
     fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
 )
 
-internal fun TextMeasurer.layout(text: String, sizeSp: Float, bold: Boolean, italic: Boolean, maxWidth: Float?, color: Color = Color.Unspecified) = measure(
-    text, drawingTextStyle(sizeSp, bold, italic, color),
-    constraints = if (maxWidth != null) Constraints(maxWidth = maxWidth.roundToInt().coerceAtLeast(1)) else Constraints(),
+internal fun TextMeasurer.layout(text: String, sizeSp: Float, bold: Boolean, italic: Boolean, maxWidth: Float?,
+                                 color: Color = Color.Unspecified, paragraph: DrawingParagraph? = null,
+                                 fixed: Boolean = false) = measure(
+    text, drawingTextStyle(sizeSp, bold, italic, color, paragraph),
+    constraints = maxWidth?.roundToInt()?.coerceAtLeast(1)?.let {
+        if (fixed) Constraints.fixedWidth(it) else Constraints(maxWidth = it)
+    } ?: Constraints(),
 )
 
 private fun dashEffect(dash: DrawingDash, width: Float, density: Float): PathEffect? = when (dash) {
@@ -60,7 +78,11 @@ private fun DrawScope.drawPoly(part: PolyPart) {
 }
 
 private fun DrawScope.drawTextPart(part: TextPart, measurer: TextMeasurer) {
-    val layout = measurer.layout(part.text, part.sizeSp, part.bold, part.italic, part.maxWidth, part.color)
+    val paragraph = part.paragraph
+    val alignLines = paragraph != null && paragraph.align != ParagraphAlign.LEFT
+    val width = if (alignLines) part.box.width - 2 * part.padding else part.maxWidth
+    val layout = measurer.layout(part.text, part.sizeSp, part.bold, part.italic, width, part.color,
+        paragraph, fixed = alignLines)
     fun paint() {
         part.background?.let { drawRoundRect(it, part.box.topLeft, part.box.size, CornerRadius(part.corner)) }
         part.border?.let { drawRoundRect(it, part.box.topLeft, part.box.size, CornerRadius(part.corner), style = Stroke(1f * density)) }
@@ -76,6 +98,21 @@ private fun DrawScope.drawImagePart(part: ImagePart, images: Map<String, ImageBi
 }
 
 private fun DrawScope.drawHandles(scene: DrawingScene, chartColor: Color, accent: Color, hovered: Boolean) {
+    if (scene.drawing.tool.isTextBlock) {
+        if (hovered) return
+        val box = scene.captionBox ?: return
+        val handle = scene.handles.firstOrNull() ?: return
+        val blue = Color(0xFF2962FF)
+        drawRect(blue, box.topLeft, box.size, style = Stroke(1.5f * density))
+        if (!scene.drawing.locked) {
+            val side = Size(10f * density, 10f * density)
+            val corner = CornerRadius(2f * density)
+            val at = handle.position - Offset(side.width / 2, side.height / 2)
+            drawRoundRect(chartColor, at, side, corner)
+            drawRoundRect(blue, at, side, corner, style = Stroke(1.5f * density))
+        }
+        return
+    }
     val radius = 4.5f * density
     scene.handles.forEach { handle ->
         drawCircle(chartColor, radius, handle.position)
@@ -244,8 +281,13 @@ internal fun DrawingScene.hits(point: Offset, tolerance: Float): Boolean = parts
 }
 
 /** The handle within [tolerance] of [point], nearest first. */
-internal fun DrawingScene.handleAt(point: Offset, tolerance: Float): DrawingHandle? =
-    handles.minByOrNull { distance(it.position, point) }?.takeIf { distance(it.position, point) <= tolerance }
+internal fun DrawingScene.handleAt(point: Offset, tolerance: Float): DrawingHandle? {
+    // Reserve the body for editing even when the entire label is narrower than a touch target.
+    // Keep the full tolerance on the outside of the grip.
+    val box = captionBox
+    if (drawing.tool.isTextBlock && box != null && point.x < box.right - box.width / 3f) return null
+    return handles.minByOrNull { distance(it.position, point) }?.takeIf { distance(it.position, point) <= tolerance }
+}
 
 internal fun DrawingScene.positionEntryAt(point: Offset, tolerance: Float): Boolean =
     drawing.tool.isPosition && handles.size >= 4 && distanceToSegment(point, handles[0].position, handles[1].position) <= tolerance

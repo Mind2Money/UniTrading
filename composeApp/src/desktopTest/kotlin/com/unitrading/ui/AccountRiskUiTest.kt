@@ -541,6 +541,32 @@ class AccountRiskUiTest {
             assertEquals(1, abandoned)
         }
 
+    @Test fun hardCapRequiresConfirmationAndKeepsTheSymbolEditorAvailable() = runDesktopComposeUiTest(width = 450, height = 850) {
+        val broker = RiskFixture()
+        broker.pnl("100", 0)
+        val risk = AccountRiskController(MemorySnapshotStore(), broker.clock)
+        setContent { TradingTheme { AccountOrderLimitSettings(risk, broker, broker.accounts.first(), busy = false) } }
+        onNodeWithTag("edit-account-order-limits").performClick()
+        onNodeWithTag("lot-hard-freeze").performScrollTo().performClick()
+        onNodeWithTag("save-account-order-limits").assertIsNotEnabled()
+        onNodeWithTag("account-max-lots").performTextInput("3")
+        onNodeWithTag("lot-freeze-week").performScrollTo().performClick()
+        onNodeWithTag("save-account-order-limits").performClick()
+        onNodeWithTag("confirm-lot-hard-freeze").assertExists()
+        assertNull(risk.rule(broker, "100").orderLimits.maxLots)
+        onNodeWithTag("confirm-lot-hard-freeze").performClick()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("account-order-limits-editor").fetchSemanticsNodes().isEmpty() }
+        assertEquals("2026-11-16", risk.rule(broker, "100").lotFrozenUntil.toString())
+        onNodeWithTag("edit-account-order-limits").performClick()
+        onNodeWithTag("account-max-lots").assertIsNotEnabled()
+        onNodeWithTag("lot-hard-freeze").assertIsNotEnabled().assertIsOn()
+        onNodeWithTag("lot-frozen-until").assertTextContains("2026-11-16", substring = true)
+        onNodeWithTag("account-blocked-symbols").performScrollTo().performTextInput("MNQ")
+        onNodeWithTag("save-account-order-limits").performClick()
+        waitUntil(timeoutMillis = 5_000) { risk.rule(broker, "100").orderLimits.blockedSymbols == setOf("MNQ") }
+        assertTrue(risk.lotFrozen(broker, "100"))
+    }
+
     @Test fun theCapIsTypedInWholeContractsWhereEveryInstrumentTradesThem() = runDesktopComposeUiTest(width = 450, height = 850) {
         // The fixture's contracts trade in whole 张, as on Tradovate and Rithmic.
         val broker = RiskFixture()

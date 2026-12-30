@@ -248,14 +248,6 @@ internal fun SceneBuilder.doubleCurveShape() {
     polyline(cubicPoints(pts[0], pts[2], pts[3], pts[1], 72), stroke, area)
 }
 
-internal fun SceneBuilder.textNote() {
-    if (pts.isEmpty()) return
-    handle(0, pts[0]); anchorMarks()
-    val fill = area
-    label(caption.ifBlank { "文字" }, pts[0], editable = true, color = ink, h = HAlign.LEFT, v = VAlign.TOP, sizeSp = textSize, bold = s.bold, italic = s.italic,
-        background = fill, padding = if (fill != null) 4f * px else 0f, maxWidth = 320f * px)
-}
-
 /** A small round marker; its text opens beside it while hovered or selected. */
 internal fun SceneBuilder.markerNote() {
     if (pts.isEmpty()) return

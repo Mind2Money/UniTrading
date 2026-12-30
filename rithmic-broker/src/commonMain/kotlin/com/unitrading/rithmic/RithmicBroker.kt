@@ -60,7 +60,18 @@ class RithmicBroker(
     private val ratioStore: RithmicRatioStore? = null,
     private val cacheIdentity: String = credentials.brokerId,
     private val onDemandHistory: Boolean = false,
-) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ChartHistoryRecovery, AnalyticsHistoryProvider {
+) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ChartHistoryRecovery, AnalyticsHistoryProvider, BrokerExchangeClock {
+    private val reportedTime = MutableStateFlow<Long?>(null)
+    override val exchangeTimeMs = reportedTime.asStateFlow()
+
+    // Under lock, share a coarse clock across accounts. Quote display may use receipt time
+    // for an undated packet, but such a packet must never unlock a risk setting.
+    private fun noteExchangeTime(time: Long?) {
+        if (time == null) return
+        val previous = reportedTime.value
+        if (previous == null || time / 10_000L > previous / 10_000L) reportedTime.value = time
+    }
+
     private val api = RithmicApiMeter()
     val apiUsage: StateFlow<RithmicApiUsage> = api.usage
     override val descriptor = BrokerDescriptor(credentials.brokerId,
@@ -291,7 +302,7 @@ class RithmicBroker(
                 onProgress("正在登录盈亏服务…")
                 val pnl = openPlant("pnl", gateway, ::pnlEvent)
                 pnl.login(credentials, RithmicEnums.INFRA_PNL)
-                lock.withLock { positions.clear(); financials.clear() }
+                lock.withLock { positions.clear(); financials.clear(); reportedTime.value = null }
                 for (account in accountInfos) subscribePnl(pnl, account.id)
                 onProgress("正在登录行情服务…")
                 val connection = MarketSession(MarketProvider.RITHMIC)
@@ -791,6 +802,7 @@ class RithmicBroker(
             Rt.ACCOUNT_PNL_UPDATE -> lock.withLock {
                 val account = message.str(Rf.ACCOUNT_ID)?.trim() ?: return@withLock
                 financials[account] = parseFinancials(message, financials[account], now()) ?: return@withLock
+                noteExchangeTime(message.timeMs())
                 rebuild()
             }
             Rt.FORCED_LOGOUT -> lock.withLock { problem = "Rithmic 服务器强制登出了盈亏连接"; publish() }
@@ -804,7 +816,7 @@ class RithmicBroker(
                 val spec = specs[symbol] ?: return@withLock
                 val presence = message.long(Rf.PRESENCE_BITS) ?: 0
                 val cleared = message.long(Rf.CLEAR_BITS) ?: 0
-                val time = message.timeMs() ?: now()
+                val time = message.timeMs()?.also { noteExchangeTime(it) } ?: now()
                 val previous = quoteSides[symbol]
                 if (previous != null && previous.time > time + 60_000) return@withLock
                 val bidCleared = cleared and RithmicEnums.PRESENCE_BID.toLong() != 0L
@@ -850,7 +862,7 @@ class RithmicBroker(
                     stream.offer { join.live(rithmicTradePacket(message, spec)) }
                 }
                 if (!marketReady || message.str(Rf.EXCHANGE)?.trim()?.let { it != spec.exchange } == true) return@withLock
-                val time = message.timeMs() ?: now()
+                val time = message.timeMs()?.also { noteExchangeTime(it) } ?: now()
                 val previous = quoteTrades[symbol]
                 if (previous != null && time < previous.time) return@withLock
                 val cleared = message.long(Rf.CLEAR_BITS) ?: 0L

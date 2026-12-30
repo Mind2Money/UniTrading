@@ -37,7 +37,7 @@ private fun SceneBuilder.lineCaption(from: Offset, to: Offset, slot: Int) {
     val b = if (forward) q else p
     val length = distance(a, b)
     val tangent = if (length > 0f) (b - a) / length else Offset(1f, 0f)
-    val size = ctx.measure(caption, textSize, s.bold, s.italic, null)
+    val size = ctx.measureCaption(caption, textSize, s.bold, s.italic, null, s.paragraph)
     val inset = minOf(length / 2, size.width / 2 + 8f * px)
     // Vertical text reads bottom to top, but the nine buttons still correspond to screen positions.
     val cell = slot.coerceIn(0, 8)

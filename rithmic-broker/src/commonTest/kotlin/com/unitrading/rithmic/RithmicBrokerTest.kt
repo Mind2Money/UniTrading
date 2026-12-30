@@ -12,6 +12,26 @@ private fun credentials(environment: RithmicEnvironment = RithmicEnvironment.TES
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RithmicBrokerTest {
+    @Test fun aRiskClockNeedsDatedPacketsAndIgnoresOlderUpdates() = runTest {
+        val server = FakeRithmicServer()
+        val broker = ready(server)
+        val first = assertNotNull(broker.exchangeTimeMs.value)
+        fun send(time: Long?) = server.plant(RithmicEnums.INFRA_PNL).push {
+            int32(Rf.TEMPLATE_ID, Rt.ACCOUNT_PNL_UPDATE)
+            string(Rf.ACCOUNT_ID, "ACC1")
+            if (time != null) int32(Rf.SSBOE, (time / 1000L).toInt())
+        }
+        val later = FAKE_TIME + 60_000L
+        assertTrue(later > first)
+        send(later)
+        runCurrent()
+        assertEquals(later, broker.exchangeTimeMs.value)
+        send(null)
+        send(first)
+        runCurrent()
+        assertEquals(later, broker.exchangeTimeMs.value)
+    }
+
     @Test fun optionalCopyEntryUsesPlainMarketOrTargetOnlyBracket() = runTest {
         for (tp in listOf(null, 551000L)) {
             val server = FakeRithmicServer()

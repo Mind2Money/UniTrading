@@ -15,6 +15,7 @@ internal const val MAX_PINE_HISTORY = 5_000
 internal const val PINE_BLUE = 0xFF2196F3.toInt()
 internal const val PINE_WHITE = 0xFFFFFFFF.toInt()
 private const val MAX_PINE_VARIABLES = 1_024
+private val marketColumns = setOf("open", "high", "low", "close", "volume", "time", "time_close")
 internal const val MAX_PINE_VISUAL_CALLS = 64
 internal const val MAX_PINE_TEXT = 512
 internal const val MAX_PINE_STRING = 4_096
@@ -309,6 +310,8 @@ private class PineCompiler(
     private val userTypes = linkedMapOf<String, PineStmt.TypeDef>()
     private val globalConstants = mutableMapOf<String, Any?>()
     private val temporaryArrayCalls = mutableSetOf<Int>()
+    // Also count writes and nested scopes. A shadowed name can only keep an extra feed alive.
+    private val referencedNames = mutableSetOf<String>()
     private val referenceLookbacks = mutableMapOf<String, Int>()
     private val customMethodNames = program.statements.filterIsInstance<PineStmt.Function>()
         .filter { it.isMethod }.map { it.methodName }.toSet()
@@ -362,8 +365,11 @@ private class PineCompiler(
                 tooltip = pineCalculationHelp, group = "Calculation"))
         }
         // Uncalled library exports must not invalidate replay checkpoints.
-        val executable = if (program.libraryLocations.isEmpty()) program else program.copy(
+        val linked = if (program.libraryLocations.isEmpty()) program else program.copy(
             usesWallClock = typeAnalysis.usesWallClock, usesRightEdge = typeAnalysis.usesRightEdge)
+        // Validate the entire source first, retaining original call IDs, source locations and inputs.
+        val executable = if (linked.statements.none { it is PineStmt.TupleDeclare }) linked else
+            linked.copy(statements = linked.statements.filterNot(::unusedMarketTuple))
         return PineScript(executable, args.text("shorttitle").trim().ifEmpty { title }.take(96), overlay,
             args.integer("max_lines_count", 50, 1, 500), args.integer("max_labels_count", 50, 1, 500),
             args.integer("max_boxes_count", 50, 1, 500), args.integer("max_polylines_count", 50, 1, 100),
@@ -381,6 +387,23 @@ private class PineCompiler(
             usesChartType = typeAnalysis.usesChartType, priceScale = priceScale,
             referenceLookbacks = referenceLookbacks.toMap(), alertConditions = alertConditions.toList(), styleCalls = styleCalls.toList(),
             usesIntrabarContext = typeAnalysis.usesIntrabarContext)
+    }
+
+    /** Only direct, top-level reads of market columns. Never drop computations, nested requests,
+     * input definitions or functions, even when their return values look unused. */
+    private fun unusedMarketTuple(statement: PineStmt): Boolean {
+        if (statement !is PineStmt.TupleDeclare || statement.names.any { it in referencedNames }) return false
+        val call = statement.initializer as? PineExpr.Call ?: return false
+        if (!call.request || call.name != "request.security") return false
+        val names = arguments.getValue(call.id)
+        return call.arguments.withIndex().all { (index, arg) ->
+            val expr = arg.value
+            if (names[index] == "expression") {
+                expr is PineExpr.Tuple && expr.values.size == statement.names.size && expr.values.all {
+                    it is PineExpr.Name && it.isMarket && it.path in marketColumns
+                }
+            } else expr is PineExpr.Literal || expr is PineExpr.Name
+        }
     }
 
     private class Scope(val parent: Scope?, val inFunction: Boolean = parent?.inFunction ?: false) {
@@ -443,6 +466,7 @@ private class PineCompiler(
                     if (statement.qualifier == "series" || isSeries(statement.initializer, scope)) scope.series.add(statement.name)
                 }
                 is PineStmt.Assign -> {
+                    referencedNames.add(statement.name)
                     scope.arrayCall(statement.name)?.let(temporaryArrayCalls::remove)
                     if (!scope.contains(statement.name)) throw PineException("未声明变量 ${statement.name}", statement.line)
                     if (!scope.canAssign(statement.name)) throw PineException("不能重新赋值常量、函数参数或函数中的全局变量 ${statement.name}", statement.line)
@@ -451,6 +475,7 @@ private class PineCompiler(
                     expression(statement.value, scope)
                 }
                 is PineStmt.FieldAssign -> {
+                    referencedNames.add(statement.path.substringBefore('.'))
                     scope.arrayCall(statement.path.substringBefore('.'))?.let(temporaryArrayCalls::remove)
                     if (!scope.contains(statement.path.substringBefore('.'))) throw PineException("未声明对象 ${statement.path.substringBefore('.')}", statement.line)
                     expression(statement.value, scope)
@@ -750,6 +775,8 @@ private class PineCompiler(
             is PineExpr.ColorLiteral -> Unit
             is PineExpr.Name -> {
                 val path = expr.path
+                referencedNames.add(path)
+                if (expr.parts != null) referencedNames.add(expr.parts.first())
                 // Keep existing user declarations of tick-only variables bound to their own scopes.
                 if (path in pineQuoteNames && scope.contains(path)) {
                     expr.isMarket = false

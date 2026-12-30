@@ -73,6 +73,7 @@ internal expect fun drawingPointer(shape: PointerShape): PointerIcon
 
 internal fun DrawingHit.pointerShape(ctx: DrawingContext): PointerShape {
     if (this !is DrawingHit.Grab) return PointerShape.MOVE
+    if (drawing.tool.isTextBlock && handle == TEXT_RESIZE) return PointerShape.EW
     val points = drawing.points
     return when (drawing.tool) {
         DrawingTool.RECTANGLE -> when (handle) {
@@ -130,6 +131,8 @@ internal fun DrawingContext.drawingHint(scenes: List<DrawingScene>, hovered: Str
 
 internal fun Drawing.shiftTo(pointer: Offset, reference: Offset, ctx: DrawingContext): Drawing {
     val c = ctx.coords
+    if (tool == DrawingTool.ANCHORED_TEXT) return translate(this, 0.0, 0.0, pointer - reference, ctx)
+    if (tool.isTextBlock) return copy(points = points.map { c.pointAt(c.offset(it) + (pointer - reference), snapToBar = false) })
     val bars = ((pointer.x - reference.x) / c.step).roundToInt().toDouble()
     val price = ctx.snapToTick(c.priceAt(pointer.y) - c.priceAt(reference.y))
     return translate(this, bars, price, pointer - reference, ctx)
@@ -137,6 +140,7 @@ internal fun Drawing.shiftTo(pointer: Offset, reference: Offset, ctx: DrawingCon
 
 internal fun Drawing.moveOrigin(ctx: DrawingContext): Offset {
     val c = ctx.coords
+    if (tool == DrawingTool.ANCHORED_TEXT) return textBounds(ctx, captionFor(ctx)).box.topLeft
     if (tool.screenAnchored) return Offset(c.plot.left + c.plot.width * param("screenX", .25).toFloat(),
         c.plot.top + c.plot.height * param("screenY", .25).toFloat())
     return points.firstOrNull()?.let { c.offset(it) } ?: c.plot.center

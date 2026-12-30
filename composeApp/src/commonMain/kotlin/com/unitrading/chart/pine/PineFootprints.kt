@@ -163,7 +163,7 @@ internal class PineFootprints(
         if (end <= window.start || window.end == Long.MAX_VALUE) return null
         val total = candle.volume.takeIf { state.confirmed && end == window.end }
         val preferred = pineFootprintFrame(frame)
-        if (preferred.seconds < frame.seconds) source.requested.add(preferred)
+        if (preferred.seconds < frame.seconds) source.trackFeed(preferred, null, frame, args.line)
 
         val reported = liveTrades(window.start, end, total)
         val trades = reported

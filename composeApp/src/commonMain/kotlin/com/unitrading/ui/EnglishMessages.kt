@@ -1818,6 +1818,7 @@ Bearer Token（可选）|Bearer token (optional)
 静态跨周期请求的依赖超过限制|Static request dependency limit exceeded
 静态请求依赖可变的局部变量|Static request depends on a mutable local variable
 每个指标最多同时读取|Maximum simultaneous requests per indicator
+同周期与低周期合计最多读取|Maximum combined requests at the chart interval or lower
 组品种周期数据|symbol and interval pairs
 回放时间尚不可用|Replay time unavailable
 无法安全读取跨周期数据|Cannot safely read other intervals

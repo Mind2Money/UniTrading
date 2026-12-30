@@ -34,6 +34,29 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
+internal fun ParagraphControls(current: DrawingParagraph, tag: String, change: (DrawingParagraph) -> Unit) {
+    val en = LocalLanguage.current == UiLanguage.ENGLISH
+    fun name(font: DrawingFont) = when (font) {
+        DrawingFont.DEFAULT -> if (en) "Default" else "默认"
+        DrawingFont.SERIF -> if (en) "Serif" else "衬线"
+        DrawingFont.MONO -> if (en) "Mono" else "等宽"
+    }
+    fun align(position: ParagraphAlign) = when (position) {
+        ParagraphAlign.LEFT -> if (en) "Left" else "左对齐"
+        ParagraphAlign.CENTER -> if (en) "Center" else "居中"
+        ParagraphAlign.RIGHT -> if (en) "Right" else "右对齐"
+    }
+    StyleChoices(if (en) "Font" else "字体", DrawingFont.entries, current.font, true, "$tag-face",
+        { name(it) }, { change(current.copy(font = it)) }) { font, color ->
+        Text(name(font), color = color, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+    }
+    StyleChoices(if (en) "Alignment" else "段落对齐", ParagraphAlign.entries, current.align, true, "$tag-paragraph",
+        { align(it) }, { change(current.copy(align = it)) }) { position, color ->
+        Text(align(position), color = color, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
 internal fun CaptionTextField(text: String, tag: String, enabled: Boolean, onText: (String) -> Unit) {
     val en = LocalLanguage.current == UiLanguage.ENGLISH
     var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
@@ -325,6 +348,7 @@ private fun CaptionForm(value: CaptionTemplate, duplicate: Boolean, change: (Cap
                 change(value.copy(favorite = !value.favorite))
             }
         }
+        ParagraphControls(value.paragraph, "caption") { change(value.copy(paragraph = it)) }
         StyleChoices("字号", listOf(10, 12, 14, 16, 20, 24, 28), value.size, true, "caption-size",
             { it.toString() }, { change(value.copy(size = it)) }) { size, color -> Text(size.toString(), color = color) }
         SettingsBlock("文字位置") {

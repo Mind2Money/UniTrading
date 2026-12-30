@@ -14,7 +14,8 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlin.time.TimeSource
 
-internal const val MAX_SECURITY_FRAMES = 8
+internal const val MAX_SECURITY_FRAMES = 16
+internal const val MAX_NON_HIGHER_FRAMES = 8
 internal const val MAX_PINE_REQUEST_DEPTH = 8
 internal const val PINE_STRICT_REQUESTS_INPUT = "indicator.strict_dynamic_requests"
 
@@ -376,13 +377,25 @@ internal class PineSecurityContext(
         return values.getOrNull(low - 1) ?: origin.script.securityTypes["$scopeKey:${call.id}"].pineMissingValue()
     }
 
-    private fun requireFeed(source: Timeframe, symbol: String, cross: Boolean, line: Int): List<Candle> {
-        val key = symbol to source
-        val added = if (cross) crossRequested.add(key) else requested.add(source)
-        if (added && requested.size + crossRequested.size > MAX_SECURITY_FRAMES) {
-            if (cross) crossRequested.remove(key) else requested.remove(source)
+    private var indicatorChartFrame: Timeframe? = null
+
+    /** Count physical feeds (including a restored prefix) relative to the original chart, never
+     * to a nested request. Extra slots are for coarser bars only, regardless of call order. */
+    internal fun trackFeed(source: Timeframe, crossSymbol: String?, frame: Timeframe, line: Int) {
+        val key = crossSymbol?.let { it to source }
+        if (if (key == null) source in requested else key in crossRequested) return
+        val base = (indicatorChartFrame ?: frame).seconds
+        if (source.seconds <= base && requested.count { it.seconds <= base } +
+            crossRequested.count { it.second.seconds <= base } >= MAX_NON_HIGHER_FRAMES)
+            throw PineException("同周期与低周期合计最多读取 $MAX_NON_HIGHER_FRAMES 组品种周期数据", line)
+        if (requested.size + crossRequested.size >= MAX_SECURITY_FRAMES)
             throw PineException("每个指标最多同时读取 $MAX_SECURITY_FRAMES 组品种周期数据", line)
-        }
+        if (key == null) requested.add(source) else crossRequested.add(key)
+    }
+
+    private fun requireFeed(source: Timeframe, symbol: String, cross: Boolean, frame: Timeframe, line: Int): List<Candle> {
+        trackFeed(source, symbol.takeIf { cross }, frame, line)
+        val key = symbol to source
         val message = if (cross) crossUnavailable[key] else unavailable[source]
         message?.let { throw PineException(it, line) }
         val feed = if (cross) crossFeeds[key] else feeds[source]
@@ -394,7 +407,8 @@ internal class PineSecurityContext(
         if (replay && asOf == null) throw PineException("回放时间尚不可用，无法安全读取跨周期数据", line)
         val source = target.sourceFrame
         val sameFeed = source == chartFrame
-        val input = if (sameFeed) chartBars else requireFeed(source, instrument.symbol, false, line)
+        indicatorChartFrame = chartFrame
+        val input = if (sameFeed) chartBars else requireFeed(source, instrument.symbol, false, chartFrame, line)
         val data = prepareBars(input, source, instrument, sameFeed || source in replayPartialFrames, checkCancelled, historyLimit)
         val end = data.intervals.indexOfFirst { it.start >= latest }.let { if (it < 0) data.candles.size else it }
         val candles = data.candles.subList(0, end)
@@ -441,7 +455,7 @@ internal class PineSecurityContext(
             externalData.synthetic[PineSyntheticFeed(instrument.symbol, target, targetRegular, it)] ?: throw PineException(
                 "当前行情源没有 ${instrument.symbol} 的 ${it.type.name} 非标准图表数据（${target.period}）", call.line)
         }
-        val input = external?.candles ?: localSource ?: requireFeed(source, feedSymbol, routed, call.line)
+        val input = external?.candles ?: localSource ?: requireFeed(source, feedSymbol, routed, origin.resolution.nominalFrame, call.line)
         val supplied = external?.let { preparePriceBars(it, limit, origin) } ?: localIntervals?.let { intervals ->
             val first = if (replay && asOf != null) intervals.indexOfFirst {
                 if (acceptPartial) it.start >= asOf else it.end > asOf

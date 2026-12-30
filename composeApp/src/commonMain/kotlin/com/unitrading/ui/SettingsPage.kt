@@ -262,7 +262,7 @@ internal fun SettingsPage(
                 if (tradingChild != null) {
                     feature("edit-account-risk", "交易锁定 风控 亏损上限 盈利目标 冻结 自动平仓 risk lock daily loss profit")
                     feature("edit-loss-cooldown", "亏损后冷静期 平仓后余额降幅 余额减少 余额下降 减仓 金额 阈值 门槛 冷静时长 止损 软冻结 硬冻结 暂停开仓 balance drop partial close loss threshold cooldown freeze")
-                    feature("edit-account-order-limits", "手数与品种限制 手数与品控限制 手数上限 单笔上限 最大持仓 品种限制 禁止交易品种 数量限制 风控 lots size quantity symbol limits")
+                    feature("edit-account-order-limits", "手数与品种限制 手数与品控限制 手数上限 单笔上限 最大持仓 品种限制 禁止交易品种 数量限制 风控 冻结交易手数 硬冻结最大持仓 冻结到下一交易日 下周一 lots size quantity symbol limits hard freeze position cap")
                 }
             }
             group(globalTitle, "界面与布局 global settings") {

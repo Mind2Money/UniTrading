@@ -97,6 +97,8 @@ enum class DrawingTool(val label: String, val anchors: Int = 2, val shortcut: St
     DOUBLE_CURVE("双曲线"),
 
     TEXT("文字", 1),
+    TEXT_BOX("文本框", 1),
+    ANCHORED_TEXT("锚定文字", 1),
     NOTE("笔记", 1),
     PRICE_NOTE("价格笔记"),
     PIN("置顶", 1),
@@ -146,7 +148,7 @@ internal enum class ToolGroup(val label: String, val sections: List<ToolSection>
             DrawingTool.TRIANGLE, DrawingTool.ARC, DrawingTool.CURVE, DrawingTool.DOUBLE_CURVE)),
     )),
     ANNOTATION("注释工具", listOf(
-        ToolSection("文本和注释", listOf(DrawingTool.TEXT, DrawingTool.NOTE, DrawingTool.PRICE_NOTE, DrawingTool.PIN, DrawingTool.TABLE, DrawingTool.CALLOUT, DrawingTool.COMMENT,
+        ToolSection("文本和注释", listOf(DrawingTool.TEXT, DrawingTool.TEXT_BOX, DrawingTool.ANCHORED_TEXT, DrawingTool.NOTE, DrawingTool.PRICE_NOTE, DrawingTool.PIN, DrawingTool.TABLE, DrawingTool.CALLOUT, DrawingTool.COMMENT,
             DrawingTool.PRICE_LABEL, DrawingTool.SIGNPOST, DrawingTool.FLAG)),
         ToolSection("内容", listOf(DrawingTool.IMAGE, DrawingTool.POST, DrawingTool.IDEA)),
     ));
@@ -198,6 +200,19 @@ data class RangeDrawingAnchor(val seriesKey: String, val barKey: String, val off
 data class DrawingLevel(val value: Double, val color: String, val visible: Boolean = true, val value2: Double? = null)
 
 @Serializable
+enum class DrawingFont { DEFAULT, SERIF, MONO }
+
+@Serializable
+enum class ParagraphAlign { LEFT, CENTER, RIGHT }
+
+/** Alignment inside the text block is independent of where the block sits on a line or shape. */
+@Serializable
+data class DrawingParagraph(
+    val font: DrawingFont = DrawingFont.DEFAULT,
+    val align: ParagraphAlign = ParagraphAlign.LEFT,
+)
+
+@Serializable
 data class DrawingStyle(
     val color: String = "#2962FF",
     val width: Float = 2f,
@@ -227,6 +242,8 @@ data class DrawingStyle(
     val zoneFields: Set<String> = emptySet(),
     /** Nine positions along a visible line. Keep the original ray key for stored layouts. Null uses the legacy anchor. */
     val rayCaptionSlot: Int? = null,
+    val paragraph: DrawingParagraph = DrawingParagraph(),
+    val textBorder: Boolean = false,
 )
 
 @Serializable
@@ -399,7 +416,11 @@ internal fun newDrawing(tool: DrawingTool, id: String, points: List<DrawingPoint
         DrawingTool.ARC -> base.copy(style = DrawingStyle("#E91E63", fill = "#E91E63"))
         DrawingTool.CURVE -> base
         DrawingTool.DOUBLE_CURVE -> base.copy(style = DrawingStyle("#673AB7"))
-        DrawingTool.TEXT -> base.copy(style = DrawingStyle())
+        DrawingTool.TEXT, DrawingTool.ANCHORED_TEXT -> base
+        DrawingTool.TEXT_BOX -> base.copy(
+            style = DrawingStyle(width = 1f, fill = "#2962FF", fillAlpha = .08f, textBorder = true),
+            params = mapOf(TEXT_WIDTH to DEFAULT_TEXT_WIDTH),
+        )
         DrawingTool.NOTE -> base.copy(style = DrawingStyle(fill = "#222222", fillAlpha = 1f, textColor = "#DBDBDB"))
         DrawingTool.PRICE_NOTE -> base.copy(style = DrawingStyle(showPrices = true))
         DrawingTool.PIN -> base.copy(style = DrawingStyle(fill = "#222222", fillAlpha = 1f, textColor = "#DBDBDB"))
@@ -417,7 +438,7 @@ internal fun newDrawing(tool: DrawingTool, id: String, points: List<DrawingPoint
 }
 
 /** Tools whose text is asked for as soon as they are placed. */
-internal val DrawingTool.promptsForText: Boolean get() = this in setOf(DrawingTool.TEXT, DrawingTool.NOTE, DrawingTool.PIN, DrawingTool.CALLOUT, DrawingTool.COMMENT, DrawingTool.POST, DrawingTool.IDEA, DrawingTool.PRICE_NOTE)
+internal val DrawingTool.promptsForText: Boolean get() = isTextBlock || this in setOf(DrawingTool.NOTE, DrawingTool.PIN, DrawingTool.CALLOUT, DrawingTool.COMMENT, DrawingTool.POST, DrawingTool.IDEA, DrawingTool.PRICE_NOTE)
 
 /** Tools with editable text in their settings. */
 internal val DrawingTool.hasText: Boolean get() = promptsForText || this in setOf(
@@ -426,14 +447,14 @@ internal val DrawingTool.hasText: Boolean get() = promptsForText || this in setO
     DrawingTool.ARROW_UP, DrawingTool.ARROW_DOWN, DrawingTool.SIGNPOST)
 
 /** Tools that can be filled; [DrawingStyle.fill] null turns the filling off. */
-internal val DrawingTool.hasFill: Boolean get() = this in setOf(
+internal val DrawingTool.hasFill: Boolean get() = isTextBlock || this in setOf(
     DrawingTool.PARALLEL_CHANNEL, DrawingTool.REGRESSION_TREND, DrawingTool.FLAT_TOP_BOTTOM, DrawingTool.DISJOINT_CHANNEL, DrawingTool.PITCHFORK, DrawingTool.SCHIFF_PITCHFORK, DrawingTool.MODIFIED_SCHIFF_PITCHFORK,
     DrawingTool.INSIDE_PITCHFORK, DrawingTool.FIB_RETRACEMENT, DrawingTool.FIB_EXTENSION, DrawingTool.FIB_CHANNEL, DrawingTool.FIB_SPEED_FAN, DrawingTool.FIB_TREND_TIME, DrawingTool.FIB_CIRCLES, DrawingTool.FIB_SPEED_ARCS,
     DrawingTool.FIB_WEDGE, DrawingTool.PITCHFAN, DrawingTool.GANN_BOX, DrawingTool.GANN_SQUARE_FIXED, DrawingTool.GANN_SQUARE, DrawingTool.GANN_FAN, DrawingTool.XABCD, DrawingTool.CYPHER, DrawingTool.HEAD_SHOULDERS,
     DrawingTool.TRIANGLE_PATTERN, DrawingTool.TIME_CYCLES, DrawingTool.PROJECTION, DrawingTool.ANCHORED_VWAP, DrawingTool.FIXED_RANGE_VOLUME_PROFILE, DrawingTool.ANCHORED_VOLUME_PROFILE, DrawingTool.PRICE_RANGE,
     DrawingTool.DATE_RANGE, DrawingTool.DATE_PRICE_RANGE, DrawingTool.BRUSH, DrawingTool.RECTANGLE, DrawingTool.ROTATED_RECTANGLE, DrawingTool.CIRCLE, DrawingTool.ELLIPSE, DrawingTool.POLYLINE, DrawingTool.TRIANGLE,
     DrawingTool.ARC, DrawingTool.CURVE, DrawingTool.DOUBLE_CURVE, DrawingTool.NOTE, DrawingTool.PIN, DrawingTool.TABLE, DrawingTool.CALLOUT, DrawingTool.COMMENT, DrawingTool.PRICE_LABEL, DrawingTool.SIGNPOST,
-    DrawingTool.POST, DrawingTool.IDEA, DrawingTool.TEXT)
+    DrawingTool.POST, DrawingTool.IDEA)
 
 /** Tools whose line can run on past their anchors. */
 internal val DrawingTool.hasExtend: Boolean get() = this in setOf(
@@ -442,7 +463,7 @@ internal val DrawingTool.hasExtend: Boolean get() = this in setOf(
     DrawingTool.FIB_CHANNEL, DrawingTool.RECTANGLE, DrawingTool.CURVE, DrawingTool.DOUBLE_CURVE)
 
 /** Drawn relative to the plot, so they stay put when the chart scrolls. */
-internal val DrawingTool.screenAnchored: Boolean get() = this == DrawingTool.TABLE
+internal val DrawingTool.screenAnchored: Boolean get() = this == DrawingTool.TABLE || this == DrawingTool.ANCHORED_TEXT
 
 /** Elliott wave degrees and how each one writes its labels; index stored in the drawing's `degree` parameter. */
 internal enum class ElliottDegree(val label: String, val style: Int) {

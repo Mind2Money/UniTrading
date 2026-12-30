@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.ui.LocalizedIcon as Icon
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import com.unitrading.ui.LocalizedText as Text
 import androidx.compose.material3.*
@@ -16,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.*
@@ -31,46 +33,65 @@ internal fun AccountOrderLimitSettings(
     val unreadable by controller.storageUnreadable.collectAsState()
     val catalog by broker.catalog.collectAsState()
     val unit = LotCapUnit.of(catalog.instruments)
-    val limits = rules[broker.descriptor.id]?.get(account.id)?.orderLimits ?: AccountOrderLimits()
+    val saved = rules[broker.descriptor.id]?.get(account.id)
+    val limits = saved?.orderLimits ?: AccountOrderLimits()
+    val until = saved?.lotFrozenUntil
+    val frozen = until != null
     val accountName = LocalAccountAliases.current.account(broker.descriptor.id, account)
     val editing = navigation.detail == SettingsDetail.LIMITS
+    LaunchedEffect(controller, broker, account.id, until, editing) {
+        if (frozen) controller.checkLotFreeze(broker, account.id, refresh = editing)
+    }
+    val unlock = if (until == null) null else reviewText("交易日 $until 起可修改", "Editable from trading day $until")
     val summary = when {
         unreadable -> "本机风控记录无法读取"
         limits.maxLots == null && limits.blockedSymbols.isEmpty() -> "未设置限制"
         else -> listOfNotNull(
             limits.maxLots?.let { "最大 ${unit.format(it)} ${unit.label}" },
+            unlock,
             limits.blockedSymbols.size.takeIf { it > 0 }?.let { "禁用 $it 个品种" },
         ).joinToString(" · ")
     }
     if (!editing) RiskSettingRow("手数与品种限制", summary, AppIcons.Rule, "edit-account-order-limits", { navigation.detail = SettingsDetail.LIMITS },
         enabled = !busy && !unreadable, summary = "限制最大持仓，或禁止交易指定品种",
-        active = limits.maxLots != null || limits.blockedSymbols.isNotEmpty(), unavailable = unreadable)
-    if (editing) {
+        active = limits.maxLots != null || limits.blockedSymbols.isNotEmpty(), unavailable = unreadable, frozen = frozen)
+    if (editing) key(broker, account.id) {
         val scope = rememberCoroutineScope()
         val type = MaterialTheme.typography
         // Fixed while the editor is open: a login can list its accounts before its contracts, and the cap is read in
         // the unit it was filled in, not one that arrives later.
         val editUnit = remember { unit }
-        var lots by remember { mutableStateOf(limits.maxLots?.let(editUnit::format).orEmpty()) }
+        var lots by remember(until, limits.maxLots) { mutableStateOf(limits.maxLots?.let(editUnit::format).orEmpty()) }
+        var locking by remember(until) { mutableStateOf(false) }
+        var period by remember(until) { mutableStateOf(RiskFreeze.DAY) }
+        var confirm by remember(until) { mutableStateOf(false) }
         val phone = LocalPhoneRiskForm.current
         var symbols by remember { mutableStateOf(limits.blockedSymbols.sorted().joinToString(", ")) }
         val restrictions = remember { SymbolRestrictions(limits.blockedSymbols) }
         var saving by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
-        val max = editUnit.parse(lots)
+        val editable = !saving && !busy && !unreadable
+        val max = if (frozen) limits.maxLots else editUnit.parse(lots)
         val blocked = if (phone) parseRestrictedSymbols(symbols) else restrictions.forSave
-        val valid = (lots.isBlank() || max != null) && blocked != null
+        val valid = (lots.isBlank() && !locking || max != null) && blocked != null
+        val periodLabel = if (period == RiskFreeze.DAY) "冻结到下一交易日" else "冻结到下周一"
+        val note = reviewText("到期前不能调高、调低或取消最大持仓。解冻后保留原上限。品种限制可单独修改。",
+            "You cannot raise, lower or remove the cap until it expires. The cap remains in effect afterwards. Symbol restrictions stay editable.")
+        fun save() {
+            if (!editable || !valid) return
+            val freeze = period.takeIf { locking }
+            saving = true
+            error = null
+            scope.launch {
+                error = controller.configureOrders(broker, account.id, AccountOrderLimits(max, blocked), freeze)
+                saving = false
+                if (error == null) navigation.finish()
+            }
+        }
         // On a hedging account every order opens a position of its own: both sides add up, and no order reduces one.
         val hedging = broker.capabilities.hedging
-        SettingsForm(navigation, "手数与品种限制", valid && !saving, {
-            blocked?.let { codes ->
-                saving = true
-                scope.launch {
-                    error = controller.configureOrders(broker, account.id, AccountOrderLimits(max, codes))
-                    saving = false
-                    if (error == null) navigation.finish()
-                }
-            }
+        SettingsForm(navigation, "手数与品种限制", valid && editable, {
+            if (locking) confirm = true else save()
         }, "account-order-limits-editor", "cancel-account-order-limits", "save-account-order-limits", dismissEnabled = !saving) {
             if (desktopReview) ReviewNote("$accountName  ·  ${account.id}  /  ${broker.descriptor.environment.label}", TradingColors.Accent)
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -78,10 +99,34 @@ internal fun AccountOrderLimitSettings(
                 RiskIntro(accountName, account, LocalAccountAliases.current.login(broker.descriptor),
                     if (hedging) "限制只在本应用生效，仍可手动撤单和平仓。" else "限制只在本应用生效。平仓、撤单和减仓单不受限制。")
                 RiskGroup("持仓限制", AppIcons.Rule) {
-                    RiskField(lots, { lots = it }, "account-max-lots", "最大持仓", editUnit.label, !saving,
+                    RiskField(lots, { lots = it }, "account-max-lots", "最大持仓", editUnit.label, editable && !frozen,
                         lots.isNotBlank() && max == null, keyboard = if (editUnit.whole) KeyboardType.Number else KeyboardType.Decimal,
                         hint = if (hedging) "持仓、未成交开仓挂单和新单合计，多空不抵扣。"
-                            else "按每个品种的持仓加未成交开仓挂单可能形成的最大持仓合计。止损、止盈等减仓单不占额度。", unlimited = true)
+                            else "按每个品种的持仓加未成交开仓挂单可能形成的最大持仓合计。止损、止盈等减仓单不占额度。", unlimited = !frozen && !locking)
+                    val supported = controller.supportsLotFreeze(broker)
+                    if (frozen || supported) {
+                        val enabled = editable && !frozen && supported
+                        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("lot-hard-freeze")
+                            .toggleable(frozen || locking, enabled, Role.Switch) { locking = it },
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(reviewText("硬冻结最大持仓", "Hard freeze position cap"), Modifier.weight(1f), style = type.bodyMedium)
+                            CompactSwitch(frozen || locking, null, enabled = enabled)
+                        }
+                        if (unlock != null) Text(unlock, Modifier.testTag("lot-frozen-until"), style = type.bodyMedium, color = TradingColors.Accent)
+                        else if (locking) {
+                            SegmentedChoice(listOf(RiskFreeze.DAY, RiskFreeze.WEEK), period,
+                                { if (it == RiskFreeze.DAY) "冻结到下一交易日" else "冻结到下周一" },
+                                { if (it == RiskFreeze.DAY) "lot-freeze-day" else "lot-freeze-week" },
+                                { period = it }, Modifier.fillMaxWidth(), enabled = editable)
+                            if (max == null) Text("硬冻结前请先设置最大持仓。", style = type.bodySmall, color = TradingColors.Loss)
+                        }
+                        if (frozen || locking) Text(note, style = type.bodySmall, color = TradingColors.Muted)
+                        if (frozen) Text(reviewText("尚未收到有效的新交易日数据时，继续冻结。",
+                            "The cap stays frozen until a new trading day is verified."), style = type.bodySmall, color = TradingColors.Muted)
+                        if (saving && locking) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } else Text(reviewText("此登录不提供可核验的交易日，无法硬冻结最大持仓。",
+                        "A verified trading day is required to freeze the cap on this login."), style = type.bodySmall, color = TradingColors.Muted)
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = type.bodySmall) }
                 }
                 RiskGroup("品种限制", AppIcons.Candlestick) {
                     if (phone) RiskField(symbols, { symbols = it }, "account-blocked-symbols", "禁止交易品种", null, !saving,
@@ -89,8 +134,19 @@ internal fun AccountOrderLimitSettings(
                         hint = "用逗号或换行分隔。MES 禁止 MES 连续合约及各月份合约，MESZ6 只禁该合约。", unlimited = true)
                     else SymbolRestrictionEditor(restrictions, catalog.instruments, enabled = !saving)
                 }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = type.bodySmall) }
             }
+        }
+        if (confirm && max != null) ActionDialog(
+            reviewText("硬冻结最大持仓？", "Hard freeze the position cap?"), AppIcons.Lock,
+            reviewText("确认硬冻结", "Confirm freeze"), onDismiss = { confirm = false },
+            onAction = { confirm = false; save() }, tag = "confirm-lot-hard-freeze", danger = true,
+            busy = saving, enabled = editable && valid, cancel = "返回", width = 460.dp) {
+            ConfirmationAccount(broker, account, null)
+            EstimateRow("最大持仓", "${editUnit.format(max)} ${editUnit.label}")
+            ReviewSummary(periodLabel, note)
+            Text(reviewText("仅本机生效。券商交易日未确认时继续冻结。不会自动平仓或撤销已有挂单。",
+                "This device only. The cap stays frozen until the trading day is verified. Existing positions and orders are left in place."),
+                style = type.bodySmall, color = TradingColors.Loss)
         }
     }
 }

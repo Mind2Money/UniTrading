@@ -209,7 +209,29 @@ private fun StyleTab(d: Drawing, change: (Drawing) -> Unit) {
     fun style(transform: DrawingStyle.() -> DrawingStyle) = change(d.copy(style = d.style.transform()))
     val tool = d.tool
     val specs = remember(tool) { paramSpecs(tool) }
-    LineEditor(d.style) { change(d.copy(style = it)) }
+    LineEditor(d.style) { next -> change(d.copy(style = if (tool.isTextBlock) next.copy(textBorder = true) else next)) }
+    if (tool.isTextBlock) {
+        val en = LocalLanguage.current == UiLanguage.ENGLISH
+        SettingsBlock {
+            SwitchRow(if (en) "Border" else "边框", d.style.textBorder, "settings-text-border") {
+                style { copy(textBorder = it) }
+            }
+            SwitchRow(if (en) "Fit width to text" else "宽度随文字调整", d.textWidth == null, "settings-text-auto") {
+                change(d.withTextWidth(if (it) null else DEFAULT_TEXT_WIDTH))
+            }
+            d.textWidth?.let {
+                Text(if (en) "Width  ${it.roundToInt()} dp · Drag the right handle to resize"
+                    else "宽度  ${it.roundToInt()} dp · 拖动右侧方块调宽",
+                    style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+            }
+            Text(if (en) "Enter for a new line · Ctrl+Enter or click outside to save · Esc to cancel"
+                else "Enter 换行 · Ctrl+Enter 或单击框外保存 · Esc 取消",
+                style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+            if (tool.screenAnchored) Text(if (en) "Stays in the same position on the chart while you pan or zoom."
+                else "固定在图表可视区域，平移或缩放 K 线时保持原位。", color = TradingColors.Accent,
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
     if (tool.isPosition) {
         PositionStyle(d, change)
         return
@@ -405,6 +427,9 @@ private fun TextTab(d: Drawing, drawings: ChartDrawings, enabled: Boolean, chang
             ChartColorButton("文字颜色", d.style.textColor ?: d.style.color, "settings-text-color", showHex = true) {
                 style { copy(textColor = it) }
             }
+        }
+        if (d.tool.hasText) ParagraphControls(d.style.paragraph, "settings") { value ->
+            style { copy(paragraph = value) }
         }
         StyleChoices("字号", listOf(10, 12, 14, 16, 20, 24, 28), d.style.fontSize, true, "settings-font",
             { it.toString() }, { style { copy(fontSize = it) } }) { size, color ->

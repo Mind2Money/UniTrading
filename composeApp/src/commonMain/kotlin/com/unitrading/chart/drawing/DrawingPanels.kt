@@ -162,7 +162,9 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
                 if (batch) {
                     BatchActions(drawings, d)
                 } else if (!locked) {
-                    ColorButton("线条颜色", d.style.color, "drawing-bar-color") { hex -> style { copy(color = hex) } }
+                    if (!d.tool.isTextBlock || d.style.textBorder) {
+                        ColorButton("线条颜色", d.style.color, "drawing-bar-color") { hex -> style { copy(color = hex) } }
+                    }
                     if (d.tool.hasFill) ColorButton("填充颜色", d.style.fill, "drawing-bar-fill", d.style.fillAlpha, { value -> if (opacityStart == null) opacityStart = d; drawings.preview(d.copy(style = d.style.copy(fillAlpha = value))) }, {
                         // A keyboard edit can finish before the preview has recomposed.
                         opacityStart?.let { start ->
@@ -174,16 +176,18 @@ internal fun DrawingFloatingBar(drawings: ChartDrawings, modifier: Modifier = Mo
                         opacityStart = null
                     }, { style { copy(fill = null) } }) { hex -> style { copy(fill = hex) } }
                     if (d.tool.hasText || d.tool == DrawingTool.TABLE) ColorButton("文字颜色", d.style.textColor ?: d.style.color, "drawing-bar-text") { hex -> style { copy(textColor = hex) } }
-                    MenuButton("线宽", "drawing-bar-width", { close ->
-                        listOf(1f, 2f, 3f, 4f).forEach { width ->
-                            WorkspaceMenuItem(text = { Text("${width.roundToInt()} px") }, onClick = { style { copy(width = width) }; close() }, checked = d.style.width == width, modifier = Modifier.testTag("drawing-width-${width.roundToInt()}"))
-                        }
-                    }) { Text("${d.style.width.roundToInt()}px", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 4.dp)) }
-                    MenuButton("线型", "drawing-bar-dash", { close ->
-                        DrawingDash.entries.forEach { dash ->
-                            WorkspaceMenuItem(text = { Text(dash.label) }, onClick = { style { copy(dash = dash) }; close() }, checked = d.style.dash == dash, modifier = Modifier.testTag("drawing-dash-${dash.name}"))
-                        }
-                    }) { Text(d.style.dash.label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 4.dp)) }
+                    if (!d.tool.isTextBlock || d.style.textBorder) {
+                        MenuButton("线宽", "drawing-bar-width", { close ->
+                            listOf(1f, 2f, 3f, 4f).forEach { width ->
+                                WorkspaceMenuItem(text = { Text("${width.roundToInt()} px") }, onClick = { style { copy(width = width) }; close() }, checked = d.style.width == width, modifier = Modifier.testTag("drawing-width-${width.roundToInt()}"))
+                            }
+                        }) { Text("${d.style.width.roundToInt()}px", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 4.dp)) }
+                        MenuButton("线型", "drawing-bar-dash", { close ->
+                            DrawingDash.entries.forEach { dash ->
+                                WorkspaceMenuItem(text = { Text(dash.label) }, onClick = { style { copy(dash = dash) }; close() }, checked = d.style.dash == dash, modifier = Modifier.testTag("drawing-dash-${dash.name}"))
+                            }
+                        }) { Text(d.style.dash.label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 4.dp)) }
+                    }
                     if (d.tool.hasText) ActionIcon(AppIcons.Edit, "编辑文字", "drawing-bar-edit", button, iconSize = 18.dp) { drawings.openText(d.id) }
                 }
                 if (!locked || batch) VerticalDivider(Modifier.height(20.dp).padding(horizontal = 4.dp), color = colors.outlineVariant)

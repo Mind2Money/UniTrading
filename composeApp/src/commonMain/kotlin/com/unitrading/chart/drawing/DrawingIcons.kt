@@ -131,6 +131,8 @@ internal object DrawingIcons {
         DrawingTool.CURVE -> cached("curve", "M4 22C8 6 18 6 24 22", dots(4, 22, 24, 22))
         DrawingTool.DOUBLE_CURVE -> cached("dcurve", "M3 20C8 6 12 6 14 14S20 22 25 8", dots(3, 20, 25, 8))
         DrawingTool.TEXT -> cached("text", "M6 10V6H22V10M14 6V22M10 22H18")
+        DrawingTool.TEXT_BOX -> cached("textbox", "M3 5H24V11M24 17V23H3ZM8 12V9H18V12M13 9V19M10 19H16M22 12H26V16H22Z")
+        DrawingTool.ANCHORED_TEXT -> cached("anchoredtext", "M3 10V6H17V10M10 6V21M7 21H13M17 13H24M19 13V18L17 20H24L22 18V13M20.5 20V24")
         DrawingTool.NOTE -> cached("note", "M6 5H22V18L17 23H6ZM22 18H17V23M9 10H19M9 14H16")
         DrawingTool.PRICE_NOTE -> cached("pricenote", "M4 24L12 16M12 8H24V16H12ZM15 11H21M15 13H19", dots(4, 24))
         DrawingTool.PIN -> cached("pin", "M14 25V17M8 17H20M10 17L11 7H17L18 17M9 7H19")

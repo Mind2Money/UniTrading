@@ -173,9 +173,15 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
     }
 }
 
-/** [d] moved as a whole by whole [bars] and [price] units; a table moves by screen pixels instead. */
+/** [d] moved as a whole by whole [bars] and [price] units. Screen annotations move in plot pixels. */
 internal fun translate(d: Drawing, bars: Double, price: Double, pixels: Offset, ctx: DrawingContext): Drawing {
     val c = ctx.coords
+    if (d.tool == DrawingTool.ANCHORED_TEXT) {
+        val box = d.textBounds(ctx, d.captionFor(ctx)).box
+        val at = box.topLeft + pixels
+        return d.pinText(Offset(minOf(at.x, c.plot.right - box.width - 6f * ctx.density),
+            minOf(at.y, c.plot.bottom - box.height)), c.plot)
+    }
     if (d.tool.screenAnchored) return d.copy(params = d.params +
         ("screenX" to (d.param("screenX", .25) + pixels.x / c.plot.width).coerceIn(0.0, .95)) +
         ("screenY" to (d.param("screenY", .25) + pixels.y / c.plot.height).coerceIn(0.0, .95)))

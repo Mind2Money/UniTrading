@@ -135,7 +135,7 @@ internal fun rememberDrawingLayer(
         { text, size, bold, italic, maxWidth -> measurer.layout(text, size, bold, italic, maxWidth).size.let { Size(it.width.toFloat(), it.height.toFloat()) } },
         images.mapValues { (_, bitmap) -> Size(bitmap.width.toFloat(), bitmap.height.toFloat()) }, zoneId,
         com.unitrading.ui.LocalLanguage.current == com.unitrading.app.UiLanguage.ENGLISH,
-        chart = palette.Chart,
+        chart = palette.Chart, textMeasurer = measurer,
     )
     LaunchedEffect(controller.demoStrokes.any { it.endedAtMs != null }) {
         while (controller.demoStrokes.any { it.endedAtMs != null }) withFrameMillis { controller.tickDemo(currentTimeMs()) }

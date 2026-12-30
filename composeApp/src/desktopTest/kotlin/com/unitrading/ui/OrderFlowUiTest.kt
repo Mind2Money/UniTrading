@@ -1493,6 +1493,56 @@ class OrderFlowUiTest {
         assertEquals(main, bounds("flow-cvd-plot"))
     }
 
+    @Test fun anchoredTextStaysPutAcrossOrderFlowZoomAndWorksInFootprint() =
+        runDesktopComposeUiTest(width = 1640, height = 1000) {
+            val runtime = workspaceWithOrders()
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(1640.dp, 1000.dp)) { TradingScreen(runtime) }
+            } }
+            openFlowTab()
+            loaded("flow-bubble-plot")
+            val plot = onNodeWithTag("flow-bubble-plot")
+            val controller = runtime.drawingsForChart("orderflow-main")
+            fun choose(name: String) {
+                onNode(hasTestTag("drawing-group-ANNOTATION-menu") and hasAnyAncestor(hasTestTag("flow-drawing-toolbar")), true)
+                    .performClick()
+                onNodeWithTag("drawing-tool-$name").performScrollTo().performClick()
+            }
+            choose("ANCHORED_TEXT")
+            plot.performMouseInput {
+                moveTo(Offset(width * .34f, height * .28f))
+                press()
+                moveBy(Offset(245f, 5f))
+                release()
+            }
+            val field = onNodeWithTag("drawing-text")
+            field.assertIsFocused().performTextInput("Session plan")
+            field.performKeyInput { pressKey(Key.Enter) }
+            field.performTextInput("Check gap")
+            val initial = field.fetchSemanticsNode().boundsInRoot.topLeft
+            field.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Enter) } }
+            waitForIdle()
+            val pinned = controller.drawings.single()
+            assertEquals("Session plan\nCheck gap", pinned.text)
+            assertEquals("ANCHORED_TEXT", pinned.tool.name)
+            assertEquals(245.0, pinned.param("textWidth"), .1)
+            plot.performMouseInput { moveTo(center); scroll(-2f) }
+            waitForIdle()
+            runOnIdle { controller.openText(pinned.id) }
+            assertEquals(initial, field.fetchSemanticsNode().boundsInRoot.topLeft)
+            field.performKeyInput { pressKey(Key.Escape) }
+            onNodeWithTag("flow-tab-FOOTPRINT").performClick()
+            loaded("orderflow-footprint-bars")
+            choose("TEXT_BOX")
+            onNodeWithTag("orderflow-footprint-bars").performMouseInput { click(Offset(width * .39f, height * .38f)) }
+            field.assertIsFocused().performTextInput("Footprint")
+            field.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Enter) } }
+            waitForIdle()
+            assertEquals(pinned, controller.drawings.first())
+            assertEquals("Footprint", controller.drawings.last().text)
+            assertEquals("TEXT_BOX", controller.drawings.last().tool.name)
+        }
+
     @Test fun orderFlowDrawingMenuAndTradePreviewUseVisibleContract() = runDesktopComposeUiTest(width = 1640, height = 1000) {
         val runtime = workspaceWithOrders()
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {

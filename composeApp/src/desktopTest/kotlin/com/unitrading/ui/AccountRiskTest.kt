@@ -1072,6 +1072,108 @@ class AccountRiskTest {
         assertEquals(AccountRiskRule(), controller(store, broker.clock).rule(broker, "100"))
     }
 
+    @Test fun hardCapIsIndependentOfPnlAndCannotBeChangedOrRemovedByAnotherEditor() = runTest {
+        val base = RiskFixture()
+        val broker = object : BrokerPlugin by base {
+            override val capabilities = base.capabilities.copy(allowLocalPnlRules = false)
+        }
+        val store = MemorySnapshotStore()
+        val risk = controller(store, base.clock)
+        val cap = AccountOrderLimits(300)
+        assertNotNull(risk.configureOrders(broker, "100", AccountOrderLimits(), RiskFreeze.DAY))
+        assertNotNull(risk.configureOrders(broker, "100", cap, RiskFreeze.WEEK))
+        assertEquals(AccountOrderLimits(), risk.rule(broker, "100").orderLimits)
+        base.onRefresh = { id -> base.pnl(id, 0, "2026-11-11") }
+        assertNull(risk.configureOrders(broker, "100", cap, RiskFreeze.WEEK))
+        val restored = controller(store, base.clock)
+        val until = LocalDate.parse("2026-11-16")
+        assertEquals(until, restored.rule(broker, "100").lotFrozenUntil)
+        assertFalse(restored.frozen(broker, "100"))
+        assertTrue(restored.lotFrozen(broker, "100"))
+        assertNotNull(restored.copyConflict(broker, broker.openSession("100"), follower = false))
+        for (size in listOf(null, 100L, 400L)) {
+            assertNotNull(restored.configureOrders(broker, "100", AccountOrderLimits(size)))
+        }
+        assertNotNull(restored.configureOrders(broker, "100", cap, RiskFreeze.DAY))
+        assertNull(restored.configureOrders(broker, "100", cap.copy(blockedSymbols = setOf("ES"))))
+        assertEquals(until, restored.rule(broker, "100").lotFrozenUntil)
+        assertNull(restored.configureOrders(broker, "200", AccountOrderLimits(500)))
+        base.clock.time = Instant.parse("2026-11-17T15:00:00Z")
+        assertNotNull(restored.configureOrders(broker, "100", AccountOrderLimits()))
+        base.pnl("100", 0, "2026-11-13")
+        assertTrue(restored.lotFrozen(broker, "100"))
+        val monitor = backgroundScope.launch { restored.monitor(BrokerRegistry(listOf(broker))) }
+        base.pnl("100", 0, "2026-11-16")
+        withTimeout(5000) { restored.rules.first { restored.rule(broker, "100").lotFrozenUntil == null } }
+        monitor.cancelAndJoin()
+        base.clock.time = Instant.parse("2026-11-18T15:00:00Z")
+        val next = controller(store, base.clock)
+        assertFalse(next.lotFrozen(broker, "100"))
+        assertEquals(cap.copy(blockedSymbols = setOf("ES")), next.rule(broker, "100").orderLimits)
+        assertNull(next.configureOrders(broker, "100", AccountOrderLimits()))
+    }
+
+    @Test fun lotFreezeUsesExchangeTimeAndDoesNotMakeRithmicPnlRulesAvailable() = runTest {
+        val clock = TestClock(Instant.parse("2026-11-13T18:01:00Z"))
+        val base = RiskFixture(clock, tradingDayPnl = false, login = "rithmic-test")
+        val broker = object : BrokerPlugin by base, BrokerExchangeClock {
+            override val exchangeTimeMs = MutableStateFlow<Long?>(null)
+        }
+        val risk = controller(clock = clock)
+        val cap = AccountOrderLimits(200)
+        assertNotNull(risk.configureOrders(broker, "100", cap, RiskFreeze.DAY))
+        broker.exchangeTimeMs.value = clock.time.toEpochMilliseconds()
+        assertNull(risk.configureOrders(broker, "100", cap, RiskFreeze.DAY))
+        assertEquals(LocalDate.parse("2026-11-16"), risk.rule(broker, "100").lotFrozenUntil)
+        assertNotNull(risk.configure(broker, "100", RiskLimits(100)))
+        clock.time = Instant.parse("2026-11-15T23:05:00Z")
+        assertTrue(risk.lotFrozen(broker, "100"))
+        base.source.market.value = base.source.market.value.copy(connected = false)
+        broker.exchangeTimeMs.value = clock.time.toEpochMilliseconds()
+        assertNotNull(risk.configureOrders(broker, "100", AccountOrderLimits()))
+        base.source.market.value = base.source.market.value.copy(connected = true)
+        risk.checkLotFreeze(broker, "100")
+        assertNull(risk.rule(broker, "100").lotFrozenUntil)
+        assertEquals(cap, risk.rule(broker, "100").orderLimits)
+    }
+
+    @Test fun aGuardCanRetireTheDailyCapDeadlineWithoutThawingTheWeeklyPnlRule() = runTest {
+        val broker = RiskFixture()
+        val store = MemorySnapshotStore()
+        val risk = controller(store, broker.clock)
+        broker.pnl("100", 0, "2026-11-11")
+        assertNull(risk.configure(broker, "100", RiskLimits(200_000_000), RiskFreeze.WEEK))
+        assertNull(risk.configureOrders(broker, "100", AccountOrderLimits(200), RiskFreeze.DAY))
+        broker.pnl("100", 0, "2026-11-12")
+        val session = risk.guard(broker, broker.openSession("100"))
+        assertFalse(session.placeOrder("over", broker.request.copy(lotsHundredths = 300)).accepted)
+        assertNull(risk.rule(broker, "100").lotFrozenUntil)
+        assertTrue(risk.frozen(broker, "100"))
+        broker.clock.time += 3.minutes
+        val restored = controller(store, broker.clock)
+        assertFalse(restored.lotFrozen(broker, "100"))
+        assertNull(restored.configureOrders(broker, "100", AccountOrderLimits()))
+        assertNotNull(restored.configure(broker, "100", null))
+    }
+
+    @Test fun frozenCapChecksWorkingOrdersAndEditsButLeavesExitsAvailable() = runTest {
+        val broker = RiskFixture()
+        val risk = controller(clock = broker.clock)
+        broker.pnl("100", 0)
+        val session = risk.guard(broker, broker.openSession("100"))
+        assertNull(risk.configureOrders(broker, "100", AccountOrderLimits(300), RiskFreeze.DAY))
+        val orders = listOf(riskOrder("entry", Side.BUY, OrderKind.LIMIT, 200, 548_000, filled = 100))
+        broker.hold("100", listOf(riskPosition(Side.BUY, 200)), orders)
+        assertFalse(session.placeOrder("over", broker.request).accepted)
+        assertFalse(session.changeOrder("more", "entry", 1, 548_000, 300).accepted)
+        assertFalse(session.placeOrder("other", broker.request.copy(symbol = "OTHRZ6")).accepted)
+        assertTrue(broker.events.isEmpty())
+        assertTrue(session.placeOrder("reduce", sell).accepted)
+        assertTrue(session.cancelOrder("cancel", "entry").accepted)
+        assertTrue(session.closePosition("exit", "held").accepted)
+        assertTrue(session.placeOrder("within", broker.request.copy(lotsHundredths = 300)).accepted)
+    }
+
     @Test fun theFreezeFollowsTheBrokerTradingDayAndNotTheDeviceClock() = runTest {
         // Monday 08:00 in Beijing is Sunday 18:00 in Chicago: the calendar there still says Sunday the 15th, while the
         // broker already trades Monday's session.

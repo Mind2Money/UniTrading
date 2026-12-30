@@ -91,6 +91,9 @@ private fun populate(addLabels: (String) -> Unit) {
 请输入有效的余额降幅|Enter a valid balance drop amount
 请输入有效的冷静时长|Enter a valid cooldown duration
 硬冻结期间无法修改或停用冷静期|You cannot edit or disable an active hard freeze
+硬冻结前请先设置最大持仓|Set a position cap before freezing
+最大持仓已硬冻结，到期前无法修改或停用|The position cap cannot be changed or disabled until the hard freeze expires
+该登录无法核实交易日，暂不能冻结最大持仓|This login cannot verify the trading day to freeze the position cap
 预估盈亏|Est. P&L
 添加止损|Add stop
 添加止盈|Add target
@@ -1808,6 +1811,8 @@ SL 盈亏|SL P/L
 文件中的 UTF-16 文本不完整|Incomplete UTF-16 text
 文件头或月度索引无效|Invalid header or month index
 文字|Text
+文本框|Text box
+锚定文字|Anchored text
 文字颜色|Text color
 文本和注释|Text and notes
 斐波那契|Fibonacci

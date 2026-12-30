@@ -405,6 +405,7 @@ class ChartDrawings internal constructor(
     internal var hoveredId by mutableStateOf<String?>(null); private set
     internal var overCaption by mutableStateOf(false); private set
     internal var draft by mutableStateOf<Drawing?>(null); private set
+    private var textSeed: Drawing? = null
     /** The result of the last measurement, shown until the next click. */
     internal var measured by mutableStateOf<Drawing?>(null); private set
     internal var zoomBox by mutableStateOf<Rect?>(null); private set
@@ -413,6 +414,9 @@ class ChartDrawings internal constructor(
     // A separate session identity prevents a stale focus/disposal callback saving into the next field.
     internal class TextEdit(val source: Drawing, val isNew: Boolean, val cell: DrawingCell? = null) {
         val initialText: String = if (cell == null) source.text else source.table[cell.row][cell.column]
+        // Keep an in-editor resize in the same transaction as the text, including Escape.
+        var resizedWidth by mutableStateOf<Double?>(null)
+        fun resized(d: Drawing) = resizedWidth?.let { d.withTextWidth(it) } ?: d
     }
     internal var inlineText by mutableStateOf<TextEdit?>(null); private set
     private class TextTap(val id: String, val start: Offset, val cell: DrawingCell?)
@@ -542,6 +546,7 @@ class ChartDrawings internal constructor(
         clearLineLock()
         pasting = emptyList(); pastePoint = null; snapHint = null; captionHint = null
         draft = null
+        textSeed = null
         placed = 0
         freehand = false
         tool = null
@@ -772,19 +777,22 @@ class ChartDrawings internal constructor(
         if (inlineText !== edit) return
         inlineText = null
         val source = edit.source
-        if (text == null || (text.isBlank() && (edit.isNew || source.tool == DrawingTool.TEXT))) return
+        if (text == null || (text.isBlank() && (edit.isNew || source.tool.isTextBlock))) return
         if (edit.isNew) {
             if (drawings.size >= MAX_DRAWINGS_PER_SYMBOL) { notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"; return }
-            commit(drawings + source.copy(text = text))
+            commit(drawings + edit.resized(source).copy(text = text))
             select(source.id)
             return
         }
-        if (text == edit.initialText || lockDrawings) return
+        if (lockDrawings || text == edit.initialText && edit.resizedWidth == null) return
         // Do not replace another chart's changes, or resurrect a removed drawing.
         val current = drawings.firstOrNull { it.id == source.id && it.tool == source.tool && !it.locked } ?: return
         val cell = edit.cell
         if (cell == null) {
-            if (current.text == edit.initialText) update(current.copy(text = text))
+            if (current.text == edit.initialText) {
+                val target = if (current.textWidth == source.textWidth) edit.resized(current) else current
+                update(target.copy(text = text))
+            }
         } else {
             if (current.table.getOrNull(cell.row)?.getOrNull(cell.column) != edit.initialText) return
             val rows = current.table.toMutableList()
@@ -869,7 +877,7 @@ class ChartDrawings internal constructor(
                 editingText = active != null, editingCell = active?.cell)
         }
         scenes = built
-        val pending = edit?.takeIf { it.isNew && it.source.tool != DrawingTool.TEXT }?.source
+        val pending = edit?.takeIf { it.isNew && !it.source.tool.isTextBlock }?.source
         val transient = draft ?: measured ?: pending
         val preview = pastePoint?.let { point -> placedCopies(point, ctx).map { buildScene(it, ctx) } }.orEmpty()
         return DrawingFrame(built, selectedId, hoveredId, images,
@@ -880,6 +888,8 @@ class ChartDrawings internal constructor(
     internal fun hitAt(point: Offset, tolerance: Float, handleTolerance: Float): DrawingHit? {
         listOfNotNull(selectedId, hoveredId).distinct().forEach { id ->
             val scene = scenes.firstOrNull { it.drawing.id == id } ?: return@forEach
+            // A text frame only advertises its width grip when selected.
+            if (scene.drawing.tool.isTextBlock && (id != selectedId || scene.drawing.locked || lockDrawings)) return@forEach
             scene.handleAt(point, handleTolerance)?.let { return DrawingHit.Grab(scene.drawing, it.id) }
             if (scene.positionEntryAt(point, tolerance)) return DrawingHit.Grab(scene.drawing, POSITION_ENTRY_LINE)
         }
@@ -938,6 +948,8 @@ class ChartDrawings internal constructor(
             val y = ctx.coords.y(first.price)
             fresh = fresh.copy(params = fresh.params + ("screenX" to ((x - plot.left) / plot.width).toDouble()) + ("screenY" to ((y - plot.top) / plot.height).toDouble()))
         }
+        if (value == DrawingTool.ANCHORED_TEXT) fresh = fresh.pinText(downAt, ctx.coords.plot)
+        textSeed = fresh.takeIf { value.isTextBlock }
         draft = fresh
         placed = 1
     }
@@ -947,6 +959,7 @@ class ChartDrawings internal constructor(
         clearLineLock()
         if (trimRubberBand) finished = finished.copy(points = finished.points.take(placed))
         finished = completeAnchors(finished, ctx)
+        textSeed = null
         draft = null
         placed = 0
         freehand = false
@@ -981,6 +994,7 @@ class ChartDrawings internal constructor(
         val cell = scene.cellAt(point)
         if (cell != null) return TextTap(drawing.id, point, cell)
         if (!drawing.tool.hasText) return null
+        if (drawing.tool.isTextBlock && (hit is DrawingHit.Grab || drawing.id != selectedId)) return null
         // Border and resize handles select the rectangle even where a long caption reaches the edge.
         if (drawing.tool.shapeCaption && hit != null) return null
         if (drawing.tool.lineCaption) {
@@ -1024,13 +1038,14 @@ class ChartDrawings internal constructor(
         val armed = tool
         if (armed != null) {
             val current = draft
-            val anchor = anchorAt(point, ctx, info, indicatorValues, snapToBar = armed.anchors != FREEHAND, drawing = current)
+            val anchor = if (armed.isTextBlock) ctx.coords.pointAt(point, snapToBar = false)
+                else anchorAt(point, ctx, info, indicatorValues, snapToBar = armed.anchors != FREEHAND, drawing = current)
             downAt = point
             when {
                 armed.anchors == FREEHAND -> { startDraft(armed, anchor, ctx); freehand = true }
                 current == null -> {
                     startDraft(armed, anchor, ctx)
-                    if (armed.anchors == 1) finishDraft(ctx, trimRubberBand = false)
+                    if (armed.anchors == 1 && !armed.isTextBlock) finishDraft(ctx, trimRubberBand = false)
                 }
                 armed.anchors == OPEN_ANCHORS -> {
                     val doubleClick = info.uptimeMs - lastClickMs < DOUBLE_CLICK_MS && distance(point, lastClickAt) < 8f * ctx.density
@@ -1090,7 +1105,7 @@ class ChartDrawings internal constructor(
         textTap = pendingTap(info, ctx, hit)
         if (info.touch && hit is DrawingHit.Body && hit.drawing.id != selectedId) { touchCandidate = hit.drawing.id; downAt = point; return false }
         val positionHandle = hit is DrawingHit.Grab && hit.drawing.tool.isPosition
-        val doubleClick = !positionHandle && info.uptimeMs - lastClickMs < DOUBLE_CLICK_MS && lastClickDrawing == hit.drawing.id
+        val doubleClick = !positionHandle && !(hit is DrawingHit.Grab && hit.drawing.tool.isTextBlock) && info.uptimeMs - lastClickMs < DOUBLE_CLICK_MS && lastClickDrawing == hit.drawing.id
         lastClickMs = info.uptimeMs
         lastClickDrawing = hit.drawing.id.takeUnless { positionHandle }
         val currentSelection = selection
@@ -1139,6 +1154,10 @@ class ChartDrawings internal constructor(
         val armed = tool
         val current = draft
         if (armed != null && current != null) {
+            textSeed?.let { seed ->
+                if (info.pressed) draft = seed.dragTextBox(downAt, point, ctx)
+                return info.pressed
+            }
             if (freehand) {
                 val anchor = ctx.coords.pointAt(point, snapToBar = false)
                 val last = ctx.coords.offset(current.points.last())
@@ -1148,7 +1167,7 @@ class ChartDrawings internal constructor(
             updateRubberBand(anchorAt(point, ctx, info, indicatorValues, drawing = current))
             return info.pressed
         }
-        if (armed != null && current == null && !info.pressed && armed.anchors != FREEHAND && ctx.coords.plot.contains(point)) {
+        if (armed != null && current == null && !info.pressed && !armed.isTextBlock && armed.anchors != FREEHAND && ctx.coords.plot.contains(point)) {
             anchorAt(point, ctx, info, indicatorValues)
         }
         val original = dragOriginal ?: return false
@@ -1156,7 +1175,10 @@ class ChartDrawings internal constructor(
         dragMoved = true
         cancelTextTap()
         val handle = dragHandle
-        if (handle != null) {
+        if (original.tool.isTextBlock && handle == TEXT_RESIZE) {
+            val start = original.textBounds(ctx, original.captionFor(ctx)).box
+            replace(original.withTextWidth(textResizeWidth(start, point.x - dragStart.x, ctx)))
+        } else if (handle != null) {
             val target = if (original.tool.isPosition && original.points.size >= 4 && (handle in 0..1 || handle == POSITION_ENTRY_LINE)) {
                 val x = if (handle in 0..1) ctx.coords.x(original.points[handle]) + point.x - dragStart.x else point.x
                 Offset(x, ctx.coords.y(original.points[0].price) + point.y - dragStart.y)
@@ -1202,6 +1224,11 @@ class ChartDrawings internal constructor(
         val armed = tool
         val current = draft
         if (armed != null && current != null) {
+            textSeed?.let { seed ->
+                draft = seed.dragTextBox(downAt, point, ctx)
+                finishDraft(ctx, trimRubberBand = false)
+                return true
+            }
             if (freehand) { finishDraft(ctx, trimRubberBand = false); return true }
             // Press, drag, release draws the first two anchors in one motion.
             if (placed == 1 && armed.anchors == 2 && distance(point, downAt) > 6f * ctx.density) {
@@ -1212,7 +1239,7 @@ class ChartDrawings internal constructor(
             return true
         }
         if (dragOriginal == null) return finishTap(tap, info, ctx)
-        if (dragMoved && linePointer != null) pointerMove(info, ctx, indicatorValues)
+        if (dragMoved && (linePointer != null || dragOriginal?.tool?.isTextBlock == true)) pointerMove(info, ctx, indicatorValues)
         clearLineLock()
         val before = dragBefore
         val moved = dragMoved

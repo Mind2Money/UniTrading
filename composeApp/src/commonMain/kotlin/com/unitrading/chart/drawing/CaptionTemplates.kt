@@ -28,6 +28,7 @@ internal data class CaptionTemplate(
     val width: Float = 2f,
     val dash: DrawingDash = DrawingDash.SOLID,
     val favorite: Boolean = false,
+    val paragraph: DrawingParagraph = DrawingParagraph(),
 ) {
     fun valid() = name.isNotBlank() && name == name.trim() && name.length <= 48 && name.none { it.isISOControl() } &&
         text.isNotBlank() && text.length <= 1024 && size in 8..72 && width in 1f..8f &&
@@ -40,7 +41,7 @@ internal data class CaptionTemplate(
         if (mode == CaptionMode.CONTENT) return d.copy(text = text)
         val rectangle = d.tool == DrawingTool.RECTANGLE
         val format = d.style.copy(
-            textColor = color, fontSize = size, bold = bold, italic = italic,
+            textColor = color, fontSize = size, bold = bold, italic = italic, paragraph = paragraph,
             rayCaptionSlot = if (d.tool.lineCaption) slot else d.style.rayCaptionSlot,
             captionSlot = if (rectangle) slot ?: 4 else d.style.captionSlot,
             captionInset = if (rectangle) gap ?: d.style.captionInset else d.style.captionInset,
@@ -66,7 +67,7 @@ internal data class CaptionTemplate(
             return CaptionTemplate(d.text.lineSequence().first().trim().take(48), d.text, s.textColor ?: s.color,
                 if (rectangle) s.captionSlot else s.rayCaptionSlot,
                 if (rectangle) s.captionInset else if (CAPTION_GAP in d.params) d.captionGap else null,
-                s.fontSize, s.bold, s.italic, s.color, s.width, s.dash)
+                s.fontSize, s.bold, s.italic, s.color, s.width, s.dash, paragraph = s.paragraph)
         }
     }
 }
