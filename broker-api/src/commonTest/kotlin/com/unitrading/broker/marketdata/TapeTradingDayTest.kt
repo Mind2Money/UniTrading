@@ -202,6 +202,111 @@ class TapeTradingDayTest {
         assertTrue(frames.last().added.isEmpty())
     }
 
+    @Test fun failedChartSurvivesDisconnectButItsPreviewCannotBecomeATrustedPrefix() = runTest {
+        val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
+        var at = open + 360 * 60_000L
+        val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { at }) {}
+        feed.connected()
+        val chart = mutableListOf<TradeBatch>()
+        val atomic = mutableListOf<TradeBatch>()
+        val original = List(1_071) { print(open + it * 20_000L, it.toLong()) }
+        val tail = List(9) { print(open + (1071L + it) * 20_000L, 1071L + it) }
+        backgroundScope.launch { feed.chartTrades(mes.symbol).toList(chart) }
+        runCurrent()
+        val first = feed.current(mes.symbol)!!
+        first.expectHistory()
+        first.offerHistory { TradePacket(original) }
+        first.finishHistory(TapeReplayStatus.TIMEOUT)
+        advanceTimeBy(160)
+        feed.disconnected()
+        runCurrent()
+        assertEquals(TapeStatus.DISCONNECTED, chart.last().status)
+        assertEquals(1071, chart.last().added.size)
+        assertTrue(chart.last().gap)
+        feed.connected()
+        backgroundScope.launch { feed.trades(mes.symbol).toList(atomic) }
+        runCurrent()
+        val second = feed.current(mes.symbol)!!
+        assertEquals(open, second.historyFromMs)
+        second.expectHistory()
+        second.offer { TradePacket(tail) }
+        second.finishHistory(TapeReplayStatus.TIMEOUT)
+        advanceTimeBy(180)
+        assertEquals(1080, chart.last().added.size)
+        assertTrue(chart.last().gap)
+        assertEquals(tail, atomic.last().added.map { it.trade })
+        assertTrue(feed.diagnosticLog().contains("TIMEOUT"))
+        second.expectHistory()
+        second.offerHistory { TradePacket(original) }
+        second.finishHistory()
+        advanceTimeBy(180)
+        assertEquals(original + tail, chart.last().added.map { it.trade })
+        assertEquals(atomic.last(), chart.last())
+        assertFalse(chart.last().gap)
+        feed.disconnected()
+        runCurrent()
+        at += 86_400_000
+        advanceTimeBy(1200)
+        assertTrue(chart.last().added.isEmpty())
+    }
+
+    @Test fun onlyDecodedRangesSkipReplayAndIdenticalAnonymousPrintsStayDistinct() = runTest {
+        val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
+        val feed = SharedTradeFeed(MarketProvider.RITHMIC, backgroundScope, catalog, now = { open + 200_000 }) {}
+        val chart = mutableListOf<TradeBatch>()
+        feed.connected()
+        backgroundScope.launch { feed.chartTrades(mes.symbol).toList(chart) }
+        runCurrent()
+        val a = print(open + 51_000, 3).copy(tradeId = null)
+        val b = print(open + 121_000, 4).copy(tradeId = null)
+        val first = feed.current(mes.symbol)!!
+        first.expectHistory()
+        first.sendHistoryPage(open + 50_000, open + 70_000) { TradePacket(listOf(a, a)) }
+        first.offerHistoryPage(open + 70_000, open + 80_000) { TradePacket(listOf(a.copy(timeMs = open + 78_000))) }
+        first.offer { TradePacket(listOf(b, b)) }
+        first.finishHistory(TapeReplayStatus.TIMEOUT)
+        advanceTimeBy(210)
+        feed.connected()
+        runCurrent()
+        val second = feed.current(mes.symbol)!!
+        assertEquals(listOf(open until open + 50_000, open + 80_000 until open + 200_000),
+            second.missingHistory(open, open + 200_000))
+        assertEquals(5, chart.last().added.size)
+        second.expectHistory()
+        second.sendHistory { TradePacket(listOf(a, a, b, b)) }
+        advanceTimeBy(160)
+        assertEquals(5, chart.last().added.size)
+        assertTrue(chart.last().gap)
+        second.finishHistory()
+        advanceTimeBy(160)
+        assertEquals(5, chart.last().added.size)
+        assertFalse(chart.last().gap)
+        assertEquals(2, chart.last().added.count { it.trade == a })
+        assertEquals(2, chart.last().added.count { it.trade == b })
+    }
+
+    @Test fun anExplicitReloadCannotResurrectAnIncompleteChart() = runTest {
+        val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
+        val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { open + 50_000 }) {}
+        val chart = mutableListOf<TradeBatch>()
+        feed.connected()
+        backgroundScope.launch { feed.chartTrades(mes.symbol).toList(chart) }
+        runCurrent()
+        val stream = feed.current(mes.symbol)!!
+        stream.expectHistory()
+        stream.offerHistoryPage(open, open + 20_000) { TradePacket(listOf(print(open + 1, 7)), incomplete = true) }
+        stream.finishHistory(TapeReplayStatus.INVALID)
+        advanceTimeBy(160)
+        feed.connected()
+        runCurrent()
+        assertTrue(feed.current(mes.symbol)!!.recoveredRanges.isEmpty())
+        assertTrue(chart.last().gap)
+        feed.current(mes.symbol)!!.reloadFromOpen()
+        runCurrent()
+        assertTrue(chart.last().added.isEmpty())
+        assertEquals(open, feed.current(mes.symbol)!!.historyFromMs)
+    }
+
     @Test fun delayedAndFailedReplaysNeverCacheAnIncompletePrefix() = runTest {
         val catalog = MutableStateFlow(BrokerCatalog(listOf(mes), emptyList()))
         val feed = SharedTradeFeed(MarketProvider.TRADOVATE, backgroundScope, catalog, now = { open + 20_000 }) {}

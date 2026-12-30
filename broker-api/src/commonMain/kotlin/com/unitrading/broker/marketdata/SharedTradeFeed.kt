@@ -61,12 +61,19 @@ class SharedTradeFeed(
     // Owned by this broker instance. No ticker stays subscribed for an idle contract.
     // Transfer the complete window on close/open instead of copying a full trading day.
     private val idle = mutableMapOf<String, TradeWindow>()
+    private val partial = linkedMapOf<String, TapePreview>()
+    private val events = TapeEvents(provider)
+    fun diagnosticLog(): String = events.report()
     private var cleanup: Job? = null
 
     private fun retain(window: TradeWindow) {
         val instrument = window.contract.instrument
         if (window.intervals != tapeTradingIntervals(instrument, now(), hours(instrument.symbol))) return
         idle[instrument.symbol] = window
+        scheduleCleanup()
+    }
+
+    private fun scheduleCleanup() {
         if (cleanup != null) return
         cleanup = scope.launch {
             while (isActive) {
@@ -76,7 +83,10 @@ class SharedTradeFeed(
                     idle.entries.removeAll { (name, cached) ->
                         cached.intervals != tapeTradingIntervals(cached.contract.instrument, at, hours(name))
                     }
-                    if (idle.isEmpty()) {
+                    partial.entries.removeAll { (name, cached) ->
+                        cached.route != diskRoute || cached.intervals != tapeTradingIntervals(cached.key.instrument, at, hours(name))
+                    }
+                    if (idle.isEmpty() && partial.isEmpty()) {
                         cleanup = null
                         return@launch
                     }
@@ -111,6 +121,23 @@ class SharedTradeFeed(
             connection to instrument
         }.distinctUntilChanged().flatMapLatest { (connection, instrument) ->
             when {
+                connection == null && preview && instrument != null -> days(instrument).map { intervals ->
+                    // Keep the last picture while offline. It expires at a trading-day
+                    // boundary even without a tick, and never feeds ordinary consumers.
+                    lock.withLock {
+                        val saved = partial[instrument.symbol]?.takeIf {
+                            it.key.instrument == instrument && it.intervals == intervals && it.route == diskRoute
+                        }
+                        val complete = idle[instrument.symbol]?.takeIf {
+                            it.contract.instrument == instrument && it.intervals == intervals
+                        }
+                        when {
+                            saved != null -> TradeBatch(saved.key, TapeStatus.DISCONNECTED, added = saved.rows, gap = true)
+                            complete != null -> complete.snapshot().copy(status = TapeStatus.DISCONNECTED, gap = true)
+                            else -> TradeBatch(null, TapeStatus.DISCONNECTED)
+                        }
+                    }
+                }
                 connection == null -> flowOf(TradeBatch(null, TapeStatus.DISCONNECTED))
                 instrument == null -> flowOf(TradeBatch(null, TapeStatus.WAITING_FOR_CONTRACT))
                 else -> days(instrument).flatMapLatest { intervals ->
@@ -166,7 +193,14 @@ class SharedTradeFeed(
                     it.contract.instrument == key.instrument && it.intervals == intervals && it.throughMs <= now()
                 }
                 val prior = if (restart || existing?.invalidated == true) null else cached ?: restored?.takeIf { it.throughMs <= now() && key.tradingDay.contains(now()) }
-                val fresh = TradeStream(key, scope, intervals, prior)
+                val previewCache = partial.remove(name)?.takeIf {
+                    !restart && existing?.invalidated != true && it.route == diskRoute &&
+                        it.key.instrument == key.instrument && it.intervals == intervals &&
+                        it.key.tradingDay == key.tradingDay && it.rows.last().trade.timeMs <= now() &&
+                        it.confirmed.all { range -> range.last <= now() }
+                }
+                val fresh = TradeStream(key, scope, intervals, prior, previewCache, events, diskRoute)
+                events.add(name, "subscribe from=${fresh.historyFromMs} preview=${previewCache?.rows?.size ?: 0} ranges=${fresh.recoveredRanges.size}")
                 if (disk != null) fresh.recordTo(disk)
                 registry.value = registry.value + (name to fresh)
                 onDemandChanged()
@@ -181,7 +215,16 @@ class SharedTradeFeed(
                     if (--stream.readers == 0) {
                         val cache = stream.closeAndDetach()
                         if (registry.value[name] === stream) {
-                            if (!stream.invalidated && cache != null) retain(cache)
+                            when {
+                                stream.invalidated -> partial.remove(name)
+                                cache != null -> retain(cache)
+                                else -> stream.detachPreview()?.let { saved ->
+                                    partial[name] = saved
+                                    while (partial.size > 4) partial.remove(partial.keys.first())
+                                    scheduleCleanup()
+                                }
+                            }
+                            events.add(name, "release status=${stream.replayStatus.value} complete=${cache != null} preview=${partial[name]?.rows?.size ?: 0}")
                             registry.value = registry.value - name
                             onDemandChanged()
                         }
@@ -205,11 +248,14 @@ class TradeStream internal constructor(
     private val scope: CoroutineScope,
     val historyIntervals: List<CmeElectronicSession> = listOf(contract.tradingDay),
     cache: TradeWindow? = null,
+    private var previewCache: TapePreview? = null,
+    private val events: TapeEvents? = null,
+    private val route: String? = null,
 ) : TapeReplay {
     private companion object { const val QUEUE_SIZE = 4096 }
 
     private sealed interface Input {
-        class Packet(val decode: () -> TradePacket) : Input
+        class Packet(val decode: () -> TradePacket, val coverage: LongRange? = null) : Input
         class End(val status: TapeReplayStatus) : Input
     }
 
@@ -217,7 +263,42 @@ class TradeStream internal constructor(
     val historyFromMs = cache?.throughMs?.plus(1) ?: contract.tradingDay.openMs
     private val window = cache?.apply { resume(this@TradeStream.contract) }
         ?: TradeWindow(contract, capacity = null, intervals = historyIntervals)
-    private val replay = MutableStateFlow(if (cache != null) TapeReplayStatus.LOADING else null)
+    // A confirmed slice strictly inside the day does not advance historyFromMs.
+    // The adapter still needs both the earlier and the later missing ranges.
+    val recoveredRanges = previewCache?.confirmed.orEmpty().mapNotNull {
+        (maxOf(it.first, historyFromMs)..it.last).takeUnless { part -> part.isEmpty() }
+    }
+    private var coverage = if (cache == null) recoveredRanges else
+        recoveredRanges.withCoverage(contract.tradingDay.openMs until historyFromMs)
+
+    /** Oldest first. Callers page backwards within each missing half-open interval. */
+    fun missingHistory(start: Long, end: Long): List<LongRange> = buildList {
+        var at = maxOf(start, historyFromMs)
+        for (cached in recoveredRanges) {
+            if (cached.first >= end) break
+            if (at < cached.first) add(at until cached.first)
+            at = maxOf(at, cached.last + 1)
+        }
+        if (at < end) add(at until end)
+    }
+    private var chartObserved = previewCache != null
+    private val restoring = cache != null || previewCache != null
+    init {
+        val saved = previewCache
+        if (saved != null && (cache != null || recoveredRanges.isNotEmpty())) {
+            // Avoid keeping a second full day alive for a few unconfirmed tail prints.
+            val trusted = mutableListOf<MarketTrade>()
+            val pending = mutableListOf<TapePrint>()
+            for (p in saved.rows) {
+                if (p.trade.timeMs < historyFromMs) continue
+                if (p.sequence > 0 && recoveredRanges.any { p.trade.timeMs in it }) trusted.add(p.trade)
+                else pending.add(p)
+            }
+            window.accept(trusted, TapeStatus.SUBSCRIBING)
+            previewCache = TapePreview(contract, historyIntervals, pending, recoveredRanges, route)
+        }
+    }
+    private val replay = MutableStateFlow(if (restoring) TapeReplayStatus.LOADING else null)
     override val replayStatus = replay.asStateFlow()
     private val progress = MutableStateFlow<TapeReplayProgress?>(null)
     override val replayProgress = progress.asStateFlow()
@@ -243,7 +324,7 @@ class TradeStream internal constructor(
         if (invalidate.compareAndSet(false, true)) revision.update { it + 1 }
     }
     private var last = TradeBatch(contract, TapeStatus.SUBSCRIBING)
-    private var staged = cache != null
+    private var staged = restoring
     private var recorder: TapeRecorder? = null
     internal fun recordTo(store: TapeArchive) {
         recorder = TapeRecorder(store, contract, historyIntervals, scope)
@@ -276,16 +357,26 @@ class TradeStream internal constructor(
             var state = TapeStatus.LIVE
             var event = first
             var endState: TapeReplayStatus? = null
+            var nextCoverage = coverage
             for (packet in 0 until QUEUE_SIZE) {
                 val next = event
                 if (next is Input.End) {
                     endState = next.status
                     break
                 }
-                val data = try { (next as Input.Packet).decode() } catch (_: IllegalArgumentException) {
+                val item = next as Input.Packet
+                val data = try { item.decode() } catch (_: IllegalArgumentException) {
                     TradePacket(incomplete = true)
                 }
-                for (trade in data.trades) if (trade.timeMs >= historyFromMs) trades.add(trade)
+                // Recovered milliseconds are immutable. Anonymous prints at the
+                // seam may otherwise be delivered a second time by either leg.
+                for (trade in data.trades) if (trade.timeMs >= historyFromMs &&
+                    recoveredRanges.none { trade.timeMs in it }) trades.add(trade)
+                item.coverage?.let { range ->
+                    if (!data.incomplete && data.trades.any { it.timeMs in range }) {
+                        nextCoverage = nextCoverage.withCoverage(range)
+                    }
+                }
                 incomplete = incomplete || data.incomplete
                 state = data.status
                 if (trades.size >= TAPE_CAPACITY || packet == QUEUE_SIZE - 1) break
@@ -311,6 +402,8 @@ class TradeStream internal constructor(
                 }
                 offset = end
             } while (offset < trades.size)
+            // Publish coverage only after every chunk has entered the window.
+            if (!incomplete) coverage = nextCoverage
             if (endState != null) complete(endState)
         }
     }
@@ -341,6 +434,17 @@ class TradeStream internal constructor(
         input.send(Input.Packet(decode))
     }
 
+    /** A complete, exclusive-ended exchange response. Never call for a partial decode. */
+    fun offerHistoryPage(start: Long, end: Long, decode: () -> TradePacket) {
+        receivedHistory.value = true
+        enqueue(Input.Packet(decode, start until end))
+    }
+
+    suspend fun sendHistoryPage(start: Long, end: Long, decode: () -> TradePacket) {
+        receivedHistory.value = true
+        input.send(Input.Packet(decode, start until end))
+    }
+
     /** Completion is queued BEHIND the last page, including the final chunk of a large packet. */
     fun finishHistory(status: TapeReplayStatus = TapeReplayStatus.FINISHED) {
         require(status == TapeReplayStatus.FINISHED || status.canRetry)
@@ -360,7 +464,10 @@ class TradeStream internal constructor(
 
     private suspend fun complete(status: TapeReplayStatus) {
         lock.withLock {
-            val changed = historyGap != status.canRetry
+            val restored = previewCache != null && status == TapeReplayStatus.FINISHED && window.cacheable && !overflow.value
+            if (restored) previewCache = null
+            val changed = historyGap != status.canRetry || restored
+            events?.add(contract.instrument.symbol, "history=$status from=${progress.value?.fromMs} accepted=${progress.value?.trades ?: 0}")
             historyGap = status.canRetry
             if (staged || changed) publishSnapshot()
             replay.value = status
@@ -372,7 +479,10 @@ class TradeStream internal constructor(
 
     override fun retryReplay() {
         val failed = replay.value?.takeIf { it.canRetry } ?: return
-        if (replay.compareAndSet(failed, TapeReplayStatus.RETRYING)) retry.trySend(Unit)
+        if (replay.compareAndSet(failed, TapeReplayStatus.RETRYING)) {
+            events?.add(contract.instrument.symbol, "manual retry after=$failed")
+            retry.trySend(Unit)
+        }
     }
 
     /** One coroutine owns the cursor. Closing the last view releases a suspended retry. */
@@ -381,6 +491,10 @@ class TradeStream internal constructor(
     fun unavailable() {
         offer { TradePacket(status = TapeStatus.UNAVAILABLE) }
         if (loading()) finishHistory(TapeReplayStatus.FAILED)
+    }
+
+    fun noteAutomaticRetry(reason: TapeReplayStatus) {
+        events?.add(contract.instrument.symbol, "automatic retry after=$reason")
     }
 
     internal fun updates(): Flow<TradeBatch> = updates(preview = false)
@@ -401,10 +515,29 @@ class TradeStream internal constructor(
                     else -> window.snapshot()
                 }
                 seen = current
-                if (historyGap) batch.copy(gap = true) else batch
+                if (preview && !chartObserved) chartObserved = true
+                val carry = previewCache.takeIf { preview }
+                when {
+                    carry != null && batch.reset -> carry.combine(batch)
+                    carry != null && carry.rows.isNotEmpty() && batch.added.any {
+                        it.trade.timeMs in carry.rows.first().trade.timeMs..carry.rows.last().trade.timeMs
+                    } -> carry.combine(window.snapshot())
+                    carry != null || historyGap -> batch.copy(gap = true)
+                    else -> batch
+                }
             }
             emit(update)
         }
+    }
+
+    /** Called under the feed lock after the worker stops. Stale data is chart-only. */
+    internal fun detachPreview(): TapePreview? {
+        if (!chartObserved || invalidated) return null
+        val raw = window.snapshot()
+        val snapshot = previewCache?.combine(raw) ?: raw
+        if (snapshot.added.isEmpty()) return null
+        val verified = if (window.cacheable && !overflow.value && !raw.truncated) coverage else emptyList()
+        return TapePreview(contract, historyIntervals, snapshot.added, verified, route)
     }
 
     internal suspend fun closeAndDetach(): TradeWindow? {

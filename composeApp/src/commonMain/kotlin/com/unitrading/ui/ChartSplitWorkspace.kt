@@ -365,7 +365,10 @@ internal fun ChartSplitWorkspace(
                 else if (onAltSelect?.invoke(id) == true) zoomedPath = path
             }
             Box(Modifier.fillMaxSize().then(frame).clipToBounds().then(gesture).testTag("split-cell-$id")) {
-                key(id) { chart(id, Modifier.fillMaxSize()) }
+                val source = favoriteDrawings.takeIf { layout.count > 1 && !phone && !lockSelection }
+                CompositionLocalProvider(com.unitrading.chart.drawing.LocalSplitDrawingSource provides source) {
+                    key(id) { chart(id, Modifier.fillMaxSize()) }
+                }
                 // While a draft belongs to another symbol, keep this feed visible but
                 // never let a touch retarget the order or start a second ticket.
                 if (lockSelection && !selectedCell) Box(Modifier.matchParentSize()

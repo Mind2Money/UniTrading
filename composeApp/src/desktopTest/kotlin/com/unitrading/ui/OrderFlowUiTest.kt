@@ -620,6 +620,61 @@ class OrderFlowUiTest {
             assertTrue("rsi1" !in runtime.chartPreferences.preferences.value.studyPanesFor("split1").folded)
         }
 
+    @Test fun firstDrawingPressCanTargetAnySplitWithoutFirstSelectingIt() =
+        runDesktopComposeUiTest(width = 1800, height = 1000) {
+            val broker = plugin(MutableStateFlow(snapshot(source.instruments.first())))
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(1800.dp, 1000.dp)) { TradingScreen(runtime) }
+            } }
+            split("TWO_COLUMNS")
+            val left = runtime.drawingsForChart("main")
+            val right = runtime.drawingsForChart("split1")
+            val flow = runtime.drawingsForChart(flowToolsId("split1", "split1"))
+            fun tool(name: String) {
+                val tool = com.unitrading.chart.drawing.DrawingTool.valueOf(name)
+                runOnIdle { if (!left.isFavorite(tool)) left.toggleFavorite(tool) }
+                loaded("favorite-$name")
+                onNodeWithTag("favorite-$name").performClick()
+                waitForIdle()
+            }
+            fun place(id: String, x: Float = .37f, y: Float = .41f) {
+                val plot = if (id == "flow") onNodeWithTag("flow-bubble-plot") else
+                    onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("chart-view-$id")))
+                plot.performMouseInput { click(Offset(width * x, height * y)) }
+                waitForIdle()
+            }
+            loaded("chart-view-split1")
+            place("main")
+            tool("TREND_LINE")
+            place("split1")
+            assertTrue(left.tool == null && left.drawings.isEmpty() && right.draft != null)
+            place("split1", .62f, .61f)
+            assertEquals("TREND_LINE", right.drawings.single().tool.name)
+            assertTrue(right.tool == null)
+            onNodeWithTag("rail-order-flow").performClick()
+            loaded("flow-bubble-plot")
+            place("main")
+            tool("HORIZONTAL_LINE")
+            place("flow")
+            assertEquals("HORIZONTAL_LINE", flow.drawings.single().tool.name)
+            assertTrue(left.drawings.isEmpty() && right.drawings.size == 1)
+            tool("TREND_LINE")
+            place("main")
+            place("main", .63f, .54f)
+            assertEquals("TREND_LINE", left.drawings.single().tool.name)
+            assertEquals(1, flow.drawings.size)
+            onNodeWithTag("drawing-keep").performClick()
+            tool("HORIZONTAL_LINE")
+            place("flow", .49f, .26f)
+            assertTrue(left.tool == null && flow.tool?.name == "HORIZONTAL_LINE")
+            place("main", .6f, .71f)
+            assertEquals(2, flow.drawings.size)
+            assertEquals(2, left.drawings.size)
+            assertTrue(flow.tool == null && left.tool?.name == "HORIZONTAL_LINE")
+            runOnIdle { left.cancelTool() }
+        }
+
     @Test fun railTogglesOnlySelectedCellAndPlusKeepsTheSplit() =
         runDesktopComposeUiTest(width = 1800, height = 1000) {
             val spec = source.instruments.first()

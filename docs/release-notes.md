@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 分屏绘图时，先从工具栏或收藏栏选择工具，直接在任意图格落笔即可。多点图形由第一笔确定所属图格。开启「继续绘图」后，可以在不同图格连续画图，沿用原有绘图同步设置。
+- 切回标签页或重连时，订单流会保留同一合约、同一交易日已收到的逐笔数据。回补期间提示数据状态，已确认的区间会复用。TDV 历史分页超时后，额度允许时自动重试一次。可在订单流设置中选择「复制订单流诊断日志」。
+
 - 在「设置 → 外观与图表 → 按布局设置」开启「高低点标记」，可在 K 线、气泡图和足迹图中查看可见范围的最高价和最低价。每个图格可单独设置，也可应用到全部已打开图格。
 - 桌面分屏时按住 Alt 并单击图格，可临时放大该图格。再次按住 Alt 单击可恢复原布局。拖动价格轴缩放更快，拖动止盈止损时十字线跟随预览价格。
 - 可关闭图表上的 Pine 日志提示，之后仍能从「Pine 性能」查看日志。
@@ -22,6 +25,9 @@
 - 复制标签页增加持仓偏差、止损覆盖、耗时统计和分级提醒。日志可按账户、合约、日期和成交编号筛选，默认在本机保留 30 天内最近 5000 条。可在设置中导出结构化 CSV。复制交易仍处于测试期，请仅使用模拟账户。
 
 ## English
+
+- Select a drawing tool from the toolbar or favorites and start drawing in any split pane. The first point anchors the drawing to that pane. Keep Drawing lets you move between panes for successive drawings without changing sync settings.
+- Order flow retains available prints for the same contract and trading day across tab changes and reconnects. Recovery reuses confirmed intervals and flags gaps. TDV retries a timed-out history page once when the request budget permits. Use Copy order flow diagnostics in order flow settings to share the recent event log.
 
 - Turn on High and low markers under Layout settings to label the extremes of visible candles, bubbles and footprint bars. Change one pane or apply the setting to all open panes.
 - Alt-click a desktop chart to fill the split workspace. Alt-click again to restore the layout. Dragging the price axis zooms faster, and the crosshair follows the preview price while dragging stops or targets.

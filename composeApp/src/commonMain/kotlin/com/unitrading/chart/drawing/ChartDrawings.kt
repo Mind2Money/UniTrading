@@ -276,9 +276,12 @@ class ChartDrawings internal constructor(
     var magnetIndicators: Boolean
         get() = prefs.magnetIndicators
         set(value) { updatePrefs { it.copy(magnetIndicators = value) } }
+    // A single armed tool can travel between cells. Do not persist the originating
+    // cell's repeat option to the drawing library of the destination.
+    private var armedRepeat by mutableStateOf<Boolean?>(null)
     var keepDrawing: Boolean
-        get() = prefs.keepDrawing
-        set(value) { updatePrefs { it.copy(keepDrawing = value) } }
+        get() = armedRepeat ?: prefs.keepDrawing
+        set(value) { armedRepeat = null; updatePrefs { it.copy(keepDrawing = value) } }
     var valuesTooltip: Boolean
         get() = prefs.valuesTooltip
         set(value) { updatePrefs { it.copy(valuesTooltip = value) } }
@@ -387,6 +390,24 @@ class ChartDrawings internal constructor(
         multiMode = false; extraIds = emptySet(); overlapIds = emptyList()
         tool = value
         ToolGroup.entries.firstOrNull { value in it.tools }?.let { group -> updatePrefs { it.copy(recent = it.recent + (group.name to value)) } }
+    }
+
+    /** Move only an unstarted tool. A second anchor always belongs to the original chart. */
+    internal val transferableTool: DrawingTool?
+        get() = tool?.takeIf { draft == null && inlineText == null && dragOriginal == null && settingsId == null }
+
+    internal fun acceptToolFrom(source: ChartDrawings) {
+        if (source === this || placementActive || dragOriginal != null || inlineText != null ||
+            zooming || settingsId != null) return
+        val requested = source.transferableTool ?: return
+        val repeat = source.keepDrawing
+        cancelTool()
+        extraIds = emptySet()
+        overlapIds = emptyList()
+        if (requested == DrawingTool.ICON) iconGlyph = source.iconGlyph
+        armedRepeat = repeat.takeIf { it != prefs.keepDrawing }
+        tool = requested
+        source.cancelTool()
     }
 
     fun toggleZoom() { multiMode = false; cancelPlacement(); zooming = !zooming }
@@ -550,6 +571,7 @@ class ChartDrawings internal constructor(
         placed = 0
         freehand = false
         tool = null
+        armedRepeat = null
         zoomBox = null
     }
 
@@ -963,9 +985,9 @@ class ChartDrawings internal constructor(
         draft = null
         placed = 0
         freehand = false
-        if (finished.tool == DrawingTool.MEASURE) { measured = finished; tool = null; return }
-        if (drawings.size >= MAX_DRAWINGS_PER_SYMBOL) { tool = null; notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"; return }
-        if (!keepDrawing) tool = null
+        if (finished.tool == DrawingTool.MEASURE) { measured = finished; tool = null; armedRepeat = null; return }
+        if (drawings.size >= MAX_DRAWINGS_PER_SYMBOL) { tool = null; armedRepeat = null; notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"; return }
+        if (!keepDrawing) { tool = null; armedRepeat = null }
         if (finished.tool.promptsForText) {
             inlineText = TextEdit(finished, isNew = true)
             return

@@ -4310,11 +4310,11 @@ class TradovateBroker(
 
     /** A historical-only query has separate IDs and never takes ownership of the live channel.
      * Reuse the ordinary scheduler, budget, stale-request check, and chart cleanup. */
-    private suspend fun earlierTape(socket: TradovateSocket, leg: TradovateTape, before: Long): TradovateTapePage? {
+    private suspend fun earlierTape(socket: TradovateSocket, leg: TradovateTape, from: Long, before: Long): TradovateTapePage? {
         val stream = leg.stream
         val overflow = lock.withLock { earlyChartOverflow }
         val response = requestMarketChart(socket,
-            tradeChartRequest(stream.contract.instrument.symbol, stream.historyFromMs, before),
+            tradeChartRequest(stream.contract.instrument.symbol, from, before),
             priority = { 2 }, optionalTape = stream)
         val key = chartSubscriptionKey(response["historicalId"])
         val ids = listOfNotNull(response["historicalId"] as? JsonPrimitive, response["realtimeId"] as? JsonPrimitive)
@@ -4330,7 +4330,7 @@ class TradovateBroker(
                     return null
                 }
                 registerTapeIds(owned, leg)
-                val next = TradovateTapePage(leg, before, earlyChartOverflow != overflow)
+                val next = TradovateTapePage(leg, before, earlyChartOverflow != overflow, from)
                 tapePages[key] = next
                 drainEarlyCharts()
                 next
@@ -4360,29 +4360,33 @@ class TradovateBroker(
         val stream = leg.stream
         val symbol = stream.contract.instrument.symbol
         fun current() = !stopped && marketSocket === socket && tape.current(symbol) === stream
-        var before = cutoff
+        val gaps = ArrayDeque(stream.missingHistory(stream.historyFromMs, cutoff))
         var total = 0L
-        fun accept(page: TradovateTapePage) {
+        var retryAvailable = true
+        fun accept(page: TradovateTapePage, range: LongRange) {
             val oldest = page.trades.minOf { it.timeMs }
-            check(oldest < before)
-            leg.history(page.trades)
-            before = oldest
+            check(oldest in range)
+            leg.history(page.trades, oldest, range.last + 1)
             total += page.trades.size
-            stream.reportHistory(before, total)
+            stream.reportHistory(oldest, total)
+            // As in the normal day replay, a nonempty page need not have a print
+            // exactly on the lower boundary. Never skip a gap without a response.
+            if (oldest - range.first >= 60_000L) gaps.addFirst(range.first until oldest)
         }
-        if (initial != null && initialId != null && readTapePage(initialId, initial) == TapeReplayStatus.FINISHED)
-            accept(initial)
+        if (initial != null && initialId != null && readTapePage(initialId, initial) == TapeReplayStatus.FINISHED &&
+            gaps.lastOrNull()?.last == cutoff - 1) accept(initial, gaps.removeLast())
         while (current()) {
             var pages = 0
             val outcome = try {
-                // An opening print need not occur at the exact opening millisecond. A page
-                // consisting solely of recent prints is insufficient evidence of a full day.
-                while (current() && before > stream.historyFromMs &&
-                    (total == 0L || before - stream.historyFromMs >= 60_000L)) {
+                // Leave a failed cursor in the queue. An empty live tail cannot
+                // block restoration of older history between cached intervals.
+                while (current() && gaps.isNotEmpty()) {
                     if (++pages > 48) throw TapePageFailure(TapeReplayStatus.FAILED)
-                    val page = earlierTape(socket, leg, before) ?: throw TapePageFailure(TapeReplayStatus.FAILED)
+                    val range = gaps.first()
+                    val page = earlierTape(socket, leg, range.first, range.last + 1)
+                        ?: throw TapePageFailure(TapeReplayStatus.FAILED)
                     if (!current()) return
-                    accept(page)
+                    accept(page, gaps.removeFirst())
                 }
                 TapeReplayStatus.FINISHED
             } catch (error: TapePageFailure) { error.status }
@@ -4391,6 +4395,22 @@ class TradovateBroker(
             catch (_: TradovateRemoteException) { TapeReplayStatus.REJECTED }
             catch (_: Exception) { TapeReplayStatus.FAILED }
             if (!current()) return
+            // Never retry permission denials, bad data, empty replies or a rate limit.
+            // A transient timeout gets a single delayed retry of the same missing page.
+            fun canRetry() = current() && apiBudget.pressure == ApiPressure.NORMAL &&
+                !apiBudget.paused() && apiBudget.permits(BudgetWork.PRELOAD) &&
+                "md/getChart" !in apiUsage.value.routeWaitMs
+            if (outcome == TapeReplayStatus.TIMEOUT && retryAvailable && canRetry()) {
+                retryAvailable = false
+                stream.historyState(TapeReplayStatus.RETRYING)
+                delay(2_000)
+                if (!current()) return
+                if (canRetry()) {
+                    stream.noteAutomaticRetry(outcome)
+                    stream.expectHistory()
+                    continue
+                }
+            }
             stream.finishHistory(outcome)
             if (outcome == TapeReplayStatus.FINISHED || !stream.awaitReplayRetry() || !current()) return
             stream.expectHistory()
@@ -4423,8 +4443,9 @@ class TradovateBroker(
                     earlyChartOverflow
                 }
             } ?: continue
+            val liveFrom = stream.recoveredRanges.lastOrNull()?.let { minOf(now(), it.last + 1) } ?: stream.historyFromMs
             val response = try {
-                requestMarketChart(socket, tradeChartRequest(symbol, stream.historyFromMs), origin = ApiSource.MARKET,
+                requestMarketChart(socket, tradeChartRequest(symbol, liveFrom), origin = ApiSource.MARKET,
                     purpose = ChartPurpose.LIVE_HISTORY, optionalTape = stream)
             } catch (_: TimeoutCancellationException) {
                 stream.unavailable()
@@ -4453,7 +4474,10 @@ class TradovateBroker(
                     val lost = earlyChartOverflow != overflow
                     val before = minOf(stream.contract.tradingDay.closeMs, now() + 1)
                     stream.expectHistory()
-                    val initial = history?.let { TradovateTapePage(leg, before, lost) }
+                    val initial = history?.let {
+                        val start = stream.recoveredRanges.lastOrNull()?.let { range -> range.last + 1 } ?: liveFrom
+                        TradovateTapePage(leg, before, lost, start)
+                    }
                     if (initial == null) retireHistoryLease(live) else tapePages[history] = initial
                     stream.offer { TradePacket(incomplete = lost) }
                     drainEarlyCharts()

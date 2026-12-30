@@ -355,6 +355,7 @@ internal fun OrderFlowPanel(
                     if (!focused) {
                         FlowHeader(controls, data, spec, narrow, veryShort, inlineSummary, onClose, workspace,
                             menu.takeIf { timed && workspace == null }, progress, onNewTab,
+                            (source as? SharedTradeFeed)?.let { feed -> { feed.diagnosticLog() } },
                             (replay as? TradeStream)?.let { stream -> { stream.reloadFromOpen() } }) { replay?.retryReplay() }
                         DividerLine()
                     }
@@ -428,7 +429,8 @@ internal fun FlowStatusBar(value: FlowFooter, modifier: Modifier, tight: Boolean
         FlowText(if (value.tdv) "TDV" else "Rithmic", color = c.Accent, size = 11, strong = true)
         if (progress?.canRetry == true) {
             FlowText(historyLabel(progress).orEmpty(), color = c.Caution, size = 11)
-        } else if (value.incomplete) {
+        }
+        if (value.incomplete) {
             FlowText("数据不完整", color = c.Caution, size = 11)
         }
         if (progress == TapeReplayStatus.LOADING || progress == TapeReplayStatus.RETRYING) {
@@ -488,13 +490,14 @@ private fun Waiting(status: TapeStatus, progress: TapeReplayStatus?, detail: Tap
 private fun FlowHeader(
     s: FlowControls, data: FlowView, spec: Instrument, narrow: Boolean, short: Boolean, inlineSummary: Boolean,
     close: () -> Unit, workspace: OrderFlowWorkspace?, menu: FlowIndicatorMenu?,
-    progress: TapeReplayStatus?, onNewTab: (() -> Unit)?, reload: (() -> Unit)?, retry: () -> Unit,
+    progress: TapeReplayStatus?, onNewTab: (() -> Unit)?, diagnostics: (() -> String)?,
+    reload: (() -> Unit)?, retry: () -> Unit,
 ) {
     val c = TradingColors
     val recovering = progress?.canRetry == true && data.frame.status != TapeStatus.UNAVAILABLE
     val history = historyLabel(progress)
     val status = history ?: when (data.frame.status) {
-        TapeStatus.LIVE -> "实时"
+        TapeStatus.LIVE -> if (data.frame.gap || data.frame.truncated) "数据不完整" else "实时"
         TapeStatus.WAITING_FOR_CONTRACT -> "待确认"
         TapeStatus.DISCONNECTED -> "连接中断"
         TapeStatus.CLOSED -> "休市"
@@ -505,6 +508,7 @@ private fun FlowHeader(
         val tint = when {
             recovering -> c.Caution
             history != null -> c.Accent
+            data.frame.gap || data.frame.truncated -> c.Caution
             data.frame.status == TapeStatus.LIVE -> c.Profit
             else -> c.Muted
         }
@@ -540,7 +544,7 @@ private fun FlowHeader(
             }
         }
         val shelf = workspace?.preferences?.shelf
-        if (settings || shelf != null || reload != null) Box {
+        if (settings || shelf != null || reload != null || diagnostics != null) Box {
             var show by remember(shelf, s.tab) { mutableStateOf(false) }
             var templates by remember(shelf) { mutableStateOf(false) }
             if (templates && shelf != null) FlowTemplateDialog(shelf, s) { templates = false }
@@ -552,7 +556,7 @@ private fun FlowHeader(
                     FlowText(s.tab.title, Modifier.weight(1f), size = 14, strong = true, align = TextAlign.Start)
                     if (shelf != null) ReviewLabel(shelf.product.orEmpty())
                 }
-                if (shelf != null || reload != null) {
+                if (shelf != null || reload != null || diagnostics != null) {
                     if (shelf != null) {
                         val selected = remember(shelf) { runCatching { shelf.shelf().selected }.getOrNull() }
                         WorkspaceMenuItem(text = {
@@ -566,6 +570,16 @@ private fun FlowHeader(
                     if (reload != null) WorkspaceMenuItem(text = { Text("从开盘重新回补", fontSize = 13.sp) },
                         onClick = { show = false; s.frozen = null; reload() }, modifier = Modifier.testTag("flow-reload-open"),
                         trailingIcon = { Icon(AppIcons.Sync, null, Modifier.size(17.dp), c.Muted) })
+                    if (diagnostics != null) {
+                        @Suppress("DEPRECATION")
+                        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                        WorkspaceMenuItem(text = { Text(reviewText("复制订单流诊断日志", "Copy order flow diagnostics"), fontSize = 13.sp) },
+                            onClick = {
+                                val report = "status=${data.frame.status} replay=$progress prints=${data.prints} gap=${data.frame.gap}\n" + diagnostics()
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(report))
+                                show = false
+                            }, modifier = Modifier.testTag("flow-copy-diagnostics"))
+                    }
                     ChartToolDivider()
                 }
                 if (s.tab == FlowTool.DELTA || !settings) {

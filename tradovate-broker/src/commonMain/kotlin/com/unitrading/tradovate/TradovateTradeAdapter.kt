@@ -41,7 +41,7 @@ internal class TradovateTape(val stream: TradeStream, val liveId: String) {
         packet.copy(trades = trades)
     }
 
-    fun history(rows: List<MarketTrade>) = stream.offerHistory {
+    fun history(rows: List<MarketTrade>, start: Long, before: Long) = stream.offerHistoryPage(start, before) {
         val trades = rows.filter { it.tradeId != null || it.timeMs < firstLive }
         trades.maxOfOrNull { it.timeMs }?.let { lastHistory = maxOf(it, lastHistory) }
         TradePacket(trades)
@@ -50,7 +50,8 @@ internal class TradovateTape(val stream: TradeStream, val liveId: String) {
 
 /** Stage a single page until EOH. A malformed or timed-out page can then be replaced safely
  * even on feeds that don't attach trade IDs. No JSON decoding runs under the broker lock. */
-internal class TradovateTapePage(val tape: TradovateTape, private val before: Long, lost: Boolean) {
+internal class TradovateTapePage(val tape: TradovateTape, private val before: Long, lost: Boolean,
+    private val from: Long = tape.stream.historyFromMs) {
     private val stream = tape.stream
     private val rows = mutableListOf<MarketTrade>()
     private var invalid = lost
@@ -74,7 +75,7 @@ internal class TradovateTapePage(val tape: TradovateTape, private val before: Lo
                 catch (_: IllegalArgumentException) { TradePacket(incomplete = true) }
             invalid = invalid || packet.incomplete
             if (!invalid) packet.trades.filterTo(rows) { trade ->
-                trade.timeMs in stream.historyFromMs until before &&
+                trade.timeMs in from until before &&
                     stream.historyIntervals.any { it.contains(trade.timeMs) }
             }
             if (eoh) done.complete(when {
