@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 「继续绘图」改用 ∞ 图标。连续绘制时不再反复弹出编辑栏，跨屏换工具也能保持连续模式。工具栏的测量尺可连续使用，Shift 临时测量仍只生效一次。插入图片可一次撤销，取消选图不留空白对象。
+
 - 分屏绘图时，先从工具栏或收藏栏选择工具，直接在任意图格落笔即可。多点图形由第一笔确定所属图格。开启「继续绘图」后，可以在不同图格连续画图，沿用原有绘图同步设置。
 - 切回标签页或重连时，订单流会保留同一合约、同一交易日已收到的逐笔数据。回补期间提示数据状态，已确认的区间会复用。TDV 历史分页超时后，额度允许时自动重试一次。可在订单流设置中选择「复制订单流诊断日志」。
 
@@ -25,6 +27,8 @@
 - 复制标签页增加持仓偏差、止损覆盖、耗时统计和分级提醒。日志可按账户、合约、日期和成交编号筛选，默认在本机保留 30 天内最近 5000 条。可在设置中导出结构化 CSV。复制交易仍处于测试期，请仅使用模拟账户。
 
 ## English
+
+- Stay in drawing mode uses an ∞ icon. Repeated drawings leave the canvas clear of floating editors, even when switching tools across panes. The ruler can repeat, while Shift still measures once. Inserting an image takes a single undo step and cancelling the picker leaves no placeholder.
 
 - Select a drawing tool from the toolbar or favorites and start drawing in any split pane. The first point anchors the drawing to that pane. Keep Drawing lets you move between panes for successive drawings without changing sync settings.
 - Order flow retains available prints for the same contract and trading day across tab changes and reconnects. Recovery reuses confirmed intervals and flags gaps. TDV retries a timed-out history page once when the request budget permits. Use Copy order flow diagnostics in order flow settings to share the recent event log.
