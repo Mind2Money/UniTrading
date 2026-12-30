@@ -344,6 +344,82 @@ class TradovateTests {
         assertEquals(1, wire.requests.count { it.path == "order/liquidateposition" })
     }
 
+    @Test fun lateCopyStopShrinksAndDoesNotBlockAConfirmedExit() = runTest {
+        val (broker, wire) = ready()
+        val session = broker.openSession("100")
+        wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":-1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        wire.account.entity("order", obj("""{"id":701,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working","timestamp":"$TEST_INSTANT"}"""))
+        wire.account.entity("orderVersion", obj("""{"id":2001,"orderId":701,"orderQty":3,"orderType":"Stop","stopPrice":5510,"text":"UT-P-single"}"""))
+        runCurrent()
+        val frame = session.state.value
+        val p = frame.positions.single()
+        assertTrue(frame.orders.single().isProtection)
+        assertFalse(broker.shrinkCopyProtection("100", p, CopyWriteFence { false }))
+        assertTrue(broker.shrinkCopyProtection("100", p, CopyWriteFence { true }))
+        advanceTimeBy(1500)
+        runCurrent()
+        assertEquals(1L, wire.requests.single { it.path == "order/modifyorder" }.body!!.long("orderQty"))
+        val exit = CopyLiquidation("100", p, frame.orders)
+        assertFalse(broker.market.value.tradingReady)
+        assertFalse(broker.copyReady("100"))
+        assertTrue(broker.copyReady("100", exit))
+        assertFalse(session.closePosition("normal", p.id).accepted)
+        withContext(CopyOrderOrigin + exit + CopyWriteFence { true }) {
+            val result = session.closePosition("copy", p.id)
+            assertTrue(result.accepted, result.message)
+            assertFalse(session.closePosition("again", p.id).accepted)
+        }
+        assertEquals(1, wire.requests.count { it.path == "order/liquidateposition" })
+    }
+
+    @Test fun sameLoginCapacityCheckUsesTheCopyAccountWithoutUnblockingManualOrders() = runTest {
+        val (broker, wire) = ready()
+        wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        val a = broker.openSession("100")
+        val b = broker.openSession("101")
+        wire.failWrite = true
+        assertEquals(CommandOutcome.UNKNOWN, a.closePosition("first", a.state.value.positions.single().id).outcome)
+        wire.failWrite = false
+        wire.capacityCheck = { body ->
+            val qty = body.array("orders").single().long("orderQty")!!
+            obj(if (qty <= 5) """{"rejectReason":"Success"}""" else """{"rejectReason":"MaxPosLimitReached"}""")
+        }
+        val request = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
+        assertNull(b.orderCapacity(request, 500).maximumLotsHundredths)
+        withContext(CopyOrderOrigin) {
+            assertNull(a.orderCapacity(request, 500).maximumLotsHundredths)
+            assertEquals(500L, b.orderCapacity(request, 500).maximumLotsHundredths)
+        }
+        assertFalse(broker.market.value.tradingReady)
+        assertNull(b.orderCapacity(request, 500).maximumLotsHundredths)
+    }
+
+    @Test fun sameLoginUnknownCopyExitDoesNotBlockOtherAccount() = runTest {
+        val (broker, wire) = ready()
+        for (account in 100..101) wire.account.entity("position",
+            obj("""{"id":${800 + account},"accountId":$account,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        val first = broker.openSession("100")
+        val second = broker.openSession("101")
+        val p = first.state.value.positions.single()
+        val q = second.state.value.positions.single()
+        wire.failWrite = true
+        withContext(CopyOrderOrigin + CopyWriteFence { true }) {
+            assertEquals(CommandOutcome.UNKNOWN, first.closePosition("first", p.id).outcome)
+        }
+        wire.failWrite = false
+        assertFalse(broker.market.value.tradingReady)
+        assertFalse(second.closePosition("normal", q.id).accepted)
+        withContext(CopyOrderOrigin + CopyWriteFence { true }) {
+            assertFalse(first.closePosition("duplicate", p.id).accepted)
+            val result = second.closePosition("other", q.id)
+            assertTrue(result.accepted, result.message)
+        }
+        assertEquals(listOf(100L, 101L), wire.requests.filter { it.path == "order/liquidateposition" }.map { it.body!!.long("accountId") })
+    }
+
     @Test fun copyLiquidationIsAutomated() = runTest {
         val (broker, wire) = ready()
         wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))

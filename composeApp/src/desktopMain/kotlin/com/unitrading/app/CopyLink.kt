@@ -39,13 +39,16 @@ internal data class CopyFrame(
 private class Updating : IllegalStateException("券商正在更新持仓")
 internal class CopyEndpoint(
     val plugin: BrokerPlugin, val session: AccountSession, val spec: Instrument,
-    val queue: CopyWriteQueue, val current: () -> Boolean
+    val queue: CopyWriteQueue, val exits: CopyExitBook = CopyExitBook(), val current: () -> Boolean
 ) {
     constructor(plugin: BrokerPlugin, session: AccountSession, spec: Instrument, queue: Mutex, current: () -> Boolean) :
-        this(plugin, session, spec, CopyWriteQueue(queue), current)
+        this(plugin, session, spec, CopyWriteQueue(queue), current = current)
     val key = CopyAccount(plugin.descriptor.id, session.account.id)
     val live get() = plugin.descriptor.environment.live
-    val ready get() = plugin.market.value.tradingReady
+    val ready get() = plugin.copyReady(key.account)
+    fun exitReady(f: CopyFrame): Boolean = ready || f.position?.let {
+        plugin.copyReady(key.account, CopyLiquidation(key.account, it, f.orders))
+    } == true
     fun frame(): CopyFrame {
         val s = session.state.value
         require(current() && plugin.market.value.connected && s.accountId == key.account) {
@@ -60,8 +63,8 @@ internal class CopyEndpoint(
             s.executions.filter { it.symbol == spec.symbol })
     }
 
-    suspend fun awaitReady() {
-        waitForCopy("交易连接未就绪") { frame(); ready }
+    suspend fun awaitReady(exit: Boolean = false) {
+        waitForCopy("交易连接未就绪") { val f = frame(); if (exit) exitReady(f) else ready }
     }
 }
 
@@ -142,6 +145,22 @@ internal class CopyLink(
     private var waiting: Pair<String, Long>? = null
     private var lastSource: CopyFrame? = null
     private var lastChild: CopyFrame? = null
+    private var owned = false
+
+    fun holding(previous: CopyHolding?): CopyHolding? {
+        if (!owned || flight != null || closingSent || childExit || independent || waitingForFlat ||
+            outsideEntry || routeStopped || expectedProtection != null) return null
+        val m = lastSource ?: return null
+        val f = lastChild ?: return null
+        // A disconnect can split a leader's flat snapshot and its fill. Preserve
+        // the pre-exit proof only while the follower is still exactly unchanged.
+        if (!settled || closingCycle || growthBlocked != null)
+            return previous?.takeIf { (m.net == 0L || source.net == 0L) && f == it.follower }
+        if (f.net == 0L || m.net != source.net || f.net != destination.net || m.net == 0L ||
+            f.net != plan.target(m.net) || f.entries.isNotEmpty() || m.orders.any { it.role == OrderRole.UNRESOLVED }) return null
+        return CopyHolding(m, f)
+    }
+
     private var settled = false
     private var closingCycle = false
     private var closingSent = false
@@ -157,6 +176,7 @@ internal class CopyLink(
     private var closeTrigger: CopyTrigger? = null
     private var routeStopped = false
     private var rejectedReduction: Long? = null
+    private val shrinkAttempts = mutableSetOf<Pair<Long, List<Pair<String, Long>>>>()
 
     init {
         require(maxDelayMs in COPY_DELAY_RANGE && maxDriftTicks in COPY_DRIFT_RANGE)
@@ -241,7 +261,7 @@ internal class CopyLink(
         try { evaluate() }
         catch (_: Updating) {
             settled = false
-            pending("券商更新持仓")
+            pending("券商更新持仓", canExit = destination.net != 0L)
         } finally {
             if (growthBlocked != null || flight == null && expectedProtection == null) markBusy(false)
         }
@@ -285,11 +305,13 @@ internal class CopyLink(
             destination.observe(f.fills) { fill ->
                 if (active != null && fill.orderId == active.id && fill.side == active.request.side &&
                     fill.lotsHundredths <= active.request.lotsHundredths - active.filled) {
+                    if (active.growing && active.startNet == 0L) owned = true
                     active.filled += fill.lotsHundredths
                     audit(active.timing.receipt(fill, active.filled, active.request.lotsHundredths))
                 } else {
                     if (active != null && fill.orderId == active.id)
                         external("复制成交方向或数量异常，请核对")
+                    owned = false
                     val before = destination.net
                     val next = Math.addExact(before, fill.side.direction * fill.lotsHundredths)
                     val exit = before != 0L && before.sign.toLong() != fill.side.direction
@@ -338,6 +360,8 @@ internal class CopyLink(
     }
 
     private fun resetPosition() {
+        owned = false
+        shrinkAttempts.clear()
         leaderLegs = null
         opening = null
         editBlocked = null
@@ -391,7 +415,8 @@ internal class CopyLink(
         observe(m, f)
         if (routeStopped) return
         val active = flight
-        if (destination.net != f.net) return pending("跟随持仓与逐笔成交一致")
+        if (destination.net != f.net) return pending("跟随持仓与逐笔成交一致",
+            canExit = destination.net != 0L || f.net != 0L)
         // A protective fill can arrive before the partial entry is fully settled.
         if (active != null && active.filled > 0L && opening != null && f.protectionIssue() == null) {
             val p = requireNotNull(f.position)
@@ -411,14 +436,19 @@ internal class CopyLink(
             if (ok) active.resized = active.filled
             else if (f.protectionIssue() != null && child.frame() == f) manageOnly("加仓保护数量未确认，请立即核对")
         }
-        if (!master.ready || !child.ready) return pending("交易通道就绪", 15000)
-        if (source.net != m.net) return pending("主仓与逐笔成交一致")
+        // Position and execution streams are independent. A flat position can precede
+        // its fill by seconds. Keep ownership of the existing net, without predicting
+        // a fill or permitting a new entry during the gap.
+        if (source.net != m.net) return pending("主仓与逐笔成交一致", canExit = f.net != 0L)
+        val exiting = f.net != 0L && (closingCycle || waitingForFlat || m.net.sign != f.net.sign)
+        if (!master.ready || !(if (exiting) child.exitReady(f) else child.ready))
+            return pending("交易通道就绪", 15000, canExit = f.net != 0L)
         val target = try { plan.target(m.net) } catch (limit: CopyLimitExceeded) {
             manageOnly(requireNotNull(limit.message))
             f.net
         }
         if (active != null && !settleFlight(active, m, f, target)) return
-        if (f.orders.any { it.role == OrderRole.UNRESOLVED }) return pending("确认跟随委托归属")
+        if (f.orders.any { it.role == OrderRole.UNRESOLVED }) return pending("确认跟随委托归属", canExit = f.net != 0L)
         if (f.position == null && f.orders.any { it.isProtection }) return pending("保护单清理")
         val actual = f.position
         // Require a complete book and a matching fill ledger on BOTH accounts.
@@ -476,7 +506,11 @@ internal class CopyLink(
         }
         editBlocked?.let { return manageOnly(it) }
         if (actual != null) {
-            f.protectionIssue()?.let { return pending("跟随账户$it，请核对", 12000, canExit = true) }
+            f.protectionIssue()?.let {
+                shrinkSurplus(f, actual)
+                return pending("跟随账户$it，请核对", 12000, canExit = true)
+            }
+            shrinkAttempts.clear()
             // Brackets may arrive after the position. Never submit a second set
             // because the first snapshot did not contain all requested legs.
             opening?.let { order ->
@@ -543,6 +577,40 @@ internal class CopyLink(
         if (increasing && growthBlocked == null) return submitDelta(m, f, target, true)
         if (increasing) skipGrowth(requireNotNull(growthBlocked))
         synced("同步 · ${target / 100} 张" + if (p.stopLoss == null) " · 无止损" else "")
+    }
+
+    // A protective order can appear after the position update. Repair only an
+    // oversized linked exit. Broker linkage, net, price and permission are checked
+    // again at transport admission. Do not retry the same discrepancy every tick.
+    private suspend fun shrinkSurplus(f: CopyFrame, p: Position) {
+        val broker = child.plugin as? CopyTradingAccess ?: return
+        if (!owned || expectedProtection != null || f.entries.isNotEmpty()) return
+        val request = opening
+        if (request != null && f.orders.any { leg ->
+                leg.role == OrderRole.STOP_LOSS && request.stopLoss != leg.request.entryPrice ||
+                    leg.role == OrderRole.TAKE_PROFIT && request.takeProfit != leg.request.entryPrice
+            }) return
+        if (f.orders.none { leg ->
+                leg.isProtection && leg.positionId == p.id &&
+                    leg.request.lotsHundredths - leg.filledLotsHundredths > p.lotsHundredths
+            }) return
+        val sizes = f.orders.map { it.id to it.request.lotsHundredths - it.filledLotsHundredths }.sortedBy { it.first }
+        val attempt = f.net to sizes
+        if (attempt in shrinkAttempts) return
+        val job = currentCoroutineContext().job
+        val fence = CopyWriteFence {
+            job.isActive && enabled() && child.current() && master.current() &&
+                child.session.state.value.let { now ->
+                    now.accountId == child.key.account && now.holdingsComplete &&
+                        now.positions.singleOrNull { it.symbol == p.symbol }?.let {
+                            it.id == p.id && it.net == p.net && it.entryPrice == p.entryPrice && it.openedAtMs == p.openedAtMs
+                        } == true && now.executions.filter { it.symbol == p.symbol } == f.fills
+                }
+        }
+        if (broker.shrinkCopyProtection(child.key.account, p, fence)) {
+            shrinkAttempts.add(attempt)
+            audit("保护数量超过净仓，按实际剩余 ${p.lotsHundredths / 100} 张核对缩量")
+        }
     }
 
     /** True only when this order has no working remainder and its accounted fills are final. */
@@ -676,7 +744,8 @@ internal class CopyLink(
             if (growing) growthProblem(order)?.let { return manageOnly(it) }
             val session = child.session
             // Preview is local. All cached limits are checked again at the send gate.
-            val check = session.preview(order)
+            val check = (child.plugin as? CopyTradingAccess)?.previewCopy(child.key.account, order)
+                ?: session.preview(order)
             if (!check.valid) {
                 val reason = check.errors.firstOrNull() ?: "委托预检失败"
                 if (growing) return manageOnly(reason)
@@ -751,9 +820,10 @@ internal class CopyLink(
                                replacement: CopyProtectionEdit? = null,
                                write: suspend AccountSession.(String) -> TradeResult): TradeResult? {
         markBusy(true)
-        child.awaitReady()
+        val exit = priority == CopyPriority.CLOSE
+        child.awaitReady(exit)
         return child.queue.withLock(priority) {
-            if (!child.ready || !master.ready || !unchanged(m, f)) return@withLock null
+            if (!(if (exit) child.exitReady(f) else child.ready) || !master.ready || !unchanged(m, f)) return@withLock null
             val id = requestId()
             val job = currentCoroutineContext().job
             val valid = { job.isActive && unchanged(m, f) }
@@ -785,7 +855,7 @@ internal class CopyLink(
         val result = mutate(m, f, "平仓", CopyPriority.CLOSE) {
             closingSent = true
             timing.dispatch()
-            val receipt = if (this is GuardedAccountSession) closeReviewedPosition(it, position) else closePosition(it, position.id)
+            val receipt = child.exits.close(child.key, this, it, position)
             timing.acknowledge()
             if (receipt.outcome == CommandOutcome.NOT_SENT) closingSent = false
             receipt
@@ -814,7 +884,7 @@ internal class CopyLink(
                 report(note)
                 audit(note)
             }
-            if (!child.ready) return@waitForCopy false
+            if (!child.exitReady(f)) return@waitForCopy false
             val exits = frame.closingFills(position, old, exitId) ?: return@waitForCopy false
             confirmed = frame
             prefix = exits
@@ -840,6 +910,7 @@ internal class CopyLink(
             true
         }
         check(destination.net == 0L) { "平仓成交与仓位不一致" }
+        child.exits.reconcile(CopyRouteKey(child.key, position.symbol), after)
         closingSent = false
         // A full, ID-matched exit can precede another independent fill in the
         // same snapshot. Leave the tail for observe(), never reuse the old close.

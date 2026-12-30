@@ -15,6 +15,67 @@ class ProtectionResizerTest {
         return AccountSnapshot(account,0,positions=listOf(p),orders=listOf(stop))
     }
 
+    @Test fun lateCopyRepairStopsAtTheLastGateOnPauseOrReplacement() = runTest {
+        for (mode in listOf("pause", "price", "extra", "position", "ambiguous", "undersized")) {
+            var frame = state("a", 2, if (mode == "undersized") 1 else 5)
+            val p = frame.positions.single()
+            val sl = frame.orders.single()
+            if (mode == "ambiguous") frame = frame.copy(orders = listOf(sl, sl.copy(id = "second")))
+            var allowed = true
+            val worker = ProtectionResizer(backgroundScope, Mutex(), { frame }, { true }, { _, _ -> true },
+                { fail("unexpected write for $mode") }, { _, _ -> })
+            val scheduled = worker.shrinkCopy("a", p, CopyWriteFence { allowed }) { true }
+            assertEquals(mode != "ambiguous" && mode != "undersized", scheduled)
+            when (mode) {
+                "pause" -> allowed = false
+                "price" -> frame = frame.copy(orders = listOf(sl.copy(request = sl.request.copy(entryPrice = 4940))))
+                "extra" -> frame = frame.copy(orders = listOf(sl, sl.copy(id = "entry", role = OrderRole.ENTRY)))
+                "position" -> frame = state("a", 3)
+            }
+            advanceTimeBy(500)
+            runCurrent()
+        }
+    }
+
+    @Test fun lateCopyRepairUsesRemainingQuantityAndStopFirst() = runTest {
+        var frame = state("a", 2)
+        val p = frame.positions.single()
+        val sl = frame.orders.single()
+        val tp = sl.copy(id = "tp", role = OrderRole.TAKE_PROFIT, filledLotsHundredths = 100,
+            request = sl.request.copy(kind = OrderKind.LIMIT, entryPrice = 5100))
+        frame = frame.copy(orders = listOf(tp, sl))
+        val sent = mutableListOf<Pair<String, Long>>()
+        val worker = ProtectionResizer(backgroundScope, Mutex(), { frame }, { false }, { _, _ -> true }, { edit ->
+            assertNotNull(currentCoroutineContext()[CopyOrderOrigin.Key])
+            sent += edit.order.id to edit.total
+            frame = frame.copy(orders = frame.orders.map {
+                if (it == edit.order) it.copy(request = it.request.copy(lotsHundredths = edit.total * 100)) else it
+            })
+            TradeResult(true, "ok")
+        }, { _, note -> fail(note) })
+        assertTrue(worker.shrinkCopy("a", p, CopyWriteFence { true }) { true })
+        assertFalse(worker.shrinkCopy("a", p, CopyWriteFence { true }) { true })
+        advanceTimeBy(1500)
+        runCurrent()
+        assertEquals(listOf("s-a" to 2L, "tp" to 3L), sent)
+        assertFalse(worker.shrinkCopy("a", p, CopyWriteFence { true }) { true })
+    }
+
+    @Test fun acknowledgedResizeOnlyRelaxesTheBarrierForItsOwnClose() {
+        val frame = state("a", 2)
+        val p = frame.positions.single()
+        val exit = CopyLiquidation("a", p, frame.orders)
+        fun gate(account: String, leg: String? = null) = CopyReadiness(true,
+            listOf(CopyReadiness.Wait("a/command", account, leg)))
+        assertTrue(gate("a", "s-a").allows("a", exit))
+        assertTrue(gate("a").allows("b"))
+        assertFalse(gate("a").allows("a", exit))
+        assertFalse(gate("a", "other").allows("a", exit))
+        assertFalse(gate("a", "s-a").allows("a"))
+        assertFalse(gate("", "s-a").allows("a", exit))
+        assertFalse(gate("a", "s-a").copy(available = false).allows("a", exit))
+    }
+
     @Test fun concurrentAccountsAndSupersededWrites() = runTest {
         val accounts = mutableMapOf<String,AccountSnapshot>()
         val sent = mutableListOf<Pair<String,Long>>()

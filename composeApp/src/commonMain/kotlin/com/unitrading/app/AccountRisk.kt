@@ -1113,9 +1113,14 @@ internal class AccountRiskController(
             val current = snapshot.positions.singleOrNull { it.id == positionId }
             if (snapshot.accountId != account.id || reviewed != null && current != reviewed)
                 return@submit TradeResult(false, "仓位已关闭或已更新，请重新选择")
-            val protection = current?.let { CloseProtection(broker, raw, snapshot, it) }
-            val result = raw.closePosition(requestId, positionId)
-            protection?.settle(result) ?: result
+            val exit = if (current != null && currentCoroutineContext()[CopyOrderOrigin.Key] != null)
+                CopyLiquidation(account.id, current, snapshot.orders, (broker as? CopyTradingAccess)?.copyReadiness) else null
+            suspend fun send(): TradeResult {
+                val protection = current?.let { CloseProtection(broker, raw, snapshot, it, exit) }
+                val result = raw.closePosition(requestId, positionId)
+                return protection?.settle(result) ?: result
+            }
+            if (exit == null) send() else withContext(exit) { send() }
         }
 
         override suspend fun cancelReviewedOrder(requestId: String, reviewed: PendingOrder) = submit(null) {

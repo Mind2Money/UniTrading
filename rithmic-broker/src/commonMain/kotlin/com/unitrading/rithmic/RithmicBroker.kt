@@ -60,7 +60,7 @@ class RithmicBroker(
     private val ratioStore: RithmicRatioStore? = null,
     private val cacheIdentity: String = credentials.brokerId,
     private val onDemandHistory: Boolean = false,
-) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ChartHistoryRecovery, AnalyticsHistoryProvider, BrokerExchangeClock {
+) : BrokerPlugin, CopyTradingAccess, RegularChartHistory, SessionRangeChartFeed, ChartHistoryRecovery, AnalyticsHistoryProvider, BrokerExchangeClock {
     private val reportedTime = MutableStateFlow<Long?>(null)
     override val exchangeTimeMs = reportedTime.asStateFlow()
 
@@ -229,7 +229,7 @@ class RithmicBroker(
     private val unknownCommands = mutableSetOf<String>()
     private val attemptedRecovery = mutableSetOf<String>()
     private data class Awaiting(val account: String, val kind: String, val entity: String?, val tag: String, val started: Long,
-        val expectedPrice: Long? = null, val baselineSequence: String? = null, val symbol: String? = null, val resizeTotal: Long? = null)
+        val expectedPrice: Long? = null, val baselineSequence: String? = null, val symbol: String? = null, val resizeTotal: Long? = null, val resizeAccepted: Boolean = false)
     private val awaiting = mutableMapOf<String, Awaiting>()
     private val notifiedFills = mutableSetOf<String>()
     // Capture net quantity before sending. The position stream may already include the fill by notification time.
@@ -3601,7 +3601,34 @@ class RithmicBroker(
         publish()
     }
 
+    @kotlin.concurrent.Volatile
+    override var copyReadiness = CopyReadiness()
+        private set
+
+    // Mirror only pending ownership and verified resize receipts. Keep the manual
+    // connection-wide barrier intact and never infer success from elapsed time.
+    private fun copyAccess(): CopyReadiness {
+        if (!connected || !marketReady || connecting || synchronizing || stopped || unknownCommands.any { it !in awaiting })
+            return CopyReadiness.BLOCKED
+        if (awaiting.isEmpty()) return CopyReadiness.READY
+        return CopyReadiness(true, buildList {
+            for ((key, wait) in awaiting) {
+                val resize = if (wait.kind == "resize" && wait.resizeAccepted && key !in unknownCommands)
+                    wait.entity?.toString() else null
+                add(CopyReadiness.Wait(key, wait.account, resize))
+            }
+        })
+    }
+
+    override fun previewCopy(account: String, request: OrderRequest) = estimate(account, request, copying = true)
+
+    override suspend fun shrinkCopyProtection(account: String, position: Position, fence: CopyWriteFence) =
+        lock.withLock {
+            protectionResizer.shrinkCopy(account, position, fence) { copyAccess().allows(account) }
+        }
+
     private fun publish() {
+        copyReadiness = copyAccess()
         val unresolved = unknownCommands.isNotEmpty()
         val pending = awaiting.isNotEmpty()
         val replayIssue = if (connected && marketReady && !synchronizing) {
@@ -3702,7 +3729,7 @@ class RithmicBroker(
                 }
             override suspend fun placeOrder(requestId: String, request: OrderRequest) = command(accountId, requestId, "place:$request") {
                 request.sourceSymbol?.let { source -> if (lock.withLock { continuousRoutes[source]?.tradeSymbol } != request.symbol) errorArgument("主力合约已换月，请重新确认订单") }
-                val estimate = estimate(accountId, request)
+                val estimate = estimate(accountId, request, copying = currentCoroutineContext()[CopyOrderOrigin.Key] != null)
                 require(estimate.valid) { estimate.errors.joinToString("；") }
                 val spec = lock.withLock { specs[request.symbol] } ?: errorArgument("合约规格尚未加载")
                 val route = lock.withLock { tradeRoutes[spec.exchange] } ?: errorArgument("${spec.exchange} 没有可用的交易路由，请在 R | Trader 核对账户权限")
@@ -3936,13 +3963,13 @@ class RithmicBroker(
             modifying = true, restingOnly = true)
     }
 
-    private fun estimate(accountId: String, request: OrderRequest, modifying: Boolean = false, restingOnly: Boolean = false): OrderPreview = try {
+    private fun estimate(accountId: String, request: OrderRequest, modifying: Boolean = false, restingOnly: Boolean = false, copying: Boolean = false): OrderPreview = try {
         require(!request.symbol.startsWith("@")) { "连续合约不能直接下单，请等待主力合约解析" }
         request.sourceSymbol?.let { source ->
             val route = continuousRoutes[source] ?: errorArgument("连续合约映射尚未加载")
             require(route.tradeSymbol == request.symbol) { "主力合约已换月，请检查新合约并重新确认订单" }
         }
-        require(market.value.tradingReady) { market.value.statusMessage.ifBlank { "交易连接未就绪" } }
+        require(if (copying) copyReady(accountId) else market.value.tradingReady) { market.value.statusMessage.ifBlank { "交易连接未就绪" } }
         require(accounts.any { it.id == accountId }) { "账户不在当前登录中" }
         val spec = specs[request.symbol] ?: errorArgument("合约规格尚未加载")
         require(request.lotsHundredths in spec.instrument.minLotsHundredths..spec.instrument.maxLotsHundredths && request.lotsHundredths % 100 == 0L) { "期货数量必须为正整数张" }
@@ -3987,7 +4014,7 @@ class RithmicBroker(
         val key = accountId to orderId
         val confirmed = copiedBaskets[key] ?: return@withLock false
         val after = accountFlows[accountId]?.value ?: return@withLock false
-        if (!canResize(accountId) || before.accountId != accountId || !before.holdingsComplete || !after.holdingsComplete)
+        if (!canResize(accountId, copying = true) || before.accountId != accountId || !before.holdingsComplete || !after.holdingsComplete)
             return@withLock false
         val old = before.positions.singleOrNull { it.symbol == symbol } ?: return@withLock false
         val position = after.positions.singleOrNull { it.symbol == symbol } ?: return@withLock false
@@ -4003,12 +4030,14 @@ class RithmicBroker(
         if (cumulative <= confirmed) return@withLock false
         copiedBaskets[key] = cumulative
         protectionResizer.changed(before, after, position.id, followGrowth = true, fence = fence,
-            priorCoverage = (old.lotsHundredths + confirmed).takeIf { confirmed > 0L })
+            priorCoverage = (old.lotsHundredths + confirmed).takeIf { confirmed > 0L },
+            copyReady = { copyAccess().allows(accountId) })
         true
     }
 
-    private fun canResize(account: String) = connected && !connecting && !synchronizing && !stopped &&
-        accountInfos.any { it.id == account && !it.readOnly } && unknownCommands.isEmpty()
+    private fun canResize(account: String, copying: Boolean = false) = connected && !connecting && !synchronizing && !stopped &&
+        accountInfos.any { it.id == account && !it.readOnly } &&
+        (unknownCommands.isEmpty() || copying && unknownCommands.all { it in awaiting && awaiting[it]?.account != account })
 
     private val protectionResizer: ProtectionResizer = ProtectionResizer(scope, lock,
         { accountFlows[it]?.value }, { canResize(it) && awaiting.isEmpty() },
@@ -4033,8 +4062,9 @@ class RithmicBroker(
 
     private suspend fun resizeProtection(change: ProtectionShrink): TradeResult =
         command(change.account,change.requestId,"resize:${change.order.id}:${change.total}") {
+            val copying = currentCoroutineContext()[CopyOrderOrigin.Key] != null
             val raw = lock.withLock {
-                require(protectionResizer.valid(change) && canResize(change.account)) { "保护单或仓位已变化" }
+                require(protectionResizer.valid(change) && (if (copying) copyAccess().allows(change.account) else canResize(change.account))) { "保护单或仓位已变化" }
                 orders.getValue(change.order.id)
             }
             sendWrite(change.account,change.requestId,"resize",raw.basketId,Rt.REQUEST_MODIFY_ORDER,
@@ -4054,7 +4084,11 @@ class RithmicBroker(
         results[key]?.let { return@withLock if (it.first == signature) it.second else TradeResult(false, "同一请求 ID 不可用于不同指令") }
         val result = try {
             require(requestId.length in 1..50 && requestId.all { it.isLetterOrDigit() || it == '-' }) { "请求 ID 无效" }
-            require(connected && !connecting && !synchronizing && unknownCommands.isEmpty() && awaiting.isEmpty()) { market.value.statusMessage }
+            val context = currentCoroutineContext()
+            val copying = context[CopyOrderOrigin.Key] != null
+            val exit = context[CopyLiquidation]?.takeIf { signature.startsWith("close:") || signature.startsWith("cancel:") }
+            require(if (copying) copyReady(accountId, exit)
+                else connected && !connecting && !synchronizing && unknownCommands.isEmpty() && awaiting.isEmpty()) { market.value.statusMessage }
             require(accounts.any { it.id == accountId }) { "账户不在当前登录中" }
             action()
         } catch (cancel: CancellationException) { throw cancel }
@@ -4074,6 +4108,7 @@ class RithmicBroker(
         original: RithmicOrder? = null, encode: ProtoWriter.(placement: Int) -> Unit): TradeResult {
         // Capture the origin before handing encoding to the plant. OCO has one placement field per leg.
         val copied = currentCoroutineContext()[CopyOrderOrigin.Key] != null
+        val exit = currentCoroutineContext()[CopyLiquidation]?.takeIf { copied && (kind == "close" || kind == "cancel") }
         val placement = if (resize != null || copied)
             RithmicEnums.PLACEMENT_AUTO else RithmicEnums.PLACEMENT_MANUAL
         val build: ProtoWriter.() -> Unit = { encode(placement) }
@@ -4083,9 +4118,11 @@ class RithmicBroker(
         val copyFence = currentCoroutineContext()[CopyWriteFence]
         var blockedBeforeSend = false
         return try {
-            val reply = if (copyFence != null) plant.checkedRequest(template, 20_000, {
+            val reply = if (copyFence != null || copied && resize == null) plant.checkedRequest(template, 20_000, {
                 lock.withLock {
-                    val allowed = orderPlant === plant && canResize(account) && marketReady && key in awaiting && copyFence.allowsSend(kind)
+                    val ready = if (copied) copyAccess().allows(account, exit, key) &&
+                        accountInfos.any { it.id == account && !it.readOnly } else canResize(account)
+                    val allowed = orderPlant === plant && ready && marketReady && key in awaiting && copyFence?.allowsSend(kind) != false
                     blockedBeforeSend = !allowed
                     allowed
                 }
@@ -4093,7 +4130,8 @@ class RithmicBroker(
             else if (resize == null) plant.request(template, 20_000, build)
             else plant.checkedRequest(template, 20_000, {
                 lock.withLock {
-                    val allowed = orderPlant === plant && canResize(account) && key in awaiting &&
+                    val allowed = orderPlant === plant && key in awaiting &&
+                        (if (copied) copyAccess().allows(account, registering = key) else canResize(account)) &&
                         orders[resize.order.id] == original && protectionResizer.valid(resize)
                     if (allowed) protectionResizer.dispatched(resize)
                     allowed
@@ -4103,6 +4141,7 @@ class RithmicBroker(
             // The server sends the basket id on a part ahead of the terminal one.
             val basket = reply.firstNotNullOfOrNull { part -> part.str(Rf.BASKET_ID)?.trim()?.takeIf { it.isNotEmpty() } }
             lock.withLock {
+                if (resize != null) awaiting[key]?.let { awaiting[key] = it.copy(resizeAccepted = true) }
                 if (kind == "place" || kind == "protect") {
                     // The order notification can beat this reply and settle the wait by its client tag already.
                     if (basket == null && key in awaiting) throw RithmicRemoteException("basket", "缺少订单回执 ID，无法确认结果")

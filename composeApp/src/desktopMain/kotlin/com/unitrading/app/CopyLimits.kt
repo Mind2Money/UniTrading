@@ -2,6 +2,7 @@ package com.unitrading.app
 
 import com.unitrading.broker.*
 import com.unitrading.rithmic.RithmicBroker
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
 /** A local ceiling, never an order proof. The broker id contains the login/system.
@@ -50,7 +51,7 @@ internal suspend fun probeCopyLimit(
     val cash = if (live) account.copyBalance() else null
     require(!liveRefresh || live)
     require(!clearManual || (!liveRefresh && previous?.manualCeiling != null)) { "请重新核对手动上限" }
-    require(plugin.market.value.tradingReady && plugin.market.value.connected && account.holdingsComplete &&
+    require(plugin.copyReady(key.account) && account.holdingsComplete &&
         account.accountId == key.account && (account.positions.isEmpty() || liveRefresh && account.copyLots() != null)) { "${key.account} 请在账户就绪且空仓时试算" }
     require(spec.copyEligible() && copyDelivery(spec.symbol) == setup.contract) { "试算合约不一致" }
     val value = if (plugin is RithmicBroker) {
@@ -60,7 +61,7 @@ internal suspend fun probeCopyLimit(
         val side = account.positions.singleOrNull { it.symbol == spec.symbol }?.side ?: Side.BUY
         val request = OrderRequest(spec.symbol, side, OrderKind.MARKET, 100)
         val hint = (previous?.brokerMax ?: previous?.value?.max)?.times(100L) ?: hints.hint(key.broker, key.account, spec.symbol, request.side)
-        val result = session.orderCapacity(request, hint)
+        val result = withContext(CopyOrderOrigin) { session.orderCapacity(request, hint) }
         val qty = requireNotNull(result.maximumLotsHundredths) { result.message ?: "试算无结果，请确认本地额度" }
         require(qty >= 0 && qty % 100 == 0L) { "试算数量无效" }
         val additional = (qty / 100).coerceAtMost(COPY_QTY_CEILING.toLong()).toInt()

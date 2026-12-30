@@ -45,7 +45,7 @@ class TradovateBroker(
     private val budgets: TradovateRequestBudgets = TradovateRequestBudgets.shared,
     private val budgetStore: ApiBudgetStore? = null,
     copyExecutionReports: Boolean = false,
-) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ContinuousContractBinding, AnalyticsHistoryProvider {
+) : BrokerPlugin, CopyTradingAccess, RegularChartHistory, SessionRangeChartFeed, ContinuousContractBinding, AnalyticsHistoryProvider {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
         if (credentials.environment == TradovateEnvironment.DEMO) BrokerEnvironment.REMOTE_DEMO else BrokerEnvironment.LIVE)
@@ -377,7 +377,7 @@ class TradovateBroker(
     private val attemptedRecovery = mutableSetOf<String>()
     private data class Awaiting(val account: String, val kind: String, val entity: Long?, val tag: String, val started: Long,
         val baselineVersion: Long = 0, val priceKey: String? = null, val expectedPrice: Long? = null,
-        val baselinePositionId: Long? = null, val resizeTotal: Long? = null)
+        val baselinePositionId: Long? = null, val resizeTotal: Long? = null, val resizeAccepted: Boolean = false)
 
     suspend fun connect(onProgress: (String) -> Unit = {}) = withContext(scope.coroutineContext.minusKey(Job)) {
         check(!stopped)
@@ -4909,7 +4909,35 @@ class TradovateBroker(
         .filter { it.long("accountId") == accountId && book.item("currency", it.long("currencyId") ?: 0)?.str("name") == "USD" }
         .maxByOrNull { it.str("timestamp") ?: "" }
 
+    @kotlin.concurrent.Volatile
+    override var copyReadiness = CopyReadiness()
+        private set
+
+    // Mirror only pending ownership and verified resize receipts. Keep the manual
+    // connection-wide barrier intact and never infer success from elapsed time.
+    private fun copyAccess(): CopyReadiness {
+        if (!connected || !marketReady || connecting || synchronizing || stopped || unknownCommands.any { it !in awaiting })
+            return CopyReadiness.BLOCKED
+        if (awaiting.isEmpty() && queuedWrite == null) return CopyReadiness.READY
+        return CopyReadiness(true, buildList {
+            for ((key, wait) in awaiting) {
+                val resize = if (wait.kind == "resize" && wait.resizeAccepted && key !in unknownCommands)
+                    wait.entity?.toString() else null
+                add(CopyReadiness.Wait(key, wait.account, resize))
+            }
+            queuedWrite?.let { add(CopyReadiness.Wait(it, it.substringBefore('/'))) }
+        })
+    }
+
+    override fun previewCopy(account: String, request: OrderRequest) = estimate(account, request, copying = true)
+
+    override suspend fun shrinkCopyProtection(account: String, position: Position, fence: CopyWriteFence) =
+        lock.withLock {
+            protectionResizer.shrinkCopy(account, position, fence) { copyAccess().allows(account) }
+        }
+
     private fun publish() {
+        copyReadiness = copyAccess()
         val unresolved = unknownCommands.isNotEmpty()
         unresolvedWrite.value = unresolved
         val pending = queuedWrite != null || awaiting.isNotEmpty()
@@ -5228,9 +5256,12 @@ class TradovateBroker(
             f?.moneyValue("netLiq"), f?.moneyValue("initialMargin"), f?.moneyValue("totalPnL"))
     }
 
-    private fun currentCapacity(c: CapacityContext, placing: Boolean = false): Boolean {
+    private fun capacityReady(id: Long, copying: Boolean) =
+        if (copying) copyReady(id.toString()) else market.value.tradingReady
+
+    private fun currentCapacity(c: CapacityContext, placing: Boolean = false, copying: Boolean = false): Boolean {
         val id = c.owner.account
-        if (!authorizedForCapacity(id) || (!placing && !market.value.tradingReady) || id.toString() in incompleteAccounts ||
+        if (!authorizedForCapacity(id) || (!placing && !capacityReady(id, copying)) || id.toString() in incompleteAccounts ||
             owner(id) != c.owner || financialGeneration != c.generation || capacityRevisions[id] != c.revision ||
             riskReader.version(id) != c.ruleVersion || contractSpecs[c.contractId]?.symbol != c.input.symbol ||
             capacityBasis(id) != c.basis || c.input.sourceSymbol?.let { continuousRoutes[it] } !== c.route) return false
@@ -5256,8 +5287,11 @@ class TradovateBroker(
             return null
         }
         val input = request.capacityInput()
+        // The asynchronous search runs in broker scope. Retain the initiating
+        // command's account gate, and validate each waiter with its own origin.
+        val copying = currentCoroutineContext()[CopyOrderOrigin.Key] != null
         val flight = lock.withLock {
-            val c = try { capacityContext(id, input) }
+            val c = try { capacityContext(id, input, copying) }
             catch (e: IllegalArgumentException) {
                 if (automatic) return null
                 traceFor(id, input)
@@ -5288,11 +5322,11 @@ class TradovateBroker(
                 val background = MutableStateFlow(automatic)
                 CapacityFlight(c, scope.async(start = CoroutineStart.LAZY) {
                     val context = BudgetContext { if (background.value) BudgetWork.AUTO_SEARCH else BudgetWork.REQUIRED }
-                    withContext(context) { observeCapacity(trace) { searchCapacity(c, hint, trace) } }
+                    withContext(context) { observeCapacity(trace) { searchCapacity(c, hint, trace, copying) } }
                 }, automatic = background).also { capacityFlights[c] = it }
             }
         }
-        return awaitCapacity(flight, capacityFlights, ::changedCapacity)
+        return awaitCapacity(flight, capacityFlights, copying, ::changedCapacity)
     }
 
     private fun traceFor(id: Long, input: OrderRequest) = ApiDiagnostics.meter?.let {
@@ -5300,9 +5334,9 @@ class TradovateBroker(
         CapacityTrace(it, apiBudget.diagnosticOwner, key)
     }
 
-    private fun capacityContext(id: Long, input: OrderRequest): CapacityContext {
+    private fun capacityContext(id: Long, input: OrderRequest, copying: Boolean = false): CapacityContext {
         validateContinuous(input)
-        require(market.value.tradingReady && authorizedForCapacity(id) && id.toString() !in incompleteAccounts) {
+        require(capacityReady(id, copying) && authorizedForCapacity(id) && id.toString() !in incompleteAccounts) {
             "账户或行情尚未就绪，无法确认可下单数量"
         }
         val spec = requireNotNull(contractSpecs.entries.singleOrNull { it.value.symbol == input.symbol }) { "合约规格尚未加载" }
@@ -5317,11 +5351,11 @@ class TradovateBroker(
         context.route === c.route && !task.isCompleted && !task.isCancelled
 
     private suspend fun <T> awaitCapacity(flight: CapacityFlight<T>, flights: MutableMap<CapacityContext, CapacityFlight<T>>,
-        stale: () -> T): T {
+        copying: Boolean = false, stale: () -> T): T {
         val context = flight.context
         try {
             val result = flight.task.await()
-            return lock.withLock { if (currentCapacity(context)) result else stale() }
+            return lock.withLock { if (currentCapacity(context, copying = copying)) result else stale() }
         } finally {
             withContext(NonCancellable) {
                 val last = lock.withLock {
@@ -5353,12 +5387,12 @@ class TradovateBroker(
             eligible = { activeRead() }, onSend = onDispatch).jsonObject
     }
 
-    private suspend fun searchCapacity(c: CapacityContext, hint: Long?, trace: CapacityTrace?): OrderCapacity = capacityLock.withLock {
+    private suspend fun searchCapacity(c: CapacityContext, hint: Long?, trace: CapacityTrace?, copying: Boolean): OrderCapacity = capacityLock.withLock {
         trace?.waitingForLock = false
         val id = c.owner.account
         // A cancelled last waiter removes this identity before cancelling its task.
         // A new group with equal input must not receive the old group's dispatch or commit.
-        fun activeRead() = capacityFlights[c]?.context === c && currentCapacity(c)
+        fun activeRead() = capacityFlights[c]?.context === c && currentCapacity(c, copying = copying)
         if (!lock.withLock { activeRead() }) return@withLock changedCapacity()
         val fallback = lock.withLock { riskReader.refused(id, c.contractId, productOf(c.contractId)) }
         if (fallback) trace?.event(Measure.CONFIG_FALLBACK)
@@ -5655,7 +5689,7 @@ class TradovateBroker(
                     blockedWrite(route)?.let { refusal -> return@command refusal }
                     refreshContinuous(it)
                 }
-                val estimate = estimate(accountId, request)
+                val estimate = estimate(accountId, request, copying = currentCoroutineContext()[CopyOrderOrigin.Key] != null)
                 require(estimate.valid) { estimate.errors.joinToString("；") }
                 val spec = instruments.first { it.symbol == request.symbol }
                 val existingNet = lock.withLock { book.list("position").any { p -> p.long("accountId")?.toString() == accountId &&
@@ -5836,9 +5870,9 @@ class TradovateBroker(
         return estimate.copy(warnings = estimate.warnings + listOfNotNull(position?.takeIf { reverses }?.let { "数量大于当前净仓 ${it.lotsHundredths / 100} 张，全部成交后会反向持仓" }))
     }
 
-    private fun estimate(accountId: String, request: OrderRequest, modifying: Boolean = false, restingOnly: Boolean = false): OrderPreview = try {
+    private fun estimate(accountId: String, request: OrderRequest, modifying: Boolean = false, restingOnly: Boolean = false, copying: Boolean = false): OrderPreview = try {
         validateContinuous(request)
-        require(market.value.tradingReady) { market.value.statusMessage.ifBlank { "交易连接未就绪" } }
+        require(if (copying) copyReady(accountId) else market.value.tradingReady) { market.value.statusMessage.ifBlank { "交易连接未就绪" } }
         require(accounts.first { it.id == accountId }.readOnly.not()) { "该账户只有读取权限" }
         require(accountId !in incompleteAccounts) { "该账户仍有未加载规格或均价的净仓，暂不允许新订单" }
         val spec = instruments.firstOrNull { it.symbol == request.symbol } ?: errorArgument("合约规格尚未加载")
@@ -5982,8 +6016,9 @@ class TradovateBroker(
         command(change.account, change.requestId, "resize:${change.order.id}:${change.total}") {
             val leg = change.order
             val id = leg.id.toLong()
+            val copying = currentCoroutineContext()[CopyOrderOrigin.Key] != null
             val spec = lock.withLock {
-                require(protectionResizer.valid(change) && canResize(change.account)) { "保护单或仓位已变化" }
+                require(protectionResizer.valid(change) && (if (copying) copyAccess().allows(change.account) else canResize(change.account))) { "保护单或仓位已变化" }
                 requireNotNull(contractSpecs[change.position.id.substringAfter(':').toLong()])
             }
             val stop = leg.role == OrderRole.STOP_LOSS
@@ -6004,7 +6039,11 @@ class TradovateBroker(
         results[key]?.let { return@withLock if (it.first == signature) it.second else TradeResult(false, "同一请求 ID 不可用于不同指令", outcome = CommandOutcome.NOT_SENT) }
         val result = try {
             require(requestId.length in 1..50 && requestId.all { it.isLetterOrDigit() || it == '-' }) { "请求 ID 无效" }
-            require(connected && !connecting && !synchronizing && unknownCommands.isEmpty() && awaiting.isEmpty()) { market.value.statusMessage }
+            val context = currentCoroutineContext()
+            val copying = context[CopyOrderOrigin.Key] != null
+            val exit = context[CopyLiquidation]?.takeIf { signature.startsWith("close:") || signature.startsWith("cancel:") }
+            require(if (copying) copyReady(accountId, exit)
+                else connected && !connecting && !synchronizing && unknownCommands.isEmpty() && awaiting.isEmpty()) { market.value.statusMessage }
             require(accounts.first { it.id == accountId }.readOnly.not()) { "账户为只读" }
             action()
         } catch (cancel: CancellationException) { throw cancel }
@@ -6089,8 +6128,13 @@ class TradovateBroker(
             // publish() marks the market busy for this very command. Require it
             // to be the only pending write and revalidate inside both REST gates.
             val review = currentCoroutineContext()[ReviewedCapacity]?.takeIf { kind == "place" }
+            val copying = currentCoroutineContext()[CopyOrderOrigin.Key] != null
+            val exit = currentCoroutineContext()[CopyLiquidation]?.takeIf { copying && (kind == "close" || kind == "cancel") }
+            fun admitted() = if (copying) copyAccess().allows(account, exit, key) &&
+                account.toLongOrNull() in authorizedAccounts && accounts.any { it.id == account && !it.readOnly }
+                else canResize(account) && marketReady
             val brokerGate: (() -> Boolean)? = if (resize != null) ({
-                queuedWrite == key && canResize(account) && protectionResizer.valid(resize)
+                queuedWrite == key && (if (copying) admitted() else canResize(account)) && protectionResizer.valid(resize)
             }) else review?.let { checked ->
                 {
                     val record = evidence.value[account.toLong() to checked.order.capacityInput()]
@@ -6101,8 +6145,8 @@ class TradovateBroker(
                 }
             }
             val copyFence = currentCoroutineContext()[CopyWriteFence]
-            val gate = if (copyFence == null) brokerGate else ({
-                canResize(account) && marketReady && queuedWrite == key && brokerGate?.invoke() != false && copyFence.allowsSend(kind)
+            val gate = if (copyFence == null && !copying) brokerGate else ({
+                admitted() && queuedWrite == key && brokerGate?.invoke() != false && copyFence?.allowsSend(kind) != false
             })
             // Mark every follower write here, including the cancel and replacement of an OCO.
             // Leave manual requests and native automatic resizing untouched.
@@ -6143,6 +6187,7 @@ class TradovateBroker(
                     if (route == "order/placeoso") rememberOso(account, body, response)
                     if (route == "order/placeoco") rememberOco(account, body, response)
                     if (placing) awaiting[key] = wait.copy(entity = response.long("orderId"))
+                    if (resize != null) awaiting[key]?.let { awaiting[key] = it.copy(resizeAccepted = true) }
                     if (kind == "place") {
                         tradeFillTracker.acceptEntry(account.toLong(), wait.tag, response.long("orderId")!!)
                         tradeFillTracker.drain(book, authorizedAccounts).forEach { tradeEvents.tryEmit(it) }

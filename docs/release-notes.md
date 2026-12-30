@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 桌面复制交易在主账户平仓后会持续核对持仓与成交。跟随账户的保护单晚到时，会核对归属，将已确认超出净仓的保护单缩至实际剩余数量。平仓回执不明时不会重复提交。
+- 同一登录下按账户核对复制指令。已受理的关联保护单改量不会单独阻塞该持仓的复制平仓。断线后短时间内原连接恢复时，只有主账户平仓成交明确、跟随仓位和成交记录未变化才自动平掉原复制残仓。主动暂停的账户不参与，恢复复制仍需手动确认。
 - 桌面端可通过「复制」标签旁的弹出按钮或拖出标签，在独立窗口查看和管理复制组。再次点击右侧「复制」可找回窗口。关闭独立窗口或将标签拖回主窗口可收回页面，运行中的复制不中断。
 - 交易和回放新设快捷键仅支持单键，不能包含 Shift、Alt、Win 或 Ctrl。已保存的组合键可在原动作上继续使用，改绑或删除并保存后无法重新添加。内置快捷键保持不变。
 - 桌面复制页左侧可搜索复制组，中间对照主从持仓、止损和额度，下方可查看本组日志、合约持仓及执行统计。点击账户行可查看详情或切换账户，运行时点击齿轮可查看组设置。
@@ -25,12 +27,14 @@
 - 复制倍数最低为 1，原有低倍数配置需要手动修改。批量平仓默认跳过已暂停账户，可勾选仅本次纳入。改量后的额度按回报核对，实盘余额变化后的可新增量与总额度分开显示。额度缓存损坏时保留复制组和风控互斥。
 - 新增各账户成功率、跨通道耗时、按操作类型的统计、不利滑点和已匹配净盈亏差。支持按主成交查看跟随结果，CSV 记录合并成交编号和未跟原因。
 - 桌面复制交易在减仓被明确拒绝后保留已有持仓的保护与平仓管理，不重复提交同一目标。平仓回执不明且无法确认成交归属时暂停核对。主动暂停的账户不跟随任何交易操作。
-- 断线后可对照最近持仓与当前挂单、保护和新见成交，核对后手动恢复。不会自动补跟旧仓。复制组支持设置开仓延迟和报价偏离上限，默认为 2000 毫秒和 4 跳。登录内排队的平仓、撤单与止损操作优先。
+- 断线后可对照最近持仓与当前挂单、保护和新见成交，核对后手动恢复。不会自动补跟旧仓。复制组支持设置开仓延迟和报价偏离上限，默认为 2000 毫秒和 4 跳。同一账户内排队的平仓、撤单与止损操作优先。
 - 刷新额度保留手动上限。可查看 Mini 和 Micro 的限制账户、券商与本地额度。拒单按原因处理，避免无关缓存失效。
 - 复制标签页增加持仓偏差、止损覆盖、耗时统计和分级提醒。日志可按账户、合约、日期和成交编号筛选，默认在本机保留 30 天内最近 5000 条。可在设置中导出结构化 CSV。复制交易仍处于测试期，请仅使用模拟账户。
 
 ## English
 
+- Desktop Copy keeps checking positions and fills after a leader exits. It rechecks late protective orders and reduces verified oversized legs to the remaining position. A close with an uncertain outcome cannot be sent again while unresolved.
+- Copy checks pending commands by account within each login. An acknowledged resize of a linked protective order no longer holds up its position’s exit. After a brief disconnect, Copy can close an unchanged, verified follower position once the leader’s exit fills are confirmed. Paused followers are excluded. Resuming Copy still requires confirmation.
 - Open Copy in its own desktop window using the pop-out button or by dragging its tab out. Click Copy on the rail to bring the window forward. Close the window or drag the tab back to dock it. Active groups continue copying.
 - New trading and replay shortcuts use a single key without Shift, Alt, Win or Ctrl. Saved combinations still work on their original actions. Once a change or removal is saved, the old combination cannot be reassigned. Built-in shortcuts are unchanged.
 - The desktop Copy tab pairs a searchable group list with positions, stop coverage and limits. Review group activity, positions and execution below. Click an account for details or to switch accounts. The gear shows settings while a group is running.
@@ -54,7 +58,7 @@
 - Multipliers below 1 require manual revision. Bulk exits skip paused followers by default, with a one-time opt-in. Edited quantities are reconciled against broker reports. LIVE estimates distinguish additional size from total limits. A damaged limit cache no longer removes follower bindings or risk exclusions.
 - Review completion rates, channel and action timing, adverse slippage and matched realized net differences. Inspect follower results per leader fill and export combined source IDs and skip categories.
 - Desktop Copy keeps managing verified protection and exits after a definite reduction rejection without replaying that target. Ambiguous exits without verifiable fill ownership require review. Manually paused followers remain untouched.
-- Compare positions, working orders, protection and newly observed fills after a disconnect. Resume manually without replaying old entries. Entry delay and quote drift limits default to 2,000 ms and four ticks. Queued exits, cancellations and stop updates have priority within each login.
+- Compare positions, working orders, protection and newly observed fills after a disconnect. Resume manually without replaying old entries. Entry delay and quote drift limits default to 2,000 ms and four ticks. Queued exits, cancellations and stop updates have priority within each account.
 - Refreshing a broker estimate preserves manual ceilings. Inspect broker and local limits, including which members constrain Mini and Micro orders. Rejections invalidate only relevant estimates when the cause is known.
 - Review position differences, stop coverage, execution times and alert severity. Filter the local activity log by account, contract, date or fill ID. The default history holds up to 5,000 events from the last 30 days. Export structured CSV in Settings. Copy remains experimental. Use simulation accounts only.
 

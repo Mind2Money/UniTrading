@@ -32,6 +32,61 @@ class RithmicBrokerTest {
         assertEquals(later, broker.exchangeTimeMs.value)
     }
 
+    @Test fun lateCopyStopShrinksAndDoesNotBlockAConfirmedExit() = runTest {
+        val server = FakeRithmicServer().apply { positions += positionRow(-2, 5500.0) }
+        val broker = ready(server)
+        val session = broker.openSession("ACC1")
+        server.notifyOrder("S", "open") {
+            string(Rf.ACCOUNT_ID, "ACC1")
+            string(Rf.SYMBOL, "MESZ6")
+            string(Rf.EXCHANGE, "CME")
+            int32(Rf.TRANSACTION_TYPE, RithmicEnums.BUY)
+            int32(Rf.QUANTITY, 6)
+            int32(Rf.PRICE_TYPE, RithmicEnums.PRICE_STOP_MARKET)
+            double(Rf.TRIGGER_PRICE, 5510.0)
+            string(Rf.ORIGINAL_BASKET_ID, "E")
+        }
+        runCurrent()
+        val frame = session.state.value
+        val p = frame.positions.single()
+        assertTrue(frame.orders.single().isProtection)
+        assertFalse(broker.shrinkCopyProtection("ACC1", p, CopyWriteFence { false }))
+        assertTrue(broker.shrinkCopyProtection("ACC1", p, CopyWriteFence { true }))
+        advanceTimeBy(600)
+        runCurrent()
+        assertEquals(2, server.requests(Rt.REQUEST_MODIFY_ORDER).single().int(Rf.QUANTITY))
+        val exit = CopyLiquidation("ACC1", p, frame.orders)
+        assertFalse(broker.market.value.tradingReady)
+        assertFalse(broker.copyReady("ACC1"))
+        assertTrue(broker.copyReady("ACC1", exit))
+        assertFalse(session.closePosition("normal", p.id).accepted)
+        withContext(CopyOrderOrigin + exit + CopyWriteFence { true }) {
+            val result = session.closePosition("copy", p.id)
+            assertTrue(result.accepted, result.message)
+            assertFalse(session.closePosition("again", p.id).accepted)
+        }
+        assertEquals(1, server.requests(Rt.REQUEST_EXIT_POSITION).size)
+    }
+
+    @Test fun sameLoginPendingCopyCommandDoesNotBlockOtherAccount() = runTest {
+        val server = FakeRithmicServer().apply { accounts = listOf("ACC1", "ACC2") }
+        val broker = ready(server)
+        val first = broker.openSession("ACC1")
+        val second = broker.openSession("ACC2")
+        val order = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
+        server.orderReply = FakeRithmicServer.OrderReply.SILENT
+        assertEquals(CommandOutcome.UNKNOWN, first.placeOrder("first", order).outcome)
+        server.orderReply = FakeRithmicServer.OrderReply.ACCEPT
+        assertFalse(broker.market.value.tradingReady)
+        assertFalse(second.placeOrder("normal", order).accepted)
+        withContext(CopyOrderOrigin + CopyWriteFence { true }) {
+            assertFalse(first.placeOrder("blocked", order).accepted)
+            val result = second.placeOrder("other", order)
+            assertTrue(result.accepted, result.message)
+        }
+        assertEquals(listOf("ACC1", "ACC2"), server.requests(Rt.REQUEST_NEW_ORDER).map { it.str(Rf.ACCOUNT_ID) })
+    }
+
     @Test fun optionalCopyEntryUsesPlainMarketOrTargetOnlyBracket() = runTest {
         for (tp in listOf(null, 551000L)) {
             val server = FakeRithmicServer()

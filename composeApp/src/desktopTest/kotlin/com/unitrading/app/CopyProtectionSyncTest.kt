@@ -235,6 +235,42 @@ class CopyProtectionSyncTest {
         assertTrue(follower.endpoint.frame().clean())
     }
 
+    @Test fun delayedOversizedStopRequestsOneRepairAndDoesNotPreventExit() = runBlocking {
+        var repairs = 0
+        val plugin = object : BrokerPlugin by follower, CopyTradingAccess {
+            override var copyReadiness = CopyReadiness.READY
+            override fun previewCopy(account: String, request: OrderRequest) = follower.preview(request)
+            override suspend fun shrinkCopyProtection(account: String, position: Position, fence: CopyWriteFence): Boolean {
+                assertTrue(fence.allowsSend())
+                assertEquals(100L, position.lotsHundredths)
+                repairs++
+                return true
+            }
+        }
+        val endpoint = CopyEndpoint(plugin, follower, rith, follower.endpoint.queue) { true }
+        val engine = CopyLink(master.endpoint, endpoint, CopyPlan(tdv, rith, CopyFollower(follower.key, rith.symbol)),
+            master.endpoint.frame(), endpoint.frame(), { true }, { notes += it }, { events += it })
+        master.fill(300)
+        repeat(2) { engine.step() }
+        val original = follower.state.value.orders.single()
+        master.fill(100)
+        engine.step()
+        val reduced = follower.state.value
+        val pending = reduced.positions.single().copy(stopLoss = null, stopLossOrderId = null, protectionEditable = false)
+        follower.state.value = reduced.copy(positions = listOf(pending), orders = emptyList())
+        engine.step()
+        assertEquals(0, repairs)
+        follower.state.value = follower.state.value.copy(orders = listOf(original))
+        repeat(5) { engine.step() }
+        assertEquals(1, repairs)
+        plugin.copyReadiness = CopyReadiness(true,
+            listOf(CopyReadiness.Wait("resize", follower.key.account, original.id)))
+        master.fill(0)
+        engine.step()
+        assertTrue(endpoint.frame().clean())
+        assertEquals(1, follower.state.value.executions.count { it.orderId == "liquidate" })
+    }
+
     @Test fun lateOriginalBracketIsNeverSubmittedTwice() = runBlocking {
         val engine = link(session = nativeSession())
         master.fill(100, tp = take)

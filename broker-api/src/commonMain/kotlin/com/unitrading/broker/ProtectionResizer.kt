@@ -34,6 +34,7 @@ class ProtectionResizer(
         // A previous partial fill of the very same confirmed copy basket can
         // already have resized one or both legs when the next fill arrives.
         val priorCoverage: Long?,
+        val copyReady: (() -> Boolean)? = null,
     )
     private val PendingOrder.remaining get() = request.lotsHundredths - filledLotsHundredths
     private fun Plan.needsEdit(order: PendingOrder) = order.remaining > position.lotsHundredths ||
@@ -72,7 +73,8 @@ class ProtectionResizer(
 
     /** A paused Copy worker withdraws permission for unsent follower-only growth adjustments. */
     fun changed(before: AccountSnapshot, after: AccountSnapshot, positionId: String,
-                followGrowth: Boolean, fence: CopyWriteFence?, priorCoverage: Long? = null) {
+                followGrowth: Boolean, fence: CopyWriteFence?, priorCoverage: Long? = null,
+                copyReady: (() -> Boolean)? = null) {
         if (before.accountId != after.accountId) return
         val account = before.accountId
         val key = account to positionId
@@ -106,9 +108,31 @@ class ProtectionResizer(
             return
         }
         if (!full && prior.none { it.remaining > p.lotsHundredths }) return
-        val plan = Plan(account, p, prior.associateBy { it.id }, full, increasing, pending, fence, priorCoverage)
+        val plan = Plan(account, p, prior.associateBy { it.id }, full, increasing, pending, fence, priorCoverage, copyReady)
         plans[key] = plan
         scope.launch { run(key, plan) }
+    }
+
+    /** A live order can arrive AFTER the net-position event. Copy can request a
+     * second look once the fill ledger agrees. Never expand, invent a leg, take
+     * over an active native plan or touch an unbound/ambiguous order. */
+    fun shrinkCopy(account: String, p: Position, fence: CopyWriteFence, available: () -> Boolean): Boolean {
+        val key = account to p.id
+        val state = snapshot(account) ?: return false
+        if (key in plans || state.accountId != account || !state.holdingsComplete || !available() ||
+            state.positions.singleOrNull { it.symbol == p.symbol } != p || p.lotsHundredths <= 0 ||
+            p.lotsHundredths % 100 != 0L || !fence.allowsSend()) return false
+        val exits = legs(state, p)
+        if (exits.size !in 1..2 || exits.distinctBy { it.role }.size != exits.size ||
+            exits.distinctBy { it.id }.size != exits.size || exits.none { it.remaining > p.lotsHundredths } ||
+            exits.any { it.id.isBlank() || it.remaining <= 0L ||
+                it.request.kind != (if (it.role == OrderRole.STOP_LOSS) OrderKind.STOP else OrderKind.LIMIT) } ||
+            state.orders.any { it.request.symbol == p.symbol && it !in exits }) return false
+        val plan = Plan(account, p, exits.associateBy { it.id }, false, false, mutableMapOf(), fence, null, available)
+        if (current(plan) == null) return false
+        plans[key] = plan
+        scope.launch { run(key, plan) }
+        return true
     }
 
     private fun current(plan: Plan): List<PendingOrder>? {
@@ -117,6 +141,13 @@ class ProtectionResizer(
         val p = state.positions.singleOrNull { it.id == plan.position.id } ?: return null
         if (p.side != plan.position.side || p.symbol != plan.position.symbol || p.lotsHundredths != plan.position.lotsHundredths) return null
         val orders = legs(state,p)
+        if (plan.copyReady != null && !plan.trackCoverage && (orders.size != plan.legs.size ||
+            state.orders.any { it.request.symbol == p.symbol && it !in orders } ||
+            orders.any { order ->
+                val original = plan.legs[order.id]
+                original == null || order.createdAtMs != original.createdAtMs ||
+                    order.request.entryPrice != original.request.entryPrice
+            })) return null
         if (plan.trackCoverage && orders.size != plan.legs.size) return null
         if (orders.any { leg ->
             val baseline = plan.legs[leg.id]
@@ -158,7 +189,7 @@ class ProtectionResizer(
                 dispatch.withLock {
                     val edit = mutex.withLock select@{
                         if (plans[key] !== plan || plan.fence?.allowsSend() == false) return
-                        if (!ready(plan.account)) return@select null
+                        if (!(plan.copyReady?.invoke() ?: ready(plan.account))) return@select null
                         val active = current(plan) ?: return@select null
                         val order = active.filter { plan.needsEdit(it) }
                             .minByOrNull { if (it.role == OrderRole.STOP_LOSS) 0 else 1 } ?: return
@@ -169,7 +200,8 @@ class ProtectionResizer(
                     }
                     if (edit != null) {
                         sent.add(edit.order.id)
-                        val result = modify(edit)
+                        val result = if (plan.copyReady == null) modify(edit)
+                            else withContext(CopyOrderOrigin) { modify(edit) }
                         if (!result.accepted) {
                             failure = "修改未确认，请核对保护数量。"
                             return

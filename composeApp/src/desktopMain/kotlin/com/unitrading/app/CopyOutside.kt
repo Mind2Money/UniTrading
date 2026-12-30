@@ -7,8 +7,11 @@ import kotlinx.coroutines.*
  * its post-arm executions and the account identity must agree before a close.
  * No symbol search, quote subscription, trial, polling or blind retry. */
 internal class CopyOutside(
+    private val plugin: BrokerPlugin,
     private val session: GuardedAccountSession,
     private val queue: CopyWriteQueue,
+    private val account: CopyAccount,
+    private val exits: CopyExitBook,
     private val baseline: (String) -> List<Execution>,
     private val enabled: (String) -> Boolean,
     private val trace: (String, String) -> Unit,
@@ -40,14 +43,19 @@ internal class CopyOutside(
                 val orders = snapshot.orders.filter { it.request.symbol == code }
                 val position = held.singleOrNull()
                 if (held.isEmpty() && book.ledger.net == 0L && orders.none { it.isProtection || it.role == OrderRole.UNRESOLVED }) {
-                    if (book.sent) log(code, "范围外独立仓已核对平仓，继续复制", false)
+                    if (book.sent) {
+                        if (!exits.reconcile(CopyRouteKey(account, code), CopyFrame(null, orders, fills))) continue
+                        log(code, "范围外独立仓已核对平仓，继续复制", false)
+                    }
                     book.sent = false
                     book.warned = false
                     continue
                 }
                 if (book.sent) {
                     val original = book.closing ?: continue
-                    if (CopyFrame(position, orders, fills).closingFills(original, book.seen, book.exitId) == null) continue
+                    val after = CopyFrame(position, orders, fills)
+                    if (after.closingFills(original, book.seen, book.exitId) == null) continue
+                    exits.reconcile(CopyRouteKey(account, code), after)
                     book.sent = false
                     book.warned = false
                     log(code, "原独立仓已平，继续核对新成交", false)
@@ -66,8 +74,12 @@ internal class CopyOutside(
                         now.orders.filter { it.request.symbol == code } == orders &&
                         now.executions.filter { it.symbol == code } == fills
                 }
+                // Check idle state before queuing, not from the transport fence:
+                // at that point the broker has already registered this command.
+                val exit = CopyLiquidation(account.account, position, orders)
+                if (!plugin.copyReady(account.account, exit)) continue
                 val result = queue.withLock(CopyPriority.CLOSE) {
-                    if (!valid()) return@withLock null
+                    if (!plugin.copyReady(account.account, exit) || !valid()) return@withLock null
                     val id = requestId()
                     trace(code, id)
                     val fence = CopyWriteFence(::valid) {
@@ -80,7 +92,7 @@ internal class CopyOutside(
                     book.closing = position
                     book.seen = fills.mapTo(hashSetOf()) { it.id }
                     book.exitId = null
-                    withContext(CopyOrderOrigin + fence) { session.closeReviewedPosition(id, position) }
+                    withContext(CopyOrderOrigin + fence) { exits.close(account, session, id, position) }
                 } ?: continue
                 book.exitId = result.exitOrder(position)
                 if (result.outcome == CommandOutcome.NOT_SENT && !valid()) {

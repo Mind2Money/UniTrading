@@ -169,6 +169,11 @@ class CopySafetyTest {
         assertEquals(100L, leader.net)
         assertEquals(100L, child.net)
         assertTrue(group.id in state.value.active)
+        leader.afterClose = {}
+        controller.flatten(group.id, true)
+        child.state.first { it.positions.isEmpty() }
+        assertEquals(0L, leader.net)
+        assertEquals(2, child.state.value.executions.count { it.orderId == "liquidate" })
     }
 
     @Test fun onlyAnUnfilledLeaderOrderSurvivesGroupFlatten() = scenario {
