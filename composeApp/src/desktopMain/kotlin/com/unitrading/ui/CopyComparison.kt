@@ -214,7 +214,7 @@ internal fun CopyGroupDetails(g: CopyGroup, view: CopyView) {
     row("quota", t("组额度", "Limits"), if (capacityIssue) t("待核对", "Review") else amount ?: t("查看详情", "Details"),
         limitsOpen) { limitsOpen = !limitsOpen }
     if (limitsOpen) CopyLimitSummary(g, view)
-    row("rules", t("跟单设置", "Copy settings"), t.mode(), rulesOpen) { rulesOpen = !rulesOpen }
+    row("rules", t("复制设置", "Copy settings"), t.mode(), rulesOpen) { rulesOpen = !rulesOpen }
     if (rulesOpen) Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(g.name, style = MaterialTheme.typography.titleSmall)

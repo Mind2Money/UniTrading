@@ -32,6 +32,27 @@ class PineCollectionConformanceTest {
         assertTrue(error.detail.contains("数值") || error.detail.contains("array<int>"))
     }
 
+    @Test fun rowsAndStridedColumnsRemainIndependentWhenTheMatrixChanges() {
+        assertEquals(listOf(13.0, 2.0, 16.0, 18.0), plots("""
+            m = matrix.new<int>(2, 3, 0)
+            m.set(0, 1, 4)
+            m.set(1, 1, 9)
+            c = m.col(1)
+            int total = 0
+            for [i, row] in m
+                m.set(i, 1, 10)
+                total += row.get(1)
+                row.set(1, 99)
+            removed = m.remove_col(1)
+            c.set(0, 7)
+            removed.set(1, 8)
+            plot(total)
+            plot(m.columns())
+            plot(c.sum())
+            plot(removed.sum())
+        """))
+    }
+
     @Test fun mapDestructuringUsesKeyAndValueInInsertionOrder() {
         val source = """
             values = map.new<string, int>()

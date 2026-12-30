@@ -289,7 +289,7 @@ internal class CopyLink(
                     audit(active.timing.receipt(fill, active.filled, active.request.lotsHundredths))
                 } else {
                     if (active != null && fill.orderId == active.id)
-                        external("跟单成交方向或数量异常，请核对")
+                        external("复制成交方向或数量异常，请核对")
                     val before = destination.net
                     val next = Math.addExact(before, fill.side.direction * fill.lotsHundredths)
                     val exit = before != 0L && before.sign.toLong() != fill.side.direction
@@ -308,7 +308,7 @@ internal class CopyLink(
                         // add. Validate the current coverage after trimming excess.
                         lastProtection = null
                         lastLegs = null
-                        audit("子账户独立开仓 · 净仓 ${next / 100} 张，核对跟单目标")
+                        audit("子账户独立开仓 · 净仓 ${next / 100} 张，核对复制目标")
                     }
                 }
                 true
@@ -373,8 +373,8 @@ internal class CopyLink(
         childExit = false
         independent = false
         val context = if (closeTrigger == null) "独立仓平仓" else "主账户平仓"
-        val note = if (stillRestricted()) "$context · 跟随已核对空仓 · 账户仍受限，请核对后重启跟单组"
-            else "$context · 跟随已核对空仓，无挂单和保护单，继续跟单"
+        val note = if (stillRestricted()) "$context · 跟随已核对空仓 · 账户仍受限，请核对后重启复制组"
+            else "$context · 跟随已核对空仓，无挂单和保护单，继续复制"
         report(note)
         audit(note)
         closingCycle = false
@@ -445,7 +445,7 @@ internal class CopyLink(
         }
         if (childExit && actual != null) manageOnly("子账户部分退出，继续管理剩余净仓 ${f.net / 100} 张，主账户平仓后恢复")
         if (trimSurplus) {
-            audit("独立加仓 · 仅减超额 ${abs(f.net - target) / 100} 张，保留跟单目标 ${target / 100} 张")
+            audit("独立加仓 · 仅减超额 ${abs(f.net - target) / 100} 张，保留复制目标 ${target / 100} 张")
             submitDelta(m, f, target, false)
             return
         }
@@ -465,7 +465,7 @@ internal class CopyLink(
             if (changed) external("跟随账户保护单被单独修改，请核对")
         }
         val p = m.position ?: return synced("同步 · 空仓")
-        if (target == 0L) return synced("未跟单 · 跟单目标超出上限")
+        if (target == 0L) return synced("未复制 · 复制目标超出上限")
         val increasing = abs(target) > abs(f.net)
         // Never retry a failed reduction against an unchanged target. Continue
         // managing linked protection and permit further reductions or a full exit.
@@ -481,7 +481,7 @@ internal class CopyLink(
             // because the first snapshot did not contain all requested legs.
             opening?.let { order ->
                 if (order.stopLoss == null && actual.stopLoss != null || order.takeProfit == null && actual.takeProfit != null)
-                    external("跟随账户出现非跟单保护单，请核对")
+                    external("跟随账户出现非复制交易的保护单，请核对")
                 if (order.stopLoss != null && actual.stopLoss == null || order.takeProfit != null && actual.takeProfit == null)
                     return pending("跟随开仓保护单回报未齐，未重复提交", 12000, canExit = true)
                 opening = null
@@ -556,7 +556,7 @@ internal class CopyLink(
             flight = null
             if (active.growing) settledOrder(active.id)
             if (!full && active.cancelledForClose && closingCycle) {
-                audit("主账户平仓 · 跟单余量已撤销并核对 · ${active.id}")
+                audit("主账户平仓 · 复制订单的未成交部分已撤销并核对 · ${active.id}")
             } else if (!full) {
                 if (!active.growing) rejectedReduction = active.target
                 val reason = "委托余量已终止，成交 ${active.filled / 100}/${active.request.lotsHundredths / 100} 张，禁止追单"
@@ -574,7 +574,7 @@ internal class CopyLink(
         val obsolete = closingCycle || childExit || target.sign != active.target.sign || abs(target) < abs(active.target) ||
             m.net.sign != active.target.sign || growthBlocked != null
         if (active.growing && !active.cancelRequested && working != null && !full && (obsolete || elapsed >= 2000)) {
-            val result = mutate(m, f, "撤销未成交的跟单余量", CopyPriority.CANCEL) { id ->
+            val result = mutate(m, f, "撤销复制订单的未成交部分", CopyPriority.CANCEL) { id ->
                 if (this is GuardedAccountSession) cancelReviewedOrder(id, working) else cancelOrder(id, working.id)
             } ?: return false
             active.cancelRequested = true
@@ -588,12 +588,12 @@ internal class CopyLink(
         if (elapsed >= 10000) {
             // Retain the flight while waiting for late fills or terminal evidence.
             // A delayed confirmation still permits a verified exit.
-            manageOnly("市价跟单成交或撤销未确认，剩余净仓 ${f.net / 100} 张，请立即核对持仓与保护，禁止追单")
+            manageOnly("市价复制单成交或撤销未确认，剩余净仓 ${f.net / 100} 张，请立即核对持仓与保护，禁止追单")
             return false
         }
         report(partialWarning() ?: if (active.cancelRequested)
             "未确认 · 撤销余单待核对，剩余净仓 ${f.net / 100} 张"
-        else "等待 · 市价跟单已成交 ${active.filled / 100}/${active.request.lotsHundredths / 100} 张")
+        else "等待 · 市价复制单已成交 ${active.filled / 100}/${active.request.lotsHundredths / 100} 张")
         return false
     }
 
@@ -707,7 +707,7 @@ internal class CopyLink(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (growing) return manageOnly("无法保存跟单指令，未增加持仓")
+                if (growing) return manageOnly("无法保存复制指令，未增加持仓")
                 audit("减仓记录保存失败，请核对委托")
             }
             if (!authorized()) return

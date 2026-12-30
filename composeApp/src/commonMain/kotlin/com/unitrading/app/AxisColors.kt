@@ -11,6 +11,6 @@ data class AxisColors(
     val priceLine: String? = null,
     val askLine: String? = null,
     val reference: String? = null,
-    val priceLinePattern: IndicatorLinePattern = IndicatorLinePattern.SOLID,
+    val priceLinePattern: IndicatorLinePattern = IndicatorLinePattern.DOTTED,
     val askLinePattern: IndicatorLinePattern = IndicatorLinePattern.DASHED,
 )

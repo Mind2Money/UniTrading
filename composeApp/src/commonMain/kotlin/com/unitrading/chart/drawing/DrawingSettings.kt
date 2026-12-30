@@ -25,6 +25,10 @@ import com.unitrading.ui.ActionIcon
 import com.unitrading.ui.AppIcons
 import com.unitrading.ui.ChartColorButton
 import com.unitrading.ui.ChartSettingsPanel
+import com.unitrading.ui.DialogActions
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.DialogCancelButton
+import com.unitrading.ui.workspaceDialogs
 import com.unitrading.ui.ChartSettingsSlider
 import com.unitrading.ui.IndicatorValueField
 import com.unitrading.ui.LineSample
@@ -40,11 +44,15 @@ import kotlin.math.roundToInt
 private class ParamSpec(val key: String, val label: String, val fallback: Double, val range: ClosedFloatingPointRange<Double>? = null, val toggle: Boolean = false)
 
 /** The params the settings dialog sets for [tool], which its saved default keeps; any other param belongs to one drawing. */
-internal fun settingParams(tool: DrawingTool): Set<String> = paramSpecs(tool).map { it.key }.toSet() + when (tool) {
-    DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION -> setOf("accountSize", "riskPercent")
-    DrawingTool.BARS_PATTERN -> setOf("mode")
-    DrawingTool.ELLIOTT_IMPULSE, DrawingTool.ELLIOTT_CORRECTION, DrawingTool.ELLIOTT_TRIANGLE, DrawingTool.ELLIOTT_DOUBLE, DrawingTool.ELLIOTT_TRIPLE -> setOf("degree")
-    else -> emptySet()
+internal fun settingParams(tool: DrawingTool): Set<String> {
+    if (tool.lineCaption) return setOf(CAPTION_GAP)
+    return paramSpecs(tool).map { it.key }.toSet() + when (tool) {
+        DrawingTool.LONG_POSITION, DrawingTool.SHORT_POSITION -> setOf("accountSize", "riskPercent")
+        DrawingTool.BARS_PATTERN -> setOf("mode")
+        DrawingTool.ELLIOTT_IMPULSE, DrawingTool.ELLIOTT_CORRECTION, DrawingTool.ELLIOTT_TRIANGLE,
+        DrawingTool.ELLIOTT_DOUBLE, DrawingTool.ELLIOTT_TRIPLE -> setOf("degree")
+        else -> emptySet()
+    }
 }
 
 private fun paramSpecs(tool: DrawingTool): List<ParamSpec> = when (tool) {
@@ -201,7 +209,29 @@ private fun StyleTab(d: Drawing, change: (Drawing) -> Unit) {
     fun style(transform: DrawingStyle.() -> DrawingStyle) = change(d.copy(style = d.style.transform()))
     val tool = d.tool
     val specs = remember(tool) { paramSpecs(tool) }
-    LineEditor(d.style) { change(d.copy(style = it)) }
+    LineEditor(d.style) { next -> change(d.copy(style = if (tool.isTextBlock) next.copy(textBorder = true) else next)) }
+    if (tool.isTextBlock) {
+        val en = LocalLanguage.current == UiLanguage.ENGLISH
+        SettingsBlock {
+            SwitchRow(if (en) "Border" else "边框", d.style.textBorder, "settings-text-border") {
+                style { copy(textBorder = it) }
+            }
+            SwitchRow(if (en) "Fit width to text" else "宽度随文字调整", d.textWidth == null, "settings-text-auto") {
+                change(d.withTextWidth(if (it) null else DEFAULT_TEXT_WIDTH))
+            }
+            d.textWidth?.let {
+                Text(if (en) "Width  ${it.roundToInt()} dp · Drag the right handle to resize"
+                    else "宽度  ${it.roundToInt()} dp · 拖动右侧方块调宽",
+                    style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+            }
+            Text(if (en) "Enter for a new line · Ctrl+Enter or click outside to save · Esc to cancel"
+                else "Enter 换行 · Ctrl+Enter 或单击框外保存 · Esc 取消",
+                style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
+            if (tool.screenAnchored) Text(if (en) "Stays in the same position on the chart while you pan or zoom."
+                else "固定在图表可视区域，平移或缩放 K 线时保持原位。", color = TradingColors.Accent,
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
     if (tool.isPosition) {
         PositionStyle(d, change)
         return
@@ -312,24 +342,43 @@ private fun TableFields(rows: List<List<String>>, change: (List<List<String>>) -
 }
 
 @Composable
-private fun RectangleTextOptions(d: Drawing, change: (Drawing) -> Unit) {
-    fun style(transform: DrawingStyle.() -> DrawingStyle) = change(d.copy(style = d.style.transform()))
+internal fun CaptionPositionGrid(selected: Int?, automatic: Boolean, gap: Int, tag: String,
+                                select: (Int?) -> Unit, onGap: (Int) -> Unit) {
     val labels = listOf("左上", "上中", "右上", "左中", "居中", "右中", "左下", "下中", "右下")
-    SettingsBlock("文字位置") {
-        for (r in 0..2) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (i in r * 3..r * 3 + 2) {
-                    val active = d.style.captionSlot == i
-                    val tone = MaterialTheme.colorScheme
-                    Surface(onClick = { style { copy(captionSlot = i) } },
-                        modifier = Modifier.weight(1f).height(34.dp).testTag("drawing-align-$i"),
-                        shape = MaterialTheme.shapes.small, color = if (active) tone.primary else tone.surfaceVariant,
-                        contentColor = if (active) tone.onPrimary else tone.onSurfaceVariant) {
-                        Box(contentAlignment = Alignment.Center) { Text(labels[i], style = MaterialTheme.typography.labelMedium) }
-                    }
+    if (automatic) FilterChip(selected == null, { select(null) },
+        label = { Text("自动") }, modifier = Modifier.testTag("$tag-auto"))
+    for (r in 0..2) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (i in r * 3..r * 3 + 2) {
+                val active = selected == i
+                val tone = MaterialTheme.colorScheme
+                Surface(onClick = { select(i) },
+                    modifier = Modifier.weight(1f).height(34.dp).testTag("$tag-$i"),
+                    shape = MaterialTheme.shapes.small, color = if (active) tone.primary else tone.surfaceVariant,
+                    contentColor = if (active) tone.onPrimary else tone.onSurfaceVariant) {
+                    Box(contentAlignment = Alignment.Center) { Text(labels[i], style = MaterialTheme.typography.labelMedium) }
                 }
             }
         }
+    }
+    if (automatic) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(if (LocalLanguage.current == UiLanguage.ENGLISH) "Line gap" else "文字间距")
+        ChartSettingsSlider(gap / 36f, { onGap((it * 36).roundToInt()) },
+            Modifier.weight(1f).testTag("$tag-gap"))
+        Text("$gap dp")
+    }
+}
+
+@Composable
+private fun CaptionPositionOptions(d: Drawing, change: (Drawing) -> Unit) {
+    val line = d.tool.lineCaption
+    val selected = if (line) d.style.rayCaptionSlot else d.style.captionSlot
+    fun style(transform: DrawingStyle.() -> DrawingStyle) = change(d.copy(style = d.style.transform()))
+    SettingsBlock("文字位置") {
+        CaptionPositionGrid(selected, line, d.captionGap, "drawing-align",
+            select = { slot -> style { if (line) copy(rayCaptionSlot = slot) else copy(captionSlot = slot ?: 4) } },
+            onGap = { change(d.copy(params = d.params + (CAPTION_GAP to it.toDouble()))) })
+        if (line) return@SettingsBlock
         SwitchRow("自动换行", d.style.captionWrap, "settings-wrap") { style { copy(captionWrap = it) } }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("边距")
@@ -351,13 +400,14 @@ private fun RectangleTextOptions(d: Drawing, change: (Drawing) -> Unit) {
 }
 
 @Composable
-private fun TextTab(d: Drawing, change: (Drawing) -> Unit) {
+private fun TextTab(d: Drawing, drawings: ChartDrawings, enabled: Boolean, change: (Drawing) -> Unit) {
     fun style(transform: DrawingStyle.() -> DrawingStyle) = change(d.copy(style = d.style.transform()))
     SettingsBlock {
         if (d.tool == DrawingTool.TABLE) TableFields(d.table) { change(d.copy(table = it)) }
-        else OutlinedTextField(d.text, { change(d.copy(text = it)) }, Modifier.fillMaxWidth().testTag("settings-text"),
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = TradingColors.Ink),
-            shape = MaterialTheme.shapes.small, label = { Text("文字") }, minLines = 3)
+        else {
+            CaptionTextField(d.text, "settings-text", enabled) { change(d.copy(text = it)) }
+            if (enabled) CaptionTools(drawings.templates.captions, d, "settings-captions", change)
+        }
         if (d.tool == DrawingTool.SIGNPOST)
             OutlinedTextField(d.glyph.orEmpty(), { change(d.copy(glyph = it.ifBlank { null })) }, Modifier.fillMaxWidth().testTag("settings-glyph"),
                 shape = MaterialTheme.shapes.small, label = { Text("表情") }, singleLine = true)
@@ -369,13 +419,17 @@ private fun TextTab(d: Drawing, change: (Drawing) -> Unit) {
                 Modifier.testTag("drawing-open-link")) { Text("打开链接") }
         }
     }
-    if (d.tool == DrawingTool.RECTANGLE) RectangleTextOptions(d, change)
+    if (d.tool == DrawingTool.RECTANGLE || d.tool.lineCaption)
+        CaptionPositionOptions(d, change)
     SettingsBlock {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("文字颜色", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             ChartColorButton("文字颜色", d.style.textColor ?: d.style.color, "settings-text-color", showHex = true) {
                 style { copy(textColor = it) }
             }
+        }
+        if (d.tool.hasText) ParagraphControls(d.style.paragraph, "settings") { value ->
+            style { copy(paragraph = value) }
         }
         StyleChoices("字号", listOf(10, 12, 14, 16, 20, 24, 28), d.style.fontSize, true, "settings-font",
             { it.toString() }, { style { copy(fontSize = it) } }) { size, color ->
@@ -434,15 +488,21 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
                             generation++
                             defaultStatus = if (english) "Defaults restored. Confirm to apply." else "已恢复初始默认，点确定后应用到当前图形"
                         })
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(::dismiss,Modifier.testTag("drawing-settings-dismiss"),shape = MaterialTheme.shapes.small,
-                        contentPadding = PaddingValues(horizontal = 10.dp)) { Text("取消") }
-                    Button({
+                    fun applyChanges() {
                         drawings.preview(original)
                         drawings.update(d)
                         drawings.closeSettings()
-                    }, Modifier.testTag("drawing-settings-save"), shape = MaterialTheme.shapes.small, enabled = valid,
-                        contentPadding = PaddingValues(horizontal = 18.dp)) { Text("确定") }
+                    }
+                    if (workspaceDialogs) DialogActions(Modifier.weight(1f)) {
+                        DialogCancelButton(::dismiss, Modifier.testTag("drawing-settings-dismiss")) { Text("取消") }
+                        DialogActionButton(::applyChanges, Modifier.testTag("drawing-settings-save"), enabled = valid) { Text("确定") }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        OutlinedButton(::dismiss, Modifier.testTag("drawing-settings-dismiss"), shape = MaterialTheme.shapes.small,
+                            contentPadding = PaddingValues(horizontal = 10.dp)) { Text("取消") }
+                        Button(::applyChanges, Modifier.testTag("drawing-settings-save"), shape = MaterialTheme.shapes.small,
+                            enabled = valid, contentPadding = PaddingValues(horizontal = 18.dp)) { Text("确定") }
+                    }
                 }
             }) { side ->
             key(id, generation, tab) {
@@ -450,7 +510,7 @@ internal fun DrawingSettingsDialog(drawings: ChartDrawings, instrument: Instrume
                     .padding(horizontal = side).padding(top = 4.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (tabs[tab]) {
                         "样式" -> StyleTab(d, ::change)
-                        "文字" -> TextTab(d, ::change)
+                        "文字" -> TextTab(d, drawings, !readOnly, ::change)
                         "输入" -> inputs?.let { current ->
                             PositionEditor(current, d, instrument) { next ->
                                 inputs = next

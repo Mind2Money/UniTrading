@@ -30,6 +30,7 @@ internal data class PineResolution(val unit: PineResolutionUnit, val count: Int)
 
     companion object {
         fun fromChart(frame: Timeframe): PineResolution = when {
+            frame == Timeframe.W1 -> PineResolution(PineResolutionUnit.WEEK, 1)
             frame.isDaily -> PineResolution(PineResolutionUnit.DAY, frame.seconds / Timeframe.DAY)
             frame.isSeconds -> PineResolution(PineResolutionUnit.SECOND, frame.seconds)
             else -> PineResolution(PineResolutionUnit.MINUTE, frame.seconds / Timeframe.MINUTE)

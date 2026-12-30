@@ -15,6 +15,66 @@ class DrawingGeometryTest {
 
     private fun pricePoints(vararg bars: Int) = bars.map { DrawingPoint(c.timeAt(it.toDouble()), 39_000.0 + it * 20) }
 
+    @Test fun horizontalRayCaptionKeepsLegacyAnchorAndNinePositionsAcrossSaveAndTemplates() {
+        val p = DrawingPoint(c.timeAt(20.0), 40_000.0)
+        val a = c.offset(p)
+        val ray = newDrawing(DrawingTool.HORIZONTAL_RAY, "pdh", listOf(p)).copy(text = "PDH")
+        val old = Json.decodeFromString<Drawing>(Json.encodeToString(ray))
+        assertNull(old.style.rayCaptionSlot)
+        val original = assertNotNull(buildScene(old, ctx).captionBox)
+        assertEquals(a.x + 8f, original.left, .01f)
+        assertEquals(a.y - 2f, original.bottom, .01f)
+        for (slot in 0..8) {
+            val edited = ray.copy(style = ray.style.copy(rayCaptionSlot = slot))
+            val restored = Json.decodeFromString<Drawing>(Json.encodeToString(edited))
+            val template = Json.decodeFromString<DrawingDefaults>(Json.encodeToString(DrawingDefaults.of(edited)))
+            assertEquals(edited, restored)
+            assertEquals(edited, template.applyTo(ray))
+            val scene = buildScene(restored, ctx)
+            val box = assertNotNull(scene.captionBox)
+            assertTrue(scene.lineTextAt(box.center, 1f))
+            assertEquals(box, buildScene(restored, ctx, editingText = true).captionBox)
+            when (slot % 3) {
+                0 -> assertEquals(a.x + 8f, box.left, .01f)
+                1 -> assertEquals((a.x + c.plot.right) / 2, box.center.x, .01f)
+                2 -> assertEquals(c.plot.right - 8f, box.right, .01f)
+            }
+            when (slot / 3) {
+                0 -> assertEquals(a.y - 2f, box.bottom, .01f)
+                1 -> assertEquals(a.y, box.center.y, .01f)
+                2 -> assertEquals(a.y + 2f, box.top, .01f)
+            }
+            assertTrue(scene.marks.any { it is PriceMark && it.always && it.price == p.price })
+        }
+    }
+
+    @Test fun rayCaptionsFollowClippedAndReversedSegmentsAndRemainClickable() {
+        val off = DrawingPoint(c.timeAt(-20.0), 40_000.0)
+        val horizontal = newDrawing(DrawingTool.HORIZONTAL_RAY, "h", listOf(off))
+        val clipped = horizontal.copy(text = "PDL", style = horizontal.style.copy(rayCaptionSlot = 7))
+        assertEquals(c.plot.center.x, assertNotNull(buildScene(clipped, ctx).captionBox).center.x, .01f)
+        val from = DrawingPoint(c.timeAt(72.0), 40_000.0)
+        for (to in listOf(DrawingPoint(c.timeAt(50.0), 39_600.0), DrawingPoint(c.timeAt(72.0), 40_400.0))) {
+            val ray = newDrawing(DrawingTool.RAY, "r", listOf(from, to)).copy(text = "PDL")
+            fun text(slot: Int): TextPart {
+                val scene = buildScene(ray.copy(style = ray.style.copy(rayCaptionSlot = slot)), ctx)
+                val text = scene.parts.filterIsInstance<TextPart>().single()
+                assertTrue(text.angle in -90f..90f)
+                assertTrue(scene.lineTextAt(text.box.center, 1f))
+                return text
+            }
+            val early = text(3).box.center
+            val late = text(5).box.center
+            if (from.timeMs == to.timeMs) {
+                assertTrue(early.y < late.y)
+                assertTrue(text(1).box.center.x > text(7).box.center.x)
+            } else {
+                assertTrue(early.x < late.x)
+                assertTrue(text(1).box.center.y < text(7).box.center.y)
+            }
+        }
+    }
+
     @Test fun coordinatesRoundTripThroughBarsAndContinuePastTheLoadedBars() {
         val index = c.index(START + 40 * HOUR)
         assertEquals(40.0, index)

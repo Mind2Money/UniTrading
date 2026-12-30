@@ -392,7 +392,7 @@ class CopyLifecycleEngineTest {
         assertTrue(reservations.isEmpty())
         assertTrue(b.endpoint.frame().clean())
         assertTrue(limited.isEmpty())
-        assertTrue(audits.any { "余量已撤销并核对" in it })
+        assertEquals(1, audits.count { it == "主账户平仓 · 复制订单的未成交部分已撤销并核对 · copy-1" })
     }
 
     @Test fun reconciledPartialExitCanFollowTheNextLeaderEntryWithoutCatchUp() = runBlocking {
@@ -472,7 +472,7 @@ class CopyLifecycleEngineTest {
         repeat(2) { link.step() }
         b.fill(0, "sl")
         repeat(2) { link.step() }
-        assertTrue(audits.any { "撤销未成交" in it })
+        assertEquals(1, audits.count { it.startsWith("撤销复制订单的未成交部分 · ") })
         assertTrue(stopped.isEmpty())
         assertTrue(b.endpoint.frame().entries.isEmpty())
         assertEquals(setOf("copy-1"), reservations)
@@ -536,7 +536,7 @@ class CopyLifecycleEngineTest {
         repeat(2) { link.step() }
         a.fill(0)
         repeat(2) { link.step() }
-        val rows = audits.filter { it.startsWith("跟单耗时") }
+        val rows = audits.filter { it.startsWith("复制耗时") }
         assertEquals(2, rows.size)
         for (row in rows) {
             for (label in listOf("主成交", "本机首见", "入队", "提交通道", "受理回报", "跟随成交",

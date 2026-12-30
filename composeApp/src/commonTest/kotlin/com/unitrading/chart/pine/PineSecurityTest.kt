@@ -19,6 +19,57 @@ class PineSecurityTest {
     private fun run(body: String, bars: List<Candle> = minutes, feeds: Map<Timeframe, List<Candle>> = mapOf(Timeframe.M5 to five),
         context: PineSecurityContext = PineSecurityContext(feeds)) = runPine(script(body), bars, instrument, Timeframe.M1, security = context)
 
+    @Test fun unusedMarketTuplesDoNotSubscribeButEveryReadAndWriteIsRetained() {
+        val prefix = """
+            symbol = input.symbol("TEST", "Symbol")
+            [h, l, ts] = request.security(symbol, "15", [high, low, time], lookahead=barmerge.lookahead_off)
+        """.trimIndent()
+        val ctx = PineSecurityContext(emptyMap())
+        val unused = script(prefix + "\nplot(close)")
+        assertEquals(1, unused.inputs.size)
+        assertEquals(10.0, runPine(unused, minutes, instrument, Timeframe.M1, security = ctx).plots.single().values.last())
+        assertTrue(ctx.requested.isEmpty() && ctx.crossRequested.isEmpty())
+        for (consumer in listOf("plot(h[1])", "f() => l\nplot(f())", "if close > 0\n    h := low\nplot(close)",
+            "plot(request.security(syminfo.tickerid, \"5\", ts))")) {
+            assertEquals(Timeframe.ofMinutes(15), assertFailsWith<PineSecurityPending> {
+                run(prefix + "\n" + consumer)
+            }.frame)
+        }
+        // Preserve nested computations, even when no output uses either column.
+        assertFailsWith<PineSecurityPending> {
+            run("""[a, b] = request.security("", "15", [high, ta.sma(low, 3)])""" + "\nplot(close)")
+        }
+        assertFailsWith<PineException> { script(prefix.replace("high, low", "missing, low") + "\nplot(close)") }
+    }
+
+    @Test fun higherFeedsShareSixteenSlotsButSameAndLowerStillShareEight() {
+        val intervals = listOf(2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360)
+        val feeds = intervals.associate { Timeframe.ofMinutes(it) to five }
+        fun reads(n: Int) = intervals.take(n).mapIndexed { index, frame ->
+            """[h$index, l$index] = request.security("", "$frame", [high,low])
+plot(h$index)"""
+        }.joinToString("\n")
+        val ctx = PineSecurityContext(feeds)
+        run(reads(16), context = ctx)
+        assertEquals(16, ctx.requested.size)
+        val over = PineSecurityContext(feeds)
+        assertTrue(assertFailsWith<PineException> { run(reads(17), context = over) }.detail.contains("16"))
+        assertEquals(16, over.requested.size)
+        for (higherFirst in listOf(false, true)) {
+            val mixed = PineSecurityContext(emptyMap())
+            fun higher() = repeat(8) { mixed.trackFeed(Timeframe.H1, "SYM$it", Timeframe.M5, 1) }
+            if (higherFirst) higher()
+            repeat(7) { mixed.trackFeed(Timeframe.M5, "SYM$it", Timeframe.M5, 2) }
+            mixed.trackFeed(Timeframe.M1, null, Timeframe.M5, 3)
+            mixed.trackFeed(Timeframe.M1, null, Timeframe.M5, 4)
+            if (!higherFirst) higher()
+            val error = assertFailsWith<PineException> { mixed.trackFeed(Timeframe.M1, "NEW", Timeframe.M5, 5) }
+            assertEquals(5, error.line)
+            assertTrue(error.detail.contains("8"))
+            assertEquals(16, mixed.requested.size + mixed.crossRequested.size)
+        }
+    }
+
     @Test fun liveTaReusesOnlyConfirmedPrefixAndMatchesUncachedSeries() {
         val compiled = script("""
             length = input.int(3, "Length")

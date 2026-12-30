@@ -18,7 +18,7 @@ import java.time.format.DateTimeFormatter
 internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> List<CopyEvent>)? = null,
                                   choose: (String) -> File? = ::chooseCopyLog) {
     val english = LocalLanguage.current == UiLanguage.ENGLISH
-    val title = if (english) "Export copy trading log" else "导出跟单日志"
+    val title = if (english) "Export copy trading log" else "导出复制日志"
     val hint = if (english) "CSV · Retained local events · Includes account and order IDs"
         else "CSV · 本机保留记录 · 含账户和订单编号"
     var status by remember(english) { mutableStateOf<String?>(null) }
@@ -33,7 +33,7 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> 
                 val events = if (entries.isEmpty()) snapshot() else emptyList()
                 val total = entries.size + events.size
                 if (total == 0) {
-                    status = if (english) "No copy trading activity to export" else "暂无可导出的跟单日志"
+                    status = if (english) "No copy trading activity to export" else "暂无可导出的复制日志"
                     return@launch
                 }
                 status = null
@@ -42,7 +42,7 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> 
                 withContext(Dispatchers.IO) {
                     if (entries.isNotEmpty()) exportCopyEvents(file, entries) else exportCopyLog(file, events)
                 }
-                status = (if (english) "Exported $total events" else "已导出 $total 条跟单记录") +
+                status = (if (english) "Exported $total events" else "已导出 $total 条复制记录") +
                     "\n" + file.absolutePath
             } catch (e: CancellationException) {
                 throw e

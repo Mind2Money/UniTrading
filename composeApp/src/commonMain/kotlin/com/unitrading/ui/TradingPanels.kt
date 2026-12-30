@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import com.unitrading.rithmic.RithmicApiUsage
 import com.unitrading.tradovate.ApiUsage
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.unit.dp
@@ -55,9 +56,9 @@ internal fun BrokerAccountChooser(
                 androidx.compose.material3.Text(names.login(plugin.descriptor), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(AppIcons.ExpandMore, contentDescription = "选择交易商")
             }
-            DropdownMenu(expanded, { expanded = false }) {
+            WorkspaceDropdown(expanded, { expanded = false }) {
                 registry.plugins.forEach { broker ->
-                    DropdownMenuItem(text = { androidx.compose.material3.Text(names.login(broker.descriptor)) }, onClick = { expanded = false; onBroker(broker.descriptor.id) })
+                    WorkspaceMenuItem(checked = broker === plugin, text = { androidx.compose.material3.Text(names.login(broker.descriptor)) }, onClick = { expanded = false; onBroker(broker.descriptor.id) })
                 }
             }
         }
@@ -224,10 +225,10 @@ internal fun DesktopFundsBar(tag: String, onFold: () -> Unit, content: @Composab
 @Composable
 internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifier, note: String? = null, connected: Boolean = true, compact: Boolean = false,
     realizedOnly: Boolean = false, apiUsage: StateFlow<ApiUsage>? = null,
-    environment: BrokerEnvironment? = null, currency: String = "USD") {
+    environment: BrokerEnvironment? = null, currency: String = "USD", rithmicUsage: StateFlow<RithmicApiUsage>? = null) {
     val figures = AccountFigures(account, TradingColors)
     if (!compact) {
-        DesktopFundsStrip(account, figures, modifier, note, connected, realizedOnly, apiUsage, environment, currency)
+        DesktopFundsStrip(account, figures, modifier, note, connected, realizedOnly, apiUsage, environment, currency, rithmicUsage)
         return
     }
     Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
@@ -240,6 +241,8 @@ internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifie
         if (apiUsage != null) {
             figures.others.last().let { (label, value, color) -> Metric(label, value, color = color) }
             ApiPercent(apiUsage)
+        } else if (rithmicUsage != null) {
+            RithmicApiCount(rithmicUsage)
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(figures.dailySource, Modifier.testTag("daily-pnl-source"), color = TradingColors.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)

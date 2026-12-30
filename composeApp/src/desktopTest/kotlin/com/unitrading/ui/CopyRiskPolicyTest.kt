@@ -36,7 +36,7 @@ class CopyRiskPolicyTest {
                 is RiskCheck.Change -> action.lotsHundredths
                 else -> null
             }
-            require(qty == null || qty <= 200) { "超过跟单组上限" }
+            require(qty == null || qty <= 200) { "超过复制组上限" }
             return CopyRiskReservation { finished += it }
         }
     }

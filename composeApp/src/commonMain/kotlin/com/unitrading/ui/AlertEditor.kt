@@ -245,12 +245,12 @@ internal fun AlertEditor(controller: AlertController, initial: AlertRule, player
                         Text("插入变量", Modifier.clip(AlertShape).testTag("alert-tokens")
                             .clickable(role = Role.Button) { tokens = true }.padding(vertical = 4.dp),
                             color = c.Accent, style = MaterialTheme.typography.labelLarge)
-                        DropdownMenu(tokens, { tokens = false }) {
+                        WorkspaceDropdown(tokens, { tokens = false }) {
                             listOf("ticker" to "商品代码", "interval" to "周期", "condition" to "触发条件",
                                 "alert_price" to "目标价格", "close" to "触发价格", "time" to "时间", "value" to "指标值",
                                 "message" to "脚本消息").forEach { (token, label) ->
                                 val value = "{{$token}}"
-                                DropdownMenuItem({ Text(language.render(label) + "   " + value) }, {
+                                WorkspaceMenuItem({ Text(language.render(label) + "   " + value) }, {
                                     tokens = false
                                     rule = rule.copy(template = rule.template + value)
                                 }, Modifier.testTag("alert-token-$token"), enabled = rule.template.length + value.length <= 1000)

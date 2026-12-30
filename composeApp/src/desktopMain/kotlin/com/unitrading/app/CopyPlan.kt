@@ -10,8 +10,8 @@ internal val COPY_DELAY_RANGE = 100..10_000
 internal val COPY_DRIFT_RANGE = 0..100
 
 internal fun CopyGroup.validate(others: List<CopyGroup>) {
-    require(maxDelayMs in COPY_DELAY_RANGE && maxDriftTicks in COPY_DRIFT_RANGE) { "请核对跟单延迟和报价偏离限制" }
-    require(!needsReview) { "旧规则已停用，请编辑并保存跟单组" }
+    require(maxDelayMs in COPY_DELAY_RANGE && maxDriftTicks in COPY_DRIFT_RANGE) { "请核对复制延迟和报价偏离限制" }
+    require(!needsReview) { "旧规则已停用，请编辑并保存复制组" }
     validateStored(others)
 }
 
@@ -24,7 +24,7 @@ internal fun CopyGroup.validateStored(others: List<CopyGroup>) {
     val members = followers.map { it.account } + master
     require(members.distinct().size == members.size) { "主从账户不能重复" }
     require(others.none { it.id != id && (it.master in members || it.followers.any { f -> f.account in members }) }) {
-        "该账户已绑定其他组，不能重复或循环跟单"
+        "该账户已绑定其他组，不能重复或循环复制交易"
     }
     for (f in followers) {
         require(if (symbol == COPY_AUTO) f.symbol in setOf(COPY_AUTO, "*micro", "*standard")
@@ -84,7 +84,7 @@ private fun CopyTrialContract.bindingCurrent(catalog: List<Instrument>): Boolean
         catalog.singleOrNull { it.symbol == symbol }?.copyEligible() == true && copyDelivery(symbol) == contract
 }
 
-internal const val COPY_BINDING_CHANGED = "连续合约绑定已变化或未确认，请重新选择跟单合约"
+internal const val COPY_BINDING_CHANGED = "连续合约绑定已变化或未确认，请重新选择复制合约"
 
 /** Match the contract actually traded. Never send a continuous symbol or the destination's front month. */
 internal class CopyMatch(private val source: Instrument, selector: String) {
@@ -138,7 +138,7 @@ internal class CopyPlan(val source: Instrument, val dest: Instrument, val rule: 
         require(!rule.paused) { "跟随账户已暂停" }
         require(rule.protection == CopyProtection.PRICE) { "旧保护方式已停用，请重新确认跟随价格" }
         require(rule.size.supported) { "旧手数方式已停用，请重新设置" }
-        require(rule.size != CopySize.RATIO || rule.value in 1.0..1e6) { "跟单倍数不能小于 1" }
+        require(rule.size != CopySize.RATIO || rule.value in 1.0..1e6) { "复制倍数不能小于 1" }
         require(srcTick.compareTo(dstTick) == 0 && from.pointValue > 0 && to.pointValue > 0 &&
             from.pointValue.isFinite() && to.pointValue.isFinite()) { "合约最小变动单位或乘数异常" }
         require(abs(from.pointValue / to.pointValue - 1.0) < 1e-7 &&
@@ -169,7 +169,7 @@ internal class CopyPlan(val source: Instrument, val dest: Instrument, val rule: 
         stop?.let(::price) to take?.let(::price)
 }
 
-internal class CopyLimitExceeded : IllegalArgumentException("目标仓位超过跟单上限")
+internal class CopyLimitExceeded : IllegalArgumentException("目标仓位超过复制上限")
 
 /** Ignore the pre-arm snapshot, then demand agreement between incremental fills and net positions. */
 internal class CopyLedger(initial: List<Execution>, initialNet: Long = 0L) {
@@ -184,7 +184,7 @@ internal class CopyLedger(initial: List<Execution>, initialNet: Long = 0L) {
                 continue
             }
             require(e.sideKnown && e.id.isNotBlank() && e.lotsHundredths > 0 && e.lotsHundredths % 100 == 0L && allow(e)) {
-                "发现非跟单成交或保护单触发，禁止自动重开"
+                "发现非复制交易的成交或保护单触发，禁止自动重开"
             }
             seen[e.id] = e
             net = Math.addExact(net, e.side.direction * e.lotsHundredths)

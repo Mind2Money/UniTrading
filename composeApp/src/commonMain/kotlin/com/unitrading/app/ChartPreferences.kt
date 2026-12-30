@@ -198,6 +198,20 @@ data class ChartPreferences(
             selected.copy(fitAllBars = true, chartOnly = true)
         else selected
 
+    // Old workspaces without an axis record may inherit scale preferences, but never
+    // inherit a change of price source from the main tab.
+    internal fun axisForLayout(id: String, fallback: PriceAxisSettings = priceAxis): PriceAxisSettings {
+        workspaceAxes[id]?.let { return it }
+        if (id == "main") return fallback
+        // A split starts in Last mode even when its sibling already displays bid/ask.
+        val inherited = workspaceAxes[chartWorkspaceId(id)] ?: fallback
+        return if (inherited.bidAskLines) inherited.copy(bidAskLines = false) else inherited
+    }
+
+    internal fun withLayoutAxis(id: String, axis: PriceAxisSettings): ChartPreferences =
+        if (id == "main" && id !in workspaceAxes) copy(priceAxis = axis, priceAxisConfigured = true)
+        else copy(workspaceAxes = workspaceAxes + (id to axis))
+
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
     private val favoriteLengths: List<Int> get() = favoriteSeconds ?: favoriteMinutes.map(::minutes)
@@ -212,7 +226,8 @@ data class ChartPreferences(
             it != "main" && it.isNotBlank() && it.length <= 16
         })
         workspaceDisplays.values.forEach { it.validate() }
-        require(workspaceAxes.size <= MAX_EXTRA_CHARTS + 1 && workspaceAxes.keys.all { it.isNotBlank() && it.length <= 16 })
+        require(workspaceAxes.size <= (MAX_EXTRA_CHARTS + 1) * (MAX_WORKSPACE_PANES + 1) &&
+            workspaceAxes.keys.all { it.isNotBlank() && it.length <= 64 })
         require(drawingLayoutEpochs.size <= MAX_EXTRA_CHARTS && drawingLayoutEpochs.all { (id, value) ->
             id.isNotBlank() && id.length <= 16 && value in 0 until Long.MAX_VALUE
         }) { "绘图布局标识无效" }
@@ -291,7 +306,7 @@ class ChartPreferencesController(private val store: SnapshotStore) {
 
     suspend fun apply(value: ChartPreferences): Boolean = saveMutex.withLock { persist(value) }
     internal suspend fun applyTemplate(file: ChartTemplateFile, chart: String): Boolean = saveMutex.withLock {
-        persist(file.merge(preferences.value, chart).copy(priceAxisConfigured = true))
+        persist(file.merge(preferences.value, chart))
     }
 
     /** Reserve a new drawing generation before reusing a closed workspace id. */
@@ -332,9 +347,34 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     }
 
     fun selectPriceAxis(value: PriceAxisSettings) { priceAxis.value = value }
+
+    internal suspend fun setLayoutAxis(id: String, value: PriceAxisSettings): Boolean {
+        if (id != "main" || id in preferences.value.workspaceAxes) return setWorkspaceAxis(id, value)
+        selectPriceAxis(value)
+        return savePriceAxis().also { saved ->
+            if (!saved) priceAxis.compareAndSet(value, preferences.value.priceAxis)
+        }
+    }
+
+    /** A one-time copy. Keep each open layout's own scale, labels and other settings. */
+    internal suspend fun applyPriceSourceToAll(source: String, open: Set<String>): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        val enabled = current.axisForLayout(source).bidAskLines
+        var next = current
+        for (id in open) {
+            val axis = current.axisForLayout(id)
+            if (axis.bidAskLines != enabled) next = next.withLayoutAxis(id, axis.copy(bidAskLines = enabled))
+        }
+        if (next == current) return@withLock true
+        if (!persist(next)) return@withLock false
+        if (next.priceAxis != current.priceAxis) priceAxis.compareAndSet(current.priceAxis, next.priceAxis)
+        true
+    }
+
     suspend fun setWorkspaceAxis(id: String, value: PriceAxisSettings?): Boolean = saveMutex.withLock {
         val current = preferences.value
-        val axes = if (value == null) current.workspaceAxes - id else current.workspaceAxes + (id to value)
+        val axes = if (value == null) current.workspaceAxes.filterKeys { it != id && chartWorkspaceId(it) != id }
+            else current.workspaceAxes + (id to value)
         axes == current.workspaceAxes || persist(current.copy(workspaceAxes = axes))
     }
     suspend fun savePriceAxis(): Boolean = saveMutex.withLock {

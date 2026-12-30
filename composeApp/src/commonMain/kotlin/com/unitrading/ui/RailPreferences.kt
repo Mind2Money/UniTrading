@@ -15,7 +15,7 @@ import com.unitrading.app.UiLanguage
 internal enum class RailItem(val zh: String, val en: String, val optional: Boolean = false) {
     MARKET("行情", "Watchlist"), ORDER("下单", "Order"), POSITIONS("持仓", "Positions"),
     ANALYSIS("分析", "Analysis", true), ALERTS("警报", "Alerts"),
-    COMMUNITY("社区", "Community", true), COPY("跟单", "Copy"), SETTINGS("设置", "Settings"),
+    COMMUNITY("社区", "Community", true), COPY("复制", "Copy"), SETTINGS("设置", "Settings"),
     FLOW("订单流", "Order flow", true)
 }
 
@@ -39,11 +39,11 @@ internal fun RailPreferences(ui: DesktopAppearance, enabled: Boolean, save: (Lis
     var order by remember(ui) { mutableStateOf(desktopRailOrder(ui.railOrder)) }
     var hidden by remember(ui) { mutableStateOf(ui.hiddenRail) }
     TradingFormDialog(onDismissRequest = { open = false }, confirmButton = {
-        Button({
+        DialogActionButton({
             save(order.map { it.name }, order.filter { it.optional && it.name in hidden }.map { it.name }.toSet())
             open = false
         }, Modifier.testTag("rail-apply"), enabled = enabled) { Text(reviewText("保存", "Save")) }
-    }, dismissButton = { TextButton({ open = false }) { Text(reviewText("取消", "Cancel")) } },
+    }, dismissButton = { DialogCancelButton({ open = false }) { Text(reviewText("取消", "Cancel")) } },
         title = { Text(reviewText("自定义右侧导航", "Customize sidebar")) }, text = {
             val viewport = rememberReorderViewport()
             Column {

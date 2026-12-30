@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the macOS login host (Apple Silicon) and installs it only after its offline self-test passes.
+# Builds the macOS login host for the native runner and installs it only after its offline self-test passes.
 set -euo pipefail
 
 source_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -20,7 +20,12 @@ cat > "$work/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-swiftc -O -swift-version 5 -target arm64-apple-macos13.0 -framework AppKit -framework WebKit \
+arch="$(uname -m)"
+case "$arch" in
+  arm64|x86_64) ;;
+  *) echo "Unsupported macOS host architecture: $arch" >&2; exit 1 ;;
+esac
+swiftc -O -swift-version 5 -target "${arch}-apple-macos13.0" -framework AppKit -framework WebKit \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$work/Info.plist" \
   "$source_dir/TradovateLogin.swift" -o "$work/$name"
 

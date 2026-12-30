@@ -283,6 +283,7 @@ class CopyEditorUiTest {
         compose.onNodeWithTag("copy-save").assertIsNotEnabled()
         compose.onNodeWithTag("copy-accept-rules").performClick()
         compose.onNodeWithTag("copy-save").assertIsNotEnabled()
+        compose.onNodeWithTag("copy-editor").performScrollToNode(hasTestTag("copy-follower-0-size"))
         openMenu("copy-follower-0-size")
         compose.onNodeWithTag("copy-follower-0-size-SAME").performClick()
         compose.onNodeWithTag("copy-save").assertIsEnabled().performClick()
@@ -389,7 +390,7 @@ class CopyEditorUiTest {
                 }
             }
         }
-        compose.onNodeWithTag("copy-toggle-${group.id}").assertIsDisplayed().assertTextEquals("恢复跟单").performClick()
+        compose.onNodeWithTag("copy-toggle-${group.id}").assertIsDisplayed().assertTextEquals("恢复复制").performClick()
         val confirm = compose.onNodeWithTag("copy-confirm-START")
         confirm.assertIsDisplayed().assertIsNotEnabled()
         compose.runOnIdle { view = flat }
@@ -639,7 +640,7 @@ class CopyEditorUiTest {
 
     @Test fun fillsAndLeaderProtectionPricesAreFixedWithoutModeSelectors() {
         render(draft)
-        compose.onNodeWithTag("copy-fill-only").assertTextEquals("成交跟单").assertIsDisplayed()
+        compose.onNodeWithTag("copy-fill-only").assertTextEquals("成交复制").assertIsDisplayed()
         compose.onNodeWithTag("copy-mode-ORDER").assertDoesNotExist()
         compose.onNodeWithTag("copy-mode-FILL").assertDoesNotExist()
         compose.onNodeWithTag("copy-price-protection").assertTextEquals("跟随价格").assertIsDisplayed()
@@ -820,7 +821,7 @@ class CopyEditorUiTest {
         footer.performClick()
         compose.onNodeWithTag("copy-flatten-notice").assertTextContains("已暂停", substring = true)
         compose.onNodeWithText("暂停整组").assertExists()
-        compose.onNodeWithText("继续跟单").assertExists()
+        compose.onNodeWithText("继续复制").assertExists()
         compose.runOnIdle { assertTrue(requested.isEmpty()) }
         compose.onNodeWithTag("copy-flatten-followers-${g.id}").performClick()
         footer.performClick()
@@ -871,6 +872,6 @@ class CopyEditorUiTest {
         }
         compose.onNodeWithTag("copy-limit-recheck").assertDoesNotExist()
         compose.onNodeWithTag("copy-limit-input").assertDoesNotExist()
-        compose.onNodeWithText("请先在启动跟单时选择试算合约并填写换算比例。").assertExists()
+        compose.onNodeWithText("请先在启动复制时选择试算合约并填写换算比例。").assertExists()
     }
 }

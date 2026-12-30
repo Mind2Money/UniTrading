@@ -20,6 +20,37 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.ui.LocalizedText as Text
 
+// Some dialogs (login, aliases) live next to the workspace rather than inside it.
+// Inherit the host size there. Never classify a tablet from a child dialog's own width.
+internal val LocalTabletDialogHost = staticCompositionLocalOf { false }
+
+internal val tabletDialogs: Boolean
+    @Composable get() = !LocalPhonePanel.current && (LocalTabletWorkspace.current || LocalTabletDialogHost.current)
+
+internal val workspaceDialogs: Boolean
+    @Composable get() = !LocalPhonePanel.current && (desktopReview || tabletDialogs)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DialogActions(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    FlowRow(modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(if (tabletDialogs) 10.dp else 6.dp)) {
+        content()
+    }
+}
+
+/** Specialised order buttons keep their own colours, callbacks and keyboard handling. */
+internal val dialogButtonShape: androidx.compose.ui.graphics.Shape
+    @Composable get() = if (workspaceDialogs) MaterialTheme.shapes.small else ButtonDefaults.shape
+
+@Composable
+internal fun Modifier.dialogButtonSize(primary: Boolean = true): Modifier {
+    if (!workspaceDialogs) return this
+    return widthIn(min = if (primary) 96.dp else 84.dp)
+        .heightIn(min = if (tabletDialogs) 48.dp else 40.dp)
+}
+
 /** Keep the action row in view while long names, translated copy and warnings scroll. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -33,15 +64,16 @@ internal fun ActionDialog(
     val c = TradingColors
     val type = MaterialTheme.typography
     val desktop = desktopReview
+    val workspace = workspaceDialogs
+    val tablet = tabletDialogs
     val gap = if (desktop) LocalDesktopUi.current.gapDp.dp else 10.dp
     val dialogWidth = if (desktop && width == 420.dp) (if (danger) 464.dp else 400.dp) else width
     val tint = if (danger) c.Loss else c.Accent
     val fill = if (danger) c.Loss else c.Brand
     TabletPanelDialog({ if (!busy) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false,
         dismissOnBackPress = !busy, dismissOnClickOutside = !busy),
-        width = maxOf(width, 472.dp) + 24.dp, height = 752.dp) {
-        val tablet = LocalTabletWorkspace.current
-        Surface(modifier.padding(12.dp).widthIn(max = if (tablet) maxOf(width, 472.dp) else dialogWidth).fillMaxWidth(), shape = RoundedCornerShape(if (desktop) 12.dp else 16.dp),
+        tablet = tablet, width = maxOf(width, 472.dp) + 24.dp, height = 752.dp) {
+        Surface(modifier.padding(12.dp).widthIn(max = if (tablet) maxOf(width, 472.dp) else dialogWidth).fillMaxWidth(), shape = RoundedCornerShape(if (workspace) 12.dp else 16.dp),
             color = c.Surface, contentColor = c.Ink, border = BorderStroke(1.dp, c.Border), shadowElevation = 8.dp) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -55,18 +87,16 @@ internal fun ActionDialog(
                     Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(gap), content = content)
                 }
-                if (action.isNotEmpty()) FlowRow(Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (action.isNotEmpty()) DialogActions {
                     val shape = MaterialTheme.shapes.small
-                    if (cancel != null) OutlinedButton(onDismiss, Modifier.widthIn(min = 84.dp)
+                    if (cancel != null) OutlinedButton(onDismiss, Modifier.widthIn(min = 84.dp).dialogButtonSize(false)
                         .then(if (cancelTag == null) Modifier else Modifier.testTag(cancelTag)).reviewConfirmation(false),
                         enabled = !busy, shape = shape, border = BorderStroke(1.dp, c.Border)) {
-                        Text(cancel, color = c.Ink)
+                        Text(cancel, color = if (workspace && busy) c.Muted else c.Ink)
                     }
-                    Button(onAction, Modifier.widthIn(min = 96.dp).then(if (tag == null) Modifier else Modifier.testTag(tag))
+                    Button(onAction, Modifier.widthIn(min = 96.dp).dialogButtonSize().then(if (tag == null) Modifier else Modifier.testTag(tag))
                         .reviewConfirmation(danger), enabled = enabled && !busy, shape = shape,
-                        colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = contentOn(fill))) {
+                        colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = if (workspace && !danger) c.OnBrand else contentOn(fill))) {
                         if (busy) {
                             CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = c.Muted)
                             Spacer(Modifier.width(8.dp))
@@ -97,19 +127,18 @@ internal fun TradingFormDialog(
     title: @Composable () -> Unit, text: @Composable () -> Unit,
 ) {
     val c = TradingColors
-    val tablet = LocalTabletWorkspace.current
-    if (tablet) {
+    val tablet = tabletDialogs
+    if (workspaceDialogs) {
         TabletPanelDialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false),
-            width = 552.dp, height = 716.dp) {
-            Surface(modifier.padding(12.dp).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-                color = c.Surface, contentColor = c.Ink) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            tablet = tablet, width = 552.dp, height = 716.dp) {
+            Surface(modifier.padding(12.dp).widthIn(max = 528.dp).fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                color = c.Surface, contentColor = c.Ink, border = BorderStroke(1.dp, c.Border), shadowElevation = 8.dp) {
+                Column(Modifier.padding(if (tablet) 16.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title)
                     Box(Modifier.weight(1f, fill = false)) {
                         ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
                     }
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DialogActions {
                         dismissButton?.invoke()
                         confirmButton()
                     }
@@ -119,7 +148,7 @@ internal fun TradingFormDialog(
     } else {
         AlertDialog(onDismissRequest, confirmButton, modifier, dismissButton = dismissButton,
             properties = DialogProperties(usePlatformDefaultWidth = true),
-            shape = if (desktopReview) MaterialTheme.shapes.large else RoundedCornerShape(16.dp), containerColor = c.Surface,
+            shape = RoundedCornerShape(16.dp), containerColor = c.Surface,
             titleContentColor = c.Ink, textContentColor = c.Ink, tonalElevation = 0.dp,
             title = { ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title) },
             text = text)
@@ -128,14 +157,20 @@ internal fun TradingFormDialog(
 
 @Composable
 internal fun DialogActionButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    content: @Composable RowScope.() -> Unit) {
-    Button(onClick, modifier, enabled = enabled, colors = brandButtonColors(),
+    danger: Boolean = false, content: @Composable RowScope.() -> Unit) {
+    val c = TradingColors
+    val colors = if (danger) ButtonDefaults.buttonColors(containerColor = c.Loss, contentColor = contentOn(c.Loss))
+        else brandButtonColors()
+    val sized = modifier.dialogButtonSize()
+    Button(onClick, if (workspaceDialogs) sized.reviewConfirmation(danger) else sized, enabled = enabled, colors = colors,
         shape = MaterialTheme.shapes.small, content = content)
 }
 
 @Composable
 internal fun DialogCancelButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     content: @Composable RowScope.() -> Unit) {
-    OutlinedButton(onClick, modifier, enabled = enabled, colors = ButtonDefaults.outlinedButtonColors(contentColor = TradingColors.Ink),
+    val sized = modifier.dialogButtonSize(false)
+    OutlinedButton(onClick, if (workspaceDialogs) sized.reviewConfirmation(false) else sized, enabled = enabled,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = TradingColors.Ink),
         shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, TradingColors.Border), content = content)
 }

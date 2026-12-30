@@ -88,7 +88,7 @@ internal fun RithmicConnectionDialog(
                     Text(systemName, Modifier.weight(1f))
                     Icon(AppIcons.ExpandMore, contentDescription = null)
                 }
-                DropdownMenu(systemMenu && !busy, { systemMenu = false },
+                WorkspaceDropdown(systemMenu && !busy, { systemMenu = false },
                     Modifier.widthIn(min = 260.dp, max = 400.dp).heightIn(max = 400.dp).testTag("rithmic-system-menu")) {
                     OutlinedTextField(systemSearch, { systemSearch = it }, label = { Text("搜索公司或系统") },
                         singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("rithmic-system-search"))
@@ -96,12 +96,12 @@ internal fun RithmicConnectionDialog(
                     val available = (systems + commonRithmicSystems).map { it.trim() }.filter { it.isNotEmpty() && !it.equals("Rithmic Test", true) }
                         .distinctBy { it.lowercase() }
                     available.filter { it.contains(systemSearch.trim(), ignoreCase = true) }.forEach { name ->
-                        DropdownMenuItem(text = { androidx.compose.material3.Text(name) }, onClick = { systemName = name; systemMenu = false; error = null },
+                        WorkspaceMenuItem(checked = name == systemName, text = { androidx.compose.material3.Text(name) }, onClick = { systemName = name; systemMenu = false; error = null },
                             modifier = Modifier.testTag("rithmic-system-option-$name"))
                     }
                     val custom = systemSearch.trim()
                     if (custom.isNotEmpty() && available.none { it.equals(custom, ignoreCase = true) }) {
-                        DropdownMenuItem(text = { Text("使用：$custom") }, onClick = { systemName = custom; systemMenu = false; error = null },
+                        WorkspaceMenuItem(text = { Text("使用：$custom") }, onClick = { systemName = custom; systemMenu = false; error = null },
                             modifier = Modifier.testTag("rithmic-system-custom"))
                     }
                 }
@@ -113,10 +113,10 @@ internal fun RithmicConnectionDialog(
                     Text(gateway.label, Modifier.weight(1f))
                     Icon(AppIcons.ExpandMore, contentDescription = null)
                 }
-                DropdownMenu(gatewayMenu && !busy, { gatewayMenu = false },
+                WorkspaceDropdown(gatewayMenu && !busy, { gatewayMenu = false },
                     Modifier.widthIn(min = 260.dp, max = 400.dp).heightIn(max = 400.dp)) {
                     RithmicGateway.entries.forEach { region ->
-                        DropdownMenuItem(text = { Text(region.label) }, onClick = {
+                        WorkspaceMenuItem(checked = gateway == region, text = { Text(region.label) }, onClick = {
                             gateway = region
                             gatewayMenu = false
                             error = null
@@ -164,7 +164,8 @@ internal fun RithmicConnectionDialog(
                     error = "$progress\n${e.message ?: "登录失败，请检查网关、系统名称和凭据"}"
                 } finally { busy = false }
             }
-        }, enabled = !busy && !restoring, modifier = Modifier.testTag("rithmic-connect"), colors = brandButtonColors()) { Text("登录") } },
+        }, enabled = !busy && !restoring, modifier = Modifier.testTag("rithmic-connect").dialogButtonSize(),
+            shape = dialogButtonShape, colors = brandButtonColors()) { Text("登录") } },
         dismissButton = { DialogCancelButton(::dismiss, Modifier.testTag("cancel-rithmic-login")) { Text(if (busy) "取消连接" else "取消") } },
     )
 }

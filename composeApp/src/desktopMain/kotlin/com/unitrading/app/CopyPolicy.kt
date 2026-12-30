@@ -46,7 +46,7 @@ internal class DesktopCopyPolicy(
         val feeds = mutableListOf(Feed(g.master, broker, session.state))
         for (key in runningFollowers[g.id].orEmpty() + g.master) {
             val plugin = registry.plugins.singleOrNull { it.descriptor.id == key.broker }
-                ?: error("${key.account} 已离线，请核对跟单组")
+                ?: error("${key.account} 已离线，请核对复制组")
             if (!plugin.descriptor.environment.live || (key == g.master && plugin === broker)) continue
             feeds += Feed(key, plugin, plugin.openSession(key.account).state)
         }
@@ -107,7 +107,7 @@ internal class DesktopCopyPolicy(
 
     private fun CopyTrialSetup?.restriction(): String {
         val allowed = this?.scope?.joinToString("、")
-        return "跟单运行中，主账户仅允许开仓 ${allowed ?: "已选合约"}"
+        return "复制交易运行中，主账户仅允许开仓 ${allowed ?: "已选合约"}"
     }
 
     private fun CopyView.suspendedRoute(g: CopyGroup, symbol: String): CopyAccount? {
@@ -130,9 +130,9 @@ internal class DesktopCopyPolicy(
         val setup = trialSetups[g.id]
         if (setup != null && !setup.leaderBindingCurrent(g, symbol)) return COPY_BINDING_CHANGED
         if (setup?.allows(symbol) != true) return setup.restriction()
-        restricted(this, g)?.let { return "${it.account} 仅管理持仓，请暂停并核对后重启跟单组" }
+        restricted(this, g)?.let { return "${it.account} 仅管理持仓，请暂停并核对后重启复制组" }
         val child = suspendedRoute(g, symbol) ?: return null
-        return "${child.account} 的 $symbol 跟单异常，请先核对并恢复该合约"
+        return "${child.account} 的 $symbol 复制异常，请先核对并恢复该合约"
     }
 
     private fun safeWhileBlocked(broker: BrokerPlugin, session: AccountSession, action: RiskCheck): Boolean {
@@ -224,9 +224,9 @@ internal class DesktopCopyPolicy(
     /** Also called at the wire fence. No broker call, subscription, or network proof. */
     fun refusal(g: CopyGroup, rule: CopyFollower, leader: AccountSnapshot, child: AccountSnapshot, order: OrderRequest): String? {
         val view = state.value
-        val setup = view.trialSetups[g.id] ?: return "请核对跟单合约"
+        val setup = view.trialSetups[g.id] ?: return "请核对复制合约"
         if (!setup.leaderBindingCurrent(g, order.symbol)) return COPY_BINDING_CHANGED
-        if (!setup.allows(order.symbol)) return "不在跟单合约范围"
+        if (!setup.allows(order.symbol)) return "不在复制合约范围"
         val follower = registry.plugins.singleOrNull { it.descriptor.id == rule.account.broker }
             ?: return "跟随账户已离线"
         if (follower.descriptor.environment.live) {

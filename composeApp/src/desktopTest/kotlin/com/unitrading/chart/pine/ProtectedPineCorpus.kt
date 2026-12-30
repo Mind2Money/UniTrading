@@ -13,7 +13,7 @@ internal fun assertSameOutput(a: PineResult, b: PineResult) {
     check(a.backgrounds.contentEquals(b.backgrounds) && a.barColors.contentEquals(b.barColors) &&
         a.priceBackgrounds.contentEquals(b.priceBackgrounds))
     check(a.copy(plots = b.plots, alerts = b.alerts, fills = b.fills, candlePlots = b.candlePlots,
-        backgrounds = b.backgrounds, priceBackgrounds = b.priceBackgrounds, barColors = b.barColors) == b)
+        backgroundSamples = b.backgroundSamples, priceBackgroundSamples = b.priceBackgroundSamples, barColorSamples = b.barColorSamples) == b)
     check(a.plots.size == b.plots.size && a.alerts.size == b.alerts.size &&
         a.fills.size == b.fills.size && a.candlePlots.size == b.candlePlots.size)
     a.plots.zip(b.plots).forEach { (x, y) ->
@@ -21,10 +21,10 @@ internal fun assertSameOutput(a: PineResult, b: PineResult) {
         check(x.copy(samples = y.samples) == y)
     }
     a.alerts.zip(b.alerts).forEach { (x, y) ->
-        check(x.values.contentEquals(y.values) && x.copy(values = y.values) == y)
+        check(x.values.contentEquals(y.values) && x.copy(samples = y.samples) == y)
     }
     a.fills.zip(b.fills).forEach { (x, y) ->
-        check(x.colors.contentEquals(y.colors) && x.copy(colors = y.colors, gradient = y.gradient) == y)
+        check(x.colors.contentEquals(y.colors) && x.copy(samples = y.samples, gradient = y.gradient) == y)
         val g = x.gradient
         val h = y.gradient
         if (g == null || h == null) check(g == h)
@@ -36,8 +36,7 @@ internal fun assertSameOutput(a: PineResult, b: PineResult) {
             x.highs.contentEquals(y.highs) && x.lows.contentEquals(y.lows) &&
             x.colors.contentEquals(y.colors) && x.wickColors.contentEquals(y.wickColors) &&
             x.borderColors.contentEquals(y.borderColors))
-        check(x.copy(opens = y.opens, closes = y.closes, highs = y.highs, lows = y.lows,
-            colors = y.colors, wickColors = y.wickColors, borderColors = y.borderColors) == y)
+        check(x.copy(samples = y.samples) == y)
     }
 }
 

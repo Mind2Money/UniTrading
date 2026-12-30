@@ -20,6 +20,19 @@ class PineCalendarSecurityTest {
     private fun code(body: String) = compilePine("//@version=6\nindicator(\"calendar\")\n${body.trimIndent()}")
     private fun period(text: String) = requireNotNull(pineParseResolution(text))
 
+    @Test fun aWeeklyChartUsesThePublishedFinalSessionEvenWhenTheNextWeekHasNotStarted() {
+        assertEquals(period("1W"), PineResolution.fromChart(Timeframe.W1))
+        val week = daily("2026-11-23", 12)
+        val symbol = instrument.copy(symbol = "@NQ")
+        val context = PineSecurityContext(emptyMap(), electronic = true)
+        val window = context.chartWindow(listOf(week), 0, Timeframe.W1, symbol)
+        assertEquals(Instant.parse("2026-11-22T23:00:00Z").toEpochMilliseconds(), window.start)
+        assertEquals(Instant.parse("2026-11-27T18:15:00Z").toEpochMilliseconds(), window.end)
+        assertEquals(window.end, pineSecurityWindow(week, Timeframe.W1, "@NQ", true, false).end)
+        assertEquals(Instant.parse("2026-03-08T22:00:00Z").toEpochMilliseconds(),
+            pineSecurityWindow(daily("2026-03-09", 12), Timeframe.W1, "@MNQ", false, true).start)
+    }
+
     @Test fun extraHolidayLabelDoesNotDisplacePreviousDayOrBreakDailyTuples() {
         val script = code("""
             [t, prev, c] = request.security(syminfo.tickerid, "D", [time, high[1], close], lookahead=barmerge.lookahead_off)

@@ -26,6 +26,19 @@ class DesktopAppearanceTest {
         }
     }
 
+    @Test fun legacyCompactUsesStandardAndKeepsSidebarChoices() = runBlocking {
+        val store = MemorySnapshotStore()
+        store.write("device-desktop-appearance-v1",
+            """{"density":"COMPACT","iconsOnly":true,"preferChart":false,"railOrder":["COPY","SETTINGS"],"hiddenRail":["COMMUNITY"]}""")
+        val prefs = TradingPreferencesController(store)
+        val expected = DesktopAppearance(DesktopDensity.STANDARD, iconsOnly = true, preferChart = false,
+            railOrder = listOf("COPY", "SETTINGS"), hiddenRail = setOf("COMMUNITY"))
+        assertEquals(listOf(DesktopDensity.STANDARD, DesktopDensity.COMFORTABLE), DesktopDensity.entries.toList())
+        assertEquals(expected, prefs.desktopAppearance.value)
+        assertTrue(prefs.changeAppearance { it.copy(density = DesktopDensity.COMFORTABLE) })
+        assertEquals(expected.copy(density = DesktopDensity.COMFORTABLE), TradingPreferencesController(store).desktopAppearance.value)
+    }
+
     @Test fun visualChoicesSurviveRestartWithoutChangingTradePreferences() = runBlocking {
         val store = MemorySnapshotStore()
         val controller = TradingPreferencesController(store)
@@ -59,9 +72,9 @@ class DesktopAppearanceTest {
         val state = CopyView(groups = listOf(group), active = setOf("g"),
             runningFollowers = mapOf("g" to setOf(child)))
         assertNull(state.roleFor(CopyAccount("other-session", "01"), false))
-        assertEquals("跟单主账户 · 1 个跟随", state.roleFor(leader, false))
+        assertEquals("复制主账户 · 1 个跟随", state.roleFor(leader, false))
         assertEquals("跟随账户 · 手动开仓受限", state.roleFor(child, false))
         assertEquals("Leader · 0 following", state.copy(runningFollowers = emptyMap()).roleFor(leader, true))
-        assertEquals("跟单主账户 · 未运行", state.copy(active = emptySet()).roleFor(leader, false))
+        assertEquals("复制主账户 · 未运行", state.copy(active = emptySet()).roleFor(leader, false))
     }
 }

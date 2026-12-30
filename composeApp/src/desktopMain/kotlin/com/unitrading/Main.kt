@@ -106,7 +106,7 @@ fun main(args: Array<String>) {
     }
     if (!isMacOs && args.isEmpty()) SelfUpdate.pendingJob(System.getProperty("jpackage.app-path")?.let(::File))?.let { exitProcess(SelfUpdate.install(it)) }
     if (System.getenv("UNITRADING_TDV_DIAGNOSTICS") == "1") com.unitrading.tradovate.ApiDiagnostics.enable()
-    com.unitrading.tradovate.ApiRequestLog.enable()
+    com.unitrading.broker.diagnostics.ApiRequestLog.enable()
     desktopApplication(args)
 }
 
@@ -297,7 +297,10 @@ private fun desktopApplication(args: Array<String>) = application {
                         }
                     }
                     CopyAlarmEffect(copy) { message ->
-                        if (trayAvailable) tray.sendNotification(Notification("UniTrading · Copy", message))
+                        if (trayAvailable) {
+                            val title = if (preferences.language == com.unitrading.app.UiLanguage.ENGLISH) "UniTrading · Copy" else "UniTrading · 复制"
+                            tray.sendNotification(Notification(title, message))
+                        }
                     }
                     val copyDock = remember(copy) {
                         CopyDock(rail = { open, toggle -> DesktopCopyRail(copy, open, toggle) },

@@ -1,5 +1,7 @@
 package com.unitrading.chart
 
+import com.unitrading.ui.WorkspaceDropdown
+import com.unitrading.ui.WorkspaceMenuItem
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -140,17 +142,17 @@ internal fun AlertMarkLabels(marks: List<AlertMark>, style: TextStyle, onEdit: (
                 com.unitrading.ui.DesktopContextScale {
                     if (gestures.menu == mark.levels) AlertLevelMenu({ gestures.menu = emptyList() }) {
                         mark.levels.forEach { level ->
-                            DropdownMenuItem(text = { Text(level.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            WorkspaceMenuItem(text = { Text(level.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 leadingIcon = { Icon(AppIcons.Edit, "编辑") },
                                 onClick = { gestures.menu = emptyList(); onEdit(level.id) }, modifier = Modifier.testTag("chart-alert-edit-${level.id}"))
                             if (actions != null) {
-                                DropdownMenuItem({ Text("暂停") }, { gestures.menu = emptyList(); actions.pause(level.id) },
+                                WorkspaceMenuItem({ Text("暂停") }, { gestures.menu = emptyList(); actions.pause(level.id) },
                                     leadingIcon = { Icon(AppIcons.Pause, null) },
                                     modifier = Modifier.testTag("chart-alert-pause-${level.id}"))
-                                DropdownMenuItem({ Text("复制警报") }, { gestures.menu = emptyList(); actions.duplicate(level.id) },
+                                WorkspaceMenuItem({ Text("复制警报") }, { gestures.menu = emptyList(); actions.duplicate(level.id) },
                                     leadingIcon = { Icon(AppIcons.Add, null) },
                                     modifier = Modifier.testTag("chart-alert-copy-${level.id}"))
-                                DropdownMenuItem({ Text("删除") }, { gestures.menu = emptyList(); gestures.remove = level },
+                                WorkspaceMenuItem({ Text("删除") }, { gestures.menu = emptyList(); gestures.remove = level },
                                     leadingIcon = { Icon(AppIcons.Delete, null) },
                                     modifier = Modifier.testTag("chart-alert-delete-${level.id}"))
                                 if (single == null) HorizontalDivider()
@@ -188,6 +190,6 @@ private fun AlertLevelMenu(dismiss: () -> Unit, content: @Composable ColumnScope
     if (com.unitrading.ui.LocalTabletWorkspace.current) {
         TabletChartMenu(Modifier, dismiss, rememberScrollState(), content)
     } else {
-        DropdownMenu(true, dismiss, content = content)
+        WorkspaceDropdown(true, dismiss, content = content)
     }
 }

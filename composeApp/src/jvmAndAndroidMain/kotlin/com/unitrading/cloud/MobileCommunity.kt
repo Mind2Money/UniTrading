@@ -255,6 +255,10 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
     }
     val tabletLayout = !compact && !auth && LocalTabletWorkspace.current
     val menu = tabletLayout && page == Page.SETTINGS
+    val workspace = workspaceDialogs && !auth
+    val primary = if (workspace) brandButtonColors() else ButtonDefaults.buttonColors()
+    val textShape = if (workspace) dialogButtonShape else ButtonDefaults.textShape
+    val rowHeight = if (tabletDialogs) 48.dp else 40.dp
     val recent = LocalRecentLayouts.current ?: remember { RecentTabletLayouts() }
     val panelWidth = when {
         compact -> 390.dp
@@ -295,7 +299,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
             val panelHeight = if (compact) minOf(552.dp, maxHeight * .94f) else minOf(780.dp, maxHeight)
             Surface(Modifier.widthIn(max = panelWidth).fillMaxWidth()
                 .heightIn(max = panelHeight).testTag("community-dialog"),
-                color = palette.Surface, contentColor = palette.Ink, shape = RoundedCornerShape(14.dp),
+                color = palette.Surface, contentColor = palette.Ink, shape = RoundedCornerShape(if (workspace) 12.dp else 14.dp),
+                shadowElevation = if (workspace && !menu) 8.dp else 0.dp,
                 border = BorderStroke(1.dp,palette.Border)) {
                 Column {
                     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp).heightIn(min = 50.dp),
@@ -339,7 +344,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             @Composable fun menuRow(cn: String, label: String, tag: String, enabled: Boolean = !busy, run: () -> Unit) {
                                 if (menu) {
                                     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = run)
-                                        .testTag(tag).heightIn(min = 40.dp).padding(horizontal = 4.dp, vertical = 3.dp),
+                                        .testTag(tag).heightIn(min = rowHeight).menuFeedback(enabled = enabled)
+                                        .padding(horizontal = 4.dp, vertical = 3.dp),
                                         verticalAlignment = Alignment.CenterVertically) {
                                         val icon = when (tag) {
                                             "sync-now" -> AppIcons.Sync
@@ -355,11 +361,16 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         Icon(icon, null, Modifier.size(19.dp), tint = tint)
                                         Spacer(Modifier.width(12.dp))
                                         Text(t(cn,label), Modifier.weight(1f), style = type.bodyMedium,
-                                            color = if (enabled) palette.Ink else tint)
+                                            color = if (!enabled) tint else if (tag == "overwrite-local") palette.Loss else palette.Ink)
                                         if (tag == "open-layouts") {
                                             Icon(AppIcons.ChevronRight, null, Modifier.size(17.dp), tint = tint)
                                         }
                                     }
+                                } else if (workspace) {
+                                    WorkspaceMenuItem({
+                                        Text(t(cn,label), style = type.bodyMedium,
+                                            color = if (!enabled) palette.Muted else if (tag == "overwrite-local") palette.Loss else palette.Ink)
+                                    }, run, Modifier.testTag(tag).heightIn(min = rowHeight), enabled = enabled)
                                 } else TextButton(run,Modifier.fillMaxWidth().heightIn(min=if (compact) 38.dp else 48.dp).testTag(tag),enabled=enabled,
                                     contentPadding=PaddingValues(horizontal=4.dp,vertical=2.dp)) {
                                     Text(t(cn,label),Modifier.fillMaxWidth(),style=type.bodyMedium,color=palette.Ink)
@@ -493,7 +504,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                 val match=locals.firstOrNull{it.equals(key,true)}
                                 if(match==null) saveLocal(key,false)
                                 else confirm = Review(t("覆盖本地布局", "Replace local layout"), t("覆盖本地布局「$match」？","Replace local layout $match?"), destructive = true) { saveLocal(match,true) }
-                            },Modifier.testTag("device-confirm"),enabled=!working && key.matches(CloudArchive.name)) { Text(t("保存","Save")) }
+                            },Modifier.testTag("device-confirm").dialogButtonSize().then(if (workspace) Modifier.align(Alignment.End) else Modifier),
+                                shape = dialogButtonShape, colors = primary, enabled=!working && key.matches(CloudArchive.name)) { Text(t("保存","Save")) }
                         } else if (auth) {
                             Text(if (changing) t("为 $account 设置新密码，至少 12 个字符。","Set a new password for $account, at least 12 characters.")
                                 else t("使用管理员提供的社区账号和密码，请勿输入交易密码。","Use your community credentials from the administrator. Never enter a broker password."),
@@ -548,10 +560,12 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button({
                                     enable(null)
-                                }, Modifier.weight(1f).testTag("cloud-new"), enabled = !busy,
+                                }, Modifier.weight(1f).testTag("cloud-new").dialogButtonSize(), enabled = !busy,
+                                    shape = dialogButtonShape, colors = primary,
                                     contentPadding = PaddingValues(6.dp)) { Text(t("新建并开启同步","New & sync")) }
                                 OutlinedButton({ shareInput = ""; note = ""; page = Page.IMPORT },
-                                    Modifier.weight(1f).testTag("cloud-import"), enabled = !busy,
+                                    Modifier.weight(1f).testTag("cloud-import").dialogButtonSize(false), enabled = !busy,
+                                    shape = if (workspace) dialogButtonShape else ButtonDefaults.outlinedShape,
                                     contentPadding = PaddingValues(6.dp)) { Text(t("输入分享码","Import code")) }
                             }
                             }
@@ -564,7 +578,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             val localRows=locals.filter { !onlyStars && it.contains(filter,true) }
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text(t("本地布局","Local layouts")+" · "+locals.size, Modifier.weight(1f), style=type.titleSmall)
-                                TextButton({ title=actions?.localNames?.get(tab).orEmpty(); page=Page.LOCAL },Modifier.testTag("device-save"),enabled=!working) { Text(t("保存到本地","Save locally")) }
+                                TextButton({ title=actions?.localNames?.get(tab).orEmpty(); page=Page.LOCAL },Modifier.testTag("device-save").dialogButtonSize(false),
+                                    shape = textShape, enabled=!working) { Text(t("保存到本地","Save locally")) }
                             }
                             if(localRows.isEmpty()) Text(if(locals.isEmpty()) t("暂无本地布局","No local layouts") else t("没有匹配的布局","No matches"),style=type.bodySmall,color=palette.Muted)
                             localRows.forEach { name ->
@@ -584,7 +599,9 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                                 close()
                                             }
                                         }
-                                    },Modifier.weight(1f).testTag("device-item-$name"),enabled=!working) {
+                                    },Modifier.weight(1f).testTag("device-item-$name")
+                                        .then(if (workspace) Modifier.heightIn(min = rowHeight) else Modifier),
+                                        shape = textShape, enabled=!working) {
                                         Text(name,Modifier.fillMaxWidth(),style=type.bodyMedium,color=palette.Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
                                     }
                                     ActionIcon(AppIcons.Delete,t("删除本地布局","Delete local layout"),"local-delete-$name",enabled=!working,iconSize=18.dp) {
@@ -618,7 +635,9 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         if (!current()) note = ready else {
                                             note = ""; pending = null; selected = item; page = Page.OPEN
                                         }
-                                    },Modifier.weight(1f).testTag("cloud-open-$index"), enabled = !busy,
+                                    },Modifier.weight(1f).testTag("cloud-open-$index")
+                                        .then(if (workspace) Modifier.heightIn(min = rowHeight) else Modifier),
+                                        shape = textShape, enabled = !busy,
                                         contentPadding = PaddingValues(vertical = 4.dp)) {
                                         Column(Modifier.fillMaxWidth()) {
                                             Text(item.title,style = type.bodyMedium,color = palette.Ink,maxLines = 1,overflow = TextOverflow.Ellipsis)
@@ -666,7 +685,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                 check(current())
                                 pending = withContext(Dispatchers.IO) { client.importShared(shareInput) }
                                 selected = null; shareInput = ""; page = Page.OPEN
-                            } },Modifier.fillMaxWidth().testTag("cloud-preview"),enabled = !busy && shareInput.matches(Regex("[a-zA-Z0-9_-]{32}"))) {
+                            } },Modifier.fillMaxWidth().testTag("cloud-preview").dialogButtonSize(),
+                                shape = dialogButtonShape, colors = primary, enabled = !busy && shareInput.matches(Regex("[a-zA-Z0-9_-]{32}"))) {
                                 Text(t("查看布局","Review layout"))
                             }
                         } else if (page == Page.OPTIONS) {
@@ -682,7 +702,22 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             }
                             HorizontalDivider(color = palette.Border)
                             @Composable fun action(cn: String, label: String, tag: String, onClick: () -> Unit) {
-                                TextButton(onClick,Modifier.fillMaxWidth().testTag(tag),enabled = !busy) {
+                                if (workspace) {
+                                    val warning = tag == "cloud-delete" || tag == "cloud-overwrite"
+                                    val icon = when (tag) {
+                                        "cloud-delete" -> AppIcons.Delete
+                                        "cloud-copy" -> WorkspaceIcons.copy
+                                        "cloud-rename" -> AppIcons.Edit
+                                        "cloud-overwrite" -> AppIcons.Sync
+                                        else -> AppIcons.History
+                                    }
+                                    WorkspaceMenuItem({
+                                        Text(t(cn,label), style = type.bodyMedium,
+                                            color = if (busy) palette.Muted else if (warning) palette.Loss else palette.Ink)
+                                    }, onClick, Modifier.testTag(tag).heightIn(min = rowHeight),
+                                        leadingIcon = { Icon(icon, null, Modifier.size(18.dp), tint = if (warning && !busy) palette.Loss else palette.Muted) },
+                                        enabled = !busy)
+                                } else TextButton(onClick,Modifier.fillMaxWidth().testTag(tag),enabled = !busy) {
                                     Text(t(cn,label),Modifier.fillMaxWidth(),color = if (tag == "cloud-delete") MaterialTheme.colorScheme.error else palette.Ink)
                                 }
                             }
@@ -714,7 +749,8 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                 }
                                 if (rename) persistLinks()
                                 filter = ""; onlyStars = false; page = Page.LIST; index()
-                            } },Modifier.fillMaxWidth(),enabled = !busy && title.trim() != item.title && title.trim().matches(CloudArchive.name)) {
+                            } },Modifier.fillMaxWidth().dialogButtonSize(), shape = dialogButtonShape, colors = primary,
+                                enabled = !busy && title.trim() != item.title && title.trim().matches(CloudArchive.name)) {
                                 Text(t("确认","Confirm"))
                             }
                         } else if (page == Page.HISTORY) {
@@ -729,9 +765,10 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                             page = Page.LIST; index()
                                         }
                                     }
-                                },Modifier.fillMaxWidth().testTag("cloud-version-$i"),enabled = !busy) {
+                                },Modifier.fillMaxWidth().testTag("cloud-version-$i").dialogButtonSize(false),
+                                    shape = textShape, enabled = !busy) {
                                     Text(date(version.date) + " · " + (version.bytes + 1023)/1024 + " KB",Modifier.weight(1f))
-                                    Text(t("恢复","Restore"))
+                                    Text(t("恢复","Restore"), color = if (workspace && !busy) palette.Loss else LocalContentColor.current)
                                 }
                             }
                         } else {
@@ -797,7 +834,10 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                     filter = ""; onlyStars = false; page = Page.LIST; note = t("布局已保存。","Layout saved.")
                                     index()
                                 }
-                            } },Modifier.fillMaxWidth().testTag("cloud-confirm"),
+                            } },Modifier.fillMaxWidth().testTag("cloud-confirm").dialogButtonSize(),
+                                shape = dialogButtonShape,
+                                colors = if (workspace && !opening && item != null) ButtonDefaults.buttonColors(
+                                    containerColor = palette.Loss, contentColor = contentOn(palette.Loss)) else primary,
                                 enabled = !busy && (if (opening) pending != null else consent && title.trim().matches(CloudArchive.name))) {
                                 Text(if (opening) t("确认应用","Apply layout") else if (item == null) t("开启并上传","Enable and upload") else t("开启并覆盖","Enable and replace"))
                             }

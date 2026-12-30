@@ -193,10 +193,10 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
             if (!initial) notice = "正在读取更早的历史 K 线…"
             try {
                 trace(HistoryStep.START, end = before)
-                val regularIntraday = regular && frame.seconds <= Timeframe.DAY
+                val regularIntraday = regular && (frame.seconds <= Timeframe.DAY || frame == Timeframe.W1)
                 val saved = if (useCache) broker.cachedHistory(symbol, frame, regularIntraday) else null
                 ensureActive()
-                if (weeklyTarget != null) {
+                if (weeklyTarget != null || frame == Timeframe.W1) {
                     readCalendarPage(before, regularIntraday, saved, initial)
                     return@launch
                 }
@@ -308,7 +308,8 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
             val rows = response.candles
             fun select(): List<Candle> {
                 val bars = if (rth) aggregateChartMinutes(symbol, frame, rows, start) else rows
-                return bars.filter { it.timeMs in start until split && (!rth ||
+                return bars.filter { it.timeMs in start until split && (if (frame == Timeframe.W1)
+                    it.timeMs + frame.millis <= split else !rth ||
                     regularChartSession(symbol, it.timeMs)?.bucketEnd(it.timeMs, frame)?.let { t -> t <= split } == true)
                 }.distinctBy(Candle::timeMs).sortedBy(Candle::timeMs)
             }

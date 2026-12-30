@@ -8,11 +8,43 @@
     "sha256": "3bf3192e6918e0f3cfa0c1fbce40bb2c6adceacd1d06709bf502c9df4e3b98ad"
   },
   {
+    "path": "PineCoders/ConditionalAverages/2",
+    "upstream": "https://www.tradingview.com/script/9l0ZpuQU-ConditionalAverages/",
+    "license": "MPL-2.0 (UniTrading implementation)",
+    "upstreamPineVersion": 6,
+    "adaptation": 1,
+    "sha256": "2ef208536ca884dab2e90434933df77c63c71ed2c39d7e2bec05333b0bd3912c"
+  },
+  {
+    "path": "PineCoders/Time/4",
+    "upstream": "https://www.tradingview.com/script/tyeeNU9I-Time/",
+    "license": "MPL-2.0 (UniTrading implementation)",
+    "upstreamPineVersion": 5,
+    "adaptation": 1,
+    "sha256": "97dc7630caa682b58424ca3f6131d9a763b5ce1d52d5da6b5eacbabaafea678f"
+  },
+  {
+    "path": "PineCoders/VisibleChart/5",
+    "upstream": "https://www.tradingview.com/script/j7vCseM2-VisibleChart/",
+    "license": "MPL-2.0 (UniTrading implementation)",
+    "upstreamPineVersion": 6,
+    "adaptation": 1,
+    "sha256": "acb6caa0fb81e9984c6f7402f4064f22749f48893c179cb472429f8a070fde75"
+  },
+  {
     "path": "jdehorty/KernelFunctions/2",
     "upstream": "https://www.tradingview.com/script/e0Ek9x99-KernelFunctions/",
     "license": "MPL-2.0",
     "upstreamPineVersion": 5,
     "adaptation": 1,
     "sha256": "e58c94a80195f1fa302ec12606db18c5132e285843a4d703c5025223c951e8ec"
+  },
+  {
+    "path": "jdehorty/MLExtensions/2",
+    "upstream": "https://www.tradingview.com/script/ia5ozyMF-MLExtensions/",
+    "license": "MPL-2.0 (UniTrading implementation)",
+    "upstreamPineVersion": 5,
+    "adaptation": 1,
+    "sha256": "471f0247b5e3fada1c6d00e7494811d02a034157ffdb53975119ba216a631ac1"
   }
 ]

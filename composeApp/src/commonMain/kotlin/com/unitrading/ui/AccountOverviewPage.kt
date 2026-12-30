@@ -117,7 +117,7 @@ private fun AccountChoiceRow(
     val hovered by source.collectIsHoveredAsState()
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clip(RoundedCornerShape(7.dp))
-            .background(if (hovered) colors.Selection else Color.Transparent)
+            .background(if (hovered || (active && workspaceMenus)) colors.Selection else Color.Transparent)
             .testTag(tag).semantics { selected = active }
             .clickable(source, null, role = Role.Button, onClick = onSelect)
             .heightIn(min = 48.dp).padding(horizontal = 9.dp, vertical = 7.dp),

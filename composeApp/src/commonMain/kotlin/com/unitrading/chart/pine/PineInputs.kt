@@ -117,8 +117,12 @@ internal fun pineInputError(script: PineScript, overrides: Map<String, String>):
 
 internal val PineScript.settingsInputs: List<PineInputSpec>
     get() {
-        if (inputs.any { it.key == PINE_CALCULATED_BARS_INPUT }) return inputs
-        return inputs + PineInputSpec(PINE_CALCULATED_BARS_INPUT, -1, pineCalculationTitle, PineInputKind.INT, calculatedBars.toString(),
-            min = 0.0, max = MAX_PINE_EXTENDED_BARS.toDouble(), step = 1.0, line = 1,
-            tooltip = pineCalculationHelp, group = "Calculation")
+        val specs = if (inputs.any { it.key == PINE_CALCULATED_BARS_INPUT }) inputs else
+            inputs + PineInputSpec(PINE_CALCULATED_BARS_INPUT, -1, pineCalculationTitle, PineInputKind.INT, calculatedBars.toString(),
+                min = 0.0, max = MAX_PINE_EXTENDED_BARS.toDouble(), step = 1.0, line = 1,
+                tooltip = pineCalculationHelp, group = "Calculation")
+        if (!dynamicRequests || securityTypes.isEmpty()) return specs
+        return specs + PineInputSpec(PINE_STRICT_REQUESTS_INPUT, -2, "Strict dynamic requests", PineInputKind.BOOL, "false",
+            line = 1, tooltip = "Only allow requests already evaluated on historical bars during realtime updates.",
+            group = "Calculation")
     }

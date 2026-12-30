@@ -278,7 +278,7 @@ class CopyProtectionSyncTest {
         assertEquals(1, writes)
         assertTrue(follower.endpoint.frame().clean())
         assertTrue(events.any { "平仓已复核" in it })
-        assertTrue(events.any { "继续跟单" in it })
+        assertTrue(events.any { "继续复制" in it })
         assertEquals("entry", master.state.value.orders.single().id)
         master.fill(100, id = "entry", withStop = false)
         repeat(3) { engine.step() }
@@ -350,7 +350,7 @@ class CopyProtectionSyncTest {
                 assertContains(view.routes.getValue(route).note, "来源待核对")
                 assertTrue(group.id in view.active)
                 assertEquals(1, b.sent.size)
-                assertFalse(view.logs.any { "继续跟单" in it })
+                assertFalse(view.logs.any { "继续复制" in it })
                 ctl.resumeRoute(group.id, route, view)
                 ctl.state.first { it.routes[route]?.mode == CopyRouteMode.READY }
                 a.fill(100, tp = take)

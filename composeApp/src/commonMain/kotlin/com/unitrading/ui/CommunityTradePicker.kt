@@ -50,7 +50,7 @@ internal fun TradePicker(feed:CommunityFeed,book:ReportBook,close:()->Unit) {
     val symbol=rows.firstOrNull { it.id in ids }?.symbol
     val ready=remember(mode,day,ids,frame) { runCatching { book.select(mode,day,ids,frame) }.getOrNull() }
     FeedDialog("交易历史",close,{
-        if(initial!=null)FeedButton("移除图片") {
+        if(initial!=null)FeedButton("移除图片",action=FeedAction.WARNING) {
             feed.detachReport();close()
         }
         FeedButton("预览",primary=true,enabled=ready!=null,tag="report-attach") {
@@ -60,8 +60,8 @@ internal fun TradePicker(feed:CommunityFeed,book:ReportBook,close:()->Unit) {
         CompactOptions(ReportMode.entries.map { it.title },mode.ordinal,"report-mode") { mode=ReportMode.entries[it] }
         Box {
             FeedButton("$day  ·  ${rows.size} 笔",AppIcons.ExpandMore,soft=true) { dates=true }
-            DropdownMenu(dates,{dates=false},Modifier.heightIn(max=280.dp)) {
-                days.forEach { d-> DropdownMenuItem({Text(d)},onClick={day=d;dates=false}) }
+            WorkspaceDropdown(dates,{dates=false},Modifier.heightIn(max=280.dp)) {
+                days.forEach { d-> WorkspaceMenuItem({Text(d)},checked = day == d, onClick={day=d;dates=false}) }
             }
         }
         if(mode==ReportMode.DAY) {

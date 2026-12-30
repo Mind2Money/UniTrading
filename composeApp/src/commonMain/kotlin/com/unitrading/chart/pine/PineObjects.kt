@@ -90,13 +90,41 @@ internal val pineDrawingConstructors = setOf("line.new", "label.new", "box.new",
 internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polylineLimit: Int) {
     private enum class Kind(val namespace: String) { LINE("line"), LABEL("label"), BOX("box"), POLYLINE("polyline") }
 
+    // Split a registered operation once, including the overloads accepting chart points.
+    private class Operation(name: String) {
+        private val namespace = name.substringBefore('.')
+        val member = name.substringAfter('.', "")
+        val kind = Kind.entries.firstOrNull { it.namespace == namespace }
+    }
+
+    private companion object {
+        val operations = pineObjectSignatures.keys.associateWith(::Operation)
+    }
+
     // History carries only the handle, not the drawing. Identity also isolates replay instances.
     private class Ref(val id: Long, val kind: Kind)
     private class FillRef(val pair: Pair<Ref, Ref>)
     private data class Fill(val ref: FillRef, val first: Ref, val second: Ref, val color: Int?)
 
     private val limits = listOf(lineLimit, labelLimit, boxLimit, polylineLimit).map { it.coerceIn(0, MAX_OBJECTS_PER_KIND) }
-    private val objects = List(Kind.entries.size) { linkedMapOf<Ref, PineDrawing>() }
+    private val objects = MutableList(Kind.entries.size) { linkedMapOf<Ref, PineDrawing>() }
+    private val shared = BooleanArray(Kind.entries.size)
+    private var order: List<Ref>? = null
+    private var published: List<PineDrawing>? = null
+
+    private fun writable(kind: Kind, structural: Boolean = false): MutableMap<Ref, PineDrawing> {
+        published = null
+        if (structural) order = null
+        val i = kind.ordinal
+        if (shared[i]) {
+            objects[i] = LinkedHashMap(objects[i])
+            shared[i] = false
+        }
+        return objects[i]
+    }
+
+    // The global order is invariant across property changes, including visibility.
+    private fun drawingOrder() = order ?: objects.flatMap { it.keys }.sortedBy { it.id }.also { order = it }
     private val fills = linkedMapOf<Pair<Ref, Ref>, Fill>()
     private val lines get() = objects[Kind.LINE.ordinal]
     private var nextId = 0L
@@ -104,7 +132,13 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
     /** Drawing values are immutable; retain reference identity when cloning a committed bar. */
     fun checkpoint(): PineObjects = PineObjects(limits[0], limits[1], limits[2], limits[3]).also { copy ->
         copy.nextId = nextId
-        objects.forEachIndexed { index, values -> copy.objects[index].putAll(values) }
+        objects.forEachIndexed { index, values ->
+            shared[index] = true
+            copy.shared[index] = true
+            copy.objects[index] = values
+        }
+        copy.order = drawingOrder()
+        copy.published = published
         copy.fills.putAll(fills)
     }
 
@@ -115,17 +149,15 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
 
     fun call(name: String, args: PineArgs, overlay: Boolean, records: PineRecords, charge: (Int) -> Unit,
         metrics: PineExecutionMetrics? = null): Any? {
-        if (name !in pineObjectSignatures) args.error("不支持的绘图对象函数 $name")
-        if ('.' !in name) {
+        val op = operations[name] ?: args.error("不支持的绘图对象函数 $name")
+        val operation = op.member
+        if (operation.isEmpty()) {
             val value = args["x"]
             if (pineNa(value)) return null
             if (!isReference(name, value)) args.error("需要 $name 对象或 na")
             return value
         }
-        val namespace = name.substringBefore('.')
-        val operation = name.substringAfter('.')
-        if (namespace == "linefill") return fill(operation, args, metrics)
-        val kind = Kind.entries.first { it.namespace == namespace }
+        val kind = op.kind ?: return fill(operation, args, metrics)
         if (operation == "new") return add(kind, create(kind, args, args.bool("force_overlay") || overlay, records, charge))
 
         val id = args["id"]
@@ -134,7 +166,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
         val current = objects[kind.ordinal]
         val drawing = current[id] ?: return null
         return when (operation) {
-            "delete" -> { remove(current, id); null }
+            "delete" -> { remove(writable(kind, structural = true), id); null }
             "copy" -> add(kind, drawing) // Drawings are immutable; setters replace the value for one ID only.
             else -> {
                 val result = when (drawing) {
@@ -147,7 +179,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                 if (result is PineDrawing) {
                     if (result === drawing) metrics?.let { it.unchangedDrawings++ }
                     else {
-                        current[id] = result
+                        writable(kind)[id] = result
                         metrics?.let { it.drawingUpdates++ }
                     }
                     null
@@ -156,7 +188,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
         }
     }
 
-    fun snapshot(): List<PineDrawing> = buildList {
+    fun snapshot(): List<PineDrawing> = published ?: buildList {
         for (fill in fills.values) {
             val first = lines[fill.first] as? PineDrawing.Line ?: continue
             val second = lines[fill.second] as? PineDrawing.Line ?: continue
@@ -164,9 +196,11 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                 add(PineDrawing.LineFill(first, second, fill.color))
             }
         }
-        addAll(objects.asSequence().flatMap { it.asSequence() }
-            .filter { it.value.visible() }.sortedBy { it.key.id }.map { it.value }.asIterable())
-    }
+        for (id in drawingOrder()) {
+            val drawing = objects[id.kind.ordinal].getValue(id)
+            if (drawing.visible()) add(drawing)
+        }
+    }.also { published = it }
 
     private fun fill(operation: String, args: PineArgs, metrics: PineExecutionMetrics?): Any? {
         if (operation == "new") {
@@ -182,6 +216,7 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
             val pair = if (first.id < second.id) first to second else second to first
             val ref = FillRef(pair)
             val color = args.color("color")
+            published = null
             fills.remove(pair)
             if (fills.size == MAX_OBJECTS_PER_KIND) fills.remove(fills.keys.first())
             fills[pair] = Fill(ref, first, second, color)
@@ -198,26 +233,27 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
                 val color = args.color("color")
                 if (fill.color == color) metrics?.let { it.unchangedDrawings++ }
                 else {
+                    published = null
                     fills[value.pair] = fill.copy(color = color)
                     metrics?.let { it.drawingUpdates++ }
                 }
                 null
             }
-            "delete" -> { fills.remove(value.pair); null }
+            "delete" -> { published = null; fills.remove(value.pair); null }
             else -> args.error("不支持的绘图对象函数 linefill.$operation")
         }
     }
 
     private fun remove(current: MutableMap<Ref, PineDrawing>, id: Ref) {
         current.remove(id)
-        if (id.kind == Kind.LINE) fills.keys.removeAll { (first, second) -> first === id || second === id }
+        if (id.kind == Kind.LINE && fills.isNotEmpty()) fills.keys.removeAll { (first, second) -> first === id || second === id }
     }
 
     private fun add(kind: Kind, drawing: PineDrawing): Ref {
         val id = Ref(++nextId, kind)
         val limit = limits[kind.ordinal]
         if (limit > 0) {
-            val current = objects[kind.ordinal]
+            val current = writable(kind, structural = true)
             if (current.size == limit) remove(current, current.keys.first())
             current[id] = drawing
         }
@@ -226,26 +262,27 @@ internal class PineObjects(lineLimit: Int, labelLimit: Int, boxLimit: Int, polyl
 
     private fun create(kind: Kind, args: PineArgs, onPrice: Boolean, records: PineRecords, charge: (Int) -> Unit): PineDrawing = with(args) {
         val byTime = byTime()
-        fun coordinate(point: String, x: String, y: String) =
-            if (has(point)) records.pointCoordinates(this[point], byTime, line) else PinePolylineVertex(number(x), number(y))
+        fun point(key: String) = if (has(key)) records.pointCoordinates(this[key], byTime, line) else null
         when (kind) {
             Kind.LINE -> {
-                val first = coordinate("first_point", "x1", "y1")
-                val second = coordinate("second_point", "x2", "y2")
-                PineDrawing.Line(first.x, first.y, second.x, second.y, byTime,
+                val first = point("first_point")
+                val second = point("second_point")
+                PineDrawing.Line(first?.x ?: number("x1"), first?.y ?: number("y1"),
+                    second?.x ?: number("x2"), second?.y ?: number("y2"), byTime,
                     enum("extend", PineExtend.NONE), color("color", PINE_BLUE), lineStroke("style"),
                     integer("width", 1, 1, 100).toFloat(), onPrice, lineArrows("style"))
             }
             Kind.LABEL -> {
-                val point = coordinate("point", "x", "y")
-                PineDrawing.Label(point.x, point.y, byTime, labelLocation(), labelStyle(),
+                val point = point("point")
+                PineDrawing.Label(point?.x ?: number("x"), point?.y ?: number("y"), byTime, labelLocation(), labelStyle(),
                     color("color", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("textcolor", PINE_WHITE), labelSize(), onPrice,
                     text("tooltip").take(MAX_PINE_STRING), textHorizontal("textalign", PineTextAlign.CENTER), monospace(), textFormatting())
             }
             Kind.BOX -> {
-                val first = coordinate("top_left", "left", "top")
-                val second = coordinate("bottom_right", "right", "bottom")
-                PineDrawing.Box(first.x, first.y, second.x, second.y, byTime, enum("extend", PineExtend.NONE),
+                val first = point("top_left")
+                val second = point("bottom_right")
+                PineDrawing.Box(first?.x ?: number("left"), first?.y ?: number("top"),
+                    second?.x ?: number("right"), second?.y ?: number("bottom"), byTime, enum("extend", PineExtend.NONE),
                     color("border_color", PINE_BLUE), stroke("border_style"), integer("border_width", 1, 0, 100).toFloat(),
                     color("bgcolor", PINE_BLUE), text("text").take(MAX_PINE_TEXT), color("text_color", 0xFF363A45.toInt()),
                     onPrice, textSize("text_size"), textHorizontal("text_halign", PineTextAlign.CENTER), textVertical(),

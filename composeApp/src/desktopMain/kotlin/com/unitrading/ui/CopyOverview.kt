@@ -69,14 +69,13 @@ internal fun CopyFollowerControl(g: CopyGroup, view: CopyView, f: CopyFollower, 
 internal fun CopyFlattenMenu(g: CopyGroup, active: Boolean, open: Boolean, close: () -> Unit, review: (CopyAction) -> Unit) {
     val t = copyWords()
     val c = TradingColors
-    DropdownMenu(open, close, modifier = Modifier.width(340.dp), shape = AlertShape, containerColor = c.Surface,
-        tonalElevation = 0.dp, shadowElevation = 3.dp) {
+    WorkspaceDropdown(open, close, modifier = Modifier.width(340.dp)) {
         Text(t("选择平仓范围", "Choose flatten scope"), Modifier.padding(14.dp, 8.dp),
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         for (followers in listOf(true, false)) {
             val id = if (followers) "followers" else "all"
             DividerLine()
-            Column(Modifier.fillMaxWidth().testTag("copy-flatten-$id-${g.id}").clickable(role = Role.Button) {
+            Column(Modifier.fillMaxWidth().testTag("copy-flatten-$id-${g.id}").menuFeedback().clickable(role = Role.Button) {
                 review(if (followers) CopyAction.FOLLOWERS else CopyAction.ALL)
             }.padding(14.dp, 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -85,8 +84,8 @@ internal fun CopyFlattenMenu(g: CopyGroup, active: Boolean, open: Boolean, close
                         Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = c.Ink)
                     val state = when {
                         followers -> t("暂停整组", "Pause group")
-                        active -> t("继续跟单", "Keep copying")
-                        else -> t("不启动跟单", "Stay inactive")
+                        active -> t("继续复制", "Keep copying")
+                        else -> t("不启动复制", "Stay inactive")
                     }
                     StatusBadge(state, if (followers) c.Caution else c.Accent)
                 }
@@ -130,19 +129,19 @@ internal fun DesktopRiskMembership(view: CopyView, broker: String, account: Stri
         DividerLine()
         listOf(t("跟随合约", "Contracts") to contracts,
             t("账户角色", "Role") to t("跟随账户 · ", "Follower · ") + f.multiple(t),
-            t("跟单状态", "Copy status") to status).forEach { (label, value) ->
+            t("复制状态", "Copy status") to status).forEach { (label, value) ->
             Row(Modifier.fillMaxWidth()) {
                 Text(label, Modifier.weight(1f), color = c.Muted, style = MaterialTheme.typography.bodyMedium)
                 Text(value, style = MaterialTheme.typography.labelLarge, color = c.Ink)
             }
         }
         TextButton({ open = true }, Modifier.testTag("copy-risk-view")) {
-            Text(t("查看所属跟单组", "View group"))
+            Text(t("查看所属复制组", "View group"))
             Icon(AppIcons.ChevronRight, null, Modifier.size(16.dp))
         }
     }
-    if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text(group.name) },
-        confirmButton = { TextButton({ open = false }, Modifier.testTag("copy-risk-close")) { Text(t("关闭", "Close")) } },
+    if (open) TradingFormDialog(onDismissRequest = { open = false }, title = { Text(group.name) },
+        confirmButton = { DialogActionButton({ open = false }, Modifier.testTag("copy-risk-close")) { Text(t("关闭", "Close")) } },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text(t("只读详情 · ", "Read only · ") + contracts, color = c.Muted)

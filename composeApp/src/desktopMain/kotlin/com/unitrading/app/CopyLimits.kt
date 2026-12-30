@@ -341,7 +341,7 @@ internal class CopyReservations {
         val reducingEdit = increase == 0L && changed != null
         if (!reducingEdit) require(increase > 0 && increase % 100 == 0L && quotas.isNotEmpty() &&
             quotas.all { order.lotsHundredths <= it.single(isCopyMicro(order.symbol)) } &&
-            increase <= room(key, snapshot, quotas, order)) { "超过跟单组开仓上限，请核对持仓、挂单及在途委托" }
+            increase <= room(key, snapshot, quotas, order)) { "超过复制组开仓上限，请核对持仓、挂单及在途委托" }
         val item = Pending(order.symbol, increase, snapshot.positions.singleOrNull { it.symbol == order.symbol }?.net ?: 0L,
             changed, order.lotsHundredths, order.side,
             snapshot.executions.filter { it.symbol == order.symbol }.associateBy { it.id }, priorFilled,

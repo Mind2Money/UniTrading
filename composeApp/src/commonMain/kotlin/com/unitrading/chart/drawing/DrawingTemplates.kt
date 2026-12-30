@@ -1,6 +1,14 @@
 package com.unitrading.chart.drawing
 
+import com.unitrading.ui.WorkspaceDropdown
+import com.unitrading.ui.WorkspaceMenuItem
 import androidx.compose.foundation.layout.*
+import com.unitrading.ui.DialogActions
+import com.unitrading.ui.DialogActionButton
+import com.unitrading.ui.workspaceDialogs
+import com.unitrading.ui.DialogCancelButton
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -22,6 +30,7 @@ import kotlinx.serialization.json.Json
 
 /** The default settings and a user's named presets have separate lifetimes. */
 internal class DrawingTemplates(private val store: SnapshotStore) {
+    val captions by lazy { CaptionLibrary(store) }
     private val lock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private fun key(tool: DrawingTool) = "drawing-templates-v1-" + tool.name
@@ -191,15 +200,18 @@ private fun TemplateSheet(
     val colors = TradingColors
     LaunchedEffect(templates,tool) { load() }
     val tablet = com.unitrading.ui.LocalTabletWorkspace.current
+    val workspace = workspaceDialogs
+    val toolSize = if (tablet) 48.dp else 40.dp
     val bounds = if (tablet) Modifier.safeDrawingPadding().imePadding().padding(12.dp) else Modifier
     Surface(bounds.widthIn(max = if (tablet) 512.dp else 408.dp).fillMaxWidth().testTag("drawing-template-list"),
-        color = colors.Surface, shape = MaterialTheme.shapes.large) {
+        color = colors.Surface, shape = if (workspace) RoundedCornerShape(12.dp) else MaterialTheme.shapes.large,
+        border = if (workspace) BorderStroke(1.dp, colors.Border) else null, shadowElevation = if (workspace) 8.dp else 0.dp) {
         val scroll = rememberScrollState()
         LaunchedEffect(pending) { if (pending != null) scroll.scrollTo(0) }
         Column(Modifier.padding(16.dp).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(t("绘图模板","Drawing templates"),Modifier.weight(1f),style = MaterialTheme.typography.titleMedium,color = colors.Ink)
-                IconButton(close,Modifier.size(36.dp).testTag("template-close"),enabled = !writing) {
+                IconButton(close,Modifier.size(if (workspace) toolSize else 36.dp).testTag("template-close"),enabled = !writing) {
                     Icon(AppIcons.Close,t("关闭","Close"),Modifier.size(18.dp),tint = colors.Muted)
                 }
             }
@@ -210,7 +222,7 @@ private fun TemplateSheet(
                     FilterChip(!account,{ if (account) switch(false) },{ Text(t("本机","Local")) },
                         Modifier.testTag("templates-local"),enabled = !writing)
                     Spacer(Modifier.weight(1f))
-                    IconButton({ scope.launch { load() } },Modifier.size(36.dp).testTag("templates-refresh"),enabled = !busy) {
+                    IconButton({ scope.launch { load() } },Modifier.size(if (workspace) toolSize else 36.dp).testTag("templates-refresh"),enabled = !busy) {
                         Icon(AppIcons.Sync,t("刷新","Refresh"),Modifier.size(18.dp),tint = colors.Muted)
                     }
                 }
@@ -228,9 +240,13 @@ private fun TemplateSheet(
                 if (old != null) {
                     OutlinedTextField(input,{ input = it.take(48) },Modifier.fillMaxWidth().testTag("template-rename-input"),
                         label = { Text(t("新名称","New name")) },singleLine = true,enabled = !busy)
-                    Row {
+                    val canRename = !busy && name.isNotEmpty() && items.keys.none { it.equals(name,true) }
+                    if (workspace) DialogActions {
+                        DialogCancelButton({ renaming = null; input = "" }, enabled = !busy) { Text(t("取消","Cancel")) }
+                        DialogActionButton({ rename(old,name) }, enabled = canRename) { Text(t("重命名","Rename")) }
+                    } else Row {
                         TextButton({ renaming = null; input = "" },enabled = !busy) { Text(t("取消","Cancel")) }
-                        Button({ rename(old,name) },enabled = !busy && name.isNotEmpty() && items.keys.none { it.equals(name,true) }) {
+                        Button({ rename(old,name) },enabled = canRename) {
                             Text(t("重命名","Rename"))
                         }
                     }
@@ -239,10 +255,16 @@ private fun TemplateSheet(
                         OutlinedTextField(input, { input = it.take(48); saved = "" },
                             Modifier.weight(1f).testTag("template-name"),singleLine = true,enabled = !busy,
                             placeholder = { Text(t("模板名称","Template name"), maxLines = 1) })
-                        Button({
+                        fun save() {
                             val existing = items.keys.firstOrNull { it.equals(name,ignoreCase = true) }
                             if (existing == null) edit(name,false) else pending = existing to false
-                        },Modifier.testTag("template-save"),enabled = valid && name.isNotEmpty() && !busy,shape = MaterialTheme.shapes.small) {
+                        }
+                        val canSave = valid && name.isNotEmpty() && !busy
+                        val overwrite = workspace && items.keys.any { it.equals(name,ignoreCase = true) }
+                        if (workspace) DialogActionButton(::save, Modifier.testTag("template-save"),
+                            enabled = canSave, danger = overwrite) {
+                            Text(if (overwrite) t("覆盖","Replace") else t("保存","Save"))
+                        } else Button(::save,Modifier.testTag("template-save"),enabled = canSave,shape = MaterialTheme.shapes.small) {
                             Text(t("保存","Save"))
                         }
                     }
@@ -252,7 +274,12 @@ private fun TemplateSheet(
                     Text(if (delete && account) t("从账号及同步设备删除「$target」？","Delete “$target” across devices?")
                             else if (delete) t("删除本机模板「$target」？","Delete local template “$target”?") else if (account) t("覆盖账号模板「$target」？","Replace account template “$target”?")
                             else t("覆盖本机模板「$target」？","Replace local template “$target”?"),color = colors.Ink)
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
+                    if (workspace) DialogActions {
+                        DialogCancelButton({ pending = null }, Modifier.testTag("template-cancel")) { Text(t("取消","Cancel")) }
+                        DialogActionButton({ edit(target,delete) }, Modifier.testTag("template-confirm"), danger = true) {
+                            Text(if (delete) t("删除","Delete") else t("覆盖","Replace"))
+                        }
+                    } else Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.End) {
                         TextButton({ pending = null },Modifier.testTag("template-cancel")) { Text(t("取消","Cancel")) }
                         TextButton({ edit(target,delete) },Modifier.testTag("template-confirm")) {
                             Text(if (delete) t("删除","Delete") else t("覆盖","Replace"),color = MaterialTheme.colorScheme.error)
@@ -271,19 +298,20 @@ private fun TemplateSheet(
                             Text(entry.key,Modifier.weight(1f),color = colors.Ink,maxLines = 1,overflow = TextOverflow.Ellipsis)
                             Text(t("应用","Apply"))
                         }
-                        TextButton({ pending = entry.key to false },Modifier.width(46.dp).testTag("template-overwrite-$index"),
+                        TextButton({ pending = entry.key to false },Modifier.width(if (workspace && english) 66.dp else 46.dp).testTag("template-overwrite-$index"),
                             contentPadding = PaddingValues(0.dp),enabled = valid && !busy && action == null) {
-                            Text(t("覆盖","Save"),maxLines = 1)
+                            Text(t("覆盖",if (workspace) "Replace" else "Save"),maxLines = 1,
+                                color = if (workspace && valid && !busy && action == null) colors.Loss else androidx.compose.ui.graphics.Color.Unspecified)
                         }
                         if (!account && epoch != null) TextButton({ edit(entry.key,false,upload = true) },
                             Modifier.testTag("template-upload-$index"),enabled = !busy && action == null) {
                             Text(t("上传","Upload"))
                         }
                         IconButton({ renaming = entry.key; input = entry.key; scope.launch { scroll.scrollTo(0) } },
-                            Modifier.size(34.dp).testTag("template-rename-$index"),enabled = !busy && action == null) {
+                            Modifier.size(if (workspace) toolSize else 34.dp).testTag("template-rename-$index"),enabled = !busy && action == null) {
                             Icon(AppIcons.Edit,t("重命名","Rename"),Modifier.size(16.dp))
                         }
-                        IconButton({ pending = entry.key to true },Modifier.size(40.dp).testTag("template-delete-$index"),enabled = !busy && action == null) {
+                        IconButton({ pending = entry.key to true },Modifier.size(if (workspace) toolSize else 40.dp).testTag("template-delete-$index"),enabled = !busy && action == null) {
                             Icon(AppIcons.Delete,t("删除","Delete"),Modifier.size(17.dp),tint = colors.Muted)
                         }
                     }
@@ -321,11 +349,11 @@ internal fun DrawingTemplateMenu(drawings: ChartDrawings, draft: Drawing, valid:
             var refresh by remember { mutableIntStateOf(0) }
             val epoch = remember(remote,refresh) { remote?.session?.invoke() }
             val tablet = com.unitrading.ui.LocalTabletWorkspace.current
-            DropdownMenu(true,{ open = false },Modifier.width(if (tablet) 316.dp else 258.dp)
+            WorkspaceDropdown(true,{ open = false },Modifier.width(if (tablet) 316.dp else 258.dp)
                 .heightIn(max = if (tablet) com.unitrading.ui.tabletMenuHeight() else 444.dp).testTag("drawing-template-menu"),
                 containerColor = colors.Surface) {
                 @Composable fun action(name: String,tag: String,icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = true, run: () -> Unit) {
-                    DropdownMenuItem({ Text(name) },{ open = false; run() }, Modifier.height(if (tablet) 48.dp else 38.dp).testTag(tag),
+                    WorkspaceMenuItem({ Text(name) },{ open = false; run() }, Modifier.height(if (tablet) 48.dp else 38.dp).testTag(tag),
                         leadingIcon = { Icon(icon,null,Modifier.size(17.dp)) },enabled = enabled)
                 }
                 action(t("保存为…","Save as…"),"template-save-as",AppIcons.Add,valid) { manage = (epoch != null) to "" }
@@ -345,10 +373,10 @@ internal fun DrawingTemplateMenu(drawings: ChartDrawings, draft: Drawing, valid:
                         catch (_: Exception) { failed = true }
                     }
                     HorizontalDivider(Modifier.padding(horizontal = 12.dp,vertical = 4.dp),color = colors.Border)
-                    Row(Modifier.fillMaxWidth().height(32.dp).padding(start = 16.dp,end = 8.dp),verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().height(if (tablet) 48.dp else 32.dp).padding(start = 16.dp,end = 8.dp),verticalAlignment = Alignment.CenterVertically) {
                         Text(if (cloud) t("云端模板","Cloud templates") else t("本机模板","Local templates"),
                             Modifier.weight(1f),style = MaterialTheme.typography.labelMedium,color = colors.Muted)
-                        if (cloud) IconButton({ refresh++ },Modifier.size(32.dp)) { Icon(AppIcons.Sync,t("刷新","Refresh"),Modifier.size(16.dp)) }
+                        if (cloud) IconButton({ refresh++ },Modifier.size(if (tablet) 48.dp else 32.dp)) { Icon(AppIcons.Sync,t("刷新","Refresh"),Modifier.size(16.dp)) }
                     }
                     when {
                         signedOut -> action(t("登录社区后查看","Sign in to view"),"template-sign-in",AppIcons.AccountCircle,community != null) { community?.account?.invoke() }
@@ -358,7 +386,7 @@ internal fun DrawingTemplateMenu(drawings: ChartDrawings, draft: Drawing, valid:
                             style = MaterialTheme.typography.bodySmall,color = colors.Muted)
                         else -> for ((i,item) in entries.orEmpty().entries.toList().asReversed().withIndex()) {
                             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                                DropdownMenuItem({
+                                WorkspaceMenuItem({
                                     Text(item.key,maxLines = 1,overflow = TextOverflow.Ellipsis)
                                 },{
                                     if (cloud && remote?.session?.invoke() != epoch) refresh++

@@ -54,7 +54,7 @@ internal data class CopyLegDraft(
             CopySize.SAME -> 1.0
             CopySize.RATIO -> requireNotNull(value.toBigDecimalOrNull()?.takeIf {
                 it >= java.math.BigDecimal.ONE && it <= java.math.BigDecimal("1000000")
-            }?.toDouble()) { t("跟单倍数须为 1 至 1000000", "Enter a multiple from 1 to 1000000") }
+            }?.toDouble()) { t("复制倍数须为 1 至 1000000", "Enter a multiple from 1 to 1000000") }
             else -> throw IllegalArgumentException(t("请重新选择手数方式", "Choose a new sizing method"))
         }
         return CopyFollower(requireNotNull(account) { t("请选择跟随账户", "Choose a follower") }, COPY_AUTO, size,
@@ -79,7 +79,7 @@ internal data class CopyDraft(
         maxDelayMs = g.maxDelayMs.toString(), maxDriftTicks = g.maxDriftTicks.toString())
 
     fun group(view: CopyView, t: CopyWords): CopyGroup {
-        require(!needsReview || confirmed) { t("请确认新的跟单规则", "Confirm the new copy rules") }
+        require(!needsReview || confirmed) { t("请确认新的复制规则", "Confirm the new copy rules") }
         val leader = requireNotNull(master) { t("请选择主账户", "Choose a leader") }
         val delay = requireNotNull(maxDelayMs.toIntOrNull()?.takeIf { it in COPY_DELAY_RANGE }) {
             t("延迟上限为 100 至 10000 毫秒", "Enter a delay from 100 to 10,000 ms")
@@ -106,7 +106,7 @@ internal data class CopyDraft(
             val dest = ready(leg.account)
             require(!dest.conflict) { t("跟随账户已开启交易风控，请移除该账户或先关闭风控。",
                 "Remove this follower or turn off its trading risk rules first.") }
-            require(source.live || !dest.live) { t("模拟账户不能带实盘跟单", "A simulated account cannot lead a live account") }
+            require(source.live || !dest.live) { t("实盘账户不能复制模拟账户的交易", "A simulated account cannot lead a live account") }
         }
         return group
     }
@@ -139,7 +139,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Spacer(Modifier.height(8.dp))
             }
             AlertInput(t("组名", "Group name"), "copy-name", draft.name, Modifier.fillMaxWidth(), labelAction = {
-                Text(t("成交跟单", "On fill"), Modifier.testTag("copy-fill-only"),
+                Text(t("成交复制", "On fill"), Modifier.testTag("copy-fill-only"),
                     style = MaterialTheme.typography.labelLarge, color = c.Accent)
             }) {
                 if (it.length <= 48) update(draft.copy(name = it))
@@ -164,7 +164,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Text(t("跟随价格", "Same price"), Modifier.testTag("copy-price-protection"),
                     style = MaterialTheme.typography.labelLarge, color = c.Accent)
             }
-            AlertCheck(t("必须设置止损才跟单", "Require a stop to copy entries"), "copy-require-stop", draft.requireStop) {
+            AlertCheck(t("必须设置止损才复制", "Require a stop to copy entries"), "copy-require-stop", draft.requireStop) {
                 update(draft.copy(requireStop = it))
             }
             Text(t.stopRule(draft.requireStop), Modifier.testTag("copy-stop-note"),
@@ -208,7 +208,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 Text(t("添加跟随账户", "Add follower"))
             }
             Spacer(Modifier.height(8.dp))
-            AlertNote(t("启动或恢复时，主账户须空仓，可保留跟单范围内且未超额度的入场挂单。参与跟单的跟随账户须空仓且无挂单。",
+            AlertNote(t("启动或恢复时，主账户须空仓，可保留复制范围内且未超额度的入场挂单。参与复制的跟随账户须空仓且无挂单。",
                 "To start or resume, the leader must be flat but may keep in-scope entry orders within the group limit. Participating followers must be flat with no working orders."))
             Spacer(Modifier.height(8.dp))
             AlertNote(t("每个账户仅可加入一组。冻结期间不能加入。跟随账户须先关闭交易风控，移出组前不能开启风控或手动开仓、加仓和反手。",
@@ -216,14 +216,15 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
         }
     }
     DividerLine()
-    Row(Modifier.fillMaxWidth().padding(14.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(14.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(validated.exceptionOrNull()?.message ?: t("保存后需手动启动。", "Start manually after saving."),
-            Modifier.weight(1f).testTag("copy-validation"), style = MaterialTheme.typography.bodySmall,
+            Modifier.fillMaxWidth().testTag("copy-validation"), style = MaterialTheme.typography.bodySmall,
             color = if (validated.isSuccess) c.Muted else c.Loss)
-        TextButton(cancel, Modifier.testTag("copy-cancel")) { Text(t("取消", "Cancel"), color = c.Muted) }
-        Button({ validated.getOrNull()?.let(save) }, Modifier.testTag("copy-save"), enabled = validated.isSuccess,
-            colors = brandButtonColors(), shape = MaterialTheme.shapes.small) { Text(t("保存", "Save")) }
+        DialogActions {
+            DialogCancelButton(cancel, Modifier.testTag("copy-cancel")) { Text(t("取消", "Cancel")) }
+            DialogActionButton({ validated.getOrNull()?.let(save) }, Modifier.testTag("copy-save"),
+                enabled = validated.isSuccess) { Text(t("保存", "Save")) }
+        }
     }
 }
 
@@ -254,7 +255,7 @@ private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, pa
         if (f.size == CopySize.RATIO) Text(t("倍数至少为 1。按主账户净仓乘倍数，向零取整。",
             "Minimum 1×. Multiply the leader’s net position and round toward zero."), color = c.Muted, style = MaterialTheme.typography.bodySmall)
         if (f.max != null) {
-            AlertInput(t("原跟单上限（张）", "Previous follower cap"), "$tag-max", f.max, numeric = true,
+            AlertInput(t("原复制上限（张）", "Previous follower cap"), "$tag-max", f.max, numeric = true,
                 labelAction = {
                     TextButton({ change(f.copy(max = null)) }, Modifier.testTag("$tag-auto").height(28.dp),
                         contentPadding = PaddingValues(horizontal = 4.dp)) { Text(t("改用账户额度", "Use account limit")) }
@@ -364,7 +365,7 @@ internal fun CopyTrialContractField(contracts: List<Instrument>, selected: List<
     val t = copyWords()
     val c = TradingColors
     val tag = "copy-trial-contract"
-    val title = t("跟单及试算合约 · 可多选", "Copy and trial contracts · Select one or more")
+    val title = t("复制及试算合约 · 可多选", "Copy and trial contracts · Select one or more")
     val count = t("已选 ${selected.size} 项", "${selected.size} selected")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AlertLabel(title)
@@ -392,7 +393,7 @@ internal fun CopyTrialContractField(contracts: List<Instrument>, selected: List<
                     items(matches, key = { it.symbol }) { spec ->
                         val checked = spec in selected
                         Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(MaterialTheme.shapes.small)
-                            .then(if (checked) Modifier.background(c.Selection) else Modifier)
+                            .menuFeedback(active = checked)
                             .testTag("$tag-${spec.symbol}").toggleable(checked, role = Role.Checkbox) { choose(spec) }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -407,8 +408,11 @@ internal fun CopyTrialContractField(contracts: List<Instrument>, selected: List<
             Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(count, Modifier.weight(1f), color = c.Muted, style = MaterialTheme.typography.bodySmall)
-                TextButton(clear, Modifier.testTag("$tag-clear"), enabled = selected.isNotEmpty()) { Text(t("清空", "Clear")) }
-                Button(close, Modifier.testTag("$tag-done"), shape = MaterialTheme.shapes.small) { Text(t("完成", "Done")) }
+                TextButton(clear, Modifier.testTag("$tag-clear"), enabled = selected.isNotEmpty(),
+                    shape = dialogButtonShape, colors = ButtonDefaults.textButtonColors(contentColor = c.Loss)) {
+                    Text(t("清空", "Clear"))
+                }
+                DialogActionButton(close, Modifier.testTag("$tag-done")) { Text(t("完成", "Done")) }
             }
         }
         if (contracts.isEmpty()) Text(t("请先在主账户加载到期合约或确认连续合约绑定。",
@@ -458,7 +462,7 @@ private fun CopyOption(selected: Boolean, modifier: Modifier, select: () -> Unit
                        content: @Composable () -> Unit) {
     val c = TradingColors
     Row(modifier.fillMaxWidth().heightIn(min = 36.dp).clip(MaterialTheme.shapes.small)
-        .then(if (selected) Modifier.background(c.Selection) else Modifier)
+        .menuFeedback(active = selected, enabled = enabled)
         .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = select).padding(horizontal = 8.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { content() }
@@ -487,8 +491,9 @@ private fun CopyFieldMenu(tag: String, title: String, multiple: Boolean = false,
             val fieldWidth = with(LocalDensity.current) { width.toDp() }
             Popup(CopyMenuPosition, { open = false }, PopupProperties(focusable = true)) {
                 Surface(Modifier.padding(4.dp).width(fieldWidth).heightIn(max = 348.dp).testTag("$tag-menu"),
-                    shape = AlertShape, border = BorderStroke(1.dp, alertBorder), color = c.Surface,
-                    contentColor = c.Ink, shadowElevation = 3.dp) {
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, c.Border), color = c.Surface,
+                    contentColor = c.Ink, shadowElevation = 8.dp) {
                     Column(Modifier.fillMaxWidth().padding(4.dp)
                         .then(if (multiple) Modifier else Modifier.selectableGroup())) { menu { open = false } }
                 }

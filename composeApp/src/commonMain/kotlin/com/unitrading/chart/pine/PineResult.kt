@@ -11,9 +11,9 @@ internal data class PineResult(
     val fills: List<PineFill>,
     val marks: List<PineMark>,
     val drawings: List<PineDrawing>,
-    val backgrounds: Array<Int?>,
-    val barColors: Array<Int?>,
-    val priceBackgrounds: Array<Int?> = emptyArray(),
+    val backgroundSamples: PineColorSamples,
+    val barColorSamples: PineColorSamples,
+    val priceBackgroundSamples: PineColorSamples = PineColorSamples(0),
     val candlePlots: List<PineCandlePlot> = emptyList(),
     val alerts: List<PineAlertCondition> = emptyList(),
     val visualOrder: List<Int> = emptyList(),
@@ -27,7 +27,19 @@ internal data class PineResult(
     val priceScale: PinePriceScale = PinePriceScale.DEFAULT,
     val footprintSources: Set<PineFootprintSource> = emptySet(),
     val alertCalls: List<PineAlertCall> = emptyList(),
-)
+) {
+    constructor(title: String, overlay: Boolean, plots: List<PinePlot>, levels: List<PineLevel>, fills: List<PineFill>,
+        marks: List<PineMark>, drawings: List<PineDrawing>, backgrounds: Array<Int?>, barColors: Array<Int?>,
+        priceBackgrounds: Array<Int?> = emptyArray(), valueFormat: String = "inherit", precision: Int? = null,
+        explicitPlotZorder: Boolean = false, behindChart: Boolean? = null) :
+        this(title, overlay, plots, levels, fills, marks, drawings, PineColorSamples(backgrounds),
+            PineColorSamples(barColors), PineColorSamples(priceBackgrounds), valueFormat = valueFormat,
+            precision = precision, explicitPlotZorder = explicitPlotZorder, behindChart = behindChart)
+
+    val backgrounds get() = backgroundSamples.colors
+    val barColors get() = barColorSamples.colors
+    val priceBackgrounds get() = priceBackgroundSamples.colors
+}
 
 internal data class PinePlot(
     val id: Int, val title: String, val samples: PinePlotSamples,
@@ -63,19 +75,50 @@ internal data class PineLevel(
     val id: Int, val title: String, val value: Double, val color: Int?, val pattern: PineStroke, val width: Float, val onPrice: Boolean,
     val displayed: Boolean = true, val editable: Boolean = true,
 )
-internal data class PineFill(val first: Int, val second: Int, val colors: Array<Int?>, val onPrice: Boolean,
-    val id: Int = -1, val gradient: PineGradient? = null, val fillGaps: Boolean = false)
-internal data class PineGradient(val top: DoubleArray, val bottom: DoubleArray, val topColors: Array<Int?>, val bottomColors: Array<Int?>)
+internal data class PineFill(val first: Int, val second: Int, val samples: PineColorSamples, val onPrice: Boolean,
+    val id: Int = -1, val gradient: PineGradient? = null, val fillGaps: Boolean = false) {
+    constructor(first: Int, second: Int, colors: Array<Int?>, onPrice: Boolean, id: Int = -1,
+        gradient: PineGradient? = null, fillGaps: Boolean = false) :
+        this(first, second, PineColorSamples(colors), onPrice, id, gradient, fillGaps)
+    val colors get() = samples.colors
+    fun copy(colors: Array<Int?>) = copy(samples = PineColorSamples(colors))
+    fun checkpoint(size: Int, firstVisible: Int = 0) =
+        copy(samples = samples.checkpoint(size, firstVisible), gradient = gradient?.checkpoint(size, firstVisible))
+}
+internal data class PineGradient(val topSamples: PinePlotSamples, val bottomSamples: PinePlotSamples) {
+    constructor(size: Int) : this(PinePlotSamples(size), PinePlotSamples(size))
+    val top get() = topSamples.values
+    val bottom get() = bottomSamples.values
+    val topColors get() = topSamples.colors
+    val bottomColors get() = bottomSamples.colors
+    fun checkpoint(size: Int, firstVisible: Int) =
+        PineGradient(topSamples.checkpoint(size, firstVisible), bottomSamples.checkpoint(size, firstVisible))
+}
 internal data class PineCandlePlot(
-    val id: Int, val title: String, val opens: DoubleArray, val highs: DoubleArray, val lows: DoubleArray, val closes: DoubleArray,
-    val colors: Array<Int?>, val wickColors: Array<Int?>, val borderColors: Array<Int?>, val onPrice: Boolean, val displayed: Boolean,
+    val id: Int, val title: String, val samples: PineCandleSamples, val onPrice: Boolean, val displayed: Boolean,
     val ohlcBar: Boolean = false, val statusLine: Boolean = false, val valueFormat: String? = null, val precision: Int? = null,
     val dataWindow: Boolean = false,
     val editable: Boolean = true, val overrideRgb: Int? = null, val strokeWidth: Float? = null, val overrideOpacity: Int? = null,
 ) {
-    fun colorAt(index: Int): Int? = colors.getOrNull(index)?.withPineRgb(overrideRgb, overrideOpacity)
+    constructor(id: Int, title: String, opens: DoubleArray, highs: DoubleArray, lows: DoubleArray, closes: DoubleArray,
+        colors: Array<Int?>, wickColors: Array<Int?>, borderColors: Array<Int?>, onPrice: Boolean, displayed: Boolean) :
+        this(id, title, PineCandleSamples(opens.size).apply {
+            for (i in opens.indices) write(i, opens[i], highs[i], lows[i], closes[i], colors[i], wickColors[i], borderColors[i])
+        }, onPrice, displayed)
+
+    // Compatibility exports are not used for painting, scaling, or the status line.
+    val opens get() = samples.opens
+    val highs get() = samples.highs
+    val lows get() = samples.lows
+    val closes get() = samples.closes
+    val colors get() = samples.colors
+    val wickColors get() = samples.wickColors
+    val borderColors get() = samples.borderColors
+    fun colorAt(index: Int): Int? = samples.color(index)?.withPineRgb(overrideRgb, overrideOpacity)
 }
-internal data class PineAlertCondition(val title: String, val message: String, val values: BooleanArray)
+internal data class PineAlertCondition(val title: String, val message: String, val samples: PineAlertSamples) {
+    val values get() = samples.values
+}
 internal data class PineMark(
     val index: Int, val value: Double, val location: PineLocation, val shape: PineShape, val color: Int?,
     val text: String, val textColor: Int?, val size: Float, val onPrice: Boolean, val siteId: Int = -1,

@@ -88,6 +88,7 @@ internal class PineCollections(private val objects: PineObjects) {
         }
     }
     private val maps = mutableMapOf<PineMapRef, LinkedHashMap<Any, Any?>>()
+    private val sharedMaps = mutableSetOf<PineMapRef>()
     private val matrices = mutableMapOf<PineMatrixRef, Matrix>()
     private var nextId = 0
     private var elements = 0
@@ -102,12 +103,20 @@ internal class PineCollections(private val objects: PineObjects) {
 
     fun retain(live: Set<Any>) {
         maps.keys.retainAll(live)
+        sharedMaps.retainAll(live)
         matrices.keys.retainAll(live)
         elements = maps.values.sumOf { it.size } + matrices.values.sumOf { it.values.size }
     }
 
     fun loopRows(ref: PineMatrixRef, line: Int): Int =
         matrices[ref]?.rows ?: throw PineException("矩阵不存在", line)
+
+    // The loop rechecks the current row count before every iteration. The body
+    // may retain or mutate the row array, so it must own an ordinary charged copy.
+    fun loopRow(ref: PineMatrixRef, index: Int, line: Int, arrays: PineArrays, charge: (Int) -> Unit): PineArray {
+        val data = matrices[ref] ?: throw PineException("矩阵不存在", line)
+        return arrays.matrixSlice(ref.elementType, data.values, index * data.columns, 1, data.columns, line, charge, false)
+    }
 
     fun loopKeys(ref: PineMapRef, line: Int, charge: (Int) -> Unit): List<Any> {
         val data = maps[ref] ?: throw PineException("映射不存在", line)
@@ -151,6 +160,7 @@ internal class PineCollections(private val objects: PineObjects) {
         if (next > MAX_COLLECTION_ELEMENTS || prior == null && maps.size + matrices.size >= MAX_COLLECTIONS)
             throw PineException("映射容量超过限制", line)
         nextId = maxOf(nextId, value.reference.id + 1)
+        sharedMaps.remove(value.reference)
         maps[value.reference] = LinkedHashMap(value.values)
         elements = next
     }
@@ -180,15 +190,20 @@ internal class PineCollections(private val objects: PineObjects) {
         copy.nextId = nextId; copy.elements = elements
         fun clone(value: Any?) = if (value is PineArray) arrays[value] ?: value else value
         maps.forEach { (ref, data) ->
-            val result = linkedMapOf<Any, Any?>()
-            data.forEach { (key, value) -> result[key] = clone(value) }
-            copy.maps[ref] = result
+            if (arrays.isNotEmpty() && data.values.any { it is PineArray }) {
+                val result = linkedMapOf<Any, Any?>()
+                data.forEach { (key, value) -> result[key] = clone(value) }
+                copy.maps[ref] = result
+            } else {
+                sharedMaps.add(ref)
+                copy.sharedMaps.add(ref)
+                copy.maps[ref] = data
+            }
         }
         matrices.forEach { (ref, data) -> copy.matrices[ref] = data.fork() }
     }
 
-    fun call(name: String, args: PineArgs, arrays: PineArrays, records: PineRecords, charge: (Int) -> Unit,
-        temporary: Boolean = false): Any? {
+    fun create(name: String, args: PineArgs, charge: (Int) -> Unit): Any {
         if (name.startsWith("map.new<")) {
             val types = name.substringAfter('<').substringBefore('>').split(',')
             if (types.size != 2) args.error("map 需要键和值类型")
@@ -207,12 +222,21 @@ internal class PineCollections(private val objects: PineObjects) {
             charge(1 + count / 16)
             return storeMatrix(element, Matrix(rows, columns, MutableList(count) { initial }))
         }
+        args.error("不支持的集合构造函数 $name")
+    }
+
+    fun call(action: String, args: PineArgs, arrays: PineArrays, records: PineRecords, charge: (Int) -> Unit,
+        temporary: Boolean = false): Any? {
         return when (val ref = args["id"]) {
             is PineMapRef -> {
-                val data = maps[ref] ?: args.error("映射不存在")
-                val action = name.substringAfter('.')
+                val current = maps[ref] ?: args.error("映射不存在")
+                val data = when (action) {
+                    "put", "remove", "clear", "put_all" -> if (sharedMaps.remove(ref))
+                        LinkedHashMap(current).also { maps[ref] = it } else current
+                    else -> current
+                }
                 val key = if (args.has("key")) args["key"] else args["index"]
-                if (action in setOf("get", "put", "remove", "contains")) {
+                if (action == "get" || action == "put" || action == "remove" || action == "contains") {
                     if (pineNa(key)) args.error("映射键不能为 na")
                     validate(ref.keyType, key, args)
                 }
@@ -258,7 +282,7 @@ internal class PineCollections(private val objects: PineObjects) {
                     else -> args.error("不支持映射方法 $action")
                 }
             }
-            is PineMatrixRef -> matrixCall(name.substringAfter('.'), ref, args, arrays, records, charge, temporary)
+            is PineMatrixRef -> matrixCall(action, ref, args, arrays, records, charge, temporary)
             else -> args.error("需要有效的映射或矩阵")
         }
     }
@@ -289,11 +313,8 @@ internal class PineCollections(private val objects: PineObjects) {
                 val row = action == "row"
                 val index = if (row) args.integer("row", 0, 0, data.rows - 1)
                     else args.integer("column", 0, 0, data.columns - 1)
-                val values = if (row) {
-                    val from = index * data.columns
-                    data.values.subList(from, from + data.columns)
-                } else List(data.rows) { data.values[it * data.columns + index] }
-                arrays.collectionResult(type, values, args, charge, temporary)
+                if (row) arrays.matrixSlice(type, data.values, index * data.columns, 1, data.columns, args.line, charge, temporary)
+                else arrays.matrixSlice(type, data.values, index, data.columns, data.rows, args.line, charge, temporary)
             }
             "add_row", "add_col" -> {
                 insertMatrixSlice(data, type, action == "add_row", args, charge)
@@ -575,7 +596,7 @@ internal class PineCollections(private val objects: PineObjects) {
         val columns = data.columns
         if (row) {
             val start = index * columns
-            val removed = arrays.collectionResult(type, data.values.subList(start, start + columns), args, charge, temporary)
+            val removed = arrays.matrixSlice(type, data.values, start, 1, columns, args.line, charge, temporary)
             charge((data.values.size - start) / 16)
             data.writable().subList(start, start + columns).clear()
             data.rows--
@@ -583,7 +604,7 @@ internal class PineCollections(private val objects: PineObjects) {
             return removed
         }
         val rows = data.rows
-        val removed = arrays.collectionResult(type, List(rows) { data.values[it * columns + index] }, args, charge, temporary)
+        val removed = arrays.matrixSlice(type, data.values, index, columns, rows, args.line, charge, temporary)
         val nextColumns = columns - 1
         charge(rows * nextColumns)
         data.replace(MutableList(rows * nextColumns) {

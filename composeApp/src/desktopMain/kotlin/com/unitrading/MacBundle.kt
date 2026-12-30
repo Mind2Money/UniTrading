@@ -12,6 +12,12 @@ import java.util.zip.ZipFile
 internal object MacBundle {
     const val helperArgument = "--unitrading-update-helper"
 
+    fun platform(architecture: String = System.getProperty("os.arch")): String? = when (architecture.lowercase()) {
+        "arm64", "aarch64" -> "macos-arm64"
+        "x86_64", "amd64" -> "macos-x64"
+        else -> null
+    }
+
     fun current(): UpdateLayout? {
         val launcher = System.getProperty("jpackage.app-path")
             ?: ProcessHandle.current().info().command().orElse(null)
@@ -20,7 +26,7 @@ internal object MacBundle {
 
     fun writable(layout: UpdateLayout): Boolean {
         val app = layout.target
-        return System.getProperty("os.arch") in setOf("arm64", "aarch64") &&
+        return platform() != null &&
             app.isDirectory && app.parentFile.canWrite() && app.canWrite() &&
             !Files.isSymbolicLink(app.toPath()) && !app.path.contains("/AppTranslocation/") &&
             layout.program.canExecute()

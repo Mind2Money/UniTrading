@@ -42,6 +42,14 @@ internal val replayOrderStartMs = java.time.Instant.parse("2026-11-23T20:12:00Z"
 @OptIn(ExperimentalTestApi::class)
 class HistoricalReplayUiTest {
     @get:Rule val compose = createComposeRule()
+    private fun openReplayFromToolbar() {
+        if (compose.onAllNodesWithTag("chart-tools-more").fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNodeWithTag("chart-tools-more").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("chart-tools-popup").assertIsDisplayed()
+        }
+        compose.onNodeWithTag("open-historical-replay").assertIsDisplayed().performClick()
+    }
+
     private fun chartButtons() = compose.onNodeWithTag("trading-chart").fetchSemanticsNode().config[OrderTagButtons]
     private fun clickChartButton(hint: String) {
         val at = assertNotNull(chartButtons()[hint], "Missing chart button $hint; available: ${chartButtons().keys}").center
@@ -128,7 +136,7 @@ class HistoricalReplayUiTest {
         val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         compose.setContent { TradingScreen(runtime) }
-        compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
+        openReplayFromToolbar()
         compose.onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         awaitReplay()
         compose.onNodeWithTag("replay-next").performClick()
@@ -461,7 +469,7 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
         compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
-        compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
+        openReplayFromToolbar()
         compose.onNodeWithTag("replay-begin").assertIsDisplayed().performClick()
         awaitReplay()
         // A single flat replay bar can snap the drawing to the current quote, filling it
@@ -514,7 +522,7 @@ class HistoricalReplayUiTest {
         compose.onNodeWithTag("quick-account-picker").performClick()
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
         compose.onNodeWithTag("quick-account-${broker.accounts.first().id}").performClick()
-        compose.onNodeWithTag("open-historical-replay").performScrollTo().assertIsDisplayed().performClick()
+        openReplayFromToolbar()
         compose.onNodeWithTag("replay-begin").assertIsDisplayed().assertTextContains("开始回放").performClick()
         awaitReplay()
         compose.onNodeWithTag("replay-next").performClick()
@@ -538,7 +546,7 @@ class HistoricalReplayUiTest {
         val broker = OfflineOrderBroker(replaySymbols = true)
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true; replayHistoryArchive = broker.replayArchive }
         compose.setContent { TradingScreen(runtime) }
-        compose.onNodeWithTag("open-historical-replay").performScrollTo().performClick()
+        openReplayFromToolbar()
         compose.onNodeWithTag("replay-range-start").performScrollTo().performClick()
         compose.onNodeWithTag("replay-calendar-next-month").performClick()
         compose.onNodeWithTag("replay-calendar-next-year").assertIsNotEnabled()

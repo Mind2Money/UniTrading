@@ -284,9 +284,9 @@ private fun PineInputRow(index: Int, spec: PineInputSpec, value: String, enabled
                         Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp))
                     }
-                    DropdownMenu(open, { open = false }) {
-                        for ((entry, title) in choices) DropdownMenuItem(text = { Text(title) },
-                            onClick = { onChange(entry); open = false })
+                    WorkspaceDropdown(open, { open = false }) {
+                        for ((entry, title) in choices) WorkspaceMenuItem(text = { Text(title) },
+                            checked = entry == value, onClick = { onChange(entry); open = false })
                     }
                 }
             }

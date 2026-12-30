@@ -184,7 +184,7 @@ internal fun CopyRecovery(view: CopyView, group: CopyGroup, resume: (CopyFollowe
                 OutlinedButton({ resume(f) }, Modifier.fillMaxWidth().height(34.dp)) {
                     Text(t("核对并恢复此账户", "Review and resume follower"))
                 }
-            } else Text(t("全部核对后手动启动跟单组", "Start the group manually after review"), style = type.labelMedium)
+            } else Text(t("全部核对后手动启动复制组", "Start the group manually after review"), style = type.labelMedium)
         }
         DividerLine()
     }

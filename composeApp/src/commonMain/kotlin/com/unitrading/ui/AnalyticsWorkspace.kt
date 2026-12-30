@@ -274,7 +274,7 @@ private fun AnalysisTabs(selected: AnalysisTab, select: (AnalysisTab) -> Unit, c
         horizontalArrangement = Arrangement.spacedBy(if (wide) 22.dp else 12.dp)) {
         AnalysisTab.entries.forEach { tab ->
             val active = selected == tab
-            Box(Modifier.testTag("analytics-tab-${tab.id}").selectable(active, role = Role.Tab) { select(tab) }
+            Box(Modifier.testTag("analytics-tab-${tab.id}").menuFeedback(enabled = !active).selectable(active, role = Role.Tab) { select(tab) }
                 .heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     val short = if (tab == AnalysisTab.PERFORMANCE) "绩效" else tab.cn.takeLast(2)
@@ -301,18 +301,18 @@ private fun AnalysisFilters(data: AnalysisSnapshot, change: AnalysisControls) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         AnalysisPicker(data.symbol ?: all, "symbol") { dismiss ->
-            DropdownMenuItem(text = { Text(all) }, onClick = { change.symbol(null); dismiss() }, modifier = Modifier.testTag("analytics-all-symbols"))
+            WorkspaceMenuItem(checked = data.symbol == null, text = { Text(all) }, onClick = { change.symbol(null); dismiss() }, modifier = Modifier.testTag("analytics-all-symbols"))
             data.symbols.forEach { symbol ->
-                DropdownMenuItem(text = { Text(symbol) }, onClick = { change.symbol(symbol); dismiss() },
+                WorkspaceMenuItem(checked = symbol == data.symbol, text = { Text(symbol) }, onClick = { change.symbol(symbol); dismiss() },
                     modifier = Modifier.testTag("analytics-symbol-$symbol"))
             }
         }
         AnalysisPicker(if (data.monthOnly) month else allDates, "range") { dismiss ->
-            DropdownMenuItem(text = { Text(reviewText("日历月份", "Shown month") + " · $month") }, modifier = Modifier.testTag("analytics-range-month"),
+            WorkspaceMenuItem(text = { Text(reviewText("日历月份", "Shown month") + " · $month") }, checked = data.monthOnly, modifier = Modifier.testTag("analytics-range-month"),
                 onClick = { change.range(true); dismiss() })
-            DropdownMenuItem(text = { Text(allDates) }, modifier = Modifier.testTag("analytics-range-all"),
+            WorkspaceMenuItem(text = { Text(allDates) }, checked = !data.monthOnly, modifier = Modifier.testTag("analytics-range-all"),
                 onClick = { change.range(false); dismiss() })
-            DropdownMenuItem(text = { Text(reviewText("本月", "This month")) }, onClick = {
+            WorkspaceMenuItem(text = { Text(reviewText("本月", "This month")) }, onClick = {
                 change.month(LocalDate(data.today.year, data.today.month, 1)); change.range(true); dismiss()
             })
         }
@@ -331,6 +331,6 @@ internal fun AnalysisPicker(label: String, id: String, menu: @Composable (() -> 
             Text(label, color = c.Ink, fontSize = 12.sp, maxLines = 1)
             Icon(AppIcons.ExpandMore, null, Modifier.size(15.dp), tint = c.Muted)
         }
-        DropdownMenu(open, { open = false }, containerColor = c.Surface) { menu { open = false } }
+        WorkspaceDropdown(open, { open = false }, containerColor = c.Surface) { menu { open = false } }
     }
 }

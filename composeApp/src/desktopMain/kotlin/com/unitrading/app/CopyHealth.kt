@@ -60,7 +60,7 @@ internal class CopySignalFilter {
             val id = CopyRouteKey(account, "")
             val status = view.status[account].orEmpty()
             if (account in view.disconnects) flag(id, CopyProblem.OFFLINE)
-            if (status.startsWith("暂停 ·") && listOf("非跟单", "外部交易", "单独修改", "其他委托").any { it in status })
+            if (status.startsWith("暂停 ·") && listOf("非复制", "非跟单", "外部交易", "单独修改", "其他委托").any { it in status })
                 flag(id, CopyProblem.EXTERNAL)
             if (f.paused) continue
             val lost = account in view.disconnects

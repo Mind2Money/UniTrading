@@ -266,14 +266,21 @@ internal fun PrivateCalendarControls(data: AnalysisSnapshot) {
             Text(reviewText("立即同步", "Sync now"))
         }
         if (!paused && info.generation != null) TextButton({ ask = true }, Modifier.testTag("calendar-cloud-delete")) {
-            Text(reviewText("清除云端", "Clear cloud"), color = c.Caution)
+            Text(reviewText("清除云端", "Clear cloud"), color = if (workspaceDialogs) c.Loss else c.Caution)
         }
     }
-    if (ask) AlertDialog(onDismissRequest = { ask = false },
-        title = { Text(reviewText("清除当前子账户的云端记录？", "Clear cloud history for this account?")) },
-        text = { Text(reviewText("将删除该子账户云端的交易日历和平仓明细。本地记录保留，已清除的历史不会自动重传。此后新增平仓仍会同步。",
-            "Removes the cloud calendar and closes for this account only. Local history stays. Only future closes will sync.")) },
-        confirmButton = { TextButton({ ask = false; manager.submit(id, CalendarAction.ERASE, info.generation) },
-            Modifier.testTag("calendar-cloud-confirm")) { Text(reviewText("确认清除", "Clear")) } },
-        dismissButton = { TextButton({ ask = false }) { Text(reviewText("取消", "Cancel")) } })
+    if (ask) {
+        val title = reviewText("清除当前子账户的云端记录？", "Clear cloud history for this account?")
+        val message = reviewText("将删除该子账户云端的交易日历和平仓明细。本地记录保留，已清除的历史不会自动重传。此后新增平仓仍会同步。",
+            "Removes the cloud calendar and closes for this account only. Local history stays. Only future closes will sync.")
+        val label = reviewText("确认清除", "Clear")
+        val cancel = reviewText("取消", "Cancel")
+        fun dismiss() { ask = false }
+        fun clear() { dismiss(); manager.submit(id, CalendarAction.ERASE, info.generation) }
+        if (workspaceDialogs) ActionDialog(title, AppIcons.DeleteSweep, label, ::dismiss, ::clear,
+            danger = true, tag = "calendar-cloud-confirm", cancel = cancel) { Text(message) }
+        else AlertDialog(onDismissRequest = ::dismiss, title = { Text(title) }, text = { Text(message) },
+            confirmButton = { TextButton(::clear, Modifier.testTag("calendar-cloud-confirm")) { Text(label) } },
+            dismissButton = { TextButton(::dismiss) { Text(cancel) } })
+    }
 }

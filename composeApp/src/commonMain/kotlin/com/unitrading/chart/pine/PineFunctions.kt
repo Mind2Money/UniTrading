@@ -92,6 +92,10 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("ticker.new", pineSignature(2, "prefix", "ticker", "session", "adjustment", "backadjustment", "settlement_as_close"))
     put("ticker.modify", pineSignature(1, "tickerid", "session", "adjustment", "backadjustment", "settlement_as_close"))
     put("ticker.heikinashi", pineSignature(1, "symbol"))
+    put("ticker.kagi", pineKagiSignatures.first())
+    put("ticker.linebreak", pineSignature(2, "symbol", "number_of_lines"))
+    put("ticker.pointfigure", pineSignature(5, "symbol", "source", "style", "param", "reversal"))
+    put("ticker.renko", pineSignature(3, "symbol", "style", "param", "request_wicks", "source"))
     put("ticker.standard", pineSignature(0, "symbol"))
     put("ticker.inherit", pineSignature(2, "from_tickerid", "symbol"))
     put("ta.tr", pineSignature(1, "handle_na"))
@@ -110,13 +114,11 @@ internal val pineFunctionSignatures: Map<String, PineSignature> = buildMap {
     put("timestamp", pineTimestampCalendar)
     put("timeframe.in_seconds", pineSignature(0, "timeframe"))
     put("timeframe.from_seconds", pineSignature(1, "seconds"))
-    put("timeframe.change", pineSignature(1, "timeframe"))
+    put("timeframe.change", pineSignature(0, "timeframe"))
     put("runtime.error", pineSignature(1, "message"))
     for (name in pineLogLevels.keys) put(name, pineSignature(1, "message"))
     put("alert", pineSignature(1, "message", "freq"))
-    for (name in listOf("request.earnings", "request.dividends"))
-        put(name, pineSignature(1, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol", "currency"))
-    put("request.splits", pineSignature(2, "ticker", "field", "gaps", "lookahead", "ignore_invalid_symbol"))
+    putAll(pineFinancialRequests)
     put("ta.supertrend", pineSignature(2, "factor", "atrPeriod"))
     for (name in listOf("ta.pivothigh", "ta.pivotlow")) put(name, pineSignature(0, "source", "leftbars", "rightbars"))
     put("ta.valuewhen", pineSignature(3, "condition", "source", "occurrence"))
@@ -1603,7 +1605,9 @@ private class FixNanSite : Site() {
     override fun checkpoint(): Site = copied(FixNanSite()).also { it.previous = previous; it.pending = pending }
     override fun commit(charge: (Int) -> Unit) { previous = pending }
     fun evaluate(value: Any?, line: Int): Any? {
-        if (!isMissing(value) && value !is Double && value !is PineColor) throw PineException("fixnan 只支持数值或颜色", line)
+        // The type checker only permits a boolean source in the v5 import dialect.
+        if (!isMissing(value) && value !is Double && value !is PineColor && value !is Boolean)
+            throw PineException("fixnan 不支持此类型", line)
         pending = if (isMissing(value)) previous else value
         return pending
     }

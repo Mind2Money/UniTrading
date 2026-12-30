@@ -40,7 +40,7 @@ internal class CopyOutside(
                 val orders = snapshot.orders.filter { it.request.symbol == code }
                 val position = held.singleOrNull()
                 if (held.isEmpty() && book.ledger.net == 0L && orders.none { it.isProtection || it.role == OrderRole.UNRESOLVED }) {
-                    if (book.sent) log(code, "范围外独立仓已核对平仓，继续跟单", false)
+                    if (book.sent) log(code, "范围外独立仓已核对平仓，继续复制", false)
                     book.sent = false
                     book.warned = false
                     continue

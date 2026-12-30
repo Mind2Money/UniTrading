@@ -198,39 +198,33 @@ method removeEmtpytimes(int [] this, int [] start, int [] end, int maxcandles)=>
                     break
                     i
 
-// clear oldest data until there is none
+// Triples are chronological. A price or signed volume can also equal a bar index.
 method removeolddata(float [] this, int age)=>
-    goon = true
-    while goon
-        index = this.indexof(age)
-        if index == -1
-            break
-        for x = 1 to 3
-            this.remove(index)
+    while this.size() >= 3 and this.first() <= age
+        this.shift()
+        this.shift()
+        this.shift()
 
-// clear old vol data from array and add new one
 method removeOldAddNewVol(float [] volprofilelast)=>
-    oldone = last_bar_index -maxcandles //+ 1
+    oldone = bar_index - maxcandles
     volprofile1.removeolddata(oldone)
-    volprofile1.removeolddata(oldone)
-    volprofile1.removeolddata(oldone)
-    volprofile1.removeolddata(oldone)
-    volprofile1.removeolddata(oldone)
+    volprofile2.removeolddata(oldone)
+    volprofile3.removeolddata(oldone)
+    volprofile4.removeolddata(oldone)
+    volprofile5.removeolddata(oldone)
     // find suitable array
     volprofile = array.size(volprofile1) < 90000 ? volprofile1 :
                  array.size(volprofile2) < 90000 ? volprofile2 :
                  array.size(volprofile3) < 90000 ? volprofile3 :
                  array.size(volprofile4) < 90000 ? volprofile4 :
                  volprofile5
-    //for x = 0 to (array.size(volprofilelast) > 0 ? array.size(volprofilelast) - 1 : na)
-    //    volprofile.push(volprofilelast.shift())
-    if array.size(volprofilelast) > 0
-        array.concat(volprofile, array.copy(volprofilelast))
+    if array.size(volprofilelast) > 0 and volprofilelast.first() > oldone
+        array.concat(volprofile, volprofilelast)
 
 // get the index for volume profile
 getIndex(Cls, val, profilestep)=>
     diff = Cls - lowest
-    index = math.max(math.min(int(diff / profilestep), profilerow - 1), 0)
+    index = profilestep > 0 ? math.max(math.min(int(diff / profilestep), profilerow - 1), 0) : 0
     index := index * 2  + (val < 0 ? 1 : 0)
     index
 
@@ -272,7 +266,7 @@ method maxposnegvolumes(matrix<float> this, matrix<float> signmatrix) =>
     [posvol, -negvol]
 
 method setcolor(matrix<float> this, int row, int column, float maxvolume, float vol)=>
-    this.set(row, column, int(100 * vol / maxvolume))
+    this.set(row, column, maxvolume != 0 ? int(100 * vol / maxvolume) : 0)
 
 // calculate Value Area
 method getvalarea(float [] this)=>
@@ -285,26 +279,26 @@ method getvalarea(float [] this)=>
         if v > max
             max := v
             index := x
-    int upi = math.min(index + 1, profilerow - 1)
-    int dni = math.max(index - 1, 0)
-    thiss = this.copy()
+    // Consume each row at most once, including empty rows. Ties go lower.
+    int upi = index + 1
+    int dni = index - 1
     float total = max
-    thiss.set(index * 2, 0), thiss.set(index * 2 + 1, 0)
+    float target = totalval * vahrate / 100
     ret = array.new_int(1, index)
-    while total < totalval * vahrate / 100
-        if (thiss.get(upi * 2) - thiss.get(upi * 2 + 1)) > (thiss.get(dni * 2) - thiss.get(dni * 2 + 1))
-            total += (thiss.get(upi * 2) - thiss.get(upi * 2 + 1))
-            thiss.set(upi * 2, 0), thiss.set(upi * 2 + 1, 0)
+    while total < target and (upi < profilerow or dni >= 0)
+        upVol = upi < profilerow ? this.get(upi * 2) - this.get(upi * 2 + 1) : 0.
+        downVol = dni >= 0 ? this.get(dni * 2) - this.get(dni * 2 + 1) : 0.
+        if dni < 0 or (upi < profilerow and upVol > downVol)
+            total += upVol
             ret.push(upi)
-            upi := math.min(upi + 1, profilerow - 1)
+            upi += 1
         else
-            total += (thiss.get(dni * 2) - thiss.get(dni * 2 + 1))
-            thiss.set(dni * 2, 0), thiss.set(dni * 2 + 1, 0)
+            total += downVol
             ret.push(dni)
-            dni := math.max(dni - 1, 0)
+            dni -= 1
 
-    ret.sort(order.ascending)
-    ret
+    // Use the same unrounded volume winner for the area, the marker and the panel.
+    [ret, max > 0 ? index : na]
 
 method showVprofile(array <box> this, bool force, int x1coord, float y1coord,int x2coord, float y2coord, color bgcol, color bdcol)=>
     if force
@@ -318,7 +312,7 @@ method showVprofile(array <box> this, bool force, int x1coord, float y1coord,int
                       bgcolor = bgcol, border_width = 1, border_color = bdcol))
 
 // show included candles in the main chart
-if bar_index_is_OK and showinchart and charttimeframeandtypeisok
+if barstate.islast and bar_index_is_OK and showinchart and charttimeframeandtypeisok
     var mainclines = array.new_line(3)
     for x in mainclines
         line.delete(x)
@@ -367,7 +361,7 @@ varip volprofilelast = array.new_float(0)
 arrTime.removeEmtpytimes(startt, endt, maxcandles)
 
 // analyze the candles and show data
-float maxboxheight = 0
+var float maxboxsize = 0
 if bar_index_is_OK and charttimeframeandtypeisok
     // add new row and limit the number matrix rows
     if barstate.isnew
@@ -388,13 +382,6 @@ if bar_index_is_OK and charttimeframeandtypeisok
             signmatrix.remove_row(maxcandles)
             volmatrix.remove_row(maxcandles)
 
-    // clear boxes and lines
-    var allBoxes = array.new_box()
-    var allLines = array.new_line()
-    //delete the boxes & lines
-    allBoxes.deleteall()
-    allLines.deleteall()
-
     // fill the first rows with 0
     volBoxes.fill(0, 0, 1, 0, cwidth * 2)
     volmatrix.fill(0, 0, 1, 0, cwidth * cheight)
@@ -409,10 +396,6 @@ if bar_index_is_OK and charttimeframeandtypeisok
                  array.size(volprofile4) < 80000 ? volprofile4 :
                  volprofile5
 
-    // bar/box size adjustments
-    maxvolbarsize = (highest - lowest) / 3
-    var float maxboxsize = 0
-
     int nettime = 0
     // if there is data, process & calculate volume, box
     if arrTime.size() > 0
@@ -424,17 +407,17 @@ if bar_index_is_OK and charttimeframeandtypeisok
         // keep last closing price
         float lastsign = close[1] >= open[1] ? 1 : -1
         age = bar_index
+        stp = arrClose.range() / cheight
+        arrmin = arrClose.min()
+        maxboxsize := math.max(maxboxsize, stp)
         // get & analyze & process data for each column
         for cc = 0 to cwidth - 1
             [arrCclose, arrCopen, arrCvol] = getTheCandle(cclose, step, cc)
 
             cclose += step
-            stp = arrClose.range() / cheight
-            maxboxsize := math.max(maxboxsize, stp)
             if arrCclose.size() > 0
-                arrmin = arrClose.min()
                 for [x, cls] in arrCclose
-                    index = math.min(int((cls - arrmin) / stp), cheight - 1)
+                    index = stp > 0 ? math.min(int((cls - arrmin) / stp), cheight - 1) : 0
                     if cclose >= arrTime.last()
                         closeindex.set(0, 0, index)
                         closeindex.set(0, 1, cc)
@@ -454,13 +437,20 @@ if bar_index_is_OK and charttimeframeandtypeisok
                 lastclose := arrCclose.get(arrCclose.size() - 1)
                 closeLines.set(0, cc, arrCclose.last())
 
-            candloc = location == locChoice.absolute ? arrClose.min() : 0
+            candloc = location == locChoice.absolute ? arrmin : 0
             for rr = 0 to cheight - 1
                 arrBoxes.set(0, cc * cheight * 3 + rr * 3    , candloc + rr * stp + stp)
                 arrBoxes.set(0, cc * cheight * 3 + rr * 3 + 1, candloc + rr * stp)
 
-        // calculate volume colors for all boxes
-        // get highest positive/negative volumes
+    maxboxsize /= 3
+
+// Accumulate all source bars above. Only the current window needs colors and drawings.
+if barstate.islast and bar_index_is_OK and charttimeframeandtypeisok
+    var allBoxes = array.new_box()
+    var allLines = array.new_line()
+    allBoxes.deleteall()
+    allLines.deleteall()
+    if volmatrix.rows() > 0
         [maxposvolume, maxnegvolume] = volmatrix.maxposnegvolumes(signmatrix)
         for row = 0 to volmatrix.rows() - 1
             vols = volmatrix.row(row)
@@ -469,10 +459,9 @@ if bar_index_is_OK and charttimeframeandtypeisok
                 arrBoxes.setcolor(row, col * 3 + 2, (math.sign(sgn.get(col)) > 0 ? maxposvolume : maxnegvolume), vols.get(col))
 
     // draw candles boxes and volume boxes
-    float labelincrease = 0
-    float maxvolumebar = volBoxes.max() - volBoxes.min()
+    float maxvolumebar = showvolume ? volBoxes.max() - volBoxes.min() : 0.
     maxvolumebar *=(showcumvolume ? 3 : 1)
-    maxboxsize /= 3
+    maxvolbarsize = (highest - lowest) / 3
     // pine may not get data from lower timeframe from historical bars, so we should count it
     totalshowncandles = 0
     for row = 0 to arrBoxes.rows() - 1
@@ -500,13 +489,12 @@ if bar_index_is_OK and charttimeframeandtypeisok
                 body = location == locChoice.absolute and bgcolint == 0 and currentbodyhigh >= bottom and currentbodylow <= top
 
                 currentone = rr == closeindex.get(row, 0) and cc ==  closeindex.get(row, 1)
-                maxboxheight := math.max(maxboxheight, top - bottom)
                 allBoxes.push(box.new(bar_index - row * (cwidth + 1) - (cwidth - (cc - 1)) + 1,top,
                                              bar_index - row * (cwidth + 1) - (cwidth - cc) + 1, bottom,
                                              bgcolor = getColor(bgcolint, body), border_width = 1, border_color = currentone ? color.new(chart.fg_color, 40) : bdcolor))
 
             // show volume (total volums, cumulative, difference)
-            if showvolume
+            if showvolume and maxvolumebar > 0
                 negvol = maxvolbarsize * math.abs(volBoxes.get(row, cc * 2)) / maxvolumebar
                 posvol = maxvolbarsize * volBoxes.get(row, cc * 2 + 1) / maxvolumebar
                 totalvol += (posvol - negvol)
@@ -523,7 +511,6 @@ if bar_index_is_OK and charttimeframeandtypeisok
 
                 //difference in the buy/sell volume
                 if showdiffvolume
-                    labelincrease := math.max(labelincrease, math.abs(totalvol))
                     allBoxes.push(box.new(bar_index - row * (cwidth + 1) - (cwidth - cc),     candle.get(cheight * 3 - 3) + maxboxsize,
                                           bar_index - row * (cwidth + 1) - (cwidth - cc) + 1, candle.get(cheight * 3 - 3) + maxboxsize + math.abs(totalvol),
                                           bgcolor = getColor(math.sign(totalvol) * (100 - transpvolume), false), border_width = 1, border_color = chart.bg_color))
@@ -543,9 +530,9 @@ if bar_index_is_OK and charttimeframeandtypeisok
                                               width = cpricewidth, color = cpricecolor))
 
     // show volume profile if enabled and if Location is absolute
-    float poclevel = 0
-    volumeprofile = array.new_float(profilerow * 2, 0)
-    if barstate.islast and showprofile and totalshowncandles > 0 and (location == locChoice.absolute or Vforceoverlay)
+    float poclevel = na
+    if showprofile and totalshowncandles > 0 and (location == locChoice.absolute or Vforceoverlay)
+        volumeprofile = array.new_float(profilerow * 2, 0)
         // find lowest because we may not get all candles
         lowest := close
         for x = 0 to totalshowncandles - 1
@@ -560,13 +547,14 @@ if bar_index_is_OK and charttimeframeandtypeisok
         volumeprofile.getprofile(volprofilelast, profilestep)
 
         // calculate Value Area
-        varea = volumeprofile.getvalarea()
+        [varea, pocIndex] = volumeprofile.getvalarea()
+        if not na(pocIndex)
+            poclevel := lowest + profilestep * (pocIndex + 0.5)
 
         // get maximum value
         max = math.max(math.abs(array.max(volumeprofile)), math.abs(array.min(volumeprofile)))
-        float pocmax = 0
         // calculate & draw volume profile
-        for x = 0 to profilerow - 1
+        for x = 0 to (max > 0 ? profilerow - 1 : na)
             colup = varea.includes(x) ? volcolorup : volcoloruphl
             coldn = varea.includes(x) ? volcolordn : volcolordnhl
             v1 = volumeprofile.get(x * 2)
@@ -587,12 +575,8 @@ if bar_index_is_OK and charttimeframeandtypeisok
                                   bar_index + 2 + boxw1, lowest + profilestep * x,
                                   coldn, chart.bg_color)
 
-            if boxw1 > pocmax
-                pocmax := boxw1
-                poclevel := lowest + profilestep * (x + 0.5)
-
         // if there is volume available
-        if poclevel > 0 and location == locChoice.absolute
+        if not na(poclevel) and location == locChoice.absolute
             if showPOC
                 allLines.push(line.new(x1 = bar_index - totalshowncandles * (cwidth + 1) + 1, y1 = poclevel,
                                        x2 = bar_index,     y2 = poclevel,
@@ -604,7 +588,7 @@ if bar_index_is_OK and charttimeframeandtypeisok
                                        width = poclwidth, color = colorPOC, extend = extend.right, force_overlay = true))
 
     // show info panel
-    if barstate.islast and showinfo
+    if showinfo
         var infotable = table.new(position=tableposy + '_' + tableposx, columns=2, rows=6, frame_color=color.gray, frame_width=2, border_width=1, border_color=chart.bg_color)
 
         // table header
@@ -619,6 +603,6 @@ if bar_index_is_OK and charttimeframeandtypeisok
                                  'POC Level', str.tostring(poclevel, format.mintick))
 
         // fill the table cells
-        for y = 0 to (showprofile and poclevel > 0 ? 4 : 3)
+        for y = 0 to (showprofile and not na(poclevel) ? 4 : 3)
             for x = 0 to 1
                 infotable.setcell(x, y + 1, dataToShow.get(y * 2 + x), y % 2, x)

@@ -5,7 +5,7 @@
 | 运行方式 | 更新方式 |
 | --- | --- |
 | Windows x64 打包版 | 优先增量下载，校验通过后等待用户确认重启 |
-| macOS Apple 芯片打包版 | 应用和父目录可写且不在 App Translocation 中时支持应用内更新，其余情况打开发布页 |
+| macOS Apple 芯片和 Intel 打包版 | 应用和父目录可写且不在 App Translocation 中时支持应用内更新，其余情况打开发布页 |
 | Android | 下载完整 APK，交给系统安装器确认 |
 | 源码运行、`--local-demo` | 只检查并提供发布页链接。源码运行时的版本号不能代表代码新旧 |
 | iOS | 不显示 |
@@ -22,7 +22,7 @@
 ### 平台差异
 
 - Windows 保留 `UniTrading-<版本>-windows-x64.zip` 和根目录 `UniTrading/`。更新只管理启动器、`app`、`runtime` 和 `replay-data`。旧版通过 `explorer.exe` 打开 helper，避免 jpackage 的 kill-on-close job 同时结束子进程。保留无参数启动规则以及 `update-staging/helper/update-job.json` 的位置和字段。文件替换失败时按相反顺序还原。
-- macOS 使用 `UniTrading-<版本>-macos-arm64.zip`，根目录为 `UniTrading.app/`。在原应用旁创建权限为 0700 的临时目录，恢复可执行位，完整包用系统 `ditto` 解压。对新应用和 helper 运行 `codesign --verify --deep --strict`。通过同一卷上的目录改名替换整个应用，移入失败或 `open` 命令失败时尝试恢复旧应用。不移除隔离属性，不重新签名。现有 CI 采用临时签名，不代表已通过 Apple 公证或开发者身份认证。
+- macOS 按应用运行架构选择 `UniTrading-<版本>-macos-arm64.zip` 或 `UniTrading-<版本>-macos-x64.zip`，根目录为 `UniTrading.app/`。在原应用旁创建权限为 0700 的临时目录，恢复可执行位，完整包用系统 `ditto` 解压。对新应用和 helper 运行 `codesign --verify --deep --strict`。通过同一卷上的目录改名替换整个应用，移入失败或 `open` 命令失败时尝试恢复旧应用。不移除隔离属性，不重新签名。现有 CI 采用临时签名，不代表已通过 Apple 公证或开发者身份认证。
 - Android 保留 `UniTrading-<版本>-<提交>.apk` 及内置浏览器版 `UniTrading-<版本>-<提交>-webview.apk` 的匹配规则。包名和 versionName 必须匹配，versionCode 必须升高，签名证书必须与已安装应用相同。首次安装需按系统提示授权。下次启动时清除 APK 缓存。
 
 ## 保护与限制

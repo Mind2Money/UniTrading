@@ -70,7 +70,7 @@ internal class CopyTiming(
             seen?.let { ms(observed - it) }, ms(queued - started), ms(dispatched - queued),
             ms(acknowledged - dispatched), ms(observed - acknowledged), drift, action, sources,
             fill.lotsHundredths, trigger?.fill?.timeMs, fill.timeMs))
-        return "跟单耗时 · $label ${cumulative / 100}/${requested / 100} 张 · 主成交 ${trigger?.fill?.id} ${broker(trigger?.fill?.timeMs)}" +
+        return "复制耗时 · $label ${cumulative / 100}/${requested / 100} 张 · 主成交 ${trigger?.fill?.id} ${broker(trigger?.fill?.timeMs)}" +
             " · 本机首见 ${seen?.let(::local) ?: "未知"} · 入队 ${local(queued)} · 提交通道 ${local(dispatched)}" +
             " · 受理回报 ${local(acknowledged)} · 跟随成交 ${fill.orderId}/${fill.id} ${broker(fill.timeMs)}" +
             " · 额度核对 ${ms(queued - started)}ms · 排队及预检 ${ms(dispatched - queued)}ms" +

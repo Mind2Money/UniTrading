@@ -1,5 +1,8 @@
 package com.unitrading.chart
 
+import com.unitrading.ui.WorkspaceDropdown
+import com.unitrading.ui.WorkspaceMenuItem
+import com.unitrading.ui.menuFeedback
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,15 +13,26 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import com.unitrading.ui.ChartToolMenu
 import com.unitrading.ui.ChartToolItem
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import com.unitrading.ui.AdaptiveChartChip
+import com.unitrading.ui.DesktopChartBar
+import com.unitrading.ui.LocalDesktopChartBar
+import com.unitrading.ui.LocalDesktopUi
+import com.unitrading.ui.LocalChartIcons
+import com.unitrading.ui.LocalChartDividers
+import com.unitrading.ui.LocalCloseChartTools
+import com.unitrading.ui.MoreChartTools
+import com.unitrading.ui.DesktopToolDivider
+import com.unitrading.ui.chartCaptionLimit
+import com.unitrading.ui.ChartToolbarChip
+import com.unitrading.ui.chartToolHeight
 import com.unitrading.ui.LocalCommunity
 import com.unitrading.ui.LocalLanguage
 import com.unitrading.ui.render
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -138,11 +152,17 @@ internal fun ChartToolbar(
     phoneWheel: Boolean = false,
     phoneLayout: (@Composable () -> Unit)? = null,
 ) {
+    val desktopBar = LocalDesktopChartBar.current
+    if (desktopBar != null) {
+        DesktopChartStrip(desktopBar, modifier.guideAnchor(GuideTarget.CHART), instrument, instruments, onSymbol,
+            timeframe, onTimeframe, intervals, indicators, layers, onAlerts, chartStyleControl, additionalControls)
+        return
+    }
     val hasFolder = phoneWheel && compact && !singleRow && LocalCommunity.current?.mobile == true
     val controls: @Composable (Boolean, Boolean, Modifier, Boolean) -> Unit = { narrow, tight, slot, inlineLayout ->
         SymbolChip(instrument, instruments, onSymbol, showSearch = !narrow, tight = tight)
         if (tight) Spacer(Modifier.width(4.dp))
-        IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow, phoneWheel = phoneWheel, instrument = instrument)
+        IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = compact || singleRow, phoneWheel = phoneWheel, instrument = instrument, desktopWidth = null)
         if (indicators != null) com.unitrading.ui.DesktopToolDivider()
         indicators?.let { Box(slot) { IndicatorChip(it, compact) } }
         onShare?.let { share -> Box(slot) {
@@ -184,8 +204,9 @@ internal fun ChartToolbar(
                     val narrow = onAlerts != null && (if (phoneWheel) hideSearch else maxWidth < 340.dp)
                     val gap = when {
                         phoneWheel -> phoneGap
-                        narrow -> 1.dp
                         com.unitrading.ui.desktopReview -> (com.unitrading.ui.LocalDesktopUi.current.gapDp / 2).dp
+                        com.unitrading.ui.LocalTabletWorkspace.current -> 8.dp
+                        narrow -> 1.dp
                         else -> 8.dp
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
@@ -198,6 +219,88 @@ internal fun ChartToolbar(
     } else FlowRow(toolbar.testTag("chart-toolbar"), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { controls(false, false, Modifier, false) }
 }
 
+/** Row measures fixed buttons first. Only the interval selector uses the variable space. */
+@Composable
+private fun DesktopChartStrip(
+    bar: DesktopChartBar,
+    modifier: Modifier,
+    instrument: Instrument, instruments: List<Instrument>, onSymbol: (String) -> Unit,
+    timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions,
+    indicators: ChartToggle?, layers: List<ChartToggle>, onAlerts: (() -> Unit)?,
+    style: @Composable () -> Unit, extras: @Composable () -> Unit,
+) {
+    BoxWithConstraints(modifier.height(48.dp).testTag("chart-toolbar").padding(start = 8.dp, end = 6.dp)) {
+        val chart = bar == DesktopChartBar.CHART
+        val layout = chart && LocalCommunity.current?.socialOnly == false
+        val size = chartToolHeight()
+        val normalGap = (LocalDesktopUi.current.gapDp / 2).dp
+        val gap = when {
+            maxWidth < 620.dp -> 3.dp
+            maxWidth < 720.dp -> 4.dp
+            else -> normalGap
+        }
+        val caption = chartCaptionLimit()
+        val primary = (if (indicators == null) 0 else 1) + (if (layers.isEmpty()) 0 else 1)
+        val fixed = (if (onAlerts != null) 48.dp + gap else 0.dp) + (if (chart) size + gap else 0.dp)
+        val actions = primary + if (chart) (if (layout) 4 else 3) else 1
+        // Allow for the session button and group dividers as well as the selectable time.
+        val divider = 5.dp + gap
+        val session = 84.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val chrome = fixed + if (chart) session + gap else 0.dp
+        val symbol = 112.dp
+        val shortSymbol = 86.dp
+        val interval = 100.dp + gap
+        val base = symbol + interval + chrome + divider * (if (chart) 3 else 1)
+        val icons = maxWidth < base + (caption + gap) * actions + 90.dp
+        // Drop decorative separators and the magnifier before moving actions into More.
+        val tight = maxWidth < base + (size + gap) * actions
+        val more = maxWidth < shortSymbol + interval + chrome + (size + gap) * actions
+        val hidePrimary = more && maxWidth < symbol + interval + fixed + (size + gap) * (primary + 1)
+        val search = !hidePrimary && (!tight || more)
+        val tools: @Composable () -> Unit = {
+            indicators?.let { IndicatorChip(it, false) }
+            if (layers.isNotEmpty()) LayerMenu(layers, false)
+        }
+        val fixedTools: @Composable () -> Unit = {
+            onAlerts?.let { com.unitrading.ui.AlertButton(it) }
+            style()
+        }
+        // A detached window can be narrower than even the symbol, interval and More.
+        // Bound the inner row so its flexible selector always receives a finite width.
+        Row(Modifier.horizontalScroll(rememberScrollState()).width(maxOf(maxWidth, 248.dp)).fillMaxHeight(),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+            Box(Modifier.widthIn(max = if (search) symbol else shortSymbol)) {
+                SymbolChip(instrument, instruments, onSymbol, showSearch = search, tight = false)
+            }
+            BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+                IntervalControl(timeframe, onTimeframe, intervals, toolbarScrolls = true, instrument = instrument,
+                    desktopWidth = maxWidth)
+            }
+            CompositionLocalProvider(LocalChartIcons provides icons, LocalChartDividers provides !tight) {
+                if (!hidePrimary) {
+                    if (!more) DesktopToolDivider()
+                    tools()
+                    fixedTools()
+                }
+                if (!more) extras()
+                else MoreChartTools {
+                    if (hidePrimary) {
+                        tools()
+                        style()
+                        val dismiss = LocalCloseChartTools.current
+                        onAlerts?.let { openAlerts ->
+                            WorkspaceMenuItem({ Text("警报") }, { dismiss?.invoke(); openAlerts() },
+                                Modifier.testTag("open-alerts"),
+                                leadingIcon = { Icon(AppIcons.Notifications, null, Modifier.size(18.dp)) })
+                        }
+                    }
+                    extras()
+                }
+            }
+        }
+    }
+}
+
 /** Chart control chip; it stays legible when it floats over the candles. */
 @Composable
 internal fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifier: Modifier = Modifier, active: Boolean = false,
@@ -206,18 +309,17 @@ internal fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifi
     if (com.unitrading.ui.desktopReview) {
         val c = com.unitrading.ui.TradingColors
         com.unitrading.ui.DesktopHint(label) {
-            AssistChip(onClick, { Text(label, maxLines = 1) },
-                modifier.testTag(tag).height(com.unitrading.ui.LocalDesktopUi.current.fieldDp.dp),
-                shape = MaterialTheme.shapes.small,
-                leadingIcon = leading?.let { icon -> { Icon(icon, null, Modifier.size(17.dp)) } },
-                trailingIcon = trailing?.let { icon -> { Icon(icon, null, Modifier.size(15.dp)) } },
+            AdaptiveChartChip(label, onClick, { Text(label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                modifier.testTag(tag),
+                leadingIcon = leading?.let { icon -> { Icon(icon, null, Modifier.size(18.dp)) } },
+                trailingIcon = trailing?.let { icon -> { Icon(icon, null, Modifier.size(16.dp)) } },
                 colors = AssistChipDefaults.assistChipColors(containerColor = if (active) c.Selection else c.Surface,
                     labelColor = if (active) c.Accent else c.Ink, leadingIconContentColor = c.Muted, trailingIconContentColor = c.Muted),
                 border = BorderStroke(1.dp, if (active) c.Accent.copy(alpha = .38f) else c.Border))
         }
         return
     }
-    AssistChip(onClick, { Text(label, maxLines = 1) }, modifier.testTag(tag),
+    ChartToolbarChip(onClick, { Text(label, maxLines = 1) }, modifier.testTag(tag),
         leadingIcon = leading?.let { icon -> { Icon(icon, contentDescription = null, Modifier.size(AssistChipDefaults.IconSize)) } },
         trailingIcon = trailing?.let { icon -> { Icon(icon, contentDescription = null, Modifier.size(AssistChipDefaults.IconSize)) } },
         colors = AssistChipDefaults.assistChipColors(containerColor = if (active) scheme.secondaryContainer else scheme.surfaceContainerHigh.copy(alpha = .94f),
@@ -230,7 +332,11 @@ internal fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifi
 private fun IndicatorChip(toggle: ChartToggle, compact: Boolean) {
     if (compact) ActionIcon(WorkspaceIcons.indicators, toggle.label, "chart-indicators", onClick = toggle.onToggle,
         tint = if (toggle.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-    else ToolbarChip(toggle.label, toggle.onToggle, "chart-indicators", active = toggle.active, leading = WorkspaceIcons.indicators)
+    else {
+        val close = LocalCloseChartTools.current
+        ToolbarChip(toggle.label, { close?.invoke(); toggle.onToggle() }, "chart-indicators",
+            active = toggle.active, leading = WorkspaceIcons.indicators)
+    }
 }
 
 /** Chart layers and the OHLC table behind one menu; it stays open so several layers can be switched in a row. */
@@ -245,7 +351,7 @@ internal fun LayerMenu(layers: List<ChartToggle>, compact: Boolean) {
             layers.forEachIndexed { index, layer ->
                 ChartToolItem(
                     text = { Text(layer.label, color = if (layer.active) colors.Ink else colors.Muted) },
-                    onClick = layer.onToggle,
+                    onClick = layer.onToggle, checked = layer.active,
                     trailingIcon = { if (layer.active) Icon(AppIcons.Check, contentDescription = "已显示", tint = colors.Accent) },
                     modifier = Modifier.testTag("layer-$index"),
                 )
@@ -302,12 +408,12 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
                 }
             }
         } else ToolbarChip(instrument.symbol, { expanded = true }, "chart-symbol", symbol, trailing = if (showSearch) AppIcons.Search else null)
-        DropdownMenu(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 320.dp)) {
+        WorkspaceDropdown(expanded, { expanded = false }, Modifier.widthIn(min = 240.dp, max = 320.dp)) {
             MenuTextField(query, { query = it }, "筛选自选品种", "symbol-filter", Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
             val matches = instruments.filter { it.symbol.contains(query, true) || it.name.contains(query, true) }
             if (matches.isEmpty()) Text("自选中没有该品种，请在行情页添加", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = type.bodySmall, color = colors.Muted)
             matches.take(40).forEach { candidate ->
-                DropdownMenuItem(
+                WorkspaceMenuItem(
                     text = {
                         Column {
                             androidx.compose.material3.Text(candidate.symbol, style = type.titleSmall)
@@ -315,7 +421,7 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
                         }
                     },
                     onClick = { expanded = false; onSymbol(candidate.symbol) },
-                    trailingIcon = { if (candidate.symbol == instrument.symbol) Icon(AppIcons.Check, contentDescription = "当前品种", tint = colors.Accent) },
+                    checked = candidate.symbol == instrument.symbol, trailingIcon = { if (candidate.symbol == instrument.symbol) Icon(AppIcons.Check, contentDescription = "当前品种", tint = colors.Accent) },
                     modifier = Modifier.testTag("symbol-option-${candidate.symbol}"),
                 )
             }
@@ -323,8 +429,9 @@ private fun SymbolChip(instrument: Instrument, instruments: List<Instrument>, on
     }
 }
 
-/** Toolbar name of an interval, short enough for a row of them on a phone: 15s, 5m, 4h, D, 2D. */
+/** Compact toolbar and phone wheel labels include 15s, 5m, 4h, D, 2D and W. */
 internal val Timeframe.shortLabel: String get() = when {
+    this == Timeframe.W1 -> "W"
     seconds == Timeframe.DAY -> "D"
     isDaily -> "${seconds / Timeframe.DAY}D"
     seconds % Timeframe.HOUR == 0 -> "${seconds / Timeframe.HOUR}h"
@@ -332,10 +439,48 @@ internal val Timeframe.shortLabel: String get() = when {
     else -> "${seconds / Timeframe.MINUTE}m"
 }
 
-/** Starred intervals inline plus a dropdown with second / minute / hour / day presets, favourites and custom intervals. */
+private data class InlineIntervals(val frames: List<Timeframe>, val rangeShortcut: Boolean)
+
+/** Only limit shortcuts. The interval popup still gets all favourites and the Range K options. */
+@Composable
+private fun fitIntervals(
+    width: Dp, frames: List<Timeframe>, current: Timeframe, range: RangeIntervalOptions?,
+): InlineIntervals {
+    val density = LocalDensity.current
+    val style = MaterialTheme.typography.labelMedium
+    val measure = rememberTextMeasurer()
+    val language = LocalLanguage.current
+    return remember(width, frames, current, range?.ticks, range != null, style, density, language, measure) {
+        with(density) {
+            fun pixels(label: String, active: Boolean = false) = 2 * 8.dp.roundToPx() + measure.measure(
+                language.render(label), style.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+                maxLines = 1, softWrap = false).size.width
+            // Frame padding, picker arrow and a rounding allowance at fractional Windows scales.
+            val available = width.roundToPx() - 2 * 3.dp.roundToPx() - 2 * 4.dp.roundToPx() - 18.dp.roundToPx() - 2
+            val ticks = range?.ticks
+            val activeWidth = if (ticks == null) pixels(current.shortLabel, true) else pixels("${ticks}r", true)
+            val others = frames.filter { ticks != null || it != current }
+            val widths = others.associateWith { pixels(it.shortLabel) }
+            val total = activeWidth + widths.values.sum() + if (range == null) 0 else pixels("Range K")
+            if (total <= available) InlineIntervals(frames, range != null)
+            else {
+                var remaining = available - activeWidth
+                val keep = mutableSetOf<Timeframe>()
+                for (frame in others) {
+                    val item = widths.getValue(frame)
+                    if (remaining >= item) { keep += frame; remaining -= item }
+                    if (keep.size == 2) break
+                }
+                InlineIntervals(frames.filter { it in keep || (ticks == null && it == current) }, false)
+            }
+        }
+    }
+}
+
+/** Starred intervals inline plus a dropdown with presets, favourites and custom intervals. */
 @Composable
 internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> Unit, intervals: IntervalOptions, toolbarScrolls: Boolean = false,
-    phoneWheel: Boolean = false, instrument: Instrument? = null) {
+    phoneWheel: Boolean = false, instrument: Instrument? = null, desktopWidth: Dp? = null) {
     val language = LocalLanguage.current
     val colors = TradingColors
     var expanded by remember { mutableStateOf(false) }
@@ -349,6 +494,9 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
         } else {
             ChartControlFrame(Modifier.testTag("interval-frame")) {
                 Row(Modifier.padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val frames = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
+                    val inline = if (desktopWidth == null) InlineIntervals(frames, true)
+                        else fitIntervals(desktopWidth, frames, timeframe, range)
                     val segments: @Composable () -> Unit = {
                         range?.ticks?.let { ticks ->
                             PillSegment("${ticks}r", true, Modifier.testTag("range-interval-active")) {
@@ -357,11 +505,10 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
                             }
                         }
                         // The starred time intervals keep their order; an unstarred active interval follows them.
-                        val shown = if (timeframe in intervals.favorites) intervals.favorites else intervals.favorites + timeframe
-                        shown.forEach { frame ->
+                        inline.frames.forEach { frame ->
                             PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
                         }
-                        range?.let {
+                        range?.takeIf { inline.rangeShortcut }?.let {
                             PillSegment("Range K", false, Modifier.testTag("range-inline-menu")) {
                                 showRanges = true
                                 expanded = true
@@ -373,6 +520,8 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
                         Row(Modifier.widthIn(max = 440.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                             segments()
                         }
+                    } else if (desktopWidth != null) {
+                        Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) { segments() }
                     } else {
                         segments()
                     }
@@ -472,7 +621,7 @@ internal fun ChartLegend(
     connected: Boolean,
     collapsed: Boolean,
     onToggleCollapsed: () -> Unit,
-    onSide: (Side) -> Unit,
+    onSide: ((Side) -> Unit)?,
     readout: String? = null,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
@@ -482,6 +631,7 @@ internal fun ChartLegend(
     zoneId: String = "Asia/Shanghai",
     rangeTicks: Int? = null,
     calendarContext: com.unitrading.ui.CalendarContext? = null,
+    titleWidth: Dp = Dp.Infinity,
 ) {
     val language = LocalLanguage.current
     val colors = TradingColors
@@ -494,10 +644,15 @@ internal fun ChartLegend(
     }
     Column(modifier
         .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).testTag("chart-legend"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = titleStyle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            StatusDot(if (connected) colors.Profit else colors.Loss, Modifier.semantics { contentDescription = language.render(if (connected) "行情已连接" else "行情未连接") })
-            MarketSessionBadge(marketState, instrument, calendarContext, zoneId)
+        Row(Modifier.widthIn(max = titleWidth), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val title = when {
+                titleWidth < 164.dp -> instrument.symbol
+                titleWidth < 304.dp -> "${instrument.symbol} · ${timeframe.label}"
+                else -> "${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}"
+            }
+            Text(title, Modifier.weight(1f, fill = false), style = titleStyle, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (titleWidth >= 148.dp) StatusDot(if (connected) colors.Profit else colors.Loss, Modifier.semantics { contentDescription = language.render(if (connected) "行情已连接" else "行情未连接") })
+            if (titleWidth >= 220.dp) MarketSessionBadge(marketState, instrument, calendarContext, zoneId)
             ActionIcon(if (collapsed) AppIcons.ExpandMore else AppIcons.ExpandLess, if (collapsed) "展开图例" else "收起图例", "legend-toggle", Modifier.size(28.dp), tint = colors.Muted, iconSize = 20.dp, onClick = onToggleCollapsed)
         }
         // A line drag's estimate shows even when the legend is folded: it is the only live feedback until the drag ends.
@@ -516,9 +671,9 @@ internal fun ChartLegend(
                 }
             }
             if (!compact) Row(Modifier.padding(top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TradeButton(Side.SELL, quote?.let { instrument.formatPrice(it.bid) } ?: "—", colors.DownText, Modifier.testTag("legend-sell")) { onSide(Side.SELL) }
+                TradeButton(Side.SELL, quote?.let { instrument.formatPrice(it.bid) } ?: "—", if (onSide == null) colors.Muted else colors.DownText, Modifier.testTag("legend-sell"), enabled = onSide != null) { onSide?.invoke(Side.SELL) }
                 Text(quote?.let { instrument.formatPrice(it.ask - it.bid) } ?: "—", style = readoutStyle, color = colors.Muted)
-                TradeButton(Side.BUY, quote?.let { instrument.formatPrice(it.ask) } ?: "—", colors.UpText, Modifier.testTag("legend-buy")) { onSide(Side.BUY) }
+                TradeButton(Side.BUY, quote?.let { instrument.formatPrice(it.ask) } ?: "—", if (onSide == null) colors.Muted else colors.UpText, Modifier.testTag("legend-buy"), enabled = onSide != null) { onSide?.invoke(Side.BUY) }
             }
         }
     }
@@ -528,8 +683,7 @@ internal fun ChartLegend(
 @Composable
 internal fun ChartControlFrame(modifier: Modifier, content: @Composable () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val height = if (com.unitrading.ui.desktopReview) com.unitrading.ui.LocalDesktopUi.current.fieldDp.dp else 32.dp
-    Surface(modifier.height(height), shape = MaterialTheme.shapes.small,
+    Surface(modifier.height(chartToolHeight()), shape = MaterialTheme.shapes.small,
         color = com.unitrading.ui.toolbarSurface(scheme.surfaceContainerHigh.copy(alpha = .94f)),
         border = BorderStroke(1.dp, scheme.outlineVariant), content = content)
 }
@@ -546,7 +700,7 @@ private fun PillSegment(label: String, selected: Boolean, modifier: Modifier = M
     val scheme = MaterialTheme.colorScheme
     Box(modifier.fillMaxHeight().clip(RoundedCornerShape(4.dp))
         .background(if (selected) TradingColors.Selection else Color.Transparent)
-        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+        .menuFeedback(enabled = !selected).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
         Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) TradingColors.Accent else scheme.onSurfaceVariant, maxLines = 1)
     }
@@ -572,12 +726,12 @@ internal fun MenuTextField(value: String, onValue: (String) -> Unit, placeholder
 
 /** Bid or Ask price over its side; picks the order side and never submits an order by itself. */
 @Composable
-internal fun TradeButton(side: Side, price: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun TradeButton(side: Side, price: String, color: Color, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     val shape = MaterialTheme.shapes.small
     Column(
         modifier.clip(shape).background(TradingColors.Surface).background(color.copy(alpha = .14f))
             .border(1.dp, color.copy(alpha = .6f), shape)
-            .clickable(role = Role.Button, onClick = onClick).widthIn(min = 84.dp).padding(horizontal = 12.dp, vertical = 4.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).widthIn(min = 84.dp).padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(price, style = MaterialTheme.typography.titleSmall, color = color)

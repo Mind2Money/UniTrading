@@ -197,12 +197,15 @@ class ChartWindowsUiTest {
 
     @Test fun splitChartsKeepLegendAndOrderQuantitySeparateForTheSameSymbol() {
         render()
+        // The first run guide otherwise covers the left chart's collapse button.
+        compose.onNodeWithTag("workspace-guide-skip").performClick()
+        compose.onNodeWithTag("workspace-guide-skip").assertDoesNotExist()
         compose.onNodeWithTag("chart-layout-menu").performClick()
         compose.onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
         compose.waitForIdle()
         fun inside(id: String, tag: String) = compose.onNode(hasTestTag(tag) and hasAnyAncestor(hasTestTag("chart-view-$id")))
         inside("main", "legend-toggle").performClick()
-        compose.waitForIdle()
+        awaitSaved { it.chartLegendCollapsed["main"] == true }
         assertEquals(true, runtime.chartPreferences.preferences.value.chartLegendCollapsed["main"])
         assertNull(runtime.chartPreferences.preferences.value.chartLegendCollapsed["split1"])
         compose.onNodeWithTag("order-quantity").performTextReplacement("2")
@@ -355,6 +358,49 @@ class ChartWindowsUiTest {
                 ImageIO.write(compose.onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", File(folder, "desktop-four-charts.png"))
             }
         }
+    }
+
+    @Test fun newSplitCopiesTheFirstChartOnceAndRespectsSavedEmptyIndicators() {
+        render()
+        fun choose(layout: String, count: Int) {
+            compose.onNodeWithTag("chart-layout-menu").performClick()
+            compose.onNodeWithTag("chart-layout-$layout").performScrollTo().performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("trading-chart").fetchSemanticsNodes().size == count }
+        }
+        fun settings(key: String) = runtime.indicatorsForChart(key).settings.value
+        compose.onNodeWithTag("chart-indicators").performClick()
+        addBuiltInMovingAverage()
+        compose.waitUntil(5_000) { settings(MAIN_CHART).indicators.size == 1 }
+        compose.onNodeWithTag("close-indicator-picker").performClick()
+        val initial = settings(MAIN_CHART)
+        choose("TWO_COLUMNS", 2)
+        assertEquals(initial, settings("split1"))
+        assertNotSame(initial.indicators.single(), settings("split1").indicators.single())
+        val right = compose.onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("split-cell-split1")))
+        right.performMouseInput { moveTo(Offset(width * .7f, height * .8f)); press(); release() }
+        compose.onNodeWithTag("chart-symbol").performClick()
+        compose.onNodeWithTag("symbol-option-OTHRZ6").performClick()
+        kotlinx.coroutines.runBlocking { runtime.indicatorsForChart("split1").apply(com.unitrading.app.IndicatorSettings()) }
+        compose.onNodeWithTag("chart-symbol").assertTextContains("OTHRZ6", substring = true)
+        choose("THREE_COLUMNS", 3)
+        fun checkIndependent() {
+            assertEquals(initial, settings(MAIN_CHART))
+            assertTrue(settings("split1").indicators.isEmpty())
+            assertEquals(initial, settings("split2"))
+            assertNotSame(settings(MAIN_CHART).indicators.single(), settings("split2").indicators.single())
+            assertTrue(broker.placed.isEmpty())
+        }
+        checkIndependent()
+        choose("SINGLE", 1)
+        choose("THREE_COLUMNS", 3)
+        awaitSaved { prefs ->
+            prefs.workspaceLayouts[MAIN_CHART] == "THREE_COLUMNS" &&
+                prefs.workspaceCells.firstOrNull { it.id == "split1" }?.symbols?.get(id) == "OTHRZ6" &&
+                prefs.workspaceCells.firstOrNull { it.id == "split2" }?.symbols?.get(id) == "TESTZ6"
+        }
+        restart()
+        compose.onAllNodesWithTag("trading-chart").assertCountEquals(3)
+        checkIndependent()
     }
 
     @Test fun newWindowCopiesCurrentIndicatorsButKeepsIndependentEdits() {
