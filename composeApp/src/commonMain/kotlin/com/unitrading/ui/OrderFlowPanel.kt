@@ -299,6 +299,7 @@ internal fun OrderFlowPanel(
     workspace: OrderFlowWorkspace? = null,
     onNewTab: (() -> Unit)? = null,
     hostedView: State<FlowView>? = null,
+    pineSubscriptions: FlowPineSubscriptions? = null,
     onClose: () -> Unit,
 ) {
     val source = plugin.marketData ?: return
@@ -341,7 +342,11 @@ internal fun OrderFlowPanel(
                 com.unitrading.chart.LocalChartPineState provides null) {
                 if (menu != null) key(menu) { FlowIndicatorDialogs(menu) }
                 val plotted = if (menu != null && timed && configs.isNotEmpty() && data.candles.isNotEmpty())
-                    key(menu, contract, data.query.period) { rememberFlowIndicators(menu, configs, data, spec) } else null
+                    key(menu, contract, data.query.period) {
+                        val chartSpec = instrument.takeIf { it.isContinuous && it.executionSymbol == spec.symbol &&
+                            it.priceDecimals == spec.priceDecimals && it.tickSize == spec.tickSize } ?: spec
+                        rememberFlowIndicators(menu, configs, data, chartSpec, plugin, pineSubscriptions)
+                    } else null
                 val legend: @Composable (Int, androidx.compose.ui.unit.Dp) -> Unit = { index, titleWidth ->
                     FlowPriceLegend(plugin, instrument, spec, data, index, menu, configs, plotted, titleWidth,
                         table = controls.tab == FlowTool.FOOTPRINT || controls.grid)

@@ -85,6 +85,7 @@ import com.unitrading.chart.RangeIntervalOptions
 import com.unitrading.chart.TradingChart
 import com.unitrading.chart.indicatorTitle
 import com.unitrading.chart.pine.PineInputAnchor
+import com.unitrading.chart.pine.PineSessionFeed
 import com.unitrading.chart.pine.pineSessionFeed
 import com.unitrading.tradovate.TradovateLogin
 import com.unitrading.rithmic.RithmicBroker
@@ -113,7 +114,7 @@ internal val LocalChartSessionClock = staticCompositionLocalOf<() -> Long> {
 }
 
 /** Compare snapshots by identity: quote-only revisions retain the same immutable candle list. */
-private class CandleSnapshotKey(private val candles: List<Candle>) {
+internal class CandleSnapshotKey(private val candles: List<Candle>) {
     override fun equals(other: Any?) = other is CandleSnapshotKey && candles === other.candles
     override fun hashCode() = 0
 }
@@ -130,6 +131,10 @@ private class OpenChartData(val pine: ChartPineState) {
         history = null
     }
 }
+
+@Composable
+internal fun pineCrossHistory(plugin: BrokerPlugin, feed: PineSessionFeed, frame: Timeframe, revision: Long): List<Candle> =
+    displayedChartHistory(plugin, feed.symbol, frame, feed.regular, revision).candles
 
 @Composable
 private fun displayedChartHistory(feed: BrokerPlugin, symbol: String, timeframe: Timeframe, regular: Boolean, revision: Long): SessionResult {
@@ -943,6 +948,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             RangeDiagnosticDialog(rangeFeed, chartFeed.descriptor.environment, rangeCharts) { showRangeDiagnostics = false }
         }
         val pineSecurityRequests = remember(chartFeed) { mutableStateMapOf<String, Set<Timeframe>>() }
+        val flowPine = remember(chartFeed) { FlowPineSubscriptions() }
         val pineCrossRequests = remember(chartFeed) { mutableStateMapOf<String, Set<Pair<String, Timeframe>>>() }
         val pineWarmupLimits = remember(chartFeed) { mutableStateMapOf<String, Int>() }
         val pineFootprintCharts = remember(chartFeed) { mutableStateMapOf<String, Boolean>() }
@@ -973,9 +979,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     slot.copy(symbol = symbol, timeframe = frame).takeIf { pineSessionFeed(symbol) == null }
                 }
         }
-        val alternateSecuritySeries = timeCharts.flatMap { slot ->
+        val alternateSecuritySeries = (timeCharts.flatMap { slot ->
             pineCrossRequests[slot.id].orEmpty().mapNotNull { (key, frame) -> pineSessionFeed(key)?.let { it to frame } }
-        }.distinct()
+        } + flowPine.series).distinct()
         // Keep the visible charts first: requested Pine periods use the same broker subscription and session paths.
         val dataCharts = (timeCharts + securityCharts).distinct()
         val regularHistory = chartFeed as? RegularChartHistory
@@ -2588,7 +2594,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                             OrderFlowPanel(chartFeed, flowSpec ?: tab.instrument, paneFrame, modifier,
                                 indicators = tab.menu.controller, workspace = tab,
-                                hostedView = hosted,
+                                hostedView = hosted, pineSubscriptions = flowPine,
                                 onNewTab = if (embedded) null else ({ openOrderFlow(create = true, source = tab) }),
                                 onClose = { if (embedded) togglePaneFlow(tab.chart) else if (tab.detached) dockFlowTab(tab) else closeFlowTab(tab.id) })
                         }
@@ -2742,9 +2748,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         key(frame) { displayedChartHistory(chartFeed, shownInstrument.symbol, frame, regularSession, sourceMarket.revision).candles }
                     }
                     val pineCrossFeeds = pineCrossRequests[chartId].orEmpty().associateWith { (request, frame) ->
-                        val feed = pineSessionFeed(request)
-                        key(request, frame) { displayedChartHistory(chartFeed, feed?.symbol ?: request, frame,
-                            feed?.regular ?: regularSession, sourceMarket.revision).candles }
+                        val feed = pineSessionFeed(request) ?: PineSessionFeed(request, regularSession)
+                        key(request, frame) { pineCrossHistory(chartFeed, feed, frame, sourceMarket.revision) }
                     }
                     val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision)
                     val olderHistory = if (rangeBars != null) null else remember(chartData, historyKey) {

@@ -24,6 +24,71 @@ class PineWorkBudgetTest {
         budget: PineWorkBudget = PineWorkBudget(), poll: () -> Unit = {}) =
         PineRuntime(script(body), chart, instrument, frame, 0, 0, true, emptyMap(), poll, data, budget = budget)
 
+    @Test fun denseArrayFlagScansPreserveBothDirectionsAndTheWorkBudget() {
+        val body = """
+            a = array.new_float(276, 10.0)
+            n = array.size(a)
+            ceiling = 10.0
+            floorPrice = 10.0
+            array.set(a, 20, na)
+            array.set(a, 120, 11.0)
+            array.set(a, 180, 9.0)
+            int clean = 0
+            for i = 0 to n - 2
+                highOk = true
+                lowOk = true
+                for j = i + 1 to n - 1
+                    if array.get(a, j) > ceiling
+                        highOk := false
+                for j = i + 1 to n - 1
+                    if array.get(a, j) < floorPrice
+                        lowOk := false
+                clean += (highOk ? 1 : 0) + (lowOk ? 1 : 0)
+            plot(clean)
+        """
+        val result = runtime(body, minutes(2), Timeframe.M1, PineSecurityContext(emptyMap())).run()
+        assertEquals(listOf(250.0, 250.0), result.plots.single().values.toList())
+        val limit = assertFailsWith<PineException> {
+            runtime(body, minutes(2), Timeframe.M1, PineSecurityContext(emptyMap()), PineWorkBudget(limit = 5_000)).run()
+        }
+        assertEquals("脚本总计算量超过限制", limit.detail)
+    }
+
+    @Test fun flagScansKeepLoopValuesBoundsAndIndexErrors() {
+        val result = runtime("""
+            a = array.from(1, 2, 3, 4, 5, 6)
+            level = 3
+            seen = false
+            finalHit = for j = 0 to 5
+                if array.get(a, j) > level
+                    seen := true
+            missed = false
+            for j = 0 to 5
+                if array.get(a, j) > j
+                    missed := true
+            kept = true
+            for j = 0 to 5
+                if array.get(a, j) > level
+                    kept := false
+                else
+                    kept := true
+            plot((seen and finalHit and missed and not kept) ? 1 : 0)
+        """, minutes(1), Timeframe.M1, PineSecurityContext(emptyMap())).run()
+        assertEquals(1.0, result.plots.single().values.single())
+        val outOfBounds = assertFailsWith<PineException> {
+            runtime("""
+                a = array.new_float(5, 1.0)
+                level = 0.0
+                seen = false
+                for j = 0 to 5
+                    if array.get(a, j) > level
+                        seen := true
+                plot(seen ? 1 : 0)
+            """, minutes(1), Timeframe.M1, PineSecurityContext(emptyMap())).run()
+        }
+        assertTrue("索引" in outOfBounds.detail)
+    }
+
     @Test fun denseHistoricalBarsFinishAllIterationsWithoutChangingTheInputDepth() {
         for (n in listOf(120, 240)) {
             val metrics = PineExecutionMetrics()

@@ -957,6 +957,68 @@ class OrderFlowUiTest {
         onNodeWithTag("flow-overlays").assertIsDisplayed()
     }
 
+    @Test fun pineCrossSymbolFollowsTheTapeDayAndReleasesItsChartRequest() = runDesktopComposeUiTest(width = 640, height = 320) {
+        val es = mes.copy(symbol = "@ES", name = "E-mini", isContinuous = true, tradeSymbol = "ESZ6")
+        val t = at.floorDiv(60_000L) * 60_000L
+        val day = CmeElectronicSession(t, t + 120_000)
+        fun bar(offset: Int, price: Long) = Candle(t + offset * 60_000L, price, price, price, price, 1)
+        var history = emptyList<Candle>()
+        val broker = object : BrokerPlugin by source {
+            override val market = MutableStateFlow(source.market.value.copy(connected = true))
+            override val catalog = MutableStateFlow(source.catalog.value.copy(instruments = listOf(mes, es)))
+            override fun history(symbol: String, timeframe: Timeframe): List<Candle> {
+                assertEquals("@ES" to Timeframe.M1, symbol to timeframe)
+                return history
+            }
+        }
+        val subscriptions = FlowPineSubscriptions()
+        val menu = FlowIndicatorMenu(TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).indicatorsForChart("orderflow-main"))
+        val script = com.unitrading.chart.IndicatorConfig("peer", com.unitrading.chart.IndicatorKind.PINE,
+            pineSource = "//@version=6\nindicator(\"Peer\", overlay=true)\nplot(request.security(\"ES1!\", \"1\", close, lookahead=barmerge.lookahead_on))")
+        val contract = TradeContract(MarketSession(MarketProvider.RITHMIC), mes, day)
+        val data = FlowView(FlowQuery(Timeframe.M1), candles = listOf(bar(0, 450_000L)), clock = t + 30_000L)
+        val live = data.copy(frame = data.frame.copy(contract = contract, status = TapeStatus.LIVE))
+        var visible by mutableStateOf(true)
+        var run by mutableStateOf<com.unitrading.chart.ChartPineRun?>(null)
+        setContent {
+            TradingTheme {
+                if (visible) {
+                    val result = rememberFlowIndicators(menu, listOf(script), live, mes, broker, subscriptions)
+                    SideEffect { run = result.runs["peer"] }
+                }
+            }
+        }
+        waitUntil(timeoutMillis = 15_000L) { subscriptions.series.isNotEmpty() }
+        assertEquals(listOf(com.unitrading.chart.pine.PineSessionFeed("@ES", false) to Timeframe.M1), subscriptions.series)
+        assertTrue(run?.pending != null && run?.error == null)
+        fun supply(price: Long) = runOnIdle {
+            history = listOf(bar(-1, 100L), bar(0, price), bar(1, 200L), bar(2, 300L))
+            assertEquals(listOf(bar(0, price)), flowSessionBars(history, day, t + 30_000))
+            assertEquals(history.subList(1, 3), flowSessionBars(history, day, Long.MAX_VALUE))
+            broker.market.value = broker.market.value.copy(revision = broker.market.value.revision + 1)
+        }
+        supply(550_025L)
+        waitUntil(timeoutMillis = 15_000L) { run?.result?.plots?.singleOrNull()?.values?.last() == 5500.25 }
+        supply(550_050L)
+        waitUntil(timeoutMillis = 15_000L) { run?.result?.plots?.singleOrNull()?.values?.last() == 5500.50 }
+        runOnIdle { visible = false }
+        waitUntil(timeoutMillis = 15_000L) { subscriptions.series.isEmpty() }
+    }
+
+    @Test fun twoFlowPanesCanShareAChartRequestUntilBothClose() {
+        val subscriptions = FlowPineSubscriptions()
+        val request = setOf("@ES" to Timeframe.M1)
+        val first = Any()
+        val second = Any()
+        subscriptions.update(first, request)
+        subscriptions.update(second, request)
+        assertEquals(1, subscriptions.series.size)
+        subscriptions.update(first, emptySet())
+        assertEquals(1, subscriptions.series.size)
+        subscriptions.update(second, emptySet())
+        assertTrue(subscriptions.series.isEmpty())
+    }
+
     @Test fun orderFlowPineUsesAnIndependentStackAndTheSameTape() = runDesktopComposeUiTest(width = 1060, height = 830) {
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true)
         val stack = runtime.indicatorsForChart("orderflow-main")

@@ -137,7 +137,7 @@ internal class FlowAccumulator {
         if (regroup) engine = OrderFlowEngine(OrderFlowSettings(query.period, query.ticks, null))
         val frame = engine.apply(if (regroup) replay else delta)
 
-        // A Pine request can only read this contract's current session. No external history or quotes.
+        // Same-symbol Pine periods are built only from this contract's current tape.
         val needed = query.pine.frames + query.period
         if (rebuild) periods.clear() else periods.keys.retainAll(needed)
         for (period in needed) {

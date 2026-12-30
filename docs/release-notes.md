@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 订单流中的 Pine 指标可通过 `request.security` 读取当前券商提供的其他品种，例如在 NQ 图上读取 `ES1!`。多个分屏共用行情订阅，只使用当前交易日内、截至订单流当前时间的 K 线。
+- 优化 Pine 数值数组的高低点扫描，减少 SMT 指标在单根 K 线上的计算量。脚本计算上限保持不变。
 - 首次分屏时，新图格复制第一屏的图表或订单流模式、指标参数、图例、副图高度和折叠状态。之后各屏可独立修改，重新打开已保存布局时按各屏的记录恢复。同一合约的订单流图格共用逐笔行情。
 - 桌面「复制」改为独立标签页。可搜索复制组，按合约对照目标持仓、实际持仓和止损覆盖，查看额度、执行统计并导出筛选后的本组日志。关闭标签页后，运行中的组会继续复制。复制仍在测试中，请勿使用实盘账户。
 - 从标签栏「＋」新建订单流时，直接在新图表中加载订单流，沿用图表工具栏、绘图栏、分屏、交易区和拆窗操作。右侧的「订单流」仍只切换当前图格。
@@ -17,6 +19,8 @@
 
 ## English
 
+- Order flow Pine indicators can use `request.security` to read other symbols in the broker catalog, such as `ES1!` on an NQ chart. Panes share subscriptions and use bars from the current trading day up to the tape clock.
+- Faster numeric array scans reduce per-bar work for SMT indicators. Existing script limits still apply.
 - New split panes start with the first pane’s chart or order flow mode, indicator inputs, legend, study heights and collapsed studies. Edit each pane independently and reopen saved layouts with those edits intact. Order flow panes for the same contract share one trade feed.
 - Desktop Copy opens in its own tab. Search groups, compare target positions, actual positions and stop coverage by contract, inspect limits and execution metrics, and export filtered group activity. Closing the tab keeps active groups running. Copy is in testing. Please use demo accounts only.
 - The desktop tab bar’s + menu now opens order flow in a new chart workspace with the usual toolbar, drawing tools, split layouts, trade panel and window controls. The side rail still switches only the selected pane.
