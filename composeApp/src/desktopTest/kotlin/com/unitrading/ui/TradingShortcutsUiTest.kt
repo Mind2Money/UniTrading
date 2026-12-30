@@ -50,6 +50,36 @@ class TradingShortcutsUiTest {
         onAllNodes(hasTestTag("review-order") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
     }
 
+    @Test fun modifiersAloneKeepRecordingWithoutChangingTradingOrReplay() =
+        runDesktopComposeUiTest(width = 1400, height = 900) {
+            val runtime = render()
+            onNodeWithTag("open-settings").performClick()
+            onNodeWithTag("settings-nav-SETTINGS_TRADING").performClick()
+            onNodeWithTag("settings-shortcuts").performScrollTo().performClick()
+            for (tag in listOf("shortcut-BUY", "shortcut-replay-record")) {
+                for (key in listOf(Key.CtrlLeft, Key.CtrlRight, Key.ShiftLeft, Key.ShiftRight,
+                    Key.AltLeft, Key.AltRight, Key.MetaLeft, Key.MetaRight)) {
+                    onNodeWithTag(tag).performClick()
+                    press(key)
+                    onNodeWithTag("shortcuts-status").assertTextContains("不能只绑定", substring = true)
+                    onNodeWithTag("shortcuts-save").assertIsNotEnabled()
+                    press(Key.Escape)
+                    onNodeWithTag(tag).assertTextContains(if (tag == "shortcut-BUY") "W" else "Space")
+                }
+                onNodeWithTag(tag).performClick()
+                press(Key.ShiftRight, ctrl = true)
+                onNodeWithTag("shortcuts-status").assertTextContains("不能只绑定", substring = true)
+                onNodeWithTag("shortcuts-save").assertIsNotEnabled()
+                if (tag == "shortcut-BUY") press(Key.B, ctrl = true) else press(Key.F8)
+            }
+            onNodeWithTag("shortcuts-save").performClick()
+            waitUntil(timeoutMillis = 5000) { runtime.tradingPreferences.preferences.value.shortcuts != null }
+            val saved = runtime.tradingPreferences.preferences.value.effectiveShortcuts
+            assertEquals("Ctrl+B", saved.bindings[TradingAction.BUY])
+            assertEquals("F8", saved.replayHoldKey)
+            assertTrue(broker.events.isEmpty())
+        }
+
     @Test fun editDetectsConflictsClearsAndCommitsOnlyOnSave() = runDesktopComposeUiTest(width = 1400, height = 900) {
         val runtime = render()
         onNodeWithTag("open-settings").performClick()

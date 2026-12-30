@@ -125,6 +125,7 @@ private fun populate(addLabels: (String) -> Unit) {
 没有匹配的动作|No matching actions
 快捷键已占用|Already assigned
 不支持此按键|Unsupported key
+不能只绑定 Shift、Alt、Win 或 Ctrl，请搭配其他按键。|Shift, Alt, Win or Ctrl must be combined with a regular key.
 图表快捷键|Chart shortcut
 绘图快捷键|Drawing shortcut
 系统或编辑快捷键|System or editing shortcut

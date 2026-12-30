@@ -34,6 +34,7 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
     var draft by remember(controller) { mutableStateOf(initial.effectiveShortcuts) }
     var recording by remember { mutableStateOf<TradingAction?>(null) }
     var recordingHold by remember { mutableStateOf(false) }
+    var modifiersOnly by remember { mutableStateOf(false) }
     var warning by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf("") }
     val saving by controller.saving.collectAsState()
@@ -42,14 +43,31 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
     val focus = remember { FocusRequester() }
     val colors = TradingColors
     val language = LocalLanguage.current
-    fun record(next: TradingAction?) { warning = null; recordingHold = false; recording = next }
+    fun record(next: TradingAction?) {
+        warning = null
+        modifiersOnly = false
+        recordingHold = false
+        recording = next
+    }
     fun unbind(action: TradingAction) {
         draft = draft.copy(bindings = draft.bindings - action)
         record(null)
     }
     fun capture(event: KeyEvent): Boolean {
+        if (!recordingHold && recording == null) return false
+        // Wait for release so a valid chord never flashes a warning or loses its conflict message.
+        if (event.key in modifiers) {
+            if (event.type == KeyEventType.KeyDown) {
+                modifiersOnly = true
+            } else if (event.type == KeyEventType.KeyUp && modifiersOnly) {
+                modifiersOnly = false
+                warning = "不能只绑定 Shift、Alt、Win 或 Ctrl，请搭配其他按键。"
+            }
+            return true
+        }
+        if (event.type != KeyEventType.KeyDown) return true
+        modifiersOnly = false
         if (recordingHold) {
-            if (event.type != KeyEventType.KeyDown || event.key in modifiers) return true
             val chord = event.replayChord()
             when {
                 event.key == Key.Escape -> record(null)
@@ -67,7 +85,6 @@ internal fun ShortcutEditor(controller: TradingPreferencesController, navigation
             return true
         }
         val action = recording ?: return false
-        if (event.type != KeyEventType.KeyDown || event.key in modifiers) return true
         val chord = event.tradingChord()
         val reserved = if (chord == null) "不支持此按键" else reservedTradingKey(chord)
         val other = chord?.let(draft::ownerOf)?.takeUnless { it == action }

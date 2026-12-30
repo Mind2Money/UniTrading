@@ -4,6 +4,23 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class TradingPreferencesTest {
+    @Test fun modifierOnlyBindingsCannotReplaceOrTriggerTradingOrReplayShortcuts() = runTest {
+        val store = MemorySnapshotStore()
+        val controller = TradingPreferencesController(store)
+        val original = TradingShortcuts(mapOf(TradingAction.BUY to "Ctrl+B"), replayHoldKey = "F8")
+        assertTrue(controller.setShortcuts(original))
+        for (chord in listOf("Shift", "Alt", "Win", "Ctrl", "Meta", "Ctrl+Alt", "Shift+Meta", "Ctrl+Alt+Shift+Meta")) {
+            for (action in TradingAction.entries) {
+                val invalid = original.copy(bindings = mapOf(action to chord))
+                assertNull(invalid.actionFor(chord))
+                assertFalse(controller.setShortcuts(invalid))
+            }
+            assertFalse(controller.setShortcuts(original.copy(replayHoldEnabled = true, replayHoldKey = chord)))
+        }
+        assertEquals(original, controller.preferences.value.effectiveShortcuts)
+        assertEquals(original, TradingPreferencesController(store).preferences.value.effectiveShortcuts)
+    }
+
     @Test fun boundedTextScaleMigratesAndRestoresWithoutChangingHotkeys() = runTest {
         val store = MemorySnapshotStore()
         for (raw in listOf("{}", """{"fontPercent":-1}""", """{"fontPercent":111}""", """{"fontPercent":150}""")) {
