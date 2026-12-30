@@ -194,6 +194,16 @@ internal fun WorkspaceTabStrip(
     val speed = with(density) { 300.dp.toPx() }
     val scroll = rememberScrollState()
     val detachable = canDetach && !touchSized
+    fun Modifier.detachableTab(id: String) = pointerInput(id, detachable, threshold) {
+        if (!detachable) return@pointerInput
+        var delta = Offset.Zero
+        detectTabDrag(onDragStart = { delta = Offset.Zero }, onDragEnd = {
+            if (isDetachDrag(delta.x, delta.y, threshold)) detach(id)
+        }) { change, amount ->
+            delta += amount
+            change.consume()
+        }
+    }
     val windowWidth = if (touchSized) with(density) { LocalWindowInfo.current.containerSize.width.toDp() } else null
     val showPrice = windowWidth == null || windowWidth >= 950.dp
     val showChange = windowWidth == null || windowWidth >= 1240.dp
@@ -341,16 +351,7 @@ internal fun WorkspaceTabStrip(
             Row(Modifier.height(if (titleBarStyle || touchSized) 40.dp else 32.dp).activeTab(active)
                 .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
                 .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
-                .pointerInput(flow.id, detachable, threshold) {
-                    if (!detachable) return@pointerInput
-                    var delta = Offset.Zero
-                    detectTabDrag(onDragStart = { delta = Offset.Zero }, onDragEnd = {
-                        if (isDetachDrag(delta.x, delta.y, threshold)) detach(flow.id)
-                    }) { change, amount ->
-                        delta += amount
-                        change.consume()
-                    }
-                }
+                .detachableTab(flow.id)
                 .clickable { onSelect(flow.id) }.testTag("workspace-tab-${flow.id}")
                 .padding(start = 10.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -402,12 +403,17 @@ internal fun WorkspaceTabStrip(
             Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).activeTab(active)
                 .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
                 .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
+                .detachableTab(COPY_TAB)
                 .clickable { onSelect(COPY_TAB) }.testTag("workspace-tab-copy")
                 .padding(start = 13.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(AppIcons.CopyTrading, null, Modifier.size(17.dp), tint = ink)
                 Text(reviewText("复制", "Copy"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink)
                 if (copy.direction != 0) StatusDot(if (copy.direction < 0) palette.Loss else palette.UpText, size = 7.dp)
+                if (detachable) IconButton({ onDetach(COPY_TAB) }, Modifier.size(25.dp).testTag("detach-workspace-copy")) {
+                    Icon(AppIcons.OpenInNew, reviewText("弹出复制窗口", "Open Copy in a separate window"),
+                        Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+                }
                 IconButton({ onClose(COPY_TAB) }, Modifier.size(if (touchSized) 40.dp else 25.dp)
                     .testTag("close-workspace-copy")) {
                     Icon(AppIcons.Close, reviewText("关闭复制标签页", "Close Copy tab"), Modifier.size(16.dp), tint = colors.onSurfaceVariant)

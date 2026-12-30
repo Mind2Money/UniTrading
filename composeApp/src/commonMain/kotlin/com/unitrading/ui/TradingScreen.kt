@@ -3688,12 +3688,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else workspaceTabData(id, tabSymbol, tabInstrument, tabInstrument?.priceSymbol?.let { market.quotes[it] }, market.connected)
                     } else emptyList()
                 val replaySymbol = replayTab?.takeUnless { it.detached }?.symbol
-                val chartTabs = if (tabs.isEmpty() && (copyDock?.opened == true || replayTab != null || communityOpen || flowTab != null))
+                val chartTabs = if (tabs.isEmpty() && (copyDock?.inTab == true || replayTab != null || communityOpen || flowTab != null))
                     listOf(workspaceTabData(primaryWorkspace, instrument.symbol, instrument, quote, market.connected)) else tabs
                 val tradingTabs = if (flowTab == null) chartTabs else chartTabs + flowTabs.filterNot { it.detached }.map {
                     WorkspaceTabData(it.id, it.instrument.symbol, "", "", 0)
                 }
-                val titleTabsData = if (copyDock?.opened == true)
+                val titleTabsData = if (copyDock?.inTab == true)
                     tradingTabs + WorkspaceTabData(COPY_TAB, "", "", "", copyDock.status) else tradingTabs
                 val currentTab = when {
                     copyVisible -> COPY_TAB
@@ -3735,7 +3735,12 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     if (id != REPLAY_TAB && chartWindowsShown) selectWorkspace(id)
                 }
                 fun detachTitleTab(id: String) {
-                    if (id == COPY_TAB) return
+                    if (id == COPY_TAB) {
+                        if (!canDetachWorkspaces || !chartWindowsShown || copyDock?.inTab != true || accountOperationPending()) return
+                        if (copyVisible) focusManager.clearFocus(force = true)
+                        copyDock.detach()
+                        return
+                    }
                     if (id.isFlowTab()) {
                         if (!canDetachWorkspaces || !chartWindowsShown || accountOperationPending()) return
                         val index = flowTabs.indexOfFirst { it.id == id && !it.detached }
@@ -3775,6 +3780,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     openChart()
                 }
                 val chartHost = LocalPanelWindowHost.current
+                // This window belongs to the terminal, not to the currently visible chart or layout.
+                if (copyDock?.detached == true) {
+                    if (chartHost == null) LaunchedEffect(copyDock) { copyDock.dock(); copyDock.open() }
+                    else DetachedCopyWindow(copyDock, chartHost, runtime.desktopLayout, scope) {
+                        if (copyDock.detached) {
+                            copyDock.dock()
+                            // A pending order review keeps focus. Copy returns as a background tab in that case.
+                            selectTitleTab(COPY_TAB)
+                        }
+                    }
+                }
                 // Preview/offline hosts can still create clean, copied or template tabs.
                 val offlineTabs = remember { CommunityActions({}, {}).apply { socialOnly = true } }
                 val launchActions = communityTabs ?: (LocalCommunity.current ?: offlineTabs).takeIf { tabletWorkspaces || (nativeDesktop && flowAvailable) }
@@ -3855,7 +3871,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 val allowPlus = desktop && !chartOpening && !cloudOpening &&
                     (chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS || launcher != null)
-                val showDesktopTitle = nativeDesktop && (desktop || copyDock?.opened == true || replayTab != null || flowTab != null)
+                val showDesktopTitle = nativeDesktop && (desktop || copyDock?.inTab == true || replayTab != null || flowTab != null)
                 // The native title row is a sibling composition. Publish its data and the current
                 // workspace actions separately so live quotes cannot leave stale event handlers.
                 val titleOwner = remember(titleBarSlot, plugin) { Any() }

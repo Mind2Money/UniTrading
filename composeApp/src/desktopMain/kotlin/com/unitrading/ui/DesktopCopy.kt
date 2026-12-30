@@ -296,8 +296,11 @@ internal fun CopyManager(
     val currentLeader = running.firstOrNull { picker.matches(it.master) }
     // Decide once per opening. Updates must not re-prompt, redirect a review, or
     // close a manually opened picker just because an account is already a leader.
-    var chosen by remember { mutableStateOf(currentLeader?.id) }
-    var autoPick by remember { mutableStateOf(picker != null && currentLeader == null && running.isNotEmpty()) }
+    val navigation = LocalCopyDock.current?.navigation
+    var chosen by remember { mutableStateOf(navigation?.group ?: currentLeader?.id) }
+    var autoPick by remember {
+        mutableStateOf(navigation?.group == null && picker != null && currentLeader == null && running.isNotEmpty())
+    }
     var manualPick by remember { mutableStateOf(false) }
     fun dismissPicker() { autoPick = false; manualPick = false }
     LaunchedEffect(currentLeader?.id, running.isEmpty(), picker == null) {
@@ -340,6 +343,7 @@ internal fun CopyManager(
     val group = view.groups.firstOrNull { it.id == chosen }
         ?: view.groups.firstOrNull { it.id in flagged } ?: view.groups.firstOrNull()
     LaunchedEffect(group?.id) { chosen = group?.id }
+    SideEffect { navigation?.group = group?.id }
     @Composable fun groupView(group: CopyGroup, wide: Boolean) {
         key(group.id) {
             CopyGroupCard(group, view, latestView, capacities, recover, { editor = CopyDraft(group) }, { pause(group.id) },

@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 桌面端可通过「复制」标签旁的弹出按钮或拖出标签，在独立窗口查看和管理复制组。再次点击右侧「复制」可找回窗口。关闭独立窗口或将标签拖回主窗口可收回页面，运行中的复制不中断。
 - 交易和回放新设快捷键仅支持单键，不能包含 Shift、Alt、Win 或 Ctrl。已保存的组合键可在原动作上继续使用，改绑或删除并保存后无法重新添加。内置快捷键保持不变。
 - 桌面复制页左侧可搜索复制组，中间对照主从持仓、止损和额度，下方可查看本组日志、合约持仓及执行统计。点击账户行可查看详情或切换账户，运行时点击齿轮可查看组设置。
 - 「继续绘图」图标改为铅笔配回环箭头。连续绘制时不再反复弹出编辑栏，跨屏换工具也能保持连续模式。工具栏的测量尺可连续使用，Shift 临时测量仍只生效一次。插入图片可一次撤销，取消选图不留空白对象。
@@ -30,6 +31,7 @@
 
 ## English
 
+- Open Copy in its own desktop window using the pop-out button or by dragging its tab out. Click Copy on the rail to bring the window forward. Close the window or drag the tab back to dock it. Active groups continue copying.
 - New trading and replay shortcuts use a single key without Shift, Alt, Win or Ctrl. Saved combinations still work on their original actions. Once a change or removal is saved, the old combination cannot be reassigned. Built-in shortcuts are unchanged.
 - The desktop Copy tab pairs a searchable group list with positions, stop coverage and limits. Review group activity, positions and execution below. Click an account for details or to switch accounts. The gear shows settings while a group is running.
 - Stay in drawing mode now shows a pencil with a repeat arrow. Repeated drawings leave the canvas clear of floating editors, even when switching tools across panes. The ruler can repeat, while Shift still measures once. Inserting an image takes a single undo step and cancelling the picker leaves no placeholder.

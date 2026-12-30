@@ -48,7 +48,8 @@ internal fun CopyWorkspace(
 ) {
     val c = TradingColors
     val t = copyWords()
-    var query by remember { mutableStateOf("") }
+    val navigation = LocalCopyDock.current?.navigation
+    var query by remember(navigation) { navigation?.search ?: mutableStateOf("") }
     var drawer by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize().testTag("copy-workspace")) {
         val size = CopySizing(maxWidth, maxHeight, LocalLanguage.current == UiLanguage.ENGLISH)
@@ -242,17 +243,21 @@ internal fun CopyGroupWorkspace(
     val size = LocalCopySizing.current
     val open = LocalOpenCopyGroups.current
     val pad = size.inset
-    var full by remember { mutableStateOf(false) }
+    val navigation = LocalCopyDock.current?.navigation
+    val page = remember(navigation, g.id) { navigation?.page?.takeIf { it.id == g.id } ?: CopyGroupPage(g.id) }
+    SideEffect { navigation?.page = page }
+    var full by page.expanded
+    var delivery by page.symbol
+    var tab by page.section
+    var filter by page.filter
+    var logFilter by page.logFilter
+    var logOwner by page.logAccount
     var limits by remember { mutableStateOf(false) }
     var config by remember { mutableStateOf(false) }
-    var delivery by remember { mutableStateOf<String?>(null) }
     var account by remember(g) { mutableStateOf<CopyAccount?>(null) }
-    var tab by remember { mutableIntStateOf(0) }
-    var filter by remember { mutableIntStateOf(0) }
-    var logAccount by remember(g) { mutableStateOf<CopyAccount?>(null) }
-    var logFilter by remember { mutableIntStateOf(0) }
     val symbol = contracts.firstOrNull { it == delivery } ?: contracts.firstOrNull()
     val members = g.members()
+    val logAccount = logOwner?.let { (broker, id) -> members.singleOrNull { it.broker == broker && it.account == id } }
     val rows = members.mapIndexed { i, key ->
         val f = g.followers.getOrNull(i - 1)
         val position = view.comparedPosition(key, symbol)
@@ -343,7 +348,7 @@ internal fun CopyGroupWorkspace(
                     }
                     CopyHistory(g, view, events, contracts, full, { full = !full },
                         Modifier.weight(1f).fillMaxWidth().padding(horizontal = pad), tab, { tab = it },
-                        logFilter, logAccount, { number, owner -> logFilter = number; logAccount = owner }, { account = it })
+                        logFilter, logAccount, { number, owner -> logFilter = number; logOwner = owner?.let { it.broker to it.account } }, { account = it })
                 }
             }
         }
@@ -354,7 +359,7 @@ internal fun CopyGroupWorkspace(
     if (config) GroupSettings(g, view) { config = false }
     rows.firstOrNull { it.key == account }?.let { row ->
         AccountDetails(row, g, view, latest, contracts, { account = null }, {
-            account = null; logAccount = row.key; logFilter = 0; tab = 0; full = true
+            account = null; logOwner = row.key.broker to row.key.account; logFilter = 0; tab = 0; full = true
         }, toggle) { details(row.key, row.follower) }
     }
 }

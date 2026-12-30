@@ -312,7 +312,7 @@ internal fun DesktopWorkspace(
                             }
                         }
                     }
-                    if (copyDock?.opened == true) WorkspacePage(showCopy) {
+                    if (copyDock?.inTab == true) WorkspacePage(showCopy) {
                         Box(Modifier.fillMaxSize().testTag("desktop-copy")) { copyDock.panel { copyDock.close() } }
                     }
                 }
@@ -401,12 +401,16 @@ internal fun DesktopWorkspace(
                                 }
                             }
                             RailItem.COPY -> {
-                                copyDock?.rail?.invoke(showCopy) {
-                                    showSocial(false)
-                                    if (showAlerts) onOpenAlerts?.invoke()
-                                    if (showCopy) copyDock.hide()
-                                    else if (onCopyOpen != null) onCopyOpen()
-                                    else copyDock.open()
+                                copyDock?.rail?.invoke(showCopy || copyDock.detached) {
+                                    if (copyDock.detached) {
+                                        host?.focusChart(COPY_WINDOW)
+                                    } else {
+                                        showSocial(false)
+                                        if (showAlerts) onOpenAlerts?.invoke()
+                                        if (showCopy) copyDock.hide()
+                                        else if (onCopyOpen != null) onCopyOpen()
+                                        else copyDock.open()
+                                    }
                                 }
                             }
                             RailItem.SETTINGS -> {
@@ -553,15 +557,25 @@ internal class CopyDock(
     val rail: @Composable (open: Boolean, toggle: () -> Unit) -> Unit,
     val panel: @Composable (close: () -> Unit) -> Unit,
 ) {
-    var opened by mutableStateOf(false)
-        private set
-    var selected by mutableStateOf(false)
-        private set
+    private enum class Location { CLOSED, BACKGROUND, SELECTED, WINDOW }
+    private var location by mutableStateOf(Location.CLOSED)
+    val opened get() = location != Location.CLOSED
+    val inTab get() = location == Location.SELECTED || location == Location.BACKGROUND
+    val selected get() = location == Location.SELECTED
+    val detached get() = location == Location.WINDOW
     var status by mutableIntStateOf(0)
+    var navigation = CopyNavigation()
+        private set
 
-    fun open() { opened = true; selected = true }
-    fun hide() { selected = false }
-    fun close() { hide(); opened = false }
+    fun open() { if (!detached) location = Location.SELECTED }
+    fun hide() { if (selected) location = Location.BACKGROUND }
+    fun detach() { if (inTab) location = Location.WINDOW }
+    fun dock() { if (detached) location = Location.BACKGROUND }
+    fun close() {
+        if (!inTab) return
+        location = Location.CLOSED
+        navigation = CopyNavigation()
+    }
 }
 internal val LocalCopyDock = staticCompositionLocalOf<CopyDock?> { null }
 
