@@ -194,7 +194,8 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
     val registry = BrokerRegistry(brokers + additionalPlugins)
     val savedLogins = SavedTradovateAccounts(registry, credentialStore, candleCacheStore = candleCacheSettings.cacheStore,
         chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value }, automaticHistoryLimit = automaticHistoryLimit,
-        verifiedFillFeeItemsHost = verifiedFillFeeItemsHost, budgetSnapshots = store)
+        verifiedFillFeeItemsHost = verifiedFillFeeItemsHost, budgetSnapshots = store,
+        copyExecutionReports = { accountRisk.copyPolicy.value != null })
     private val candleReset = Mutex()
     internal val candleResetRevision = MutableStateFlow(CandleResetRevision())
 

@@ -68,6 +68,11 @@ internal class CopyController(
     private var ownsArchive = false
     private val signalFilter = CopySignalFilter()
     private val lastConnected = mutableMapOf<CopyAccount, AccountSnapshot>()
+    private class PendingNotice(val key: CopyAccount, orders: List<String>) {
+        val message = "操作未完成 · 主账户委托回报待确认 · ${orders.joinToString(" / ")}。请同步账户后重试"
+    }
+    private class PendingLeader(val notice: PendingNotice) : IllegalStateException(notice.message)
+    private var pendingNotice: PendingNotice? = null
 
     private var limitsDamaged = false
 
@@ -161,9 +166,11 @@ internal class CopyController(
                 for (g in disk.groups) reconcile(g.master)
                 val cached = capacities()
                 val refreshed = summaries(cached)
-                val before = state.value.limits
-                mutable.update { it.copy(accounts = choices, capacities = cached, limits = refreshed, trialContracts = contracts()).withDisplayBooks() }
-                if (before != refreshed) runtime.accountRisk.copyBindingChanged()
+                val before = state.value
+                val message = refreshNotice(before.message)
+                mutable.update { it.copy(accounts = choices, capacities = cached, limits = refreshed, trialContracts = contracts(),
+                    message = if (it.message == before.message) message else it.message).withDisplayBooks() }
+                if (before.limits != refreshed) runtime.accountRisk.copyBindingChanged()
                 delay(1200)
             }
         }
@@ -203,11 +210,36 @@ internal class CopyController(
     private suspend fun reconcile(key: CopyAccount) {
         val broker = plugin(key) ?: return
         try {
-            val snapshot = broker.openSession(key.account).state.value
+            val session = broker.openSession(key.account)
+            val snapshot = session.state.value
             if (snapshot.accountId != key.account || !snapshot.holdingsComplete || !broker.market.value.connected) return
-            policy.reservations.reconcileTerminal(key, snapshot) { symbol, id -> broker.copyTerminal(key, symbol, id) }
+            policy.reservations.reconcileTerminal(key, snapshot) { symbol, id ->
+                val lots = broker.copyTerminal(key, symbol, id) ?: return@reconcileTerminal null
+                // Reading the broker book can suspend. A newer fill, holding or
+                // working order must be reconciled on its own account frame.
+                val now = session.state.value
+                lots.takeIf { plugin(key) === broker && broker.market.value.connected &&
+                    now.accountId == key.account && now.holdingsComplete && now.orders == snapshot.orders &&
+                    now.positions == snapshot.positions && now.executions == snapshot.executions }
+            }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* Keep uncertain writes reserved until the next verified snapshot. */ }
+    }
+
+    /** Update only the failed start's banner. Keep the audit row and never
+     * replay the start or unpause any member after a late acknowledgement. */
+    private fun refreshNotice(message: String): String {
+        val notice = pendingNotice ?: return message
+        if (message != notice.message) {
+            pendingNotice = null
+            return message
+        }
+        val key = notice.key
+        if (plugin(key)?.market?.value?.connected != true) return message
+        val snapshot = localSnapshot(key) ?: return message
+        val remaining = policy.reservations.uncertain(key, snapshot)
+        pendingNotice = if (remaining.isEmpty()) null else PendingNotice(key, remaining)
+        return pendingNotice?.message.orEmpty()
     }
 
     private fun book(key: CopyAccount, setup: CopyTrialSetup?,
@@ -378,8 +410,9 @@ internal class CopyController(
                         block()
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) {
-                        if (lock) record("操作未完成 · ${e.message ?: "请核对账户"}")
-                        else throw e
+                        if (!lock) throw e
+                        pendingNotice = (e as? PendingLeader)?.notice
+                        record(pendingNotice?.message ?: "操作未完成 · ${e.message ?: "请核对账户"}")
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { publish(e.message ?: "操作失败，请核对账户") }
@@ -832,7 +865,9 @@ internal class CopyController(
         val snapshot = main.session.state.value
         checkOrders(snapshot, setup)
         val budgets = requireNotNull(g.quotas(capacities(), setup)) { "账户额度待核对" }.values
-        require(policy.reservations.outstanding(g.master, snapshot) == 0L) { "主账户仍有在途委托，请核对" }
+        if (policy.reservations.outstanding(g.master, snapshot) != 0L) {
+            throw PendingLeader(PendingNotice(g.master, policy.reservations.uncertain(g.master, snapshot)))
+        }
         require(setup.scope.any { symbol ->
             budgets.all { it.available(isCopyMicro(symbol), CopyLots()) > 0L }
         }) { "倍数过高，整组不足一张" }
@@ -887,7 +922,7 @@ internal class CopyController(
                 mutable.update { it.copy(message = "等待报价 · $note") }
                 delay(120)
             }
-            for (key in listOf(g.master) + children.map { it.key }) reconcile(key)
+            for (child in children) reconcile(child.key)
             require(endpoints.all { it.current() }) { "跟单合约已变化" }
             activate(pairs)
             activated = true
@@ -931,6 +966,8 @@ internal class CopyController(
                 trials = disk.trials + (id to trial))
             prepareRoutes(g, main, children.map { it.second }, setup, epoch) { pairs ->
                 val endpoints = initialize(g, epoch, setup)
+                // A cancellation may have settled while waiting for a capacity probe.
+                reconcile(g.master)
                 require(pairs.values.flatten().all { it.src.current() && it.dst.current() &&
                     it.src.plugin.copyHasQuote(it.src.spec.symbol) && it.dst.plugin.copyHasQuote(it.dst.spec.symbol) }) {
                     "试算期间行情或合约已变化，请重新启动"
@@ -1100,6 +1137,7 @@ internal class CopyController(
                     val trial = requireNotNull(setup(g))
                     prepareRoutes(g, main, listOf(child), trial, epoch) { pairs ->
                         tightenRms(account, force = true)
+                        reconcile(g.master)
                         runtime.accountRisk.withCopyBinding {
                             require(group(id) == g && id in jobs && (pauses[id] ?: 0L) == epoch) { "运行状态已变化，请重新确认" }
                             if (reconnect) require(account !in jobs[id].orEmpty() &&

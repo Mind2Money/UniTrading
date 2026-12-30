@@ -43,6 +43,7 @@ class TradovateBroker(
     private val verifiedFillFeeItemsHost: String? = null,
     private val budgets: TradovateRequestBudgets = TradovateRequestBudgets.shared,
     private val budgetStore: ApiBudgetStore? = null,
+    copyExecutionReports: Boolean = false,
 ) : BrokerPlugin, RegularChartHistory, SessionRangeChartFeed, ContinuousContractBinding, AnalyticsHistoryProvider {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
@@ -74,6 +75,7 @@ class TradovateBroker(
     private var accountFlows = emptyMap<String, MutableStateFlow<AccountSnapshot>>()
     private var incompleteAccounts = emptySet<String>()
     private val book = EntityBook()
+    private val copyCancels = if (copyExecutionReports) CopyCancellationBook() else null
     private var authorizedAccounts = emptySet<Long>()
     private val lock = Mutex()
     private val metadataEntityLocks = mutableMapOf<Pair<String, Long>, Mutex>()
@@ -554,6 +556,7 @@ class TradovateBroker(
             put("splitResponses", false)
             putJsonArray("entityTypes") {
                 listOf("currency", "account", "cashBalance", "order", "orderVersion", "position", "fill", "fillPair", "fillFee", "contract", "orderStrategy", "orderStrategyLink", "accountRiskStatus", "userAccountAutoLiq").forEach { add(it) }
+                if (copyCancels != null) add("executionReport")
             }
         })
         if (listOf("accounts", "orders", "orderVersions", "positions", "fills").any { snapshot[it] !is JsonArray }) {
@@ -575,16 +578,23 @@ class TradovateBroker(
                 emptyList() else snapshot.array("fillFees")
             check(accountSocket === account && !stopped)
             book.snapshot(snapshot)
+            copyCancels?.reset(book, snapshot)
             exposureChanges.reset()
             resetFinancials(source)
             queuedEvents.forEach { event ->
                 val type = event.str("entityType")
+                if (type == "executionReport") {
+                    copyCancels?.event(event)
+                    return@forEach
+                }
                 val id = (event["entity"] as? JsonObject)?.long("id")
                 val old = if (type != null && id != null) book.item(type, id) else null
                 val previousVersion = if (type == "orderVersion")
                     ((event["entity"] as? JsonObject)?.long("orderId") ?: old?.long("orderId"))?.let(book::orderVersion) else null
                 book.event(event)
-                exposureChanges.record(book, type, old, if (type != null && id != null) book.item(type, id) else null, previousVersion)
+                val next = if (type != null && id != null) book.item(type, id) else null
+                if (type == "order") copyCancels?.orderChanged(old, next)
+                exposureChanges.record(book, type, old, next, previousVersion)
             }
             val feeChanges = queuedEvents.filter { it.str("entityType") == "fillFee" }
             queuedEvents.clear()
@@ -612,7 +622,10 @@ class TradovateBroker(
                             else -> false
                         }
                     }
-                    if (accountSocket === account && !stopped) queuedEvents.forEach(book::event)
+                    copyCancels?.clear()
+                    if (accountSocket === account && !stopped) queuedEvents.forEach {
+                        if (it.str("entityType") != "executionReport") book.event(it)
+                    }
                     exposureChanges.unverified()
                     queuedEvents.clear()
                     tradeFillTracker.baseline(book, authorizedAccounts, now())
@@ -2342,6 +2355,11 @@ class TradovateBroker(
                 queuedEvents.add(data)
             } else {
                 val type = data.str("entityType")
+                if (type == "executionReport") {
+                    // Local Copy evidence only. No rebuild, balance invalidation or metadata requests.
+                    copyCancels?.event(data)
+                    return
+                }
                 val entityId = (data["entity"] as? JsonObject)?.long("id")
                 val old = if (type != null && entityId != null) book.item(type, entityId) else null
                 val previousVersion = if (type == "orderVersion")
@@ -2349,6 +2367,7 @@ class TradovateBroker(
                 book.event(data)
                 if (type == "fillFee") feeEvent(data, firstRecord = old == null)
                 val next = if (type != null && entityId != null) book.item(type, entityId) else null
+                if (type == "order") copyCancels?.orderChanged(old, next)
                 exposureChanges.record(book, type, old, next, previousVersion)
                 riskChanged(type, old, next, entityId)
                 if (type in setOf("orderStrategy", "orderStrategyLink", "contractMaturity", "product", "contract", "currency", "exchange") &&
@@ -5273,6 +5292,7 @@ class TradovateBroker(
 
     /** A missing working row alone is not an acknowledgement of cancellation. */
     suspend fun copyTerminalLots(accountId: String, symbol: String, orderId: String): Long? = lock.withLock {
+        if (!connected || synchronizing || stopped || connecting) return@withLock null
         val id = orderId.toLongOrNull() ?: return@withLock null
         val row = book.item("order", id) ?: return@withLock null
         val contract = row.long("contractId") ?: return@withLock null
@@ -5283,14 +5303,21 @@ class TradovateBroker(
         var actual = 0L
         for (fill in book.list("fill")) {
             if (fill.long("orderId") != id || fill.bool("active") == false) continue
-            if (fill.long("contractId") != contract) return@withLock null
+            if (fill.long("contractId") != contract || fill.long("accountId")?.toString()?.let { it != accountId } == true ||
+                fill.str("action")?.let { it != row.str("action") } == true) return@withLock null
             val lots = fill.long("qty") ?: return@withLock null
             if (lots <= 0L || lots > qty - actual) return@withLock null
             actual += lots
         }
         // A missing cumulative field on a cancellation can precede a late fill.
-        val reported = row.long("cumQty")
-        if ((reported ?: qty) != actual || actual > Long.MAX_VALUE / 100 ||
+        // Do not infer zero from the disappearance of a working order.
+        if (row["cumQty"] != null && row["cumQty"] != JsonNull && row.long("cumQty") != actual)
+            return@withLock null
+        if (copyCancels != null && row.str("ordStatus") in setOf("Canceled", "Cancelled")) {
+            if (!exposureChanges.settled(accountId.toLong(), contract) || !copyCancels.confirms(row, actual))
+                return@withLock null
+        } else if ((row.long("cumQty") ?: qty) != actual) return@withLock null
+        if (actual > Long.MAX_VALUE / 100 ||
             (actual < qty && row.str("ordStatus") in setOf("Completed", "Filled"))) return@withLock null
         actual * 100L
     }

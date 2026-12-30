@@ -57,13 +57,13 @@ internal data class CopyNetDifference(val matched: Int, val leader: Long, val fo
 
 private data class Leg(val delivery: String, val id: String, val at: Long)
 private fun Execution.leg() = copyDelivery(symbol)?.let { Leg(it, id, timeMs) }
-private data class PairKey(val entry: Leg, val exit: Leg)
-private fun ClosedTrade.pair(): PairKey? {
+private data class CopyLegPairKey(val entry: Leg, val exit: Leg)
+private fun ClosedTrade.pair(): CopyLegPairKey? {
     val proof = evidence ?: return null
     if (!directionKnown || netPnlMicros == null || !proof.first.sideKnown || !proof.second.sideKnown ||
         proof.first.side == proof.second.side || proof.first.symbol != symbol || proof.second.symbol != symbol) return null
     val (entry, exit) = if (proof.first.side == side) proof.first to proof.second else proof.second to proof.first
-    return PairKey(entry.leg() ?: return null, exit.leg() ?: return null)
+    return CopyLegPairKey(entry.leg() ?: return null, exit.leg() ?: return null)
 }
 
 /** Join by actual opening AND closing execution IDs, times, account and delivery.
@@ -82,11 +82,11 @@ internal fun List<CopyEvent>.matchedNet(
         if (links.put(child, parent)?.let { it != parent } == true) return null
     }
     if (links.isEmpty()) return null
-    fun amounts(key: CopyAccount, child: Boolean): Map<PairKey, Long> {
-        val out = mutableMapOf<PairKey, Long>()
+    fun amounts(key: CopyAccount, child: Boolean): Map<CopyLegPairKey, Long> {
+        val out = mutableMapOf<CopyLegPairKey, Long>()
         for (trade in books[key].orEmpty().distinctBy { it.id }) {
             val raw = trade.pair() ?: continue
-            val pair = if (child) PairKey(links[raw.entry] ?: continue, links[raw.exit] ?: continue) else raw
+            val pair = if (child) CopyLegPairKey(links[raw.entry] ?: continue, links[raw.exit] ?: continue) else raw
             out[pair] = (out[pair] ?: 0L) + requireNotNull(trade.netPnlMicros)
         }
         return out

@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 修复桌面 Copy 在 TDV（含 FundedNext）主账户撤单后仍提示有在途委托的问题。核对撤单、成交与仓位后自动清除对应提示。回报不全时显示待核对的委托编号，支持同步账户后重试。暂停的组仍需手动恢复。
 - 桌面 Copy 运行中按合约核对主从净仓。主账户空仓后，自动平掉跟随账户已确认的残仓，保留主账户入场挂单。子账户从第三方独立开仓也会自动平仓，包括跟单范围外的合约。同合约同方向仅减掉超出跟单目标的手数，核对后继续跟单。请使用专用模拟账户。
 - 跟单倍数最低为 1，原有低倍数配置需要手动修改。批量平仓默认跳过已暂停账户，可勾选仅本次纳入。改量后的额度按回报核对，实盘余额变化后的可新增量与总额度分开显示。额度缓存损坏时保留跟单组和风控互斥。
 - 新增各账户成功率、跨通道耗时、按操作类型的统计、不利滑点和已匹配净盈亏差。支持按主成交查看跟随结果，CSV 记录合并成交编号和未跟原因。
@@ -12,6 +13,7 @@
 
 ## English
 
+- Fixed a stale desktop Copy warning after a leader canceled a TDV order, including on FundedNext. The warning clears when the cancellation, fills and positions agree. Incomplete reports show the affected order ID so you can sync the account and retry. Paused groups still require manual resumption.
 - While desktop Copy is running, verified residual follower positions are closed per contract after the leader is flat. Leader entry orders remain in place. Independent positions opened elsewhere also close automatically, including contracts outside the selected pairs. For same-direction additions only excess size above the copy target is reduced. Copying continues after verification. Use dedicated simulated accounts.
 - Multipliers below 1 require manual revision. Bulk exits skip paused followers by default, with a one-time opt-in. Edited quantities are reconciled against broker reports. LIVE estimates distinguish additional size from total limits. A damaged limit cache no longer removes follower bindings or risk exclusions.
 - Review completion rates, channel and action timing, adverse slippage and matched realized net differences. Inspect follower results per leader fill and export combined source IDs and skip categories.

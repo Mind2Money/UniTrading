@@ -69,6 +69,63 @@ class CopySafetyTest {
         } finally { team.close() }
     }
 
+    @Test fun lateLeaderCancelClearsOnlyTheStaleWarningAndNeverRestartsCopy() = scenario {
+        start()
+        val policy = runtime.accountRisk.copyPolicy.value as DesktopCopyPolicy
+        val order = OrderRequest(tdv.symbol, Side.BUY, OrderKind.LIMIT, 100, leader.price)
+        assertNotNull(policy.reserve(leader, leader, RiskCheck.Place(order)))
+            .finish(TradeResult(true, "accepted", "entry"))
+        leader.rest(leader.price)
+        controller.pause(group.id)
+        state.first { group.id !in it.active && it.message.contains("已暂停") }
+        leader.cancelOrder("cancel", "entry")
+        controller.start(group.id, setup)
+        val blocked = state.first { it.message.startsWith("操作未完成") }
+        assertContains(blocked.message, "NQH7 · entry · 1 张")
+        assertContains(blocked.message, "同步账户")
+        assertTrue(blocked.active.isEmpty())
+        assertEquals(100L, policy.reservations.outstanding(leader.key, leader.state.value))
+        assertTrue(child.sent.isEmpty())
+
+        policy.reservations.reconcileTerminal(leader.key, leader.state.value) { _, id ->
+            assertEquals("entry", id)
+            0L
+        }
+        val resolved = withTimeoutOrNull(4500) { state.first { it.message != blocked.message } }
+        assertNotNull(resolved, "settled cancellation left the old in-flight warning on screen")
+        assertEquals("", resolved.message)
+        assertTrue(resolved.active.isEmpty())
+        assertTrue(blocked.logs.first() in resolved.logs)
+        assertEquals(0, resolved.limits.getValue(group.id).pending)
+        start()
+        assertTrue(child.sent.isEmpty())
+        assertEquals(1, leader.probes.size)
+    }
+
+    @Test fun settlingOneOrderKeepsTheOtherIdAndDoesNotDismissANewerMessage() = scenario {
+        start()
+        val ledger = (runtime.accountRisk.copyPolicy.value as DesktopCopyPolicy).reservations
+        val order = OrderRequest(tdv.symbol, Side.BUY, OrderKind.LIMIT, 100, leader.price)
+        for (id in listOf("first", "second")) ledger.submitted(leader.key, id, order, 0L)
+        controller.pause(group.id)
+        state.first { group.id !in it.active && it.message.contains("已暂停") }
+        controller.start(group.id, setup)
+        val blocked = state.first { "first" in it.message && "second" in it.message }
+        ledger.reconcileTerminal(leader.key, leader.state.value) { _, id -> if (id == "first") 0L else null }
+        val partial = state.first { "first" !in it.message && "second" in it.message }
+        assertEquals(100L, ledger.outstanding(leader.key, leader.state.value))
+        assertTrue(blocked.logs.first() in partial.logs)
+        controller.preferences(partial.preferences)
+        val newer = state.first { it.message.contains("设置已保存") }
+        ledger.reconcileTerminal(leader.key, leader.state.value) { _, _ -> 0L }
+        val updated = leader.state.value.balanceMicros + 1L
+        leader.state.value = leader.state.value.copy(balanceMicros = updated)
+        val refreshed = state.first { view -> view.accounts.any { it.account == leader.key && it.balanceMicros == updated } }
+        assertEquals(newer.message, refreshed.message)
+        assertTrue(refreshed.active.isEmpty())
+        assertTrue(child.sent.isEmpty())
+    }
+
     @Test fun flattenKeepsBothLeaderEntriesThenCopiesSubsequentFills() = scenario {
         start()
         open()
