@@ -11,6 +11,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.unitrading.chart.PRICE_DRAG_GAIN
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.pow
@@ -117,7 +118,7 @@ internal fun Modifier.flowGestures(
                     dragging = true
                     lastTap = null
                     when (mode) {
-                        FlowRegion.VALUE -> if (d.y != 0f) valueZoom(exp(-3f * d.y / height), .5f)
+                        FlowRegion.VALUE -> if (d.y != 0f) valueZoom(exp(-PRICE_DRAG_GAIN * d.y / height), .5f)
                         FlowRegion.TIME -> if (d.x != 0f) zoom(exp(3f * d.x / width), .5f, 1f)
                         FlowRegion.PLOT -> pan(d.x / width, d.y / height, y(origin))
                     }

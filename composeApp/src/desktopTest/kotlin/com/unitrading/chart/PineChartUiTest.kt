@@ -67,6 +67,27 @@ class PineChartUiTest {
         }
     }
 
+    @Test fun dismissLogsSurvivesAnUpdatedBarAndLogsRemainAccessibleFromPerformance() {
+        configs.value = listOf(IndicatorConfig("log", IndicatorKind.PINE, pineSource = """
+            //@version=6
+            indicator("Log", overlay=true)
+            if barstate.islast
+                log.info("Ready")
+            plot(close)
+        """.trimIndent()))
+        display(editIndicator = { _, _ -> })
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("chart-pine-logs").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("chart-pine-logs-dismiss").performClick()
+        compose.runOnIdle { candles.value = bars.dropLast(1) + bars.last().copy(close = bars.last().high) }
+        compose.onNodeWithTag("chart-pine-logs").assertDoesNotExist()
+        compose.onNodeWithTag("chart-pine-performance").performClick()
+        compose.onNodeWithTag("pine-performance-logs").performClick()
+        compose.onNodeWithTag("chart-pine-log-entries").assertExists()
+        compose.onNodeWithTag("pine-logs-close").performClick()
+        compose.onNodeWithTag("chart-pine-log-entries").assertDoesNotExist()
+        compose.onNodeWithTag("chart-pine-logs").assertDoesNotExist()
+    }
+
     @Test fun touchResetIsAvailableWithoutQuotesOrDrawingTools() {
         display()
         val chart = compose.onNodeWithTag("trading-chart")

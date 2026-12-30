@@ -13,6 +13,8 @@ import kotlinx.serialization.Serializable
 /** Keep the time zoom independent of price-axis wheel sensitivity. */
 private const val WHEEL_ZOOM = .12
 private const val PRICE_WHEEL_FACTOR = 1.20
+// Drag sensitivity is measured in plot heights. The wheel and pinch retain their own scales.
+internal const val PRICE_DRAG_GAIN = 6f
 internal const val MAX_VISIBLE_CANDLES = 2400.0
 
 /** Body and wick remain within one bar slot, with extra separation at high zoom. */
@@ -49,6 +51,7 @@ data class PriceAxisSettings(
     val showCountdown: Boolean = true,
     val lockRatio: Boolean = false,
     val fitAllBars: Boolean = false,
+    val showExtremes: Boolean = false,
 )
 
 /** Percentages are of the full price pane, not of the high-low range. */
@@ -88,11 +91,11 @@ data class PriceScale(val low: Double, val high: Double, val top: Float, val bot
     fun zoom(pixels: Float, minimumSpan: Double): PriceScale {
         if (logarithmic) {
             val a = transform(low); val b = transform(high)
-            val span = ((b - a) * exp(pixels / (bottom - top) * 3.0)).coerceIn(1e-8, 30.0)
+            val span = ((b - a) * exp(pixels / (bottom - top).toDouble() * PRICE_DRAG_GAIN)).coerceIn(1e-8, 30.0)
             val center = (a + b) / 2
             return copy(low = untransform(center - span / 2), high = untransform(center + span / 2))
         }
-        val span = ((high - low) * exp(pixels / (bottom - top) * 3.0)).coerceIn(minimumSpan, 1e16)
+        val span = ((high - low) * exp(pixels / (bottom - top).toDouble() * PRICE_DRAG_GAIN)).coerceIn(minimumSpan, 1e16)
         val center = (low + high) / 2
         return copy(low = center - span / 2, high = center + span / 2)
     }

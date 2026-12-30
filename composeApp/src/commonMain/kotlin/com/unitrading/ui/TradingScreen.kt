@@ -956,14 +956,17 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         val pineWarmups = remember(chartFeed) { PineWarmupCache() }
         val openChartData = remember(chartFeed) { mutableMapOf<String, OpenChartData>() }
         val openChartIds = workspaceOrder.flatMap(::splitIds).toSet()
+        fun clearChartPineRequests(id: String) {
+            pineSecurityRequests.remove(id)
+            pineCrossRequests.remove(id)
+            pineWarmupLimits.remove(id)
+            pineFootprintCharts.remove(id)
+        }
         LaunchedEffect(chartFeed, openChartIds) {
             val closed = openChartData.keys.toSet() - openChartIds
             closed.forEach { id ->
                 openChartData.remove(id)?.release()
-                pineSecurityRequests.remove(id)
-                pineCrossRequests.remove(id)
-                pineWarmupLimits.remove(id)
-                pineFootprintCharts.remove(id)
+                clearChartPineRequests(id)
             }
         }
         DisposableEffect(chartFeed) {
@@ -1325,7 +1328,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         }
                     }
                     val axis = template?.axis ?: if (original != null) prefs.axisForLayout(original)
-                        else prefs.axisForLayout(host).copy(bidAskLines = false)
+                        else prefs.axisForLayout(host).copy(bidAskLines = false, showExtremes = false)
                     // Only an explicit copy or a replacement inherits the old tab's per-layout settings.
                     val sourceDisplay = if (original != null) prefs.displayFor(original) else LayoutDisplay()
                     check(runtime.chartPreferences.updateDisplay(id) {
@@ -2697,12 +2700,21 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val selectable = m.pointerInput(chartId) {
                         // Observe without consuming the press used to interact with the chart.
                         awaitPointerEventScope {
-                            while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press)
-                                activate.value(chartId)
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.type == PointerEventType.Press && event.changes.none { it.isConsumed })
+                                    activate.value(chartId)
+                            }
                         }
                     }
                     val paneFlow = paneFlows[chartId]
                     if (flowAvailable && paneFlow != null) {
+                        // A cloned regular pane can already be watching another symbol. Its
+                        // indicator stack is now parked. Only the mounted flow stack owns requests.
+                        LaunchedEffect(chartData, paneFlow) {
+                            chartData.pine.clear()
+                            clearChartPineRequests(chartId)
+                        }
                         Box(selectable.testTag("pane-order-flow-$chartId")) {
                             CompositionLocalProvider(LocalFlowSync provides synchronization) {
                                 workspaceOrderFlow(Modifier.fillMaxSize(), paneFlow, shownInstrument, shownTimeframe,
@@ -3229,7 +3241,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     Modifier.weight(1f).fillMaxHeight(), chartId = { id ->
                                         if (id == "main") workspace else cellId(workspace, id.removePrefix("split").toInt())
                                     }, ratiosOverride = workspaceRatios[workspace], favoriteDrawings = currentDrawings.takeUnless { immersive && (cleanLandscape || orderActive) },
-                                    showFrames = !phoneScreen, phone = phoneScreen, lockSelection = immersive && orderActive)
+                                    showFrames = !phoneScreen, phone = phoneScreen, lockSelection = immersive && orderActive,
+                                    onAltSelect = if (!nativeDesktop) null else ({ id ->
+                                        activateChart(id)
+                                        activeChart == id
+                                    }))
                             }
                         }
                     }

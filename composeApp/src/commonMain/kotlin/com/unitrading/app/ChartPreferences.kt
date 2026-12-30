@@ -215,13 +215,14 @@ data class ChartPreferences(
         else selected
 
     // Old workspaces without an axis record may inherit scale preferences, but never
-    // inherit a change of price source from the main tab.
+    // inherit changes to the price source or extreme markers from the main tab.
     internal fun axisForLayout(id: String, fallback: PriceAxisSettings = priceAxis): PriceAxisSettings {
         workspaceAxes[id]?.let { return it }
         if (id == "main") return fallback
         // Legacy cells without stored settings default to Last. New cells save an explicit axis.
         val inherited = workspaceAxes[chartWorkspaceId(id)] ?: fallback
-        return if (inherited.bidAskLines) inherited.copy(bidAskLines = false) else inherited
+        return if (inherited.bidAskLines || inherited.showExtremes)
+            inherited.copy(bidAskLines = false, showExtremes = false) else inherited
     }
 
     internal fun withLayoutAxis(id: String, axis: PriceAxisSettings): ChartPreferences =
@@ -383,14 +384,21 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         }
     }
 
-    /** A one-time copy. Keep each open layout's own scale, labels and other settings. */
-    internal suspend fun applyPriceSourceToAll(source: String, open: Set<String>): Boolean = saveMutex.withLock {
+    internal suspend fun applyPriceSourceToAll(source: String, open: Set<String>): Boolean =
+        updateAxes(open) { saved, axis -> axis.copy(bidAskLines = saved.axisForLayout(source).bidAskLines) }
+
+    internal suspend fun setVisibleExtremes(charts: Set<String>, enabled: Boolean, phone: Boolean = false): Boolean =
+        updateAxes(charts, phone) { _, axis -> axis.copy(showExtremes = enabled) }
+
+    /** Apply just the chosen field. Read all axes from the same snapshot, even if main is updated first. */
+    private suspend fun updateAxes(charts: Set<String>, phone: Boolean = false,
+        change: (ChartPreferences, PriceAxisSettings) -> PriceAxisSettings): Boolean = saveMutex.withLock {
         val current = preferences.value
-        val enabled = current.axisForLayout(source).bidAskLines
         var next = current
-        for (id in open) {
-            val axis = current.axisForLayout(id)
-            if (axis.bidAskLines != enabled) next = next.withLayoutAxis(id, axis.copy(bidAskLines = enabled))
+        for (id in charts) {
+            val axis = current.axisForLayout(id, current.axisForScreen(phone))
+            val changed = change(current, axis)
+            if (changed != axis) next = next.withLayoutAxis(id, changed)
         }
         if (next == current) return@withLock true
         if (!persist(next)) return@withLock false

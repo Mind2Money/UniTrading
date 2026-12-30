@@ -1,6 +1,8 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.input.key.Key
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -31,6 +33,84 @@ class SplitLayoutCoverageTest {
     private val actions = ChartOrderActions({ error("no draft") }, {}, { _, _ -> }, false,
         { _, _ -> error("no order") }, { _, _ -> }, false, { _, _, _ -> error("no order") },
         { _, _, _ -> }, { _, _, _ -> })
+
+    @Test fun altClickTemporarilyEnlargesOneCellWithoutSendingClicksOrRecreatingSiblings() =
+        runDesktopComposeUiTest(width = 1560, height = 940) {
+            var selected by mutableStateOf("main")
+            val mounted = mutableMapOf<String, Int>()
+            val ratios = mutableStateMapOf("three-left" to .38f, "three-left-inner" to .62f)
+            var clicks = 0
+            setContent {
+                TradingTheme {
+                    ChartSplitWorkspace(ChartSplitLayout.THREE_LEFT, selected, { id, modifier ->
+                        DisposableEffect(id) {
+                            mounted[id] = (mounted[id] ?: 0) + 1
+                            onDispose { }
+                        }
+                        Box(modifier.clickable { clicks++ })
+                    }, Modifier.fillMaxSize(), ratiosOverride = ratios, onAltSelect = { selected = it; true })
+                }
+            }
+            fun bounds(id: String) = onNodeWithTag("split-cell-$id").fetchSemanticsNode().boundsInRoot
+            val ids = listOf("main", "split1", "split2")
+            val before = ids.map { bounds(it) }
+            fun zoom() {
+                onRoot().performKeyInput { keyDown(Key.AltLeft) }
+                onNodeWithTag("split-cell-split2").performMouseInput { click(center) }
+                onRoot().performKeyInput { keyUp(Key.AltLeft) }
+                waitForIdle()
+            }
+            zoom()
+            assertEquals("split2", selected)
+            assertEquals(onNodeWithTag("split-workspace").fetchSemanticsNode().boundsInRoot, bounds("split2"))
+            zoom()
+            assertEquals(before, ids.map { bounds(it) })
+            assertEquals(ids.associateWith { 1 }, mounted)
+            assertEquals(0, clicks)
+            onNodeWithTag("split-cell-main").performMouseInput { click(center) }
+            assertEquals(1, clicks)
+        }
+
+    @Test fun draftProtectionMouseDragMovesThePriceCrosshairBeforeRelease() =
+        runDesktopComposeUiTest(width = 1100, height = 720) {
+            val draft = OrderRequest(nq.symbol, Side.BUY, OrderKind.LIMIT, 100L, 2_817_550L, 2_817_000L, 2_818_500L)
+            val changes = mutableListOf<Pair<Boolean, Long>>()
+            val edit = ChartOrderActions({ it to OrderPreview(it.entryPrice) }, { error("entry") },
+                { stop, price -> changes.add(stop to price) }, false, { _, _ -> error("order") },
+                { _, _ -> }, false, { _, _, _ -> error("order") }, { _, _, _ -> }, { _, _, _ -> })
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                    TradingTheme {
+                        TradingChart("test", nq, Quote(2_817_775, 2_817_800, t), one, Timeframe.M1, {},
+                            emptyList(), emptyList(), null, null, draft, OrderPreview(draft.entryPrice), emptyList(), edit,
+                            Modifier.fillMaxSize(), chrome = ChartChrome(sharedToolbar = true, ordering = true))
+                    }
+                }
+            }
+            val plot = onNodeWithTag("trading-chart")
+            fun drag(stop: Boolean, price: Long) {
+                val axis = plot.chartAxis(1f)
+                val y = axis.y(price)
+                val dx = 62f
+                val dy = if (stop) -32f else 32f
+                val count = changes.size
+                plot.performMouseInput {
+                    moveTo(Offset(width * .48f, y))
+                    press()
+                    moveBy(Offset(0f, dy / 2))
+                    moveBy(Offset(dx, dy / 2))
+                }
+                val state = plot.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+                val cross = state.substringAfter("cross:").substringBefore(';')
+                val expected = axis.price(y + dy, nq.tickSize)
+                assertEquals(expected.toString(), cross.substringAfter('@'), state)
+                assertEquals(count, changes.size)
+                plot.performMouseInput { release() }
+                assertEquals(stop to expected, changes.last())
+            }
+            drag(true, checkNotNull(draft.stopLoss))
+            drag(false, checkNotNull(draft.takeProfit))
+        }
 
     @Test fun everyPresetFitsBothKindsOfChartAtEveryPosition() =
         runDesktopComposeUiTest(width = 2048, height = 1050) {

@@ -133,6 +133,8 @@ internal class ChartPineState(private val scope: CoroutineScope,
     private class Running(val job: Job, val slot: PineSwitchSlot)
     private val jobs = mutableMapOf<Script, Running>()
     private val switches = PineChartSwitches()
+    // This belongs to the open chart, independent of transient workers and new market ticks.
+    val logsDismissed = androidx.compose.runtime.mutableStateOf(false)
     private var updates: PineChartFeed? = null
     private var currentScripts = emptyList<Script>()
     private val current = MutableStateFlow(Snapshot())

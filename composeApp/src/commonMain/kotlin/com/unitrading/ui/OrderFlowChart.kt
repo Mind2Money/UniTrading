@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -113,7 +114,7 @@ internal fun FlowPriceSurface(
     // Only time-based price panes have an interval. Keep this independent of trading access
     // and behind the plot content, so the watermark never claims a gesture or covers a label.
     val watermark = LocalFlowWatermark.current
-    val surface = if (axis != null && watermark.visible) {
+    val background = if (axis != null && watermark.visible) {
         val ticker = LocalFlowTicker.current ?: spec.symbol
         val text = LocalLanguage.current.render(chartWatermarkText(ticker, data.query.period, null, false))
         val colors = TradingColors
@@ -125,6 +126,20 @@ internal fun FlowPriceSurface(
             }
         }
     } else modifier
+    val surface = if (axis != null && window != null && LocalFlowAxisSettings.current.showExtremes) {
+        val colors = TradingColors
+        val measure = rememberTextMeasurer(cacheSize = 8)
+        background.drawWithContent {
+            drawContent()
+            val plot = Rect(left.toPx(), top.toPx(), size.width - right.toPx(), size.height - bottom.toPx())
+            if (plot.width > 1f && plot.height > 1f) clipRect(plot.left, plot.top, plot.right, plot.bottom) {
+                drawVisibleExtremes(data.candles, window.start until window.end, plot,
+                    PriceScale(range.low, range.high, plot.top, plot.bottom), spec, colors, measure) { i ->
+                    plot.left + axis.x(i - window.start) * plot.width
+                }
+            }
+        }
+    } else background
     if (chart == null || spec.executionSymbol != chart.symbol) {
         Box(surface, content = content)
         return

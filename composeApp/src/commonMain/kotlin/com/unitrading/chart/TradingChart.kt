@@ -287,6 +287,7 @@ fun TradingChart(
     var lockedRangeBar by remember(accountKey, viewKey) { mutableStateOf<String?>(null) }
     /** Pointer row of the crosshair; null after keyboard moves, which keep only the vertical line. */
     var crosshairY by remember(accountKey, viewKey) { mutableStateOf<Float?>(null) }
+    var dragCursorX by remember(accountKey, viewKey, instrument.executionSymbol) { mutableStateOf<Float?>(null) }
     var drag by remember(accountKey, viewKey, instrument.executionSymbol) { mutableStateOf<LineDrag?>(null) }
     var size by remember { mutableStateOf(IntSize(900, 400)) }
     var chartMeasured by remember { mutableStateOf(false) }
@@ -572,7 +573,9 @@ fun TradingChart(
     val openPerformance: (() -> Unit)? = if (rangeBars == null && pineConfigs.isNotEmpty())
         ({ showPinePerformance = true }) else null
     val hasPineLogs = pineFrame.values.any { it.result?.logs?.isNotEmpty() == true }
-    var showPineLogs by remember { mutableStateOf(false) }
+    var showPineLogs by remember(viewKey, hasPineLogs) { mutableStateOf(false) }
+    val logsDismissed = LocalChartPineState.current?.logsDismissed ?: remember(viewKey) { mutableStateOf(false) }
+    LaunchedEffect(pineConfigs.isEmpty()) { if (pineConfigs.isEmpty()) logsDismissed.value = false }
     val pineScaleValues = remember(pineOverlays, range, slots, candles, periodMs, priceFactor, axis.chartOnly) {
         if (axis.chartOnly) emptyList() else pineOverlayScaleValues(pineOverlays, range, slots, candles, periodMs, priceFactor)
     }
@@ -976,8 +979,9 @@ fun TradingChart(
      * The bar the legend and the pane titles read: the one under the crosshair, the nearest one while the crosshair stands
      * past either end of the bars, the newest without a crosshair.
      */
-    val lockedTime = chrome.lockedCrosshairTime
-    val remoteCursor = synchronization?.remoteCursor
+    val lineCursorX = dragCursorX.takeIf { drag != null }
+    val lockedTime = chrome.lockedCrosshairTime.takeIf { lineCursorX == null }
+    val remoteCursor = synchronization?.remoteCursor.takeIf { lineCursorX == null }
     val linkedSlot = remoteCursor?.slotIn(candles, periodMs, rangeBars, cursorContract)
     // A time in the other pane's empty margin can be hours past this plot on a shorter
     // interval. Keep its time and price visible without scrolling or selecting a substitute bar.
@@ -1436,6 +1440,7 @@ fun TradingChart(
                             val point = down.position
                             requestedAtLeftEdge = false
                             earlierThisDrag = currentHistoryDrag
+                            dragCursorX = null
                             pointAt(null, null)
                             mode = when {
                                 lineMenu != null || plotMenu != null -> ChartDragMode.NONE
@@ -1471,9 +1476,15 @@ fun TradingChart(
                             if (move != null) {
                                 alertGestures.drag = move.copy(price = move.scale.price(change.position.y - labelDragOffset, instrument.tickSize))
                             } else if (active != null) {
-                                drag = active.copy(price = active.scale.price(change.position.y - labelDragOffset, instrument.tickSize))
+                                val price = active.scale.price(change.position.y - labelDragOffset, instrument.tickSize)
+                                drag = active.copy(price = price)
+                                if (change.type == PointerType.Mouse) {
+                                    val x = change.position.x.coerceIn(left, right)
+                                    dragCursorX = x
+                                    pointAt(visibleIndex(x), active.scale.y(price).coerceIn(active.scale.top, active.scale.bottom))
+                                }
                             } else when (mode) {
-                                ChartDragMode.PRICE -> { manualScale = currentScale.zoom(amount.y, instrument.tickSize * 4.0); ratio[0] = Double.NaN }
+                                ChartDragMode.PRICE -> { manualScale = (manualScale ?: currentScale).zoom(amount.y, instrument.tickSize * 4.0); ratio[0] = Double.NaN }
                                 ChartDragMode.TIME -> navigateTo(viewport.zoom(amount.x, plotWidth, currentTotal))
                                 ChartDragMode.PLOT -> {
                                     panHistory(amount.x)
@@ -1503,7 +1514,11 @@ fun TradingChart(
                             }
                             drag = null
                         },
-                        onDragCancel = { drag = null; alertGestures.drag = null },
+                        onDragCancel = {
+                            if (dragCursorX != null) pointAt(null, null)
+                            drag = null
+                            alertGestures.drag = null
+                        },
                     )
                 }
                 .focusRequester(chartFocus)
@@ -1568,9 +1583,10 @@ fun TradingChart(
             val labelHeight = textMeasurer.measure("0", labelStyle).size.height.toFloat()
             val labelPadding = 3.dp.toPx()
             // Reserve the measured badge before drawing ticks, so a wider weekday never cuts a tick in half.
-            val cursorIndex = displayedCrosshair?.takeIf { it in crosshairSlots && drawingLayer?.showsCrosshair != false }
+            val cursorIndex = displayedCrosshair?.takeIf { it in crosshairSlots && (lineCursorX != null || drawingLayer?.showsCrosshair != false) }
                 ?.let { range.first + it }
             val cursorX = when {
+                lineCursorX != null -> lineCursorX
                 drawingLayer?.showsCrosshair == false -> null
                 edge < 0 -> left + 1f
                 edge > 0 -> right - 1f
@@ -1712,6 +1728,8 @@ fun TradingChart(
                 }
                 paintPriceObjects(false)
             }
+            if (axis.showExtremes) drawVisibleExtremes(paintDisplay, paintDisplay.indices, plotRect,
+                scale, instrument, colors, textMeasurer) { barX((range.first + it).toDouble()) }
             computedIndicators.forEach { indicator ->
                 val pane = indicator.pine ?: return@forEach
                 if (pane.result.priceTables.isEmpty()) return@forEach
@@ -1890,9 +1908,13 @@ fun TradingChart(
                         style = MaterialTheme.typography.labelSmall, color = colors.Muted)
                 }
             }
-            if (hasPineLogs && chrome.onPineInputAnchor == null) {
+            if (hasPineLogs && !logsDismissed.value && !showPineLogs && chrome.onPineInputAnchor == null) {
                 Surface(shape = MaterialTheme.shapes.small, color = colors.Surface, shadowElevation = 3.dp) {
-                    TextButton({ showPineLogs = true }, Modifier.testTag("chart-pine-logs")) { Text("Pine 日志") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton({ showPineLogs = true }, Modifier.testTag("chart-pine-logs")) { Text("Pine 日志") }
+                        ActionIcon(AppIcons.Close, "关闭", "chart-pine-logs-dismiss", Modifier.size(36.dp),
+                            iconSize = 17.dp, tint = colors.Muted) { logsDismissed.value = true }
+                    }
                 }
             }
         }
@@ -1902,7 +1924,9 @@ fun TradingChart(
             DividerLine()
         }
         if (openPerformance != null && showPinePerformance) PinePerformanceDialog(pineConfigs, activePineIds, pineFrame,
-            onEdit = chrome.onEditIndicator, onDismiss = { showPinePerformance = false })
+            onEdit = chrome.onEditIndicator,
+            onLogs = if (hasPineLogs) ({ showPinePerformance = false; showPineLogs = true }) else null,
+            onDismiss = { showPinePerformance = false })
         chrome.pineInputAnchorTitle?.let { title ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("点击图表设置 $title", Modifier.weight(1f).testTag("pine-anchor-prompt"),
@@ -1916,7 +1940,8 @@ fun TradingChart(
                     result.logs.asReversed().asSequence().map { result.title to it }
                 }.take(200).toList().sortedByDescending { it.second.timeMs }
             }
-            TradingFormDialog(onDismissRequest = { showPineLogs = false }, title = { Text("Pine 日志") },
+            val closeLogs = { showPineLogs = false; logsDismissed.value = true }
+            TradingFormDialog(onDismissRequest = closeLogs, title = { Text("Pine 日志") },
                 text = {
                     LazyColumn(Modifier.heightIn(max = 420.dp).testTag("chart-pine-log-entries")) {
                         itemsIndexed(entries) { _, (title, entry) ->
@@ -1926,7 +1951,7 @@ fun TradingChart(
                             }
                         }
                     }
-                }, confirmButton = { DialogActionButton({ showPineLogs = false }) { Text("关闭") } })
+                }, confirmButton = { DialogActionButton(closeLogs, Modifier.testTag("pine-logs-close")) { Text("关闭") } })
         }
         if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && candles.isNotEmpty() && candles.any { it.volume == null }) {
             Text("部分 K 线没有成交量，按默认宽度显示", Modifier.padding(horizontal = 12.dp, vertical = 4.dp)

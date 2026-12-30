@@ -59,6 +59,21 @@ class OpenLayoutSettingsTest {
             assertTrue(broker.placed.isEmpty())
         }
 
+    @Test fun highLowMarkersCopyOnceThenPersistForEachCell() = runBlocking {
+        val store = MemorySnapshotStore()
+        val prefs = ChartPreferencesController(store)
+        assertTrue(prefs.setVisibleExtremes(setOf("main"), true))
+        assertFalse(prefs.preferences.value.axisForLayout("split1").showExtremes)
+        assertTrue(prefs.copyCellDisplay("main", listOf("split1")))
+        assertTrue(prefs.preferences.value.axisForLayout("split1").showExtremes)
+        assertTrue(prefs.setVisibleExtremes(setOf("split1"), false))
+        val restored = ChartPreferencesController(store).preferences.value
+        assertTrue(restored.axisForLayout("main").showExtremes)
+        assertFalse(restored.axisForLayout("split1").showExtremes)
+        assertTrue(prefs.setVisibleExtremes(setOf("main", "split1"), false))
+        assertFalse(ChartPreferencesController(store).preferences.value.axisForLayout("main").showExtremes)
+    }
+
     @Test fun updateOnlyOnePropertyAndPreserveClosedLayoutsAndLegacyCells() = runBlocking {
         val store = MemorySnapshotStore()
         val controller = ChartPreferencesController(store)
@@ -160,6 +175,18 @@ class OpenLayoutSettingsTest {
                 runOnIdle { desktopSampling = previousSampling }
             }
             val search = onNodeWithTag("settings-search")
+            search.performTextReplacement("高低点标记")
+            onNodeWithTag("settings-bid-ask").assertDoesNotExist()
+            onNodeWithTag("settings-extremes").assertIsOff()
+            click("settings-extremes")
+            saved { it.axisForLayout("c2").showExtremes }
+            assertFalse(prefs.preferences.value.axisForLayout("main").showExtremes)
+            click("settings-extremes-all")
+            saved { p -> openAxes.all { p.axisForLayout(it).showExtremes } }
+            click("settings-extremes")
+            saved { !it.axisForLayout("c2").showExtremes }
+            assertTrue(prefs.preferences.value.axisForLayout("main").showExtremes)
+            assertTrue(openAxes.all { prefs.preferences.value.axisForLayout(it).bidAskLines })
             search.performTextReplacement("应用到全部")
             onNodeWithTag("settings-chart-watermark").assertExists()
             onNodeWithTag("open-theme").assertDoesNotExist()

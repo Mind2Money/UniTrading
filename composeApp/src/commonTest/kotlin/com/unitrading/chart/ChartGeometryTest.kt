@@ -6,6 +6,27 @@ import kotlin.math.abs
 import kotlin.test.*
 
 class ChartGeometryTest {
+    @Test fun extremaOnlyUseVisibleWicksAndPreferTheLastTie() {
+        val bars = listOf(35L to 0L, 21L to 8L, 24L to 7L, 24L to 8L, 27L to 2L).mapIndexed { i, (high, low) ->
+            Candle(i.toLong(), 12, high, low, 12)
+        }
+        assertEquals(VisibleExtremes(3, 2), visibleExtremes(bars, bars.indices) { it in 1..3 })
+        assertEquals(VisibleExtremes(4, 4), visibleExtremes(bars, 1..4) { true })
+        assertNull(visibleExtremes(bars, bars.indices) { false })
+        assertNull(visibleExtremes(emptyList(), IntRange.EMPTY) { true })
+    }
+
+    @Test fun verticalDragKeepsCenterAndScalesWithPlotHeight() {
+        for (height in listOf(400f, 1400f)) {
+            val start = PriceScale(100.0, 500.0, 20f, 20f + height)
+            val next = start.zoom(-height / 10, 4.0)
+            assertEquals(400 * kotlin.math.exp(-.6), next.high - next.low, .001)
+            assertEquals(300.0, (next.low + next.high) / 2, .001)
+            assertEquals(start.low, next.zoom(height / 10, 4.0).low, .001)
+            assertEquals(4.0, next.zoom(-height, 4.0).let { it.high - it.low }, .001)
+        }
+    }
+
     @Test fun rangeViewportTracksBarIdentityInsteadOfTimestamp() {
         fun bar(key: String, time: Long) = RangeCandle(key, time, 100, 101, 99, 100)
         val old = (0 until 100).map { bar("$it", (it / 3).toLong()) }

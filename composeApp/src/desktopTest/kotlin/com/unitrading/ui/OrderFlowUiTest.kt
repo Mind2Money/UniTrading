@@ -514,6 +514,16 @@ class OrderFlowUiTest {
             click("settings-bid-ask")
             waitUntil(timeoutMillis = 8000) { !prefs.value.axisForLayout("split1").bidAskLines }
             assertTrue(prefs.value.axisForLayout("main").bidAskLines)
+            click("settings-extremes")
+            waitUntil(timeoutMillis = 8000) { prefs.value.axisForLayout("split1").showExtremes }
+            kotlin.test.assertFalse(prefs.value.axisForLayout("main").showExtremes)
+            click("settings-extremes-all")
+            waitUntil(timeoutMillis = 8000) { prefs.value.axisForLayout("main").showExtremes }
+            click("settings-extremes")
+            waitUntil(timeoutMillis = 8000) { !prefs.value.axisForLayout("split1").showExtremes }
+            assertTrue(prefs.value.axisForLayout("main").showExtremes)
+            assertTrue(prefs.value.axisForLayout("main").bidAskLines)
+            kotlin.test.assertFalse(prefs.value.axisForLayout("split1").bidAskLines)
         }
 
     private fun ComposeUiTest.split(layout: String) {
@@ -1004,6 +1014,71 @@ class OrderFlowUiTest {
         runOnIdle { visible = false }
         waitUntil(timeoutMillis = 15_000L) { subscriptions.series.isEmpty() }
     }
+
+    @Test fun nqAndOrderFlowKeepOneEsSubscriptionUntilTheLastIndicatorIsRemoved() =
+        runDesktopComposeUiTest(width = 1800, height = 1000) {
+            val t = at.floorDiv(60_000L) * 60_000L
+            val nq = mes.copy(symbol = "@NQ", name = "NQ", isContinuous = true, tradeSymbol = "NQH7")
+            val es = nq.copy(symbol = "@ES", name = "ES", tradeSymbol = "ESH7")
+            val requests = CopyOnWriteArrayList<List<Pair<String, Timeframe>>>()
+            val key = es.symbol to Timeframe.M1
+            val tape = TradeContract(MarketSession(MarketProvider.TRADOVATE),
+                nq.copy(symbol = "NQH7", isContinuous = false), CmeElectronicSession(t, t + 3_600_000))
+            val broker = object : BrokerPlugin by source {
+                override val catalog = MutableStateFlow(BrokerCatalog(listOf(nq, es), source.accounts))
+                override val instruments get() = catalog.value.instruments
+                override val market = MutableStateFlow(source.market.value.copy(connected = true))
+                override val marketData = object : MarketDataSource {
+                    override val provider = MarketProvider.TRADOVATE
+                    override fun trades(symbol: String) = kotlinx.coroutines.flow.flow {
+                        emit(TradeBatch(tape, TapeStatus.LIVE, added = listOf(
+                            TapePrint(1, MarketTrade(t + 500, 2_700_000, 10, Side.BUY)))))
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                }
+                override fun history(symbol: String, timeframe: Timeframe): List<Candle> {
+                    val price = if (symbol == es.symbol) 550_000L else 2_700_000L
+                    return listOf(Candle(t, price, price, price, price, 10))
+                }
+                override fun watchAllWithExtendedHistory(series: List<Pair<String, Timeframe>>, extended: Set<Pair<String, Timeframe>>) {
+                    requests.add(series)
+                }
+            }
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+            val indicator = com.unitrading.chart.IndicatorConfig("peer", com.unitrading.chart.IndicatorKind.PINE,
+                pineSource = """//@version=6
+                    |indicator("Peer", overlay=true)
+                    |plot(request.security("ES1!", "1", high))
+                    |plot(request.security("ES1!", "1", low))
+                """.trimMargin())
+            val main = runtime.indicatorsForChart("main")
+            val other = runtime.indicatorsForChart(flowToolsId("split1", "split1"))
+            kotlinx.coroutines.runBlocking {
+                runtime.chartPreferences.setLastChart(broker.descriptor.id, nq.symbol, Timeframe.M1)
+                main.apply(com.unitrading.app.IndicatorSettings(listOf(indicator)))
+            }
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(1800.dp, 1000.dp)) { TradingScreen(runtime) }
+            } }
+            waitUntil(timeoutMillis = 15_000) { key in requests.lastOrNull().orEmpty() }
+            split("TWO_COLUMNS")
+            loaded("split-cell-split1")
+            onNodeWithTag("split-cell-split1").performTouchInput { click() }
+            onNodeWithTag("rail-order-flow").performClick()
+            loaded("pane-order-flow-split1")
+            kotlinx.coroutines.runBlocking { other.apply(com.unitrading.app.IndicatorSettings(listOf(indicator))) }
+            loaded("flow-overlays")
+            kotlinx.coroutines.runBlocking { main.apply(com.unitrading.app.IndicatorSettings()) }
+            waitForIdle()
+            assertTrue(key in requests.last())
+            kotlinx.coroutines.runBlocking { other.apply(com.unitrading.app.IndicatorSettings()) }
+            waitUntil(timeoutMillis = 15_000) { key !in requests.last() }
+            assertTrue(requests.all { it.count { pair -> pair == key } <= 1 })
+            assertEquals(listOf(true, false), requests.dropWhile { key !in it }.map { key in it }
+                .fold(emptyList<Boolean>()) { changes, watching ->
+                    if (changes.lastOrNull() == watching) changes else changes + watching
+                })
+        }
 
     @Test fun twoFlowPanesCanShareAChartRequestUntilBothClose() {
         val subscriptions = FlowPineSubscriptions()

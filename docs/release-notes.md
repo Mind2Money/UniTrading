@@ -2,6 +2,10 @@
 
 ## 简体中文
 
+- 在「设置 → 外观与图表 → 按布局设置」开启「高低点标记」，可在 K 线、气泡图和足迹图中查看可见范围的最高价和最低价。每个图格可单独设置，也可应用到全部已打开图格。
+- 桌面分屏时按住 Alt 并单击图格，可临时放大该图格。再次按住 Alt 单击可恢复原布局。拖动价格轴缩放更快，拖动止盈止损时十字线跟随预览价格。
+- 可关闭图表上的 Pine 日志提示，之后仍能从「Pine 性能」查看日志。
+- 将分屏切换为订单流后，原 K 线图上的指标不再占用额外行情订阅。其他图格仍使用的行情会继续保留。
 - 订单流中的 Pine 指标可通过 `request.security` 读取当前券商提供的其他品种，例如在 NQ 图上读取 `ES1!`。多个分屏共用行情订阅，只使用当前交易日内、截至订单流当前时间的 K 线。
 - 优化 Pine 数值数组的高低点扫描，减少 SMT 指标在单根 K 线上的计算量。脚本计算上限保持不变。
 - 首次分屏时，新图格复制第一屏的图表或订单流模式、指标参数、图例、副图高度和折叠状态。之后各屏可独立修改，重新打开已保存布局时按各屏的记录恢复。同一合约的订单流图格共用逐笔行情。
@@ -19,6 +23,10 @@
 
 ## English
 
+- Turn on High and low markers under Layout settings to label the extremes of visible candles, bubbles and footprint bars. Change one pane or apply the setting to all open panes.
+- Alt-click a desktop chart to fill the split workspace. Alt-click again to restore the layout. Dragging the price axis zooms faster, and the crosshair follows the preview price while dragging stops or targets.
+- Dismiss the Pine log shortcut and reopen the logs from Pine performance.
+- Switching a split pane to order flow releases the hidden chart’s indicator requests while retaining any feeds in use by other panes.
 - Order flow Pine indicators can use `request.security` to read other symbols in the broker catalog, such as `ES1!` on an NQ chart. Panes share subscriptions and use bars from the current trading day up to the tape clock.
 - Faster numeric array scans reduce per-bar work for SMT indicators. Existing script limits still apply.
 - New split panes start with the first pane’s chart or order flow mode, indicator inputs, legend, study heights and collapsed studies. Edit each pane independently and reopen saved layouts with those edits intact. Order flow panes for the same contract share one trade feed.
