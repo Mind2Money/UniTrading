@@ -113,6 +113,10 @@ internal class FlowAccumulator {
     private var nextSample = 33
     private var recent = emptyList<TapePrint>()
 
+    // Called synchronously on the same collector. The new view copies the current
+    // tape before the next delta can mutate it, including live prints ahead of history.
+    fun seed(): TradeBatch = last.copy(reset = true, added = prints)
+
     fun update(query: FlowQuery, batch: TradeBatch? = null): FlowView {
         val before = previous
         val reset = batch != null && (batch.reset || last.contract != batch.contract)
@@ -192,23 +196,39 @@ internal class FlowAccumulator {
 }
 
 private sealed interface ViewChange {
-    data class Settings(val query: FlowQuery) : ViewChange
+    data class Settings(val queries: Set<FlowQuery>) : ViewChange
     data class Trades(val batch: TradeBatch) : ViewChange
 }
 
-/** Changing a filter, tab or period never reopens the network subscription or restarts backfill. */
-internal fun MarketDataSource.flowViews(symbol: String, initial: FlowQuery, queries: Flow<FlowQuery>): Flow<FlowView> = flow {
-    val model = FlowAccumulator()
-    var query = initial
-    val tape = if (this@flowViews is SharedTradeFeed) chartTrades(symbol) else trades(symbol)
-    merge(tape.map { ViewChange.Trades(it) }, queries.map { ViewChange.Settings(it) })
+// One cold subscription per symbol. Equal requests share the computed frame. When a
+// screen changes its filter or timeframe only its calculation needs to branch off.
+internal fun MarketDataSource.splitFlowViews(
+    symbol: String, initial: Set<FlowQuery>, requests: Flow<Set<FlowQuery>>,
+): Flow<Map<FlowQuery, FlowView>> = flow {
+    require(initial.isNotEmpty())
+    var models = initial.associateWith { FlowAccumulator() }
+    var frames = emptyMap<FlowQuery, FlowView>()
+    val tape = if (this@splitFlowViews is SharedTradeFeed) chartTrades(symbol) else trades(symbol)
+    merge(tape.map { ViewChange.Trades(it) }, requests.map { ViewChange.Settings(it) })
         .collect { change ->
             when (change) {
-                is ViewChange.Trades -> emit(model.update(query, change.batch))
-                is ViewChange.Settings -> if (query != change.query) {
-                    query = change.query
-                    emit(model.update(query))
+                is ViewChange.Trades -> frames = models.mapValues { (q, model) -> model.update(q, change.batch) }
+                is ViewChange.Settings -> {
+                    if (change.queries.isEmpty() || change.queries == models.keys) return@collect
+                    val previous = models
+                    val reusable = previous.filterKeys { it !in change.queries }.values.iterator()
+                    val seed = previous.values.first().seed()
+                    models = change.queries.associateWith { query ->
+                        previous[query] ?: if (reusable.hasNext()) reusable.next() else FlowAccumulator()
+                    }
+                    frames = models.mapValues { (q, model) ->
+                        frames[q] ?: model.update(q, if (model in previous.values) null else seed)
+                    }
                 }
             }
+            emit(frames)
         }
 }.flowOn(Dispatchers.Default).conflate() // Never conflate unapplied tape changes.
+
+internal fun MarketDataSource.flowViews(symbol: String, initial: FlowQuery, queries: Flow<FlowQuery>): Flow<FlowView> =
+    splitFlowViews(symbol, setOf(initial), queries.map { setOf(it) }).map { it.values.single() }

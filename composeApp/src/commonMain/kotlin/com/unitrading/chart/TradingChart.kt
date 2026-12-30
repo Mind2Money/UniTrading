@@ -209,6 +209,8 @@ fun TradingChart(
     onIndicators: (() -> Unit)? = null,
     indicatorPaneFractions: Map<String, Float> = emptyMap(),
     paintPreview: List<Candle> = emptyList(),
+    initialStudyFolds: Set<String> = emptySet(),
+    onStudyFolds: (Set<String>) -> Unit = {},
     onIndicatorPaneFractions: (Map<String, Float>) -> Unit = {},
 ) {
     val colors = TradingColors
@@ -578,10 +580,14 @@ fun TradingChart(
     val minimumPaneHeight = with(density) { 56.dp.toPx() }
     val canManageStudies = (nativeDesktop || chrome.tabletCompactAxis) && !chrome.phoneContextMenu
     val foldedIds = remember(tabAxis, marketDataSource, layoutId, replayRunKey) {
-        androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+        androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply {
+            initialStudyFolds.forEach { put(it, true) }
+        }
     }
     if (canManageStudies) LaunchedEffect(foldedIds, configuredIndicators) {
+        val before = foldedIds.toMap()
         foldedIds.syncStudyVisibility(configuredIndicators)
+        if (before != foldedIds) onStudyFolds(foldedIds.keys.toSet())
     }
     fun folded(id: String) = canManageStudies && focusedPane == null && foldedIds[id] == true
     val foldedHeight = with(density) { studyBarHeight().toPx() }
@@ -2197,6 +2203,7 @@ fun TradingChart(
                                 fold = {
                                     if (solo) maximizePane(null)
                                     if (minimized) foldedIds.remove(id) else foldedIds[id] = true
+                                    onStudyFolds(foldedIds.keys.toSet())
                                     pointAt(null, null)
                                 },
                                 maximize = {
@@ -2205,6 +2212,7 @@ fun TradingChart(
                                 remove = chrome.onIndicatorChanges?.let { change -> {
                                     if (solo) maximizePane(null)
                                     foldedIds.remove(id)
+                                    onStudyFolds(foldedIds.keys.toSet())
                                     change((chrome.allIndicators ?: indicators).filterNot { it.id == id })
                                 } })
                         }

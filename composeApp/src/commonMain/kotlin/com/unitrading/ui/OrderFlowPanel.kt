@@ -231,14 +231,45 @@ private fun FlowControls.panelQuery(frame: Timeframe, menu: FlowIndicatorMenu?, 
     return query(frame).copy(period = frame, pine = if (timed && indicators && menu != null) menu.request else FlowPineRequest())
 }
 
-// A dedicated desktop tab keeps a single tape across chart switches, fullscreen and reparenting.
-// The collector belongs to the workspace. Only the mounted panel reads its high-frequency updates.
+// Host subscriptions above chart cells so switching tabs or reparenting a chart
+// never starts a second history request. Do not read the live frames in the parent.
 @Composable
-internal fun rememberWorkspaceTape(
-    plugin: BrokerPlugin, source: MarketDataSource, instrument: Instrument, frame: Timeframe, tab: OrderFlowWorkspace,
-): State<FlowView> {
-    val settings by tab.menu.controller.settings.collectAsState()
-    return rememberFlowView(plugin, source, instrument, tab.controls.panelQuery(frame, tab.menu, settings.indicators.isNotEmpty()))
+internal fun rememberWorkspaceTapes(
+    plugin: BrokerPlugin, source: MarketDataSource,
+    panes: Map<OrderFlowWorkspace, Pair<Instrument, Timeframe>>,
+): Map<Pair<OrderFlowWorkspace, Instrument>, State<FlowView>> {
+    val result = mutableMapOf<Pair<OrderFlowWorkspace, Instrument>, State<FlowView>>()
+    for ((spec, group) in panes.keys.groupBy { panes.getValue(it).first }) {
+        key(plugin, source, spec.symbol, spec.executionSymbol) {
+            val requests = group.associateWith { tab ->
+                key(tab) {
+                    val settings by tab.menu.controller.settings.collectAsState()
+                    tab.controls.panelQuery(panes.getValue(tab).second, tab.menu, settings.indicators.isNotEmpty())
+                }
+            }
+            val latest by rememberUpdatedState(requests.values.toSet())
+            val views = remember {
+                source.splitFlowViews(spec.symbol, latest, snapshotFlow { latest }).onStart {
+                    source.prepareChartTape(plugin)
+                }
+            }
+            val frames = views.collectAsState(emptyMap())
+            for ((tab, request) in requests) {
+                result[tab to spec] = remember(request, frames) {
+                    val empty = FlowView(request)
+                    derivedStateOf { frames.value[request] ?: empty }
+                }
+            }
+        }
+    }
+    return result
+}
+
+private fun MarketDataSource.prepareChartTape(plugin: BrokerPlugin) {
+    if (this is SharedTradeFeed) {
+        val broker = plugin.descriptor
+        persistTape("${broker.id}|${broker.environment}|${broker.name}")
+    }
 }
 
 @Composable
@@ -251,10 +282,7 @@ private fun rememberFlowView(
         // and headless quote subscriptions must never wait for a disk lookup.
         val views = remember {
             source.flowViews(instrument.symbol, query, snapshotFlow { current }).onStart {
-                if (source is SharedTradeFeed) {
-                    val broker = plugin.descriptor
-                    source.persistTape("${broker.id}|${broker.environment}|${broker.name}")
-                }
+                source.prepareChartTape(plugin)
             }
         }
         views.collectAsState(remember { FlowView(query) })

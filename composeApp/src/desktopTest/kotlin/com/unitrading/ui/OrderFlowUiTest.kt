@@ -30,7 +30,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import org.junit.Test
 import java.io.File
 import javax.imageio.ImageIO
@@ -513,6 +516,100 @@ class OrderFlowUiTest {
             assertTrue(prefs.value.axisForLayout("main").bidAskLines)
         }
 
+    private fun ComposeUiTest.split(layout: String) {
+        onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
+        onNodeWithTag("chart-layout-$layout").performScrollTo().performClick()
+    }
+
+    @Test fun newFlowCellsCloneTheRootOnceAndReopenWithIndependentToolsOnOneTape() =
+        runDesktopComposeUiTest(width = 1860, height = 1080) {
+            val spec = source.instruments.first()
+            val watched = CopyOnWriteArrayList<String?>()
+            val broker = plugin(MutableStateFlow(snapshot(spec))) { watched += it }
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+            installTwo(runtime, flowToolsId("main","main"))
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(1860.dp, 1080.dp)) { TradingScreen(runtime) }
+            } }
+            onNodeWithTag("rail-order-flow").performClick()
+            loaded("flow-bubble-delta-minimize")
+            onNodeWithTag("flow-bubble-delta-minimize").performClick()
+            loaded("flow-bubble-delta-collapsed")
+            split("TWO_COLUMNS")
+            loaded("pane-order-flow-split1")
+            val prefs = runtime.chartPreferences.preferences
+            waitUntil(timeoutMillis = 10_000) { prefs.value.chartOrderFlows.size == 2 }
+            val initial = prefs.value.chartOrderFlows.getValue("main")
+            assertEquals(initial, prefs.value.chartOrderFlows["split1"])
+            onAllNodesWithTag("flow-bubble-delta-collapsed").assertCountEquals(2)
+            val root = runtime.indicatorsForChart(flowToolsId("main","main"))
+            val second = runtime.indicatorsForChart(flowToolsId("split1","split1"))
+            assertEquals(root.settings.value, second.settings.value)
+            kotlin.test.assertNotSame(root.settings.value.indicators[1], second.settings.value.indicators[1])
+            kotlinx.coroutines.runBlocking { second.apply(com.unitrading.app.IndicatorSettings()) }
+            onNodeWithTag("pane-order-flow-split1").performTouchInput { click() }
+            onAllNodesWithTag("flow-tab-FOOTPRINT")[1].performScrollTo().performClick()
+            loaded("orderflow-footprint-bars")
+            waitUntil(timeoutMillis = 10_000) { prefs.value.chartOrderFlows["split1"] != initial }
+            val edited = prefs.value.chartOrderFlows.getValue("split1")
+            assertEquals(initial, prefs.value.chartOrderFlows["main"])
+            split("THREE_COLUMNS")
+            loaded("pane-order-flow-split2")
+            waitUntil(timeoutMillis = 10_000) { prefs.value.chartOrderFlows["split2"] == initial }
+            assertEquals(edited, prefs.value.chartOrderFlows["split1"])
+            assertEquals(root.settings.value, runtime.indicatorsForChart(flowToolsId("split2","split2")).settings.value)
+            split("SINGLE")
+            loaded("flow-bubble-plot")
+            split("FOUR_GRID")
+            loaded("pane-order-flow-split3")
+            waitUntil(timeoutMillis = 10_000) { prefs.value.chartOrderFlows["split3"] == initial }
+            assertEquals(edited, prefs.value.chartOrderFlows["split1"])
+            assertTrue(second.settings.value.indicators.isEmpty())
+            assertEquals(listOf(spec.symbol), watched.toList())
+            val saved = prefs.value.chartOrderFlows
+            runOnIdle { runtime.reloadChartWorkspace(false) }
+            loaded("pane-order-flow-split3")
+            loaded("orderflow-footprint-bars")
+            onAllNodesWithTag("flow-bubble-delta-collapsed").assertCountEquals(3)
+            assertEquals(saved, runtime.chartPreferences.preferences.value.chartOrderFlows)
+            assertTrue(runtime.indicatorsForChart(flowToolsId("split1","split1")).settings.value.indicators.isEmpty())
+        }
+
+    @Test fun ordinaryStudiesCopyFoldsAndSizesOnlyOnFirstSplit() =
+        runDesktopComposeUiTest(width = 1680, height = 1000) {
+            val runtime = workspaceWithOrders()
+            installTwo(runtime, "main")
+            kotlinx.coroutines.runBlocking {
+                runtime.chartPreferences.setIndicatorPaneFractions(mapOf("rsi1" to .18f, "rsi2" to .21f))
+                runtime.chartPreferences.setChartLegendCollapsed("main", true)
+                runtime.chartPreferences.setChartIndicatorListCollapsed("main", true)
+            }
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(1680.dp, 1000.dp)) { TradingScreen(runtime) }
+            } }
+            loaded("chart-study-rsi1-minimize")
+            onNodeWithTag("chart-study-rsi1-minimize").performClick()
+            split("TWO_COLUMNS")
+            loaded("split-cell-split1")
+            val prefs = runtime.chartPreferences.preferences
+            waitUntil(timeoutMillis = 10_000) { "rsi1" in prefs.value.studyPanesFor("split1").folded }
+            assertEquals(.21f, prefs.value.studyPanesFor("split1").fractions["rsi2"])
+            assertEquals(true, prefs.value.chartLegendCollapsed["split1"])
+            assertEquals(true, prefs.value.chartIndicatorListCollapsed["split1"])
+            onAllNodesWithTag("chart-study-rsi1-collapsed").assertCountEquals(2)
+            onAllNodesWithTag("chart-study-rsi1-minimize")[1].performClick()
+            waitUntil(timeoutMillis = 10_000) { "rsi1" !in prefs.value.studyPanesFor("split1").folded }
+            assertTrue("rsi1" in prefs.value.studyPanesFor("main").folded)
+            split("SINGLE")
+            split("THREE_COLUMNS")
+            loaded("split-cell-split2")
+            onAllNodesWithTag("chart-study-rsi1-collapsed").assertCountEquals(2)
+            runOnIdle { runtime.reloadChartWorkspace(false) }
+            loaded("split-cell-split2")
+            onAllNodesWithTag("chart-study-rsi1-collapsed").assertCountEquals(2)
+            assertTrue("rsi1" !in runtime.chartPreferences.preferences.value.studyPanesFor("split1").folded)
+        }
+
     @Test fun railTogglesOnlySelectedCellAndPlusKeepsTheSplit() =
         runDesktopComposeUiTest(width = 1800, height = 1000) {
             val spec = source.instruments.first()
@@ -940,6 +1037,41 @@ class OrderFlowUiTest {
         assertTrue(off.feeds.isEmpty() && off.pineTape == null)
     }
 
+
+    @Test fun lateSplitFiltersBranchFromTheCurrentTapeAndApplyCorrectionsOnlyOnce() = kotlinx.coroutines.runBlocking {
+        val events = Channel<TradeBatch>(Channel.UNLIMITED)
+        val requests = Channel<Set<FlowQuery>>(Channel.UNLIMITED)
+        val frames = Channel<Map<FlowQuery, FlowView>>(Channel.UNLIMITED)
+        val feed = object : MarketDataSource {
+            override val provider = MarketProvider.TRADOVATE
+            override fun trades(symbol: String) = events.receiveAsFlow()
+        }
+        val contract = TradeContract(MarketSession(feed.provider), mes, CmeElectronicSession(at, at + 10_000))
+        val a = FlowQuery(Timeframe.M1)
+        val b = a.copy(period = Timeframe.M5, minPrint = 40)
+        val large = TapePrint(1, MarketTrade(at + 100, 550_025, 41, Side.BUY))
+        val early = TapePrint(2, MarketTrade(at, 550_000, 12, Side.SELL))
+        val job = launch {
+            feed.splitFlowViews(mes.symbol, setOf(a), requests.receiveAsFlow()).collect { frames.send(it) }
+        }
+        suspend fun next() = kotlinx.coroutines.withTimeout(5000) { frames.receive() }
+        try {
+            events.send(TradeBatch(contract, TapeStatus.LIVE, added = listOf(large,early)))
+            assertEquals(53L, next().getValue(a).analysis.totalVolume)
+            requests.send(setOf(a,b))
+            val fork = next()
+            assertEquals(listOf(large), fork.getValue(b).tape)
+            assertEquals(2, fork.getValue(a).tape.size)
+            assertEquals(53L, fork.getValue(b).candles.single().volume)
+            events.send(TradeBatch(contract, TapeStatus.LIVE, reset = false, removed = listOf(early)))
+            val corrected = next()
+            for (query in listOf(a,b)) assertEquals(41L, corrected.getValue(query).analysis.totalVolume)
+            requests.send(setOf(b))
+            assertEquals(setOf(b), next().keys)
+            events.send(TradeBatch(null, TapeStatus.DISCONNECTED))
+            assertEquals(0, next().getValue(b).prints)
+        } finally { job.cancel() }
+    }
 
     @Test fun backfillFiltersAndSessionResetUseOneConsistentTape() {
         val model = FlowAccumulator()

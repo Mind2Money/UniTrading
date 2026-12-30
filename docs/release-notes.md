@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 首次分屏时，新图格复制第一屏的图表或订单流模式、指标参数、图例、副图高度和折叠状态。之后各屏可独立修改，重新打开已保存布局时按各屏的记录恢复。同一合约的订单流图格共用逐笔行情。
 - 桌面「复制」改为独立标签页。可搜索复制组，按合约对照目标持仓、实际持仓和止损覆盖，查看额度、执行统计并导出筛选后的本组日志。关闭标签页后，运行中的组会继续复制。复制仍在测试中，请勿使用实盘账户。
 - 从标签栏「＋」新建订单流时，直接在新图表中加载订单流，沿用图表工具栏、绘图栏、分屏、交易区和拆窗操作。右侧的「订单流」仍只切换当前图格。
 
@@ -16,6 +17,7 @@
 
 ## English
 
+- New split panes start with the first pane’s chart or order flow mode, indicator inputs, legend, study heights and collapsed studies. Edit each pane independently and reopen saved layouts with those edits intact. Order flow panes for the same contract share one trade feed.
 - Desktop Copy opens in its own tab. Search groups, compare target positions, actual positions and stop coverage by contract, inspect limits and execution metrics, and export filtered group activity. Closing the tab keeps active groups running. Copy is in testing. Please use demo accounts only.
 - The desktop tab bar’s + menu now opens order flow in a new chart workspace with the usual toolbar, drawing tools, split layouts, trade panel and window controls. The side rail still switches only the selected pane.
 

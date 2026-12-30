@@ -21,6 +21,13 @@ final class Tab {
         return (to.equals("main")?"split":to+"s")+id.substring(prefix.length());
     return null;
  }
+ static String toolCell(String id,String src,String dst){
+    if(!id.startsWith("orderflow-"))return cell(id,src,dst);
+    String raw=id.substring("orderflow-".length()).split("-",2)[0];
+    if(!id.equals("orderflow-"+raw+"-"+raw))return null;
+    String next=cell(raw,src,dst);
+    return next==null?null:"orderflow-"+next+"-"+next;
+ }
  static String file(String key,String src,String dst){
     if(key.equals("indicators-v1.json")||key.equals("chart-object-layers-v1.json")||key.equals("chart-drawings-v1.json")||key.startsWith("chart-drawing-image-"))
         return !src.equals("main")?null:dst.equals("main")?key:scoped(dst,key);
@@ -28,13 +35,13 @@ final class Tab {
     int i=key.indexOf('-',6);
     String id=new String(HexFormat.of().parseHex(key.substring(6,i)),UTF_8);
     String name=key.substring(i+1);
-    String target=cell(id,src,dst);
+    String target=toolCell(id,src,dst);
     if(target==null){
         for(String prefix:List.of("drawing-sync-layout-","drawing-chart-")){
             if(!id.startsWith(prefix))continue;
             int dash=id.lastIndexOf('-');
             if(dash<=prefix.length())continue;
-            String sub=cell(id.substring(prefix.length(),dash),src,dst);
+            String sub=toolCell(id.substring(prefix.length(),dash),src,dst);
             if(sub!=null)target=prefix+sub+id.substring(dash);
         }
     }
@@ -178,7 +185,11 @@ final class Tab {
         if(name!=null)result.put(name,v);
         else if(k.matches("(chart-drawing-tools|indicator-library|market-watch|theme|chart-templates)-v1.json"))result.put(k,v);
     });
-    for(String k:"workspaceLayouts workspaceSelections workspaceRatios workspaceSync chartLegendCollapsed chartIndicatorListCollapsed indicatorPaneFractions chartSessions chartStyles chartRangeTicks drawingLayoutEpochs".split(" "))maps(a,b,src,dst,k);
+    for(String k:"workspaceLayouts workspaceSelections workspaceRatios workspaceSync chartLegendCollapsed chartIndicatorListCollapsed indicatorPaneFractions chartStudyPanes chartOrderFlows chartMargins chartSessions chartStyles chartRangeTicks drawingLayoutEpochs".split(" "))maps(a,b,src,dst,k);
+    var flowTabs=new ArrayList<>(array(b.get("orderFlowWorkspaces")));
+    flowTabs.removeIf(v->v.equals(val(dst)));
+    if(array(a.get("orderFlowWorkspaces")).contains(val(src)))flowTabs.add(val(dst));
+    if(flowTabs.isEmpty())b.remove("orderFlowWorkspaces");else b.put("orderFlowWorkspaces",new JsonArray(flowTabs));
     for(String k:"favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed".split(" "))
         if(a.containsKey(k))b.put(k,a.get(k));
     installDisplay(a,src,b,dst);
