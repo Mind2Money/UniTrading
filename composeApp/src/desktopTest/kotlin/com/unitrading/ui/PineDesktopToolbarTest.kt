@@ -108,17 +108,17 @@ class PineDesktopToolbarTest {
                 assertEquals(saved, runtime.chartPreferences.preferences.value.favorites)
                 onNodeWithTag("chart-new-workspace").performClick()
                 onNodeWithTag("workspace-order-flow").performScrollTo().performClick()
-                waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("flow-toolbar").fetchSemanticsNodes().isNotEmpty() }
+                waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("pane-order-flow-c1").fetchSemanticsNodes().isNotEmpty() }
                 for (w in listOf(1393, 1280, 1100, 960, 2240)) {
                     resize(w)
                     if (onAllNodesWithTag("chart-tools-more").fetchSemanticsNodes().isNotEmpty()) {
                         whole("chart-tools-more")
                     } else {
                         whole("chart-indicators")
-                        whole("flow-expand")
+                        whole("chart-fullscreen")
                     }
                 }
-                onNodeWithTag("close-workspace-order-flow").performClick()
+                onNodeWithTag("close-workspace-c1").performClick()
                 whole("interval-inline-240")
             }
             assertTrue(broker.placed.isEmpty())

@@ -313,6 +313,9 @@ class OrderFlowUiTest {
             loaded("orderflow-footprint-bars")
             onNodeWithTag("flow-tab-BUBBLES").performScrollTo().performClick()
             loaded("flow-bubble-plot")
+            // With the details list open at this width, statistics start collapsed.
+            onNodeWithTag("flow-bubble-stats-toggle").performClick()
+            loaded("flow-bubble-summary")
             onNodeWithTag("flow-bubble-overlap").assertDoesNotExist()
             onNodeWithTag("flow-settings").performClick()
             onNodeWithTag("flow-settings-display").performClick()
@@ -321,7 +324,7 @@ class OrderFlowUiTest {
             loaded("flow-bubble-overlap")
             val plot = onNodeWithTag("flow-bubble-plot")
             val center = Offset((bounds("flow-bubble-plot").width - 68f) / 2f - 104f,
-                (bounds("flow-bubble-plot").height - 24f) / 2f)
+                bounds("flow-bubble-plot").height / 2f)
             // Neither the start nor the end of this minute is a separate trade target.
             plot.performTouchInput { click(Offset(30f, center.y)) }
             onNodeWithTag("flow-bubble-detail").assertDoesNotExist()
@@ -481,6 +484,7 @@ class OrderFlowUiTest {
         }
         press("chart-new-workspace")
         press("workspace-order-flow")
+        if (!touch) loaded("order-flow-panel")
     }
 
     @Test fun rightPaneChangesOnlyItsPriceModeUntilAppliedToAll() =
@@ -540,8 +544,8 @@ class OrderFlowUiTest {
             onNodeWithTag("pane-order-flow-split1").performTouchInput { click() }
             rail.assertIsOn()
             openFlowTab()
-            loaded("workspace-tab-order-flow")
-            onNodeWithTag("close-workspace-order-flow").performClick()
+            loaded("workspace-flow-c1")
+            onNodeWithTag("close-workspace-c1").performClick()
             onNodeWithTag("pane-order-flow-split1").assertIsDisplayed()
             onAllNodesWithTag("drawing-toolbar", true).assertCountEquals(1)
             rail.assertIsOn().performClick()
@@ -550,6 +554,51 @@ class OrderFlowUiTest {
             onNodeWithTag("chart-view-main").assertIsDisplayed()
             onNodeWithTag("order-flow-panel").assertDoesNotExist()
             assertEquals(panels, runtime.desktopLayout.preferences.value)
+        }
+
+    @Test fun titleBarCanSwitchBetweenChartCopyAndOrderFlowWithoutReplacingTheChart() =
+        runDesktopComposeUiTest(width = 1600, height = 1000) {
+            val spec = source.instruments.first()
+            val broker = plugin(MutableStateFlow(snapshot(spec)))
+            val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+            val slot = DesktopTitleBarSlot()
+            val dock = CopyDock(rail = { open, toggle -> CopyRailButton(open, 0, false, toggle) }, panel = {})
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f), LocalDesktopTitleBarSlot provides slot,
+                    LocalCopyDock provides dock) {
+                    androidx.compose.foundation.layout.Column {
+                        Box(Modifier.requiredSize(1600.dp, 40.dp)) {
+                            val tabs = slot.tabs ?: return@Box
+                            TradingTheme {
+                                WorkspaceTabStrip(tabs.tabs, tabs.selected, slot::select, slot::detach, slot::close, slot::reorder,
+                                    Modifier, canDetach = tabs.canDetach, touchSized = tabs.touchSized, onAdd = slot::add,
+                                    canAdd = tabs.canAdd, titleBarStyle = true, launcher = tabs.launcher)
+                            }
+                        }
+                        TradingScreen(runtime)
+                    }
+                }
+            }
+            openFlowTab()
+            onNodeWithTag("workspace-flow-c1", useUnmergedTree = true).assertTextEquals("订单流")
+            onNodeWithTag("workspace-symbol-c1", useUnmergedTree = true).assertTextEquals(spec.symbol)
+            onNodeWithTag("workspace-price-c1", useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag("detach-workspace-c1").assertIsDisplayed()
+            onNodeWithTag("rail-copy").performScrollTo().performClick()
+            onNodeWithTag("copy-warning-continue").performClick()
+            onNodeWithTag("workspace-tab-copy").assertIsSelected()
+            onNodeWithTag("workspace-tab-main").performClick()
+            onNodeWithTag("desktop-chart").assertIsDisplayed()
+            onNodeWithTag("workspace-tab-c1").performClick()
+            loaded("flow-bubble-plot")
+            onNodeWithTag("workspace-tab-copy").performClick()
+            onNodeWithTag("close-workspace-copy").performClick()
+            onNodeWithTag("workspace-tab-c1").assertIsSelected()
+            onNodeWithTag("workspace-tab-copy").assertDoesNotExist()
+            loaded("flow-bubble-plot")
+            onNodeWithTag("close-workspace-c1").performClick()
+            onNodeWithTag("desktop-chart").assertIsDisplayed()
+            assertEquals(listOf("main"), slot.tabs?.tabs?.map { it.id })
         }
 
     @Test fun independentOrderFlowTabKeepsWorkspaceAndTapeAcrossSwitches() = runDesktopComposeUiTest(width = 1600, height = 1000) {
@@ -576,17 +625,20 @@ class OrderFlowUiTest {
         openFlowTab()
         onNodeWithTag("rail-order-flow").assertIsOn()
         loaded("flow-bubble-plot")
-        assertEquals(bounds("desktop-chart-area"), bounds("order-flow-panel"))
-        assertTrue(bounds("order-flow-panel").width > originalChart.width)
-        onNodeWithTag("workspace-tab-order-flow").assertIsDisplayed()
-        onNodeWithTag("flow-toolbar").assertIsDisplayed()
+        assertEquals(originalChart, bounds("desktop-chart-area"))
+        assertEquals(bounds("pane-order-flow-c1"), bounds("order-flow-panel"))
+        onAllNodesWithTag("drawing-toolbar", true).assertCountEquals(1)
+        onNodeWithTag("workspace-tab-c1").assertIsDisplayed()
+        onNodeWithTag("flow-toolbar").assertDoesNotExist()
+        onNodeWithTag("chart-layout-menu").assertIsDisplayed()
+        onNodeWithTag("new-order-flow").assertDoesNotExist()
         onNodeWithTag("chart-indicators").assertIsDisplayed()
         onNodeWithTag("flow-indicators").assertDoesNotExist()
         onNodeWithTag("flow-bubble-profile").assertIsDisplayed()
         onNodeWithTag("flow-bubble-delta").assertIsDisplayed()
         onNodeWithTag("resize-order-flow").assertDoesNotExist()
-        onNodeWithTag("desktop-order").assertDoesNotExist()
-        onNodeWithTag("desktop-sidebar").assertDoesNotExist()
+        otherPanels.forEach { (tag, original) -> assertEquals(original, bounds(tag)) }
+        assertTrue(bounds("flow-status-bar").bottom <= bounds("desktop-terminal").top)
         assertTrue(bounds("flow-bubble-plot").bottom <= bounds("flow-bubble-delta").top + 1f)
         capture("tab-bubbles")
         onNodeWithTag("flow-tab-FOOTPRINT").performScrollTo().performClick()
@@ -596,12 +648,12 @@ class OrderFlowUiTest {
         onNodeWithTag("rail-order-flow").assertIsOff()
         assertEquals(originalChart, bounds("desktop-chart"))
         otherPanels.forEach { (tag, original) -> assertEquals(original, bounds(tag)) }
-        onNodeWithTag("workspace-tab-order-flow").performClick()
+        onNodeWithTag("workspace-tab-c1").performClick()
         onNodeWithTag("flow-tab-FOOTPRINT").assertIsSelected()
         assertEquals(listOf(spec.symbol), watched.toList())
-        onNodeWithTag("close-workspace-order-flow").performClick()
+        onNodeWithTag("close-workspace-c1").performClick()
         onNodeWithTag("order-flow-panel").assertDoesNotExist()
-        onNodeWithTag("workspace-tab-order-flow").assertDoesNotExist()
+        onNodeWithTag("workspace-tab-c1").assertDoesNotExist()
         assertEquals(originalChart, bounds("desktop-chart"))
         waitUntil(timeoutMillis = 15_000L) { watched.isNotEmpty() && watched.last() == null }
         assertEquals(before, runtime.desktopLayout.preferences.value)
@@ -619,11 +671,11 @@ class OrderFlowUiTest {
         openFlowTab()
         loaded("flow-bubble-plot")
         val normal = bounds("order-flow-panel")
-        onNodeWithTag("flow-expand").performClick()
+        onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
         onNodeWithTag("desktop-panel-rail").assertDoesNotExist()
         assertTrue(bounds("order-flow-panel").width > normal.width)
         capture("tab-focus")
-        onNodeWithTag("flow-expand").performClick()
+        onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
         assertEquals(normal, bounds("order-flow-panel"))
         onNodeWithTag("chart-layers").performClick()
         onNodeWithText("下方 Delta 副图").performClick()
@@ -646,17 +698,19 @@ class OrderFlowUiTest {
         val terminalHeight = bounds("desktop-terminal").height
         openFlowTab()
         loaded("flow-bubble-plot")
-        onNodeWithTag("desktop-sidebar").assertDoesNotExist()
+        assertEquals(originalSidebar, bounds("desktop-sidebar"))
         onNodeWithTag("desktop-order").assertDoesNotExist()
-        onNodeWithTag("rail-terminal").assertIsOff()
+        onNodeWithTag("rail-terminal").assertIsOn()
         onNodeWithTag("rail-order-flow").assertIsOn()
         capture("tab-narrow")
         onNodeWithTag("rail-market").performScrollTo().performClick()
-        onNodeWithTag("desktop-sidebar").assertIsDisplayed()
+        onNodeWithTag("desktop-sidebar").assertDoesNotExist()
+        onNodeWithTag("rail-market").performScrollTo().performClick()
         onNodeWithTag("rail-terminal").performScrollTo().performClick()
-        onNodeWithTag("rail-terminal").assertIsOn()
-        assertEquals(bounds("desktop-chart-area"), bounds("order-flow-panel"))
-        onNodeWithTag("close-workspace-order-flow").performClick()
+        onNodeWithTag("rail-terminal").assertIsOff()
+        onNodeWithTag("rail-terminal").performScrollTo().performClick()
+        assertEquals(bounds("pane-order-flow-c1"), bounds("order-flow-panel"))
+        onNodeWithTag("close-workspace-c1").performClick()
         assertEquals(originalSidebar, bounds("desktop-sidebar"))
         assertEquals(terminalHeight, bounds("desktop-terminal").height)
         assertEquals(preferred, runtime.desktopLayout.preferences.value)
@@ -1303,12 +1357,12 @@ class OrderFlowUiTest {
         waitForIdle()
         openFlowTab()
         loaded("flow-bubble-plot")
-        onNodeWithTag("rail-order").performClick()
+        onNodeWithTag("rail-order").assertIsOn()
         loaded("flow-trades")
         assertTrue(lines().contains("${spec.symbol} 预览"), lines())
         pick(other)
         tabSymbol("main", spec.symbol)
-        tabSymbol("order-flow", other.symbol)
+        tabSymbol("c1", other.symbol)
         loaded("flow-trades")
         assertTrue(lines().contains("${other.symbol} 预览") && !lines().contains(spec.symbol), lines())
         assertTrue(onAllNodes(hasAnyAncestor(hasTestTag("desktop-order")) and
@@ -1349,15 +1403,15 @@ class OrderFlowUiTest {
         val reverse = fill.copy(id = "viaMain", side = Side.SELL, entryPrice = price + 13, stopLoss = null)
         state.value = empty.copy(positions = listOf(reverse))
         waitUntil(timeoutMillis = 6500) { mainHasPosition() }
-        onNodeWithTag("workspace-tab-order-flow").performClick()
+        onNodeWithTag("workspace-tab-c1").performClick()
         loaded("flow-trades")
         assertTrue(lines().contains("${other.symbol} 持仓 ${other.formatPrice(price + 13)}"), lines())
         pick(spec)
         assertTrue(!lines().contains("持仓") && !lines().contains(other.symbol), lines())
         tabSymbol("main", other.symbol)
         onNodeWithTag("workspace-tab-main").performClick()
-        onNodeWithTag("workspace-tab-order-flow").performClick()
-        tabSymbol("order-flow", spec.symbol)
+        onNodeWithTag("workspace-tab-c1").performClick()
+        tabSymbol("c1", spec.symbol)
         pick(other)
         loaded("flow-trades")
         assertTrue(lines().contains("${other.symbol} 持仓"), lines())
@@ -1404,7 +1458,8 @@ class OrderFlowUiTest {
             loaded("flow-template-apply-ES 37")
             capture("flow-local-templates")
             onNodeWithTag("flow-template-close").performClick()
-            onNodeWithTag("new-order-flow").performClick()
+            openFlowTab()
+            loaded("workspace-flow-c2")
             loaded("flow-bubble-plot")
             openSettings()
             onNodeWithTag("flow-bubble-min").performClick()
@@ -1502,9 +1557,9 @@ class OrderFlowUiTest {
             openFlowTab()
             loaded("flow-bubble-plot")
             val plot = onNodeWithTag("flow-bubble-plot")
-            val controller = runtime.drawingsForChart("orderflow-main")
+            val controller = runtime.drawingsForChart(flowToolsId("c1", "c1"))
             fun choose(name: String) {
-                onNode(hasTestTag("drawing-group-ANNOTATION-menu") and hasAnyAncestor(hasTestTag("flow-drawing-toolbar")), true)
+                onNode(hasTestTag("drawing-group-ANNOTATION-menu") and hasAnyAncestor(hasTestTag("drawing-toolbar")), true)
                     .performClick()
                 onNodeWithTag("drawing-tool-$name").performScrollTo().performClick()
             }
@@ -1555,9 +1610,9 @@ class OrderFlowUiTest {
             plot.performMouseInput { rightClick(Offset(width * .33f, height * y)) }
             loaded("desktop-plot-menu")
         }
-        val controller = runtime.drawingsForChart("orderflow-main")
+        val controller = runtime.drawingsForChart(flowToolsId("c1", "c1"))
         assertTrue(controller.symbol == source.instruments.first().symbol)
-        onNodeWithTag("flow-drawing-toolbar", true).assertIsDisplayed()
+        onNodeWithTag("drawing-toolbar", true).assertIsDisplayed()
         menu()
         listOf("plot-review-one", "plot-review-candles", "plot-review-day").forEach {
             onNodeWithTag(it).assertDoesNotExist()
@@ -1568,7 +1623,7 @@ class OrderFlowUiTest {
         onNodeWithTag("move-stop-to-entry").assertExists()
         onNodeWithTag("plot-reset").performScrollTo().performClick()
         fun chooseTool(name: String) {
-            onNode(hasTestTag("drawing-group-TREND-menu") and hasAnyAncestor(hasTestTag("flow-drawing-toolbar")),true).performClick()
+            onNode(hasTestTag("drawing-group-TREND-menu") and hasAnyAncestor(hasTestTag("drawing-toolbar")),true).performClick()
             onNodeWithTag("drawing-tool-$name").performScrollTo().performClick()
         }
         chooseTool("HORIZONTAL_LINE")
@@ -1587,10 +1642,11 @@ class OrderFlowUiTest {
             assertEquals(original, controller.drawings.single())
         }
         chooseTool("TREND_LINE")
+        // Use clear chart space below the open-position and order lines on the shared desktop layout.
         plot.performMouseInput {
-            click(Offset(width * .25f, height * .22f))
-            moveTo(Offset(width * .64f, height * .45f))
-            click(Offset(width * .64f, height * .45f))
+            click(Offset(width * .25f, height * .54f))
+            moveTo(Offset(width * .64f, height * .72f))
+            click(Offset(width * .64f, height * .72f))
         }
         waitForIdle()
         assertEquals(2, controller.drawings.size)
@@ -1917,11 +1973,11 @@ class OrderFlowUiTest {
 
     @Test fun independentStudyControlsAndWindowMode() = runDesktopComposeUiTest(width=1680,height=1070) {
         val runtime = workspaceWithOrders()
-        installTwo(runtime, "orderflow-main")
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1680.dp, 1070.dp)) { TradingScreen(runtime) }
         } }
         openFlowTab()
+        installTwo(runtime, flowToolsId("c1", "c1"))
         loaded("flow-study-rsi1-minimize")
         loaded("flow-study-rsi2-minimize")
         val price = "flow-bubble-plot"
@@ -1946,15 +2002,15 @@ class OrderFlowUiTest {
         onNodeWithTag("flow-study-rsi2-maximize").performClick()
         loaded("flow-study-rsi1-collapsed")
         loaded("$cvd-collapsed")
-        onNodeWithTag("flow-expand").performClick()
+        onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
         onNodeWithTag("desktop-panel-rail").assertDoesNotExist()
         onNodeWithTag("desktop-terminal").assertDoesNotExist()
-        onNodeWithTag("flow-toolbar").assertIsDisplayed()
+        onNodeWithTag("chart-toolbar", true).assertIsDisplayed()
         loaded("flow-study-rsi1-collapsed")
         loaded("$cvd-collapsed")
         assertTrue(bounds(price).width > before.width)
         capture("flow-studies-fullscreen")
-        onNodeWithTag("flow-expand").performClick()
+        onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
         onNodeWithTag("flow-study-rsi1-minimize").performClick()
         onNodeWithTag("$delta-minimize").performClick()
         loaded("$delta-collapsed")
@@ -1984,7 +2040,7 @@ class OrderFlowUiTest {
         onNodeWithTag("chart-layers").performClick()
         revealStudyActions("flow-study-rsi1")
         onNodeWithTag("flow-study-rsi1-delete").performClick()
-        waitUntil(timeoutMillis = 6000L) { runtime.indicatorsForChart("orderflow-main").settings.value.indicators.size == 2 }
+        waitUntil(timeoutMillis = 6000L) { runtime.indicatorsForChart(flowToolsId("c1", "c1")).settings.value.indicators.size == 2 }
         revealStudyActions("flow-study-rsi2")
         onNodeWithTag("flow-study-rsi2-maximize").assertIsDisplayed()
         onNodeWithTag("flow-tab-FOOTPRINT").performClick()
@@ -2004,11 +2060,11 @@ class OrderFlowUiTest {
         val other = source.instruments[1]
         val tape = MutableStateFlow(snapshot(spec))
         val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin(tape))).apply { paused.value = true }
-        installTwo(runtime,"orderflow-main")
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1680.dp, 1010.dp)) { TradingScreen(runtime) }
         } }
         openFlowTab()
+        installTwo(runtime, flowToolsId("c1", "c1"))
         loaded("flow-study-rsi1-minimize")
         onNodeWithTag("flow-bubble-cvd-minimize").performClick()
         loaded("flow-bubble-cvd-divider")
@@ -2019,40 +2075,41 @@ class OrderFlowUiTest {
             it.config.getOrNull(FlowTradeHandles)?.containsKey("draft") == true
         }
         assertTrue(hasDraft())
-        onNodeWithTag("new-order-flow").performMouseInput { click() }
-        loaded("workspace-tab-order-flow-2")
+        openFlowTab()
+        loaded("workspace-tab-c2")
         loaded("flow-bubble-cvd-plot")
-        onNodeWithTag("workspace-symbol-order-flow-2",true).assertTextEquals(spec.symbol)
+        onNodeWithTag("workspace-symbol-c2",true).assertTextEquals(spec.symbol)
         onNodeWithTag("flow-study-rsi1-minimize").assertDoesNotExist()
-        onNodeWithTag("desktop-order").assertDoesNotExist()
+        onNodeWithTag("desktop-order").assertIsDisplayed()
         assertTrue(!hasDraft())
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-${other.symbol}").performClick()
         tape.value = snapshot(other)
         loaded("flow-bubble-plot")
-        onNodeWithTag("workspace-symbol-order-flow",true).assertTextEquals(spec.symbol)
-        onNodeWithTag("workspace-symbol-order-flow-2",true).assertTextEquals(other.symbol)
+        onNodeWithTag("workspace-symbol-c1",true).assertTextEquals(spec.symbol)
+        onNodeWithTag("workspace-symbol-c2",true).assertTextEquals(other.symbol)
         onNodeWithTag("flow-tab-DELTA").performClick()
         loaded("flow-cvd-plot")
-        onNodeWithTag("new-order-flow").performClick()
-        loaded("workspace-tab-order-flow-3")
-        onNodeWithTag("workspace-symbol-order-flow-3",true).assertTextEquals(other.symbol)
+        openFlowTab()
+        loaded("workspace-tab-c3")
+        onNodeWithTag("workspace-symbol-c3",true).assertTextEquals(other.symbol)
         loaded("flow-bubble-plot")
         capture("flow-multiple-tabs")
-        onNodeWithTag("workspace-tab-order-flow").performClick()
+        onNodeWithTag("workspace-tab-c1").performClick()
         tape.value = snapshot(spec)
         loaded("flow-bubble-cvd-collapsed")
         loaded("flow-study-rsi1-minimize")
         loaded("desktop-order")
         loaded("flow-line-handles")
         assertTrue(hasDraft())
-        onNodeWithTag("close-workspace-order-flow-3").performClick()
+        onNodeWithTag("close-workspace-c3").performClick()
         assertTrue(hasDraft())
-        onNodeWithTag("close-workspace-order-flow").performClick()
+        onNodeWithTag("close-workspace-c1").performClick()
         tape.value = snapshot(other)
+        onNodeWithTag("workspace-tab-c2").performClick()
         loaded("flow-cvd-plot")
-        onNodeWithTag("desktop-order").assertDoesNotExist()
-        onNodeWithTag("close-workspace-order-flow-2").performClick()
+        onNodeWithTag("desktop-order").assertIsDisplayed()
+        onNodeWithTag("close-workspace-c2").performClick()
         onNodeWithTag("order-flow-panel").assertDoesNotExist()
         onNodeWithTag("workspace-symbol-main",true).assertTextEquals(spec.symbol)
     }
@@ -2220,8 +2277,8 @@ class OrderFlowUiTest {
         } }
         openFlowTab()
         loaded("flow-bubble-plot")
-        onNodeWithTag("flow-expand").performClick()
-        onNodeWithText("退出全屏").assertIsDisplayed()
+        onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
+        onNodeWithTag("fullscreen-chart-workspace").assertIsDisplayed()
         onNodeWithTag("flow-bubble-cvd-plot").assertIsDisplayed()
         onNodeWithTag("flow-bubble-plot").performMouseInput { rightClick(Offset(width*.34f, height*.68f)) }
         onNodeWithTag("plot-menu-BUY-LIMIT").performScrollTo().performClick()
@@ -2231,9 +2288,9 @@ class OrderFlowUiTest {
         assertTrue(floating.left > panel.left && floating.right < panel.right && floating.top > panel.top && floating.bottom < panel.bottom)
         onNodeWithTag("desktop-panel-rail").assertDoesNotExist()
         capture("flow-fullscreen-ticket")
-        onNodeWithTag("flow-expand").performClick()
+        onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
         loaded("desktop-panel-rail")
-        onNodeWithTag("desktop-order").assertDoesNotExist()
+        onNodeWithTag("desktop-order").assertIsDisplayed()
     }
 }
 

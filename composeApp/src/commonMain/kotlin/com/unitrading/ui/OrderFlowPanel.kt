@@ -226,27 +226,27 @@ private fun <T> Pick(tag: String, value: T, items: List<T>, label: (T) -> String
     }
 }
 
+private fun FlowControls.panelQuery(frame: Timeframe, menu: FlowIndicatorMenu?, indicators: Boolean): FlowQuery {
+    val timed = tab != FlowTool.PROFILE && tab != FlowTool.TAPE
+    return query(frame).copy(period = frame, pine = if (timed && indicators && menu != null) menu.request else FlowPineRequest())
+}
+
+// A dedicated desktop tab keeps a single tape across chart switches, fullscreen and reparenting.
+// The collector belongs to the workspace. Only the mounted panel reads its high-frequency updates.
 @Composable
-internal fun OrderFlowPanel(
-    plugin: BrokerPlugin,
-    instrument: Instrument,
-    timeframe: Timeframe,
-    modifier: Modifier = Modifier,
-    indicators: IndicatorController? = null,
-    workspace: OrderFlowWorkspace? = null,
-    onNewTab: (() -> Unit)? = null,
-    onClose: () -> Unit,
-) {
-    val source = plugin.marketData ?: return
-    val controls = workspace?.controls ?: remember(source) { FlowControls() }
-    val menu = workspace?.menu ?: remember(indicators) { indicators?.let(::FlowIndicatorMenu) }
-    val timed = controls.tab != FlowTool.PROFILE && controls.tab != FlowTool.TAPE
-    val configs = indicators?.settings?.collectAsState()?.value?.indicators.orEmpty()
-    val period = if (workspace != null && !workspace.id.isFlowTab()) timeframe else controls.period ?: timeframe
-    val query = controls.query(period).copy(period = period, pine = if (timed && configs.isNotEmpty() && menu != null)
-        menu.request else FlowPineRequest())
+internal fun rememberWorkspaceTape(
+    plugin: BrokerPlugin, source: MarketDataSource, instrument: Instrument, frame: Timeframe, tab: OrderFlowWorkspace,
+): State<FlowView> {
+    val settings by tab.menu.controller.settings.collectAsState()
+    return rememberFlowView(plugin, source, instrument, tab.controls.panelQuery(frame, tab.menu, settings.indicators.isNotEmpty()))
+}
+
+@Composable
+private fun rememberFlowView(
+    plugin: BrokerPlugin, source: MarketDataSource, instrument: Instrument, query: FlowQuery,
+): State<FlowView> {
     val current by rememberUpdatedState(query)
-    key(source, instrument.symbol, instrument.executionSymbol) {
+    return key(source, instrument.symbol, instrument.executionSymbol) {
         // Opt in only on opening a real order-flow view. Login, the ordinary chart
         // and headless quote subscriptions must never wait for a disk lookup.
         val views = remember {
@@ -257,7 +257,31 @@ internal fun OrderFlowPanel(
                 }
             }
         }
-        val data by views.collectAsState(remember { FlowView(query) })
+        views.collectAsState(remember { FlowView(query) })
+    }
+}
+
+@Composable
+internal fun OrderFlowPanel(
+    plugin: BrokerPlugin,
+    instrument: Instrument,
+    timeframe: Timeframe,
+    modifier: Modifier = Modifier,
+    indicators: IndicatorController? = null,
+    workspace: OrderFlowWorkspace? = null,
+    onNewTab: (() -> Unit)? = null,
+    hostedView: State<FlowView>? = null,
+    onClose: () -> Unit,
+) {
+    val source = plugin.marketData ?: return
+    val controls = workspace?.controls ?: remember(source) { FlowControls() }
+    val menu = workspace?.menu ?: remember(indicators) { indicators?.let(::FlowIndicatorMenu) }
+    val timed = controls.tab != FlowTool.PROFILE && controls.tab != FlowTool.TAPE
+    val configs = indicators?.settings?.collectAsState()?.value?.indicators.orEmpty()
+    val period = if (workspace != null && !workspace.id.isFlowTab()) timeframe else controls.period ?: timeframe
+    val query = controls.panelQuery(period, menu, configs.isNotEmpty())
+    key(source, instrument.symbol, instrument.executionSymbol) {
+        val data by (hostedView ?: rememberFlowView(plugin, source, instrument, query))
         // A paused display must not carry any rows across a reconnect, contract change or session boundary.
         val contract = data.frame.contract
         LaunchedEffect(contract) { controls.frozen = null }

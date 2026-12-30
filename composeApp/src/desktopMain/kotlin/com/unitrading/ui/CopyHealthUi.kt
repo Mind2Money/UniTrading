@@ -17,7 +17,7 @@ private fun String?.orDash() = this ?: "—"
 private fun Long?.ms() = this?.let { "${it}ms" }.orDash()
 private fun Double?.ticks() = this?.let { String.format(java.util.Locale.ROOT, "%.2f", it) }.orDash()
 private fun CopyQuality.rate() = success?.let { String.format(java.util.Locale.ROOT, "%.1f%%", it) }.orDash()
-private fun CopyOperation.label(t: CopyWords) = when (this) {
+internal fun CopyOperation.label(t: CopyWords) = when (this) {
     CopyOperation.OPEN -> t("开仓", "Open")
     CopyOperation.ADD -> t("加仓", "Add")
     CopyOperation.REDUCE -> t("减仓", "Reduce")
@@ -48,11 +48,11 @@ private fun QualityLine(title: String, rows: List<CopyEvent>) {
 }
 
 @Composable
-internal fun CopyHealthHeader(view: CopyView, g: CopyGroup) {
+internal fun CopyHealthHeader(view: CopyView, g: CopyGroup, initiallyExpanded: Boolean = false) {
     val t = copyWords()
     val c = TradingColors
     val type = MaterialTheme.typography
-    var expanded by remember(g.id) { mutableStateOf(false) }
+    var expanded by remember(g.id) { mutableStateOf(initiallyExpanded) }
     val running = view.runningFollowers[g.id].orEmpty()
     val today = LocalDate.now()
     val events = remember(view.events, g.id, today) {

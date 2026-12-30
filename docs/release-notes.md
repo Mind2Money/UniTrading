@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 桌面「复制」改为独立标签页。可搜索复制组，按合约对照目标持仓、实际持仓和止损覆盖，查看额度、执行统计并导出筛选后的本组日志。关闭标签页后，运行中的组会继续复制。复制仍在测试中，请勿使用实盘账户。
+- 从标签栏「＋」新建订单流时，直接在新图表中加载订单流，沿用图表工具栏、绘图栏、分屏、交易区和拆窗操作。右侧的「订单流」仍只切换当前图格。
+
 - 修复桌面复制交易在 TDV（含 FundedNext）主账户撤单后仍提示有在途委托的问题。核对撤单、成交与仓位后自动清除对应提示。回报不全时显示待核对的委托编号，支持同步账户后重试。暂停的组仍需手动恢复。
 - 桌面复制交易运行中按合约核对主从净仓。主账户空仓后，自动平掉跟随账户已确认的残仓，保留主账户入场挂单。子账户从第三方独立开仓也会自动平仓，包括复制范围外的合约。同合约同方向仅减掉超出复制目标的手数，核对后继续复制。请使用专用模拟账户。
 - 复制倍数最低为 1，原有低倍数配置需要手动修改。批量平仓默认跳过已暂停账户，可勾选仅本次纳入。改量后的额度按回报核对，实盘余额变化后的可新增量与总额度分开显示。额度缓存损坏时保留复制组和风控互斥。
@@ -9,9 +12,12 @@
 - 桌面复制交易在减仓被明确拒绝后保留已有持仓的保护与平仓管理，不重复提交同一目标。平仓回执不明且无法确认成交归属时暂停核对。主动暂停的账户不跟随任何交易操作。
 - 断线后可对照最近持仓与当前挂单、保护和新见成交，核对后手动恢复。不会自动补跟旧仓。复制组支持设置开仓延迟和报价偏离上限，默认为 2000 毫秒和 4 跳。登录内排队的平仓、撤单与止损操作优先。
 - 刷新额度保留手动上限。可查看 Mini 和 Micro 的限制账户、券商与本地额度。拒单按原因处理，避免无关缓存失效。
-- 复制面板增加持仓偏差、止损覆盖、耗时统计和分级提醒。日志可按账户、合约、日期和成交编号筛选，默认在本机保留 30 天内最近 5000 条。可在设置中导出结构化 CSV。复制交易仍处于测试期，请仅使用模拟账户。
+- 复制标签页增加持仓偏差、止损覆盖、耗时统计和分级提醒。日志可按账户、合约、日期和成交编号筛选，默认在本机保留 30 天内最近 5000 条。可在设置中导出结构化 CSV。复制交易仍处于测试期，请仅使用模拟账户。
 
 ## English
+
+- Desktop Copy opens in its own tab. Search groups, compare target positions, actual positions and stop coverage by contract, inspect limits and execution metrics, and export filtered group activity. Closing the tab keeps active groups running. Copy is in testing. Please use demo accounts only.
+- The desktop tab bar’s + menu now opens order flow in a new chart workspace with the usual toolbar, drawing tools, split layouts, trade panel and window controls. The side rail still switches only the selected pane.
 
 - Fixed a stale desktop Copy warning after a leader canceled a TDV order, including on FundedNext. The warning clears when the cancellation, fills and positions agree. Incomplete reports show the affected order ID so you can sync the account and retry. Paused groups still require manual resumption.
 - While desktop Copy is running, verified residual follower positions are closed per contract after the leader is flat. Leader entry orders remain in place. Independent positions opened elsewhere also close automatically, including contracts outside the selected pairs. For same-direction additions only excess size above the copy target is reduced. Copying continues after verification. Use dedicated simulated accounts.

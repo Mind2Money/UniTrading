@@ -147,6 +147,8 @@ data class ChartPreferences(
     val selectedWorkspace: String = "main",
     /** Visual order of all workspaces, including the main and temporarily detached tabs. */
     val workspaceOrder: List<String> = emptyList(),
+    // Desktop workspaces created with order flow in their first cell.
+    val orderFlowWorkspaces: Set<String> = emptySet(),
     /** Drawing generations distinguish a new workspace from a closed workspace whose visible id was reused. */
     val drawingLayoutEpochs: Map<String, Long> = emptyMap(),
     /** The desktop chart is locked: the mouse wheel moves it through time instead of zooming. */
@@ -248,6 +250,9 @@ data class ChartPreferences(
         require(lastSymbols.all { (broker, symbol) -> broker.isNotBlank() && symbol.isNotBlank() && symbol.length <= 64 }) { "上次图表品种无效" }
         require(workspaceOrder.size <= MAX_EXTRA_CHARTS + 1 && workspaceOrder.distinct().size == workspaceOrder.size &&
             workspaceOrder.all { it.isNotBlank() && it.length <= 16 }) { "图表窗口顺序无效" }
+        require(orderFlowWorkspaces.size <= MAX_EXTRA_CHARTS && orderFlowWorkspaces.all { it.isNotBlank() && it.length <= 16 }) {
+            "订单流窗口设置无效"
+        }
         require(workspaceSync.size <= MAX_EXTRA_CHARTS + 1 && workspaceSync.keys.all { it.isNotBlank() && it.length <= 16 }) {
             "图表同步设置无效"
         }
@@ -535,12 +540,14 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     /** Persists each tab's layout and subcharts without replacing unrelated preferences. */
     suspend fun setWorkspaces(broker: String, layouts: Map<String, String>, ratios: Map<String, Map<String, Float>>,
         cells: List<Triple<String, String, Timeframe>>, selections: Map<String, String>, detached: Set<String>, selected: String,
-        order: List<String>, synchronization: Map<String, ChartSyncSettings>? = null): Boolean = saveMutex.withLock {
+        order: List<String>, synchronization: Map<String, ChartSyncSettings>? = null,
+        orderFlow: Set<String>? = null): Boolean = saveMutex.withLock {
         val current = preferences.value
         val known = current.workspaceCells.associateBy { it.id }
         val nextCells = cells.map { (id, symbol, frame) -> SavedChart(id, known[id]?.symbols.orEmpty() + (broker to symbol), frame.seconds) }
         val next = current.copy(workspaceLayouts = layouts, workspaceRatios = ratios, workspaceCells = nextCells, workspaceSelections = selections,
             detachedWorkspaces = detached, selectedWorkspace = selected, workspaceOrder = order,
+            orderFlowWorkspaces = (orderFlow ?: current.orderFlowWorkspaces).intersect(order.toSet()),
             workspaceSync = synchronization ?: current.workspaceSync)
         next == current || persist(next)
     }

@@ -167,8 +167,10 @@ class DesktopAccountPickerTest {
         onNodeWithTag("copy-pick-g0").assertDoesNotExist()
         onNodeWithTag("copy-pick-g1").assertIsDisplayed().performClick()
         onNodeWithTag("copy-current-g1").assertIsDisplayed()
+        onNodeWithTag("quick-account-picker").assertDoesNotExist()
+        onNodeWithTag("workspace-tab-copy").assertIsDisplayed()
+        onNodeWithTag("close-workspace-copy").performClick()
         onNodeWithTag("quick-account-picker").assertTextContains(firms[1]).assertTextContains("50K 考试")
-        onNodeWithTag("copy-close").performClick()
         onNodeWithTag("rail-copy").performScrollTo().performClick()
         onNodeWithTag("copy-leader-chooser").assertDoesNotExist()
         onNodeWithTag("copy-current-g1").assertIsDisplayed()
@@ -179,7 +181,9 @@ class DesktopAccountPickerTest {
             onNodeWithTag("copy-select-g$index").performScrollTo().performClick()
             onNodeWithTag("copy-switch-g$index").performScrollTo().performClick()
             onNodeWithTag("copy-current-g$index").assertIsDisplayed().assertHasNoClickAction()
+            onNodeWithTag("workspace-tab-main").performClick()
             onNodeWithTag("quick-account-picker").assertTextContains(firms[index]).assertTextContains("50K 考试")
+            onNodeWithTag("workspace-tab-copy").performClick()
             waitUntil(timeoutMillis = 5000) { runtime.savedLogins.selectedAccount(all[index].descriptor.id) == "200" }
             onNodeWithTag("desktop-copy").assertIsDisplayed()
         }

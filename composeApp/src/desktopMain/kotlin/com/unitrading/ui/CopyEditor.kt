@@ -305,7 +305,7 @@ private fun CopyAccountField(tag: String, account: CopyAccount?, choices: List<C
 }
 
 @Composable
-private fun CopyMenuSearch(tag: String, query: String, hint: String, change: (String) -> Unit) {
+internal fun CopyMenuSearch(tag: String, query: String, hint: String, change: (String) -> Unit) {
     val c = TradingColors
     Row(Modifier.fillMaxWidth().padding(4.dp).background(alertFill, MaterialTheme.shapes.small)
         .heightIn(min = 36.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,

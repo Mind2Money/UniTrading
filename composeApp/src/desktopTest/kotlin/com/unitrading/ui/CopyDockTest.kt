@@ -151,7 +151,7 @@ class CopyDockTest {
             runOnIdle { assertEquals(0, toggles) }
         }
 
-    @Test fun copyAndAlertsShareTheRightDockWithIndependentWidths() =
+    @Test fun copyUsesTheWorkspaceAndPreservesTheAlertsWidth() =
         runDesktopComposeUiTest(width = 1440, height = 920) {
             render()
             assertNotSame(AppIcons.Link, AppIcons.CopyTrading)
@@ -167,9 +167,9 @@ class CopyDockTest {
             val panel = bounds("desktop-copy")
             assertEquals(rail.left, panel.right, 1f)
             assertEquals(rail.height, panel.height, 1f)
-            assertTrue(panel.left >= bounds("desktop-order").right)
-            onNodeWithTag("resize-sidebar").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(460f) }
-            assertEquals(460f, bounds("desktop-copy").width, 1f)
+            assertEquals(0f, panel.left, 1f)
+            onNodeWithTag("desktop-order").assertDoesNotExist()
+            onNodeWithTag("resize-sidebar").assertDoesNotExist()
             onNodeWithTag("open-alerts").performClick()
             onNodeWithTag("desktop-copy").assertDoesNotExist()
             assertEquals(380f, bounds("alerts").width, 1f)
@@ -177,10 +177,10 @@ class CopyDockTest {
             assertEquals(315f, bounds("alerts").width, 1f)
             openCopy()
             onNodeWithTag("alerts").assertDoesNotExist()
-            assertEquals(460f, bounds("desktop-copy").width, 1f)
+            assertEquals(panel.width, bounds("desktop-copy").width, 1f)
             onNodeWithTag("close-copy").performClick()
             onNodeWithTag("desktop-market").assertIsDisplayed()
-            val resized = saved.copy(copyWidth = 460f, alertsWidth = 315f)
+            val resized = saved.copy(alertsWidth = 315f)
             assertEquals(resized, controller.preferences.value)
             waitUntil(timeoutMillis = 5000) { DesktopLayoutController(store).preferences.value == resized }
             openCopy()
@@ -203,7 +203,7 @@ class CopyDockTest {
             assertEquals(saved, controller.preferences.value)
         }
 
-    @Test fun narrowOverlayLeavesTheRailAndSettingsReachable() =
+    @Test fun narrowCopyPageLeavesTheRailAndSettingsReachable() =
         runDesktopComposeUiTest(width = 800, height = 592) {
             render()
             onNodeWithTag("open-settings").assertIsDisplayed()
@@ -212,7 +212,7 @@ class CopyDockTest {
             openCopy()
             onNodeWithTag("desktop-sidebar").assertDoesNotExist()
             assertEquals(bounds("desktop-panel-rail").left, bounds("desktop-copy").right, 1f)
-            assertTrue(bounds("desktop-chart").width >= 320f)
+            onNodeWithTag("desktop-chart").assertDoesNotExist()
             onNodeWithTag("open-settings").assertIsDisplayed()
             assertEquals(settings, bounds("open-settings"))
             onNodeWithTag("rail-copy").performClick()

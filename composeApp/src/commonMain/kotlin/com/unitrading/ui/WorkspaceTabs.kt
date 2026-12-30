@@ -53,10 +53,12 @@ import kotlin.math.roundToInt
 
 internal const val FLOW_TAB = "order-flow"
 internal const val NEW_FLOW_TAB = "new-order-flow"
+internal const val COPY_TAB = "copy"
 internal fun String.isFlowTab() = this == FLOW_TAB || startsWith("$FLOW_TAB-")
 internal const val COMMUNITY_TAB = "community"
 
-internal data class WorkspaceTabData(val id: String, val symbol: String, val price: String, val change: String, val direction: Int)
+internal data class WorkspaceTabData(val id: String, val symbol: String, val price: String, val change: String, val direction: Int,
+    val orderFlow: Boolean = false)
 
 internal data class DesktopTitleTabs(
     val tabs: List<WorkspaceTabData>, val selected: String, val canDetach: Boolean, val touchSized: Boolean, val canAdd: Boolean = true,
@@ -178,9 +180,10 @@ internal fun WorkspaceTabStrip(
     val language = LocalLanguage.current
     val detach by rememberUpdatedState(onDetach)
     val reorder by rememberUpdatedState(onReorder)
-    // Flow tabs detach independently and do not participate in chart reordering.
+    // Only legacy and tablet flow views are virtual. Desktop flow workspaces reorder like charts.
     val flows = tabs.filter { it.id.isFlowTab() }
-    val charts = tabs.filterNot { it.id.isFlowTab() }
+    val copy = tabs.firstOrNull { it.id == COPY_TAB }
+    val charts = tabs.filterNot { it.id.isFlowTab() || it.id == COPY_TAB }
     val currentTabs by rememberUpdatedState(charts)
     val colors = MaterialTheme.colorScheme
     val palette = TradingColors
@@ -196,7 +199,8 @@ internal fun WorkspaceTabStrip(
     val showChange = windowWidth == null || windowWidth >= 1240.dp
     val scrollOnSwipe = touchSized && scroll.maxValue > 0
     val selectedTab = remember { BringIntoViewRequester() }
-    if (touchSized || flows.isNotEmpty()) {
+    val trackSelection = touchSized || flows.isNotEmpty() || copy != null || charts.any { it.orderFlow }
+    if (trackSelection) {
         // Keep the active tab visible on rotation or closing a tab to its left. Quote ticks
         // and manual scrolling must not snap the strip back to the current workspace.
         LaunchedEffect(selected, tabs.size, scroll.viewportSize, windowWidth) {
@@ -215,7 +219,7 @@ internal fun WorkspaceTabStrip(
             }
         }
     }
-    fun Modifier.activeTab(active: Boolean): Modifier = if (!touchSized && flows.isEmpty()) this else
+    fun Modifier.activeTab(active: Boolean): Modifier = if (!trackSelection) this else
         semantics { this.selected = active }.then(if (active) Modifier.bringIntoViewRequester(selectedTab) else Modifier)
     val placements = remember { mutableMapOf<String, LayoutCoordinates>() }
     var viewport by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -296,16 +300,24 @@ internal fun WorkspaceTabStrip(
                         }.takeIf { index < charts.lastIndex },
                     )
                 }.padding(start = 8.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                val flowInk = if (active) colors.primary else colors.onSurfaceVariant
+                if (tab.orderFlow) {
+                    Icon(WorkspaceIcons.orderFlow, null, Modifier.size(17.dp), tint = flowInk)
+                    Spacer(Modifier.width(6.dp))
+                    Text("订单流", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = flowInk,
+                        modifier = Modifier.testTag("workspace-flow-${tab.id}"))
+                    Spacer(Modifier.width(6.dp))
+                }
                 androidx.compose.material3.Text(tab.symbol, Modifier.widthIn(max = 80.dp).testTag("workspace-symbol-${tab.id}"), maxLines = 1,
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (active && !titleBarStyle) colors.onSecondaryContainer else colors.onSurfaceVariant)
-                if (showPrice) {
+                    color = if (tab.orderFlow) flowInk else if (active && !titleBarStyle) colors.onSecondaryContainer else colors.onSurfaceVariant)
+                if (showPrice && !tab.orderFlow) {
                     Spacer(Modifier.width(5.dp))
                     Text(tab.price, Modifier.widthIn(max = 82.dp).testTag("workspace-price-${tab.id}"), maxLines = 1,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
                 }
-                if (showChange) {
+                if (showChange && !tab.orderFlow) {
                     Spacer(Modifier.width(5.dp))
                     val arrow = when { tab.direction > 0 -> "▲ "; tab.direction < 0 -> "▼ "; else -> "" }
                     Text(arrow + tab.change, Modifier.widthIn(max = 70.dp).testTag("workspace-change-${tab.id}"), maxLines = 1,
@@ -384,6 +396,24 @@ internal fun WorkspaceTabStrip(
             }
         }
         // Virtual tabs never participate in chart ordering, persistence or limits.
+        if (copy != null) {
+            val active = selected == COPY_TAB
+            val ink = if (active) colors.primary else colors.onSurfaceVariant
+            Row(Modifier.height(if (titleBarStyle) 40.dp else 32.dp).activeTab(active)
+                .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
+                .background(if (active) colors.surface else colors.surfaceContainerHigh).menuFeedback(enabled = !active)
+                .clickable { onSelect(COPY_TAB) }.testTag("workspace-tab-copy")
+                .padding(start = 13.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(AppIcons.CopyTrading, null, Modifier.size(17.dp), tint = ink)
+                Text(reviewText("复制", "Copy"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink)
+                if (copy.direction != 0) StatusDot(if (copy.direction < 0) palette.Loss else palette.UpText, size = 7.dp)
+                IconButton({ onClose(COPY_TAB) }, Modifier.size(if (touchSized) 40.dp else 25.dp)
+                    .testTag("close-workspace-copy")) {
+                    Icon(AppIcons.Close, reviewText("关闭复制标签页", "Close Copy tab"), Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                }
+            }
+        }
         if (communityOpen) {
             val active = selected == COMMUNITY_TAB
             val ink = if (active) colors.primary else colors.onSurfaceVariant

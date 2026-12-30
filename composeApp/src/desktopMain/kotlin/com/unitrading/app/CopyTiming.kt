@@ -1,6 +1,7 @@
 package com.unitrading.app
 
 import com.unitrading.broker.Execution
+import com.unitrading.broker.Instrument
 import java.math.BigDecimal
 import java.math.MathContext
 import java.time.Instant
@@ -24,11 +25,13 @@ internal data class CopyReceipt(
     val quantity: Long? = null,
     val masterTime: Long? = null,
     val childTime: Long? = null,
+    // Formatted at receipt time with the follower's own price scale. Older journal rows have no fill price.
+    val fillPrice: String? = null,
 )
 
 internal class CopyTiming(
     private val trigger: CopyTrigger?,
-    private val tick: Long,
+    private val destination: Instrument,
     private val basis: BigDecimal?,
     private val onReceipt: (CopyReceipt) -> Unit,
     private val action: CopyOperation,
@@ -64,12 +67,12 @@ internal class CopyTiming(
         val seen = trigger?.seen
         val latency = if (seen != null) "${ms(observed - seen)}ms" else "未知"
         val drift = basis?.let {
-            (fill.price.toBigDecimal() - it).divide(tick.toBigDecimal(), MathContext.DECIMAL64).toDouble() * fill.side.direction
+            (fill.price.toBigDecimal() - it).divide(destination.tickSize.toBigDecimal(), MathContext.DECIMAL64).toDouble() * fill.side.direction
         }
         onReceipt(CopyReceipt(masterId.orEmpty(), fill.id, fill.orderId, cumulative, requested,
             seen?.let { ms(observed - it) }, ms(queued - started), ms(dispatched - queued),
             ms(acknowledged - dispatched), ms(observed - acknowledged), drift, action, sources,
-            fill.lotsHundredths, trigger?.fill?.timeMs, fill.timeMs))
+            fill.lotsHundredths, trigger?.fill?.timeMs, fill.timeMs, destination.formatPrice(fill.price)))
         return "复制耗时 · $label ${cumulative / 100}/${requested / 100} 张 · 主成交 ${trigger?.fill?.id} ${broker(trigger?.fill?.timeMs)}" +
             " · 本机首见 ${seen?.let(::local) ?: "未知"} · 入队 ${local(queued)} · 提交通道 ${local(dispatched)}" +
             " · 受理回报 ${local(acknowledged)} · 跟随成交 ${fill.orderId}/${fill.id} ${broker(fill.timeMs)}" +

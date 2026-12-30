@@ -629,7 +629,7 @@ internal class CopyLink(
         val growing = action == CopyOperation.OPEN || action == CopyOperation.ADD
         val basis = if (growing) growth.average() else trigger?.fill?.price?.toBigDecimal()
             ?.movePointRight(plan.dest.priceDecimals - plan.source.priceDecimals)
-        return CopyTiming(trigger, plan.dest.tickSize, basis, onReceipt, action,
+        return CopyTiming(trigger, plan.dest, basis, onReceipt, action,
             if (growing) growth.fillIds() else listOfNotNull(trigger?.fill?.id))
     }
 

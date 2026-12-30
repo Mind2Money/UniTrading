@@ -1,6 +1,10 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.*
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import com.unitrading.app.UiLanguage
 import com.unitrading.app.CopyEvent
 import kotlinx.coroutines.*
@@ -16,7 +20,7 @@ import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> List<CopyEvent>)? = null,
-                                  choose: (String) -> File? = ::chooseCopyLog) {
+                                  compact: Boolean = false, choose: (String) -> File? = ::chooseCopyLog) {
     val english = LocalLanguage.current == UiLanguage.ENGLISH
     val title = if (english) "Export copy trading log" else "导出复制日志"
     val hint = if (english) "CSV · Retained local events · Includes account and order IDs"
@@ -24,8 +28,8 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> 
     var status by remember(english) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    SettingsRow(title, status ?: hint, AppIcons.Download, COPY_EXPORT_TAG, {
-        if (busy) return@SettingsRow
+    fun export() {
+        if (busy) return
         busy = true
         scope.launch {
             try {
@@ -52,7 +56,18 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> 
                 status = if (english) "Export failed. Check the folder and disk space." else "导出失败，请检查目录权限和磁盘空间"
             } finally { busy = false }
         }
-    }, enabled = !busy)
+    }
+    if (compact) {
+        TextButton(::export, Modifier.testTag("copy-group-export"), enabled = !busy) {
+            Text(if (english) "Export CSV" else "导出 CSV")
+        }
+        status?.let { result ->
+            TradingFormDialog(onDismissRequest = { status = null }, title = { Text(title) },
+                text = { Text(result) }, confirmButton = {
+                    DialogActionButton({ status = null }) { Text(if (english) "Close" else "关闭") }
+                })
+        }
+    } else SettingsRow(title, status ?: hint, AppIcons.Download, COPY_EXPORT_TAG, ::export, enabled = !busy)
 }
 
 private fun chooseCopyLog(title: String): File? {
@@ -84,7 +99,7 @@ private fun csvMessage(event: String): String {
 internal fun exportCopyEvents(file: File, records: List<CopyEvent>) {
     writeCopyCsv(file) { out ->
         out.write("\uFEFFsequence,local_time,event,kind,group_id,broker,account,contract,master_fill,child_fill,order_id," +
-            "filled_lots,requested_lots,latency_ms,quota_ms,queue_ms,ack_ms,fill_ms,adverse_ticks,channel,action,skip_reason,master_fill_ids,fill_quantity\r\n")
+            "filled_lots,requested_lots,latency_ms,quota_ms,queue_ms,ack_ms,fill_ms,adverse_ticks,channel,action,skip_reason,master_fill_ids,fill_quantity,fill_price\r\n")
         records.asReversed().forEachIndexed { index, e ->
             val r = e.receipt
             val prefix = timestamp.find(e.line)
@@ -96,7 +111,8 @@ internal fun exportCopyEvents(file: File, records: List<CopyEvent>) {
                 "," + numbers.joinToString(",") { it?.toString().orEmpty() } + "," +
                 listOf(e.channel, e.action?.name, e.reason?.name, e.sources.joinToString(" ")).joinToString(",") {
                     "\"" + csvMessage(it.orEmpty()) + "\""
-                } + "," + r?.quantity?.div(100)?.toString().orEmpty() + "\r\n")
+                } + "," + r?.quantity?.div(100)?.toString().orEmpty() +
+                ",\"" + csvMessage(r?.fillPrice.orEmpty()) + "\"\r\n")
         }
     }
 }

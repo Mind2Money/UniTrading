@@ -20,9 +20,11 @@ class CopyActivityTest {
         try {
             val file = directory.resolve("copy.csv")
             exportCopyEvents(file, listOf(skip, first.copy(account = CopyAccount("tdv", "=malicious"),
-                group = "token=private_value", message = "desk, A")))
+                group = "token=private_value", message = "desk, A", receipt = fill.copy(fillPrice = "21846.25"))))
             val csv = file.readText()
             assertContains(csv, "master_fill,child_fill,order_id")
+            assertContains(csv, "fill_quantity,fill_price")
+            assertContains(csv, "\"21846.25\"")
             assertContains(csv, "\"desk, A\"")
             assertContains(csv, "\"'=malicious\"")
             assertFalse("private_value" in csv)
