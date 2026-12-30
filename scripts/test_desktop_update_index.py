@@ -35,6 +35,20 @@ class DesktopIndexTest(unittest.TestCase):
                     self.assertEqual(source.read("UniTrading/" + entry["path"]), data)
                     self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
 
+    def test_mac_packages_keep_distinct_architectures_and_executable_launchers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for arch in ('arm64', 'x64'):
+                path = Path(folder, f'UniTrading-2.2.0-macos-{arch}.zip')
+                launcher = zipfile.ZipInfo('UniTrading.app/Contents/MacOS/UniTrading')
+                launcher.create_system = 3
+                launcher.external_attr = (stat.S_IFREG | 0o755) << 16
+                with zipfile.ZipFile(path, 'w') as archive:
+                    archive.writestr(launcher, arch.encode())
+                make_index(path)
+                meta = json.loads(Path(str(path) + '.index.json').read_bytes())
+                self.assertEqual(path.name, meta['archive'])
+                self.assertTrue(meta['files'][0]['executable'])
+
     def test_bundle_must_have_a_real_executable_and_safe_paths(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "UniTrading-1.2.3-macos-arm64.zip")

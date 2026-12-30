@@ -2,6 +2,15 @@
 
 ## 简体中文
 
+## English
+
+# v2.2.0
+
+## 简体中文
+
+- macOS 分别提供 Apple 芯片（arm64）和 Intel（x64）版本。应用内更新按运行架构匹配安装包。两个版本均采用本地签名，未经 Apple 公证。
+- iOS 提供包含小组件的未签名 IPA，安装前须为主应用和小组件分别签名。
+
 - 普通图表和订单流新增「文本框」与「锚定文字」。可拖出框宽或拖动右侧方块调整宽度，文字自动换行。锚定文字随窗口大小调整位置，平移、缩放 K 线时保持原位。
 - 文字、文本框和锚定文字支持 Enter 换行、Ctrl+Enter 或单击框外保存、Esc 取消。绘图文字和模板可设置字体及段落对齐方式。
 - 在「子账户风控 → 手数与品种限制」中，可将最大持仓硬冻结到下一交易日或下周一。到期前无法更改或清空上限，仍可减仓、平仓、撤单和修改禁用品种。此限制仅在本机生效。
@@ -57,6 +66,8 @@
 
 ## English
 
+- Separate macOS downloads are available for Apple silicon (arm64) and Intel (x64). In-app updates match the running architecture. Both builds are ad hoc signed and have not been notarized by Apple.
+- The iOS IPA is unsigned. Sign both the app and its widget extension before installation.
 - Charts and order flow now offer Text box and Anchored text. Drag to set the width or resize with the right handle. Text wraps automatically. Anchored text stays in place while you pan or zoom and adapts when the pane is resized.
 - In Text, Text box and Anchored text, use Enter for a new line, Ctrl+Enter or a click outside to save, and Esc to cancel. Drawing labels and templates now support font and paragraph alignment choices.
 - In subaccount risk settings, hard freeze the maximum position until the next trading day or Monday. The cap stays in place after it unlocks. You can still reduce or close positions, cancel orders and edit blocked symbols. The limit applies on this device only.

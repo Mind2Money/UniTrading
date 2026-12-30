@@ -24,10 +24,10 @@ def sha256(stream):
 
 
 def make_index(archive):
-    match = re.fullmatch(r'UniTrading-(\d+\.\d+\.\d+)-(windows-x64|macos-arm64)\.zip', archive.name)
+    match = re.fullmatch(r'UniTrading-(\d+\.\d+\.\d+)-(windows-x64|macos-arm64|macos-x64)\.zip', archive.name)
     if not match:
         raise ValueError(f'Unexpected desktop package: {archive.name}')
-    mac = match[2] == 'macos-arm64'
+    mac = match[2].startswith('macos-')
     root = 'UniTrading.app/' if mac else 'UniTrading/'
     seen, files, total = set(), [], 0
     with archive.open('rb') as raw, ZipFile(archive) as pkg:

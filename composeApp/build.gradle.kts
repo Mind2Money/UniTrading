@@ -94,6 +94,7 @@ val buildTradovateLoginHost = tasks.register<Exec>("buildTradovateLoginHost") {
     onlyIf { isWindows || isMac }
     val output = rootProject.file("native-auth/build/1.1.1")
     if (isMac) {
+        inputs.property("macHostArch", System.getProperty("os.arch"))
         inputs.files(rootProject.file("native-auth/TradovateLogin.swift"), rootProject.file("native-auth/build-macos.sh"))
         outputs.file(output.resolve("UniTrading.TradovateLogin"))
         commandLine("bash", rootProject.file("native-auth/build-macos.sh").absolutePath, output.absolutePath)
@@ -227,7 +228,7 @@ compose.desktop {
             appResourcesRootDir.set(layout.buildDirectory.dir("appResources"))
             targetFormats(TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Deb)
             packageName = "UniTrading"
-            packageVersion = "2.1.0"
+            packageVersion = "2.2.0"
             // jlink keeps only listed modules; `suggestRuntimeModules` lists what the jars need beyond the defaults.
             modules("java.instrument", "java.management", "jdk.management", "jdk.unsupported")
             windows { iconFile.set(project.file("icons/unitrading.ico")) }

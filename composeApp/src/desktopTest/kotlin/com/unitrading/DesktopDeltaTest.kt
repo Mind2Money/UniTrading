@@ -139,6 +139,19 @@ class DesktopDeltaTest {
         assertFalse(l.target.resolve("old").exists())
     }
 
+    @Test fun macUpdatesMatchTheRunningArchitecture() {
+        for (cpu in listOf("arm64", "aarch64")) assertEquals("macos-arm64", MacBundle.platform(cpu))
+        for (cpu in listOf("x86_64", "amd64")) assertEquals("macos-x64", MacBundle.platform(cpu))
+        assertNull(MacBundle.platform("i386"))
+        temporary { root ->
+            val layout = UpdateLayout.macBundle(root.resolve("UniTrading.app").path)!!
+            val match = DesktopUpdateTarget(layout).assetName("2.2.0")
+            for (platform in listOf("macos-arm64", "macos-x64", "windows-x64")) {
+                assertEquals(platform == MacBundle.platform(), match.matches("UniTrading-2.2.0-$platform.zip"))
+            }
+        }
+    }
+
     /** CI runs this on the native platform, on disposable copies, without installing or opening a UI. */
     @Test fun verifyNativePackage() {
         val zip = System.getenv("UT_NATIVE_UPDATE_ZIP")?.let(::File) ?: return
