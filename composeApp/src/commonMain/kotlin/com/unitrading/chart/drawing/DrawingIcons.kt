@@ -35,7 +35,9 @@ internal object DrawingIcons {
     val Smile get() = cached("smile", ring(14f, 14f, 10f), "M10.5 11.3V12M17.5 11.3V12M10 16.5Q14 21 18 16.5")
     val Measure get() = cached("measure", "M4 18L18 4Q19 3 20 4L24 8Q25 9 24 10L10 24Q9 25 8 24L4 20Q3 19 4 18ZM8 14L10 16M12 10L15 13M16 6L18 8")
     val Magnet get() = cached("magnet", "M5.5 5H11V15A3 3 0 0 0 17 15V5H22.5V15A8.5 8.5 0 0 1 5.5 15ZM6 10H11M17 10H22")
-    val KeepDrawing get() = cached("keep", "M14 14C11.8 10.8 10.4 8.5 7.8 8.5C4.9 8.5 3 10.9 3 14S4.9 19.5 7.8 19.5C13 19.5 15 8.5 20.2 8.5C23.1 8.5 25 10.9 25 14S23.1 19.5 20.2 19.5C17.6 19.5 16.2 17.2 14 14Z")
+    // One stroke followed by the next. Leave the tip clear of the return arrow at small sizes.
+    val KeepDrawing get() = cached("keep", "M4 19L5.2 14.2L16 3.4Q17 2.4 18 3.4L20.6 6Q21.6 7 20.6 8L9.8 18.8L5 20ZM14.4 5L19 9.6",
+        "M22 13A6.3 6.3 0 1 1 13.6 22M13 25V20.6H17.4")
     val Locked get() = cached("locked", "M8 12H20Q22 12 22 14V22Q22 24 20 24H8Q6 24 6 22V14Q6 12 8 12ZM14 17V19", "M9 12V9A5 5 0 0 1 19 9V12")
     val Unlocked get() = cached("unlocked", "M8 12H20Q22 12 22 14V22Q22 24 20 24H8Q6 24 6 22V14Q6 12 8 12ZM14 17V19", "M9 12V9A5 5 0 0 1 18.8 7.5")
     val Zoom get() = cached("zoom", ring(12f, 12f, 8f), "M18 18L24 24M8.5 12H15.5M12 8.5V15.5")

@@ -114,7 +114,7 @@ internal data class CopyDraft(
 
 @Composable
 internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (CopyDraft) -> Unit,
-                                    cancel: () -> Unit, save: (CopyGroup) -> Unit) {
+                                    cancel: () -> Unit, save: (CopyGroup) -> Unit, wide: Boolean = false) {
     val t = copyWords()
     val c = TradingColors
     val scope = rememberCoroutineScope()
@@ -126,8 +126,20 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
     val choices = view.accounts.filter { it.ready && it.account !in reserved }
     val leader = choices.find { it.account == draft.master }
     val validated = runCatching { draft.group(view, t) }
+    @Composable fun groupName() {
+        AlertInput(if (wide) t("复制组名称", "Group name") else t("组名", "Group name"), "copy-name", draft.name, Modifier.fillMaxWidth(), labelAction = {
+            Text(t("成交复制", "On fill"), Modifier.testTag("copy-fill-only"),
+                style = MaterialTheme.typography.labelLarge, color = c.Accent)
+        }) {
+            if (it.length <= 48) update(draft.copy(name = it))
+        }
+    }
+    @Composable fun masterAccount() {
+        CopyAccountField("copy-master", draft.master, choices.filter { it.account == draft.master || it.account !in used },
+            follower = false) { update(draft.copy(master = it)) }
+    }
     LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("copy-editor"), state = list,
-        contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        contentPadding = PaddingValues(if (wide) 22.dp else 14.dp, 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             if (draft.needsReview) {
                 AlertNote(t("旧规则已停用。启动时选定合约，仅跟随所选合约及同月配对合约的成交。止盈止损跟随主账户价格，请核对手数和止损要求。",
@@ -138,26 +150,30 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            AlertInput(t("组名", "Group name"), "copy-name", draft.name, Modifier.fillMaxWidth(), labelAction = {
-                Text(t("成交复制", "On fill"), Modifier.testTag("copy-fill-only"),
-                    style = MaterialTheme.typography.labelLarge, color = c.Accent)
-            }) {
-                if (it.length <= 48) update(draft.copy(name = it))
-            }
+            if (wide) {
+                CopySettingPair({ groupName() }, {
+                    Text(t("主账户", "Leader"), color = c.Muted, fontSize = 12.sp, lineHeight = 17.sp)
+                    Spacer(Modifier.height(6.dp))
+                    masterAccount()
+                })
+                Spacer(Modifier.height(13.dp))
+                CopySettingScope(view.trialSetups[draft.id], true)
+            } else groupName()
             Spacer(Modifier.height(6.dp))
             Text(t("主账户的入场挂单不会同步。成交后才按净仓跟随，成交价可能不同。",
                 "Working entry orders are not copied. Followers track the leader’s net position after fills. Fill prices may differ."),
                 color = c.Muted, style = MaterialTheme.typography.bodySmall)
         }
         item {
-            DividerLine()
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(t("主账户", "Leader"), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(t("仅跟随同品种、同到期月", "Same product and expiry only"), color = c.Muted,
-                    style = MaterialTheme.typography.bodySmall)
+            if (!wide) {
+                DividerLine()
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("主账户", "Leader"), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(t("仅跟随同品种、同到期月", "Same product and expiry only"), color = c.Muted,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                masterAccount()
             }
-            CopyAccountField("copy-master", draft.master, choices.filter { it.account == draft.master || it.account !in used },
-                follower = false) { update(draft.copy(master = it)) }
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(t("止盈止损", "Targets and stops"), Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyMedium, color = c.Ink)
@@ -188,7 +204,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
             val canSwap = leader != null && !leader.blocked && !leader.conflict &&
                 nextLeader != null && !nextLeader.blocked && (nextLeader.live || !leader.live) &&
                 leg.account !in draft.paused && leg.size.supported
-            CopyLegEditor(leg, i, eligible, leg.account in draft.paused, draft.legs.size > 1,
+            CopyLegEditor(leg, i, eligible, leg.account in draft.paused, draft.legs.size > 1, wide,
                 swap = if (!canSwap) null else ({
                     // Roles change only in the draft. Never transfer an account's ratio/ceiling to its replacement.
                     update(draft.copy(master = leg.account, legs = draft.legs.map {
@@ -229,7 +245,7 @@ internal fun ColumnScope.CopyEditor(draft: CopyDraft, view: CopyView, update: (C
 }
 
 @Composable
-private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, paused: Boolean, removable: Boolean,
+private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, paused: Boolean, removable: Boolean, wide: Boolean,
                           swap: (() -> Unit)?, remove: () -> Unit, change: (CopyLegDraft) -> Unit) {
     val t = copyWords()
     val c = TradingColors
@@ -245,12 +261,24 @@ private fun CopyLegEditor(f: CopyLegDraft, i: Int, choices: List<CopyChoice>, pa
             if (removable) TextButton(remove, Modifier.testTag("$tag-remove").height(28.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp)) { Text(t("移除", "Remove"), color = c.Loss) }
         }
-        CopyAccountField(tag, f.account, choices, follower = true) { change(f.copy(account = it, max = null)) }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            CopySelect(t("手数方式", "Sizing"), "$tag-size", f.size, CopySize.entries.filter { it.supported }, t::size,
-                Modifier.weight(1f)) { if (f.size != it) change(f.copy(size = it, value = "")) }
-            if (f.size == CopySize.RATIO) CopyNumber(t("倍数", "Multiple"), f.value,
-                Modifier.weight(1f), "$tag-value") { change(f.copy(value = it)) }
+        @Composable fun account() {
+            CopyAccountField(tag, f.account, choices, follower = true) { change(f.copy(account = it, max = null)) }
+        }
+        @Composable fun sizing() {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CopySelect(t("手数方式", "Sizing"), "$tag-size", f.size, CopySize.entries.filter { it.supported }, t::size,
+                    Modifier.weight(1f)) { if (f.size != it) change(f.copy(size = it, value = "")) }
+                if (f.size == CopySize.RATIO) CopyNumber(t("倍数", "Multiple"), f.value,
+                    Modifier.weight(1f), "$tag-value") { change(f.copy(value = it)) }
+            }
+        }
+        if (wide) CopySettingPair({
+            Text(t("交易账户", "Trading account"), color = c.Muted, fontSize = 12.sp, lineHeight = 19.sp)
+            Spacer(Modifier.height(6.dp))
+            account()
+        }, { sizing() }) else {
+            account()
+            sizing()
         }
         if (f.size == CopySize.RATIO) Text(t("倍数至少为 1。按主账户净仓乘倍数，向零取整。",
             "Minimum 1×. Multiply the leader’s net position and round toward zero."), color = c.Muted, style = MaterialTheme.typography.bodySmall)

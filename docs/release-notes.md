@@ -3,7 +3,8 @@
 ## 简体中文
 
 - 交易和回放新设快捷键仅支持单键，不能包含 Shift、Alt、Win 或 Ctrl。已保存的组合键可在原动作上继续使用，改绑或删除并保存后无法重新添加。内置快捷键保持不变。
-- 「继续绘图」改用 ∞ 图标。连续绘制时不再反复弹出编辑栏，跨屏换工具也能保持连续模式。工具栏的测量尺可连续使用，Shift 临时测量仍只生效一次。插入图片可一次撤销，取消选图不留空白对象。
+- 桌面复制页左侧可搜索复制组，中间对照主从持仓、止损和额度，下方可查看本组日志、合约持仓及执行统计。点击账户行可查看详情或切换账户，运行时点击齿轮可查看组设置。
+- 「继续绘图」图标改为铅笔配回环箭头。连续绘制时不再反复弹出编辑栏，跨屏换工具也能保持连续模式。工具栏的测量尺可连续使用，Shift 临时测量仍只生效一次。插入图片可一次撤销，取消选图不留空白对象。
 
 - 分屏绘图时，先从工具栏或收藏栏选择工具，直接在任意图格落笔即可。多点图形由第一笔确定所属图格。开启「继续绘图」后，可以在不同图格连续画图，沿用原有绘图同步设置。
 - 切回标签页或重连时，订单流会保留同一合约、同一交易日已收到的逐笔数据。回补期间提示数据状态，已确认的区间会复用。TDV 历史分页超时后，额度允许时自动重试一次。可在订单流设置中选择「复制订单流诊断日志」。
@@ -30,7 +31,8 @@
 ## English
 
 - New trading and replay shortcuts use a single key without Shift, Alt, Win or Ctrl. Saved combinations still work on their original actions. Once a change or removal is saved, the old combination cannot be reassigned. Built-in shortcuts are unchanged.
-- Stay in drawing mode uses an ∞ icon. Repeated drawings leave the canvas clear of floating editors, even when switching tools across panes. The ruler can repeat, while Shift still measures once. Inserting an image takes a single undo step and cancelling the picker leaves no placeholder.
+- The desktop Copy tab pairs a searchable group list with positions, stop coverage and limits. Review group activity, positions and execution below. Click an account for details or to switch accounts. The gear shows settings while a group is running.
+- Stay in drawing mode now shows a pencil with a repeat arrow. Repeated drawings leave the canvas clear of floating editors, even when switching tools across panes. The ruler can repeat, while Shift still measures once. Inserting an image takes a single undo step and cancelling the picker leaves no placeholder.
 
 - Select a drawing tool from the toolbar or favorites and start drawing in any split pane. The first point anchors the drawing to that pane. Keep Drawing lets you move between panes for successive drawings without changing sync settings.
 - Order flow retains available prints for the same contract and trading day across tab changes and reconnects. Recovery reuses confirmed intervals and flags gaps. TDV retries a timed-out history page once when the request budget permits. Use Copy order flow diagnostics in order flow settings to share the recent event log.

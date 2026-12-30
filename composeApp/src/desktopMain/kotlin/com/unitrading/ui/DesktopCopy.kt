@@ -23,6 +23,7 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import java.util.Locale
 import com.unitrading.app.*
@@ -349,10 +350,12 @@ internal fun CopyManager(
     }
     Surface(Modifier.fillMaxSize().testTag("copy-manager"), color = c.Surface, contentColor = c.Ink) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val wide = maxWidth >= 900.dp && maxHeight >= 480.dp
+            // A narrow desktop tab collapses the group list instead of reverting to the dock.
+            val tab = LocalCopyDock.current != null
+            val wide = (maxWidth >= 900.dp || tab && maxWidth >= 620.dp) && maxHeight >= 460.dp
             if (wide) {
                 CopyWorkspace(view, group, flagged, { chosen = it }, ::create, { logs = true },
-                    if (running.isNotEmpty() && picker != null) ({ manualPick = true }) else null) {
+                    if (picker != null && (running.size > 1 || running.isNotEmpty() && currentLeader == null)) ({ manualPick = true }) else null) {
                     if (view.message.isNotBlank() && editor == null && !logs) CopyMessage(view.message)
                     if (group != null) groupView(group, true)
                 }
@@ -365,7 +368,7 @@ internal fun CopyManager(
                     val title = when {
                         draft != null && wide && view.groups.none { it.id == draft.id } -> t("新建复制组", "New copy group")
                         draft != null -> t("复制组设置", "Group settings")
-                        logs -> t("复制日志", "Activity")
+                        logs -> if (wide) t("日志与提醒", "Logs & alerts") else t("复制日志", "Activity")
                         else -> t("本地复制", "Local Copy")
                     }
                     PanelHeader(title, Modifier.testTag("copy-header"), onBack = if (main) null else ::cancel, backTag = "copy-back",
@@ -389,10 +392,10 @@ internal fun CopyManager(
                     DividerLine()
                     if (view.message.isNotBlank() && !logs) CopyMessage(view.message)
                     when {
-                        draft != null -> CopyEditor(draft, view, { editor = it; requested = null }, ::cancel) {
+                        draft != null -> CopyEditor(draft, view, { editor = it; requested = null }, ::cancel, {
                             requested = it
                             save(it)
-                        }
+                        }, wide = wide)
                         logs -> CopyActivity(view, savePreferences)
                         else -> {
                             if (group != null) {
@@ -509,6 +512,7 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
         preparing -> t("准备中", "Preparing")
         trouble -> t("待核对", "Review")
         active && !allPaused -> t("运行中", "Running")
+        wide && !active && g.id !in view.startedGroups -> t("未启动", "Inactive")
         else -> t("已暂停", "Paused")
     }
     val tint = if (trouble) c.Loss else if (active && !allPaused) c.Profit else c.Muted
@@ -528,12 +532,14 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
                 TextButton(edit, Modifier.testTag("copy-review-${g.id}")) { Text(t("去确认", "Review")) }
             }
         } else Row(if (wide) Modifier else Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            horizontalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 6.dp), verticalAlignment = Alignment.CenterVertically) {
             @Composable fun flattenMenu() {
                 var flatten by remember { mutableStateOf(false) }
                 Box {
-                    TextButton({ flatten = true }, Modifier.testTag("copy-flatten-${g.id}")
-                        .then(if (wide) Modifier.height(34.dp).border(1.dp, c.Loss.copy(alpha = .32f), MaterialTheme.shapes.small) else Modifier), contentPadding = PaddingValues(4.dp)) {
+                    if (wide) CopyButton(t("平仓", "Flatten"), CopyGlyph.Out, "copy-flatten-${g.id}",
+                        tone = c.Loss, border = c.Loss.copy(alpha = .29f), down = true, height = 34.dp, fontSize = 13.sp,
+                        padding = 12.dp) { flatten = true }
+                    else TextButton({ flatten = true }, Modifier.testTag("copy-flatten-${g.id}"), contentPadding = PaddingValues(4.dp)) {
                         Text(t("平仓", "Flatten"), color = c.Loss)
                         Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), c.Loss)
                     }
@@ -543,31 +549,38 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
                     }
                 }
             }
-            if (!wide) {
+            val recoverable = active && view.routes.any { (key, route) -> key.account in running && route.mode != CopyRouteMode.READY }
+            val label = when {
+                active && wide -> t("暂停整组", "Pause group")
+                active -> t("暂停复制", "Pause")
+                preparing -> t("取消启动", "Cancel start")
+                g.id in view.startedGroups -> t("恢复复制", "Resume")
+                else -> t("启动复制", "Start")
+            }
+            val change: () -> Unit = { if (active) pendingPause = PauseRequest() else if (preparing) pause() else review(CopyAction.START) }
+            if (wide) {
+                CopyButton(if (recoverable) t("核对并恢复", "Check & resume") else t("核对", "Check"),
+                    CopyGlyph.Sync, "copy-check-${g.id}", tone = c.Ink, border = c.copyBorder, height = 34.dp,
+                    fontSize = 13.sp, padding = 12.dp, onClick = check)
+                CopyButton(label, if (active) CopyGlyph.Pause else CopyGlyph.Play, "copy-toggle-${g.id}",
+                    tone = c.OnBrand, fill = c.Brand, enabled = active || !allPaused, height = 34.dp, fontSize = 13.sp,
+                    padding = 13.dp, onClick = change)
+                flattenMenu()
+            } else {
                 flattenMenu()
                 Spacer(Modifier.weight(1f))
+                OutlinedButton(check, Modifier.testTag("copy-check-${g.id}").height(34.dp),
+                    border = BorderStroke(1.dp, c.Border), shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text(if (recoverable) t("核对并恢复", "Check & resume") else t("核对仓位", "Positions"), color = c.Ink)
+                }
+                Button(change, Modifier.testTag("copy-toggle-${g.id}").height(34.dp), enabled = active || !allPaused,
+                    shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp),
+                    colors = if (active) ButtonDefaults.buttonColors(containerColor = c.Selection, contentColor = c.Accent) else brandButtonColors()) {
+                    Icon(if (active) AppIcons.Pause else AppIcons.PlayArrow, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(label)
+                }
             }
-            OutlinedButton(check, Modifier.testTag("copy-check-${g.id}").height(34.dp),
-                border = BorderStroke(1.dp, c.Border), shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                val recoverable = active && view.routes.any { (key, route) -> key.account in running && route.mode != CopyRouteMode.READY }
-                Text(if (recoverable) t("核对并恢复", "Check & resume") else t("核对仓位", "Positions"), color = c.Ink)
-            }
-            Button({ if (active) pendingPause = PauseRequest() else if (preparing) pause() else review(CopyAction.START) },
-                Modifier.testTag("copy-toggle-${g.id}").height(34.dp), enabled = active || !allPaused,
-                shape = MaterialTheme.shapes.small,
-                contentPadding = PaddingValues(horizontal = 10.dp),
-                colors = if (active && !wide) ButtonDefaults.buttonColors(containerColor = c.Selection, contentColor = c.Accent) else brandButtonColors()) {
-                Icon(if (active) AppIcons.Pause else AppIcons.PlayArrow, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(when {
-                    active && wide -> t("暂停整组", "Pause group")
-                    active -> t("暂停复制", "Pause")
-                    preparing -> t("取消启动", "Cancel start")
-                    g.id in view.startedGroups -> t("恢复复制", "Resume")
-                    else -> t("启动复制", "Start")
-                })
-            }
-            if (wide) flattenMenu()
         }
     }
     @Composable fun details(account: CopyAccount, follower: CopyFollower?) {

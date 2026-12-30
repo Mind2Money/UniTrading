@@ -1,13 +1,10 @@
 package com.unitrading.ui
 
-import androidx.compose.runtime.*
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import com.unitrading.app.UiLanguage
+import androidx.compose.runtime.*
+import androidx.compose.ui.unit.dp
 import com.unitrading.app.CopyEvent
-import kotlinx.coroutines.*
+import com.unitrading.app.UiLanguage
 import java.awt.Dialog
 import java.awt.FileDialog
 import java.awt.Frame
@@ -17,6 +14,7 @@ import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.*
 
 @Composable
 internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> List<CopyEvent>)? = null,
@@ -58,9 +56,8 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> 
         }
     }
     if (compact) {
-        TextButton(::export, Modifier.testTag("copy-group-export"), enabled = !busy) {
-            Text(if (english) "Export CSV" else "导出 CSV")
-        }
+        CopyButton(if (english) "Export CSV" else "导出 CSV", CopyGlyph.Download, "copy-group-export",
+            enabled = !busy, padding = 5.dp, onClick = ::export)
         status?.let { result ->
             TradingFormDialog(onDismissRequest = { status = null }, title = { Text(title) },
                 text = { Text(result) }, confirmButton = {

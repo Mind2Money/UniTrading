@@ -103,4 +103,59 @@ class CopyWorkspaceTest {
             onNodeWithTag("copy-confirm-pause").performClick()
             assertEquals(listOf(g.id), calls)
         }
+    @Test fun runningSettingsAreReadOnlyAndDetailsFilterToTheSelectedFollower() =
+        runDesktopComposeUiTest(width = 1368, height = 860) {
+            render()
+            onNodeWithTag("copy-settings-desk").performClick()
+            onNodeWithTag("copy-view-settings").assertIsDisplayed()
+            onNodeWithTag("copy-save").assertDoesNotExist()
+            onNodeWithTag("copy-config-close").performClick()
+            onNodeWithTag("copy-expand-desk-0").performClick()
+            onNodeWithTag("copy-account-details").assertIsDisplayed()
+            onNodeWithTag("copy-switch-desk-0").assertIsEnabled()
+            runOnIdle {
+                current = view.copy(accounts = view.accounts.map { if (it.account == child) it.copy(ready = false) else it })
+            }
+            onNodeWithTag("copy-switch-desk-0").assertIsNotEnabled()
+            onNodeWithTag("copy-account-events").performClick()
+            onNodeWithTag("copy-log-filter").assertTextContains("50K 考试")
+            onNodeWithTag("copy-expand-history").performClick()
+            onNodeWithTag("copy-account-filter").performClick()
+            onNodeWithTag("copy-account-filter-2").performClick()
+            onNodeWithTag("copy-expand-leader-desk").assertIsDisplayed()
+            onNodeWithTag("copy-expand-desk-0").assertDoesNotExist()
+            onNodeWithTag("copy-expand-desk-1").assertIsDisplayed()
+            assertTrue(calls.isEmpty())
+        }
+
+    @Test fun exactMiniConversionKeepsResidualMicroExposureAndDoesNotRequestATrial() =
+        runDesktopComposeUiTest(width = 1260, height = 806) {
+            render()
+            val tag = "copy-metric-limit"
+            onNodeWithTag(tag).assertTextContains("整组额度 · Mini").assertTextContains("2").assertTextContains(" / 10 张")
+            runOnIdle {
+                val cap = view.limits.getValue(g.id).copy(held = 20, working = 2, pending = 1, microRoom = 77)
+                current = view.copy(limits = mapOf(g.id to cap))
+            }
+            onNodeWithTag(tag).assertTextContains("整组额度 · Micro").assertTextContains("23").assertTextContains(" / 100 张")
+            runOnIdle { current = view.copy(limits = emptyMap(), events = emptyList()) }
+            onNodeWithTag(tag).assertTextContains("—")
+            onNodeWithTag("copy-metric-latency").assertTextContains("暂无完整成交")
+            assertTrue(calls.isEmpty())
+        }
+
+    @Test fun narrowWorkspacePreservesActionsAndOpensAGroupListWithoutDispatching() =
+        runDesktopComposeUiTest(width = 910, height = 590) {
+            render()
+            onNodeWithTag("copy-toggle-desk").assertIsDisplayed()
+            onNodeWithTag("copy-follower-toggle-desk-0").assertIsDisplayed()
+            onNodeWithTag("copy-open-groups").performClick()
+            onNodeWithTag("copy-select-second").performClick()
+            onNodeWithTag("copy-group-second").assertIsDisplayed()
+            runOnIdle { current = CopyView() }
+            onNodeWithTag("copy-first-group").performClick()
+            onNodeWithTag("copy-editor").assertIsDisplayed()
+            onNodeWithTag("copy-save").assertIsNotEnabled()
+            assertTrue(calls.isEmpty())
+        }
 }

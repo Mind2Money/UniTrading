@@ -24,13 +24,12 @@ internal class CopyCapacityActions(
     val clear: ((CopyAccount, String) -> Unit)? = null,
 )
 
-/** Only render snapshots here. Opening the panel and looking up details cannot start a trial. */
-@Composable
-internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: Boolean = true) {
-    val t = copyWords()
-    val c = TradingColors
-    val setup = view.trialSetups[group.id]
-    val multiple = setup != null && setup.additional.isNotEmpty()
+internal data class DisplayLimits(val limit: CopyLimit?, val blocked: Set<String>, val changed: Boolean)
+
+// Keep the headline and details on identical, read-only capacity and delivery checks.
+internal fun CopyView.displayLimits(group: CopyGroup): DisplayLimits {
+    val view = this
+    val setup = trialSetups[group.id]
     val blocked = view.routes.filter { (key, route) ->
         key.account in view.runningFollowers[group.id].orEmpty() && route.mode != CopyRouteMode.READY
     }.keys.mapNotNull { copyDelivery(it.symbol) }.toSet()
@@ -46,6 +45,17 @@ internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: B
                 miniRoom = if (mini > 0) cap.miniRoom else 0, microRoom = if (micro > 0) cap.microRoom else 0)
         }
     }
+    return DisplayLimits(limit, blocked, changed)
+}
+
+/** Only render snapshots here. Opening the panel and looking up details cannot start a trial. */
+@Composable
+internal fun CopyLimitSummary(group: CopyGroup, view: CopyView, showSelection: Boolean = true) {
+    val t = copyWords()
+    val c = TradingColors
+    val setup = view.trialSetups[group.id]
+    val multiple = setup != null && setup.additional.isNotEmpty()
+    val (limit, blocked, changed) = view.displayLimits(group)
     Column(Modifier.fillMaxWidth().testTag("copy-limits-${group.id}").padding(12.dp, 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (setup != null) {
@@ -183,7 +193,7 @@ private fun LimitUnits(tag: String, label: String, mini: Int, micro: Int) {
 }
 
 @Composable
-private fun capacityText(value: CopyCapacity): String {
+internal fun capacityText(value: CopyCapacity): String {
     val t = copyWords()
     val unit = if (value.unit == "张") t("张", "contracts") else value.unit
     return "${value.max} $unit"
