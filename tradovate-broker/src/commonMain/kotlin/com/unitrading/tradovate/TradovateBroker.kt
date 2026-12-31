@@ -5329,6 +5329,15 @@ class TradovateBroker(
             catalog.value.instruments.any { it.symbol == alias && it.tradeSymbol == request.symbol }
     }
 
+    // Under the broker lock. The original timestamp and result identity never change on a cache hit.
+    private fun matchingMaximum(c: CapacityContext, copying: Boolean = false): CapacityEvidence? {
+        val prior = evidence.value[c.owner.account to c.input] ?: return null
+        if (prior.context != c || prior.context.route !== c.route || now() < prior.at ||
+            (prior.outcome != CapacityOutcome.CONFIRMED && prior.outcome != CapacityOutcome.REJECTED) ||
+            "order/dryrun" in apiUsage.value.routeWaitMs || !currentCapacity(prior.context, copying = copying)) return null
+        return prior
+    }
+
     private suspend fun requestCapacity(id: Long, request: OrderRequest, hint: Long?, automatic: Boolean = false, deniedOnly: Boolean = false): OrderCapacity? {
         if (automatic && (apiBudget.paused() || !apiBudget.permits(BudgetWork.AUTO_SEARCH))) {
             apiBudget.defer()
@@ -5356,12 +5365,8 @@ class TradovateBroker(
             // Reuse only an automatic, exact, still-live positive result. A manual
             // refresh, an explicit single check and every final write still revalidate.
             if (automatic && !deniedOnly && existing == null) {
-                val prior = evidence.value[id to input]
-                if (prior != null && prior.context == c && prior.context.route === c.route &&
-                    prior.outcome == CapacityOutcome.CONFIRMED && prior.fresh(now()) &&
-                    credentials.expiresAtMs?.let { it <= now() } != true &&
-                    "order/dryrun" !in apiUsage.value.routeWaitMs &&
-                    currentCapacity(prior.context, copying = copying)) return prior.result
+                val prior = matchingMaximum(c, copying)
+                if (prior != null && prior.outcome == CapacityOutcome.CONFIRMED && prior.fresh(now())) return prior.result
             }
             // The first-denial fallback is once per login, independent of ticket edits. Concurrent identical
             // tickets may still join their exact flight. Never share a proof by this key.
@@ -5533,6 +5538,15 @@ class TradovateBroker(
 
         override suspend fun firstDeniedCheck(order: OrderRequest, hint: Long?) =
             if (readOnly) null else requestCapacity(id, order, hint, automatic = true, deniedOnly = true)
+
+        override suspend fun cachedMaximum(order: OrderRequest): OrderCapacity? = lock.withLock {
+            if (readOnly || apiBudget.paused()) return@withLock null
+            val input = order.capacityInput()
+            if ((id to input) !in evidence.value) return@withLock null
+            val c = try { capacityContext(id, input) } catch (_: IllegalArgumentException) { return@withLock null }
+            if (capacityFlights[c]?.usable(c) == true) return@withLock null
+            matchingMaximum(c)?.result
+        }
 
         override suspend fun preflight(order: OrderRequest, hint: Long?) =
             if (readOnly) null else requestCapacity(id, order, hint, automatic = true)

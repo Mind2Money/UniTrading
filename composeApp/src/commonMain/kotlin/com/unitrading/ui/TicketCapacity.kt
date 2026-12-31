@@ -15,7 +15,7 @@ internal class TicketPanels {
     var count by mutableIntStateOf(0)
 }
 
-/** Mounted tickets preflight the maximum. Quantity edits only update the local reference. */
+/** Reuse the current session's exact result on a return visit. Quantity edits only update the local reference. */
 @Composable
 internal fun rememberTicketCapacity(
     cache: OrderCapacityCache, brokerId: String, session: AccountSession, checks: QuantityChecks,
@@ -94,8 +94,23 @@ internal fun rememberTicketCapacity(
         val basis = latestVersion
         proof = null
         error = null
-        loading = true
         try {
+            // Switching charts can remount the form. Do not spend dry runs or restart
+            // the proof lifetime just because the old ticket became visible again.
+            if (mounted && automatic) {
+                val saved = checks.cachedMaximum(input)
+                val maximum = saved?.maximumLotsHundredths
+                if (saved != null && maximum != null) {
+                    if (latestVersion !== basis) return@LaunchedEffect
+                    previous = CachedCapacity(maximum, saved.message)
+                    if (checks.remainingMs(input, saved) > 0) {
+                        verifiedOn = basis
+                        proof = CapacityVerification(session, input, saved)
+                    }
+                    return@LaunchedEffect
+                }
+            }
+            loading = true
             if (!fallback) delay(400)
             if (mounted && automatic) {
                 // Wait for initial risk metadata so it cannot invalidate an in-flight search.

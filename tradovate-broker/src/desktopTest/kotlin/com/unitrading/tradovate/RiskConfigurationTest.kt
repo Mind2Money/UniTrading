@@ -10,6 +10,38 @@ import kotlin.test.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class RiskConfigurationTest {
 
+    @Test fun sessionLookupIsReadOnlyAndExpiredResultsCannotAuthorizeAnOrder() = runTest {
+        use(2) {
+            load()
+            val checks = account.quantityChecks!!
+            assertNull(checks.cachedMaximum(request))
+            val proof = account.orderCapacity(request, 700)
+            val n = probes.size
+            assertSame(proof, checks.cachedMaximum(request.copy(lotsHundredths = 300)))
+            assertNull(checks.cachedMaximum(request.copy(side = Side.SELL)))
+            assertNull(checks.cachedMaximum(request.copy(kind = OrderKind.LIMIT, entryPrice = 5_500_000_000)))
+            assertNull(broker.openSession("101").quantityChecks!!.cachedMaximum(request))
+            tick(CAPACITY_FRESH_MS - 1)
+            assertEquals(1L, checks.remainingMs(request, assertNotNull(checks.cachedMaximum(request))))
+            tick(1)
+            repeat(20) {
+                val old = assertNotNull(checks.cachedMaximum(request))
+                assertSame(proof, old)
+                assertEquals(0L, checks.remainingMs(request, old))
+                assertFalse(account.capacityCurrent(request, old))
+            }
+            assertEquals(n, probes.size)
+            push("cashBalance",obj("""{"id":1,"accountId":100,"amount":20000}"""))
+            assertNull(checks.cachedMaximum(request))
+            assertEquals(n, probes.size)
+            val updated = assertNotNull(checks.preflight(request, 700))
+            assertNotSame(proof, updated)
+            assertTrue(probes.size > n)
+            push("position",obj("""{"id":900,"contractId":200,"netPos":3,"accountId":100,"netPrice":5500}"""))
+            assertNull(checks.cachedMaximum(request))
+        }
+    }
+
     @Test fun exactAutomaticPreflightSharesFreshProofButCannotRenewIt() = runTest {
         use {
             load()
