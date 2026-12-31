@@ -26,6 +26,7 @@ internal const val COPY_WINDOW = "copy-window"
 // pending confirmation, an order callback or a broker snapshot. A closed tab forgets it all.
 internal class CopyNavigation {
     var group: String? = null
+    val focusGroup = mutableStateOf<String?>(null)
     val search = mutableStateOf("")
     var page: CopyGroupPage? = null
 }

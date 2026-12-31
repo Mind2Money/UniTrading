@@ -108,23 +108,52 @@ internal fun CopyAlarmEffect(controller: CopyController, notify: (String) -> Uni
 @Composable
 internal fun DesktopCopyRail(controller: CopyController, open: Boolean, toggle: () -> Unit) {
     val view by controller.state.collectAsState()
-    val running by remember(controller) { derivedStateOf { view.active.size } }
-    val alert by remember(controller) { derivedStateOf { view.copyFaults().isNotEmpty() } }
+    val groups = view.groups.filter { it.id in view.active }
+    val faults = view.copyFaults()
+    val faulty = view.groups.firstOrNull { g -> g.members().any { it in faults } }
+    val attention = faulty ?: groups.firstOrNull { g ->
+        g.followers.any { it.paused || it.account !in view.runningFollowers[g.id].orEmpty() }
+    }
+    val count = groups.sumOf { it.followers.size }
+    val running = groups.sumOf { g -> g.followers.count { !it.paused && it.account in view.runningFollowers[g.id].orEmpty() } }
     val dock = LocalCopyDock.current
-    SideEffect { dock?.status = when { alert -> -1; running > 0 -> 1; else -> 0 } }
-    Box {
-        CopyRailButton(open, running, alert, toggle)
-        if (alert) StatusDot(TradingColors.Loss, Modifier.align(Alignment.TopEnd).padding(5.dp)
-            .testTag("copy-alert-dot"), size = 8.dp)
+    val alert = faults.isNotEmpty()
+    SideEffect { dock?.status = when { alert -> -1; groups.isNotEmpty() -> 1; else -> 0 } }
+    val hint = listOf(reviewText("复制交易", "Copy trading")) + groups.map { g ->
+        val working = view.runningFollowers[g.id].orEmpty()
+        g.name + "   ${working.size}/${g.followers.size}" + g.followers.joinToString("") { leg ->
+            val mark = when {
+                leg.account in faults -> "!"
+                leg.paused -> "Ⅱ"
+                leg.account in working -> "✓"
+                else -> "…"
+            }
+            "\n   $mark  ${view.label(leg.account)}"
+        }
+    }
+    DesktopHint(hint.joinToString("\n")) {
+        Box {
+            CopyRailToggle(open, groups.size, alert, if (count > 0) "$running/$count" else null) {
+                if (!open) dock?.navigation?.focusGroup?.value = attention?.id
+                toggle()
+            }
+            if (attention != null || alert) StatusDot(if (alert) TradingColors.Loss else TradingColors.Caution,
+                Modifier.align(Alignment.TopEnd).padding(5.dp).testTag("copy-alert-dot"), size = 8.dp)
+        }
     }
 }
 
 @Composable
-internal fun CopyRailButton(open: Boolean, running: Int, alert: Boolean, toggle: () -> Unit) {
+internal fun CopyRailButton(open: Boolean, running: Int, alert: Boolean, toggle: () -> Unit) =
+    CopyRailToggle(open, running, alert, null, toggle)
+
+@Composable
+private fun CopyRailToggle(open: Boolean, running: Int, alert: Boolean, progress: String?, toggle: () -> Unit) {
     // Only an inactive workspace needs the test-account acknowledgement.
     var warning by remember(open, running > 0) { mutableStateOf(false) }
     val name = reviewText("复制", "Copy")
     RailToggle(AppIcons.CopyTrading, when {
+        progress != null -> "$name $progress"
         alert -> "$name !"
         running > 0 -> "$name · $running"
         else -> name
@@ -202,6 +231,17 @@ internal data class CopyReview(
         }
         return null
     }
+}
+
+internal fun CopyReview.flattenSummary(t: CopyWords): String {
+    val skipped = if (includePaused) 0 else group.followers.count { it.paused }
+    val targets = group.followers.size - skipped + if (action == CopyAction.ALL) 1 else 0
+    val known = reviewedBooks.size == targets && reviewedBooks.values.all { it.complete }
+    val rows = reviewedBooks.values.flatMap { it.rows }.filter { it.inScope }
+    val positions = if (known) rows.count { it.net != 0L }.toString() else "—"
+    val orders = if (known) rows.sumOf { it.entries + it.protections }.toString() else "—"
+    return t("范围 $targets 户 · 持仓 $positions · 挂单 $orders", "$targets accounts · $positions positions · $orders orders") +
+        if (skipped == 0) "" else t(" · 跳过暂停 $skipped 户", " · $skipped paused skipped")
 }
 
 internal class CopyStartIssue(val account: CopyChoice?, val leader: Boolean) {
@@ -303,6 +343,16 @@ internal fun CopyManager(
     }
     var manualPick by remember { mutableStateOf(false) }
     fun dismissPicker() { autoPick = false; manualPick = false }
+    val focus = navigation?.focusGroup?.value
+    LaunchedEffect(focus) {
+        if (focus != null && navigation != null) {
+            if (editor == null && view.groups.any { it.id == focus }) {
+                chosen = focus
+                navigation.search.value = ""
+            }
+            navigation.focusGroup.value = null
+        }
+    }
     LaunchedEffect(currentLeader?.id, running.isEmpty(), picker == null) {
         if (autoPick && currentLeader != null) {
             chosen = currentLeader.id
@@ -852,40 +902,48 @@ internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () 
         value.copyRatio()?.let { ratio -> key to ratio }
     }.toMap(), it.contract, it.continuousSymbol, items.drop(1)) }
     val setup = scope?.takeIf { !changed && it.ratios.size == members.size }
-    val preview = when {
-        !starting || setup != null && setup == saved -> view
-        !changed && items == saved?.selections -> view.copy(limits = emptyMap())
-        else -> view.copy(limits = emptyMap(), capacities = emptyMap(), trialSetups = emptyMap())
+    val same = review.current(view)
+    if (starting) {
+        val live = view.review(CopyAction.START, g)
+        val title = if (resuming) t("恢复复制", "Resume copying") else t("启动复制", "Start copying")
+        ActionDialog(title, AppIcons.PlayArrow, if (resuming) t("确认恢复", "Resume") else title,
+            onDismiss, { if (same && live.canStart() && setup != null) confirm(setup) },
+            danger = false, enabled = same && live.canStart() && setup != null,
+            width = 536.dp, tag = "copy-confirm-START") {
+            CopyStartForm(view, live, same, contracts.isNotEmpty(), changed, saved, scope, setup, inputs,
+                update = { key, value -> inputs = inputs + (key to value) },
+                applyAll = { inputs = members.associateWith { inputs.getValue(g.master) } }) {
+                CopyTrialContractField(contracts, picked.map { it.row }, clear = { picked = emptyList() }) { row ->
+                    val current = choices[row] ?: return@CopyTrialContractField
+                    // An alias and its dated contract are two ways to select one order route.
+                    picked = if (current in picked) picked - current else picked.filterNot {
+                        it.row.symbol == row.symbol || copyDelivery(it.execution.symbol) == copyDelivery(current.execution.symbol)
+                    } + current
+                }
+            }
+        }
+        return
     }
-    val live = if (starting) view.review(CopyAction.START, g) else review
+    val flatten = review.action == CopyAction.FOLLOWERS || review.action == CopyAction.ALL
     val action = when (review.action) {
-        CopyAction.START -> if (resuming) t("恢复复制", "Resume copying") else t("启动复制", "Start copying")
         CopyAction.REMOVE -> t("删除复制组", "Delete group")
         CopyAction.FOLLOWERS -> t("跟随账户平仓", "Flatten followers")
         CopyAction.ALL -> t("整组平仓", "Flatten all")
+        CopyAction.START -> return
     }
-    val same = review.current(view)
-    val flatten = review.action == CopyAction.FOLLOWERS || review.action == CopyAction.ALL
-    val ready = when {
-        starting -> live.canStart() && setup != null
-        flatten -> review.bound.values.any { it.isNotEmpty() }
-        else -> true
-    }
-    ActionDialog(action, if (starting) AppIcons.PlayArrow else AppIcons.ErrorOutline,
-        if (resuming) t("确认恢复", "Resume") else action, onDismiss, { confirm(setup) }, danger = true, enabled = same && ready,
-        width = 560.dp, tag = "copy-confirm-${review.action.name}") {
-        ReviewSummary(g.name, if (starting) t("成交复制 · 同品种同月 · 止盈止损跟随价格",
-            "On fill · Same product and expiry · Leader’s stop and target prices") else t.mode())
+    val ready = !flatten || review.bound.values.any { it.isNotEmpty() }
+    ActionDialog(action, AppIcons.ErrorOutline, action, onDismiss, { confirm(null) },
+        danger = true, enabled = same && ready, width = 560.dp, tag = "copy-confirm-${review.action.name}") {
+        ReviewSummary(g.name, if (flatten) review.flattenSummary(t) else t.mode())
         val warning = when (review.action) {
             CopyAction.REMOVE -> t("删除本地复制组后，账户额度缓存、持仓和委托均保留。", "Deletes the group. Cached limits, positions and orders stay unchanged.")
-            CopyAction.START -> t("主账户须空仓，可保留复制范围内且未超额度的入场挂单。只跟随启动后的成交，不复制挂单、不补历史成交。参与跟随的账户须空仓且无挂单，已暂停的账户将跳过。",
-                "The leader must be flat but may keep in-scope entry orders within the group limit. Only subsequent fills are copied. Working orders and past fills are skipped. Active followers must be flat with no orders. Paused followers are skipped.")
+            CopyAction.START -> return@ActionDialog
             CopyAction.ALL -> t("平掉所列账户在复制范围内的持仓。保留主账户入场挂单，运行中的账户继续复制后续成交。已暂停账户不会恢复。请核对通道回报。",
                 "Close the listed positions in scope. Leader entry orders are kept. Active followers continue on future fills. Paused followers stay paused. Check broker reports.")
             CopyAction.FOLLOWERS -> t("将暂停整组，撤销所列跟随账户范围内的入场挂单并平仓，含手动交易。主账户保持不变。",
                 "Pause copying, cancel in-scope follower entries and close the listed follower positions, including manual trades. Leader orders and positions stay unchanged.")
         }
-        ReviewNote(warning, if (starting) TradingColors.Muted else TradingColors.Loss)
+        ReviewNote(warning, TradingColors.Loss)
         if (flatten && g.followers.any { it.paused }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.material3.Checkbox(review.includePaused, togglePaused,
@@ -894,62 +952,11 @@ internal fun CopyActionReview(review: CopyReview, view: CopyView, onDismiss: () 
                     color = TradingColors.Caution, style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (starting && same) {
-            IndependentPositionWarning(t)
-            ReviewNote(t.stopRule(g.requireStop), if (g.requireStop) TradingColors.Muted else TradingColors.Caution)
-            ReviewNote(t("新增第二条保护时，交易通道可能先撤原单再提交止盈止损组合，期间会短暂无保护。请核对回报。",
-                "Adding a second exit may briefly leave the position unprotected while the broker replaces the first order with an OCO pair. Check the reports."))
-            CopyTrialContractField(contracts, picked.map { it.row }, clear = { picked = emptyList() }) { row ->
-                val current = choices[row] ?: return@CopyTrialContractField
-                // An alias and its dated contract are two ways to select one order route.
-                picked = if (current in picked) picked - current else picked.filterNot {
-                    it.row.symbol == row.symbol || copyDelivery(it.execution.symbol) == copyDelivery(current.execution.symbol)
-                } + current
-            }
-            if (changed)
-                ReviewNote(t("所选合约已变化，请重新选择或清空。", "A contract changed. Reselect it or clear the list."), TradingColors.Caution)
-            else if (picked.isEmpty() && saved != null && saved.selections.any { it.continuousSymbol != null })
-                ReviewNote(t("上次选择 ${saved.displaySymbol}，请重新核对当前绑定。", "Last selection: ${saved.displaySymbol}. Check current bindings."), TradingColors.Caution)
-            else if (items.any { it.continuousSymbol != null })
-                ReviewNote(t("按绑定的到期合约试算和复制。绑定变化后请重新选约，不自动移仓。",
-                    "Copy and capacity checks use the bound expiry. Review a new binding before copying it. Positions do not roll automatically."))
-            val peer = selected?.let { copyTrialPeer(it.symbol) }
-            ReviewNote(when {
-                selected == null || scope == null || changed -> t("启动后，主账户只能开仓所选合约及其同月 Mini / Micro 配对合约（如有）。",
-                    "The leader can open only selected contracts and their same-month Mini / Micro counterparts, if available.")
-                items.size > 1 -> t("可开仓合约（含同月配对） · ", "Allowed contracts including pairs · ") + scope.scope.joinToString("、")
-                peer == null -> t("启动后，主账户只能开仓 ${selected.symbol}，跟随账户仅跟随该合约的成交。",
-                    "While copying, the leader can open only ${selected.symbol}. Followers copy only fills in this contract.")
-                else -> t("启动后，主账户只能开仓 ${selected.symbol} 和 $peer。跟随账户按实际成交的合约复制交易，Mini 跟 Mini，Micro 跟 Micro。",
-                    "While copying, the leader can open only ${selected.symbol} and $peer. Followers copy Mini fills as Mini and Micro fills as Micro.")
-            }, TradingColors.Accent)
-            if (items.size > 1) ReviewNote(t("所选合约分别试算，按各账户的换算比例取最小上限。所有合约共用整组额度。",
-                "Each selection is checked separately. The lowest converted limit applies across all contracts."))
-            else ReviewNote(t("按所选合约试算额度。请按各账户的规则填写换算比例，仅用于合计额度和持仓。",
-                "Enter each account’s conversion ratio to calculate capacity and exposure."))
-            if (setup != null && setup == saved) CopyLimitSummary(g, view, showSelection = false)
-            else if (setup != null) ReviewNote(t("确认后核对全部合约的行情，仅补充缺少的试算额度。",
-                "Quotes are checked for all contracts. Only missing limits are estimated."))
-            val issue = live.startIssue()
-            if (issue != null) ReviewNote(issue.message(t), TradingColors.Loss)
-            else if (live.bindings.firstOrNull()?.exposure == CopyExposure.WORKING)
-                ReviewNote(t("主账户已空仓。范围内的入场挂单在启动后成交才触发复制。",
-                    "The leader is flat. In-scope entry orders trigger copying only on fills after start."), TradingColors.Accent)
-        }
-        if (starting) Text(t("请关闭其他复制交易工具。跟随账户的成交价可能不同。",
-            "Disable other copiers. Fill prices may differ."), style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted)
-        if (review.action != CopyAction.FOLLOWERS) {
-            CopyAccountRow(preview, g.master, g.symbol, flatten = flatten, limit = preview.limits[g.id])
-            if (starting && same) CopyRatioField(g.master, inputs.getValue(g.master), applyAll = {
-                inputs = members.associateWith { inputs.getValue(g.master) }
-            }) { inputs = inputs + (g.master to it) }
-        }
+        if (review.action != CopyAction.FOLLOWERS)
+            CopyAccountRow(view, g.master, g.symbol, flatten = flatten, limit = view.limits[g.id])
         g.followers.filter { !flatten || review.includePaused || !it.paused }.forEach { follower ->
             DividerLine()
-            CopyAccountRow(preview, follower.account, follower.symbol, follower, flatten, limit = preview.limits[g.id])
-            if (starting && same) CopyRatioField(follower.account, inputs.getValue(follower.account)) {
-                inputs = inputs + (follower.account to it)
-            }
+            CopyAccountRow(view, follower.account, follower.symbol, follower, flatten, limit = view.limits[g.id])
         }
         if (!ready && flatten) ReviewNote(t("当前没有范围内的持仓或挂单。", "No matched contracts."), TradingColors.Loss)
         if (!same) ReviewNote(t("账户、配置或已匹配合约有变，请返回重新核对。", "Account, configuration or matched contracts changed. Review again."), TradingColors.Loss)

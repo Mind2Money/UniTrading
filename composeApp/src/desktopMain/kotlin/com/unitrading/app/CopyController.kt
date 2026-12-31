@@ -160,7 +160,7 @@ internal class CopyController(
                 val refreshed = summaries(cached)
                 val before = state.value
                 val message = refreshNotice(before.message)
-                mutable.update { it.copy(accounts = choices, capacities = cached, limits = refreshed, trialContracts = contracts(),
+                mutable.update { it.copy(accounts = choices, capacities = cached, limits = refreshed, previewLimits = previewLimits(), trialContracts = contracts(),
                     message = if (it.message == before.message) message else it.message).withDisplayBooks() }
                 if (before.limits != refreshed) runtime.accountRisk.copyBindingChanged()
                 delay(1200)
@@ -324,6 +324,11 @@ internal class CopyController(
             remaining = 0, miniRemaining = 0, microRemaining = 0, miniRoom = 0, microRoom = 0) else limit
     }.toMap()
 
+    // Read-only inputs for group editing. Do not open a session or start a trial.
+    private fun previewLimits() = disk.limits.filter {
+        it.value.checkedAt > 0 && it.contract.isNotBlank() && plugin(it.key)?.descriptor?.environment == it.environment
+    }
+
     private fun publish(message: String) {
         lastConnected.keys.retainAll(disk.groups.flatMap { it.members() }.toSet())
         val cached = capacities()
@@ -331,7 +336,7 @@ internal class CopyController(
         val before = state.value
         mutable.update {
             it.copy(groups = disk.groups, logs = recent, preferences = disk.preferences, message = message, active = jobs.keys.toSet(),
-                capacities = cached, limits = refreshed, runningFollowers = jobs.mapValues { (_, running) -> running.keys.toSet() },
+                capacities = cached, limits = refreshed, previewLimits = previewLimits(), runningFollowers = jobs.mapValues { (_, running) -> running.keys.toSet() },
                 preparing = warming.toSet(),
                 routes = it.routes.filterKeys { key -> jobs.values.any { running -> key.account in running } },
                 trialContracts = contracts(), trialSetups = disk.groups.mapNotNull { g -> setup(g)?.let { g.id to it } }.toMap(),

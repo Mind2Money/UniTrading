@@ -2,6 +2,13 @@
 
 ## 简体中文
 
+- 风控禁止开仓时，桌面下单面板保留手数、止盈止损和模板。下单按钮置灰并显示“风控已禁止下单”。符合原有规则的减仓和平仓仍可操作。
+- 常用模板按账户和品种保存，可直接点击切换。模板不保存方向和具体价格。图表最高价、最低价沿虚线标在右侧价格轴。
+- 桌面下单和撤单提示区分已受理、部分成交、已成交和已撤单等状态。TDV 和 Rithmic 未成交且未关联保护单的普通入场挂单可同时调整价格和数量。
+- 启动复制时优先提示当前需要处理的一项。连接就绪后可选择合约、填写各账户的 Mini 与 Micro 换算比例。详细检查和规则默认收起，自动平仓和无止损风险在确认前显示。
+- 复制组支持批量添加跟随账户。平仓确认显示处理范围、持仓和挂单数量，默认跳过已暂停的跟随账户。
+- 桌面下单面板移除交易预览卡和按数量或比例减仓入口，保留整仓平仓。打开下单面板后，图表仅在当前账户的对应合约空仓时显示新单预览。拖动止盈止损时恢复原有简短提示。
+- 复制组设置按基本信息、复制规则和跟随账户分区。底部显示整组上限及限制账户，打开额度明细可查看各账户变动。编辑时沿用已有试算结果。
 - 桌面端正常退出时会等待最后一批复制日志写入。重新启动后先显示最新一页，再在后台加载历史记录，加载完成后即可导出 CSV。写入短暂失败时会保留待保存的记录并重试。
 - Rithmic 分钟 K 线在收线后核对价格和成交量，断线或数据不全时只保留待核对时间。升级后自动复核旧缓存，分钟数据修正后同步更新受影响的大周期和常规时段图表。
 - 同一 Rithmic 连接的分屏合并重叠复核请求，连续空回报时逐步延长重试间隔。导出 API 日志时，若有 K 线诊断事件，压缩包会包含脱敏的 `rithmic-candles.csv`。
@@ -37,6 +44,13 @@
 
 ## English
 
+- When risk controls block entry, the desktop ticket keeps its inputs and presets. The disabled submit button explains the restriction. Existing rules for reducing and closing positions still apply.
+- Save and switch order presets per account and product. Presets exclude the side and absolute prices. Chart highs and lows now have dotted guides and labels on the right price axis.
+- Desktop notices distinguish acceptance, partial fills, fills and cancellations. On TDV and Rithmic, eligible unfilled entry orders without linked exits can be edited for both price and quantity.
+- Copy startup shows the next issue to resolve, then contract selection and per-account Mini to Micro ratios. Detailed checks are collapsed by default. Warnings about automatic closing and copying without a stop remain visible before confirmation.
+- Add multiple followers at once. The Copy close dialog summarizes affected accounts, positions and orders. Paused followers are excluded by default.
+- Removed the duplicate desktop order preview card and the quantity and percentage close controls. Full close remains available. With the ticket open, the chart shows the draft when the account is flat on the selected contract. The original compact stop and target drag readout is back.
+- Copy group settings now separate account information, rules and followers. The footer highlights the group limit and the limiting account. Open the breakdown to compare individual limits using cached estimates.
 - The desktop app waits for the last batch of Copy logs on normal exit. On restart, the newest page appears while older entries load in the background. CSV export becomes available once all pages have loaded. Pending entries survive transient write failures and are retried.
 - Rithmic checks minute prices and volume after the close. Unconfirmed bars retain only a timestamp for recovery. Older caches are rechecked automatically, and minute corrections invalidate affected longer intervals and regular-session charts.
 - Charts on the same Rithmic connection share overlapping review requests and back off after empty replies. API log exports include a redacted `rithmic-candles.csv` when candle diagnostics are available.
