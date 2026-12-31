@@ -138,19 +138,28 @@ class TicketCapacityUiTest {
             compose.onNodeWithTag("capacity-confirm").assertIsEnabled().performClick()
             awaitMaximum(6)
             assertEquals(listOf(1L,10L,5L,6L,5L,6L),probes)
+            // Drive the broker and the mounted ticket from the same account events.
+            // Updating a detached UI copy alone leaves the broker's proof valid.
+            fun push(type: String, data: String) {
+                runBlocking { fake.account.entity(type, Json.parseToJsonElement(data).jsonObject) }
+                scope.runCurrent()
+                compose.runOnIdle { account = session.state.value }
+            }
+            fun position(lots: Int) = push("position",
+                """{"id":900,"accountId":100,"contractId":200,"netPos":$lots,"netPrice":5500,"timestamp":"2026-10-28T12:35:00Z"}""")
+            fun order(status: String) = push("order",
+                """{"id":710,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"$status","timestamp":"2026-10-28T12:35:00Z"}""")
             compose.runOnIdle {
                 sized = false
                 draft = draft.copy(quantity="1")
-                account = account.copy(positions=listOf(Position("p","MESZ6",Side.BUY,100L,5500000000,0,marginMicros=0)))
             }
+            position(1)
             drive(100)
             assertNull(state.checkedMaximum)
             awaitMaximum(8)
+            order("Working")
             repeat(5) { i ->
-                compose.runOnIdle {
-                    account = account.copy(orders=listOf(PendingOrder("o",OrderRequest("MESZ6",Side.BUY,
-                        OrderKind.LIMIT,100L*(i+1),5500000000),0)))
-                }
+                push("orderVersion", """{"id":${1100+i},"orderId":710,"orderQty":${i+1},"orderType":"Limit","price":5500}""")
                 drive(50)
             }
             awaitMaximum(10)
@@ -161,7 +170,7 @@ class TicketCapacityUiTest {
             awaitMaximum(12)
             compose.runOnIdle { shown = false }
             drive(300)
-            compose.runOnIdle { account = account.copy(orders=emptyList()) }
+            order("Canceled")
             drive(2000)
             assertEquals(12,probes.size)
             compose.runOnIdle { shown = true }
@@ -182,7 +191,7 @@ class TicketCapacityUiTest {
             assertNull(state.checkedMaximum)
             assertEquals(16,probes.size, "No opening search for a reduction")
             runBlocking { cache.put(OrderCapacityCache.key(id,"100","MESZ6",Side.SELL),CachedCapacity(500)) }
-            compose.runOnIdle { account = account.copy(positions=emptyList()) }
+            position(0)
             awaitMaximum(18)
             assertEquals(Side.SELL,state.verification?.input?.side)
             assertTrue(fake.requests.none { it.path.startsWith("order/") && it.path != "order/dryrun" })

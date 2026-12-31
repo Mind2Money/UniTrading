@@ -84,12 +84,22 @@ internal class TradovateRestQueue(private val clock: TimeSource = TimeSource.Mon
     }
 
     private val slots = PrioritySlots(MAX_IN_FLIGHT)
+    // Leave room at the transport gate even if every history read is slow.
+    private val readers = PrioritySlots(MAX_IN_FLIGHT - 2)
     private val standard = PrioritySlots(1)
     private val pace = PrioritySlots(1)
     private var lastStandard: TimeMark? = null
     private var lastRequest: TimeMark? = null
 
     private val flattening = MutableStateFlow(0)
+    private val executions = MutableStateFlow(0)
+
+    // Cover the whole command, including the WS confirmation between cancel and OCO.
+    // A read releases all shared trade permits before waiting. Writes never wait for this flow.
+    suspend fun <T> duringExecution(block: suspend () -> T): T {
+        executions.update { it + 1 }
+        try { return block() } finally { executions.update { it - 1 } }
+    }
 
     suspend fun <T> duringFlatten(block: suspend () -> T): T {
         flattening.update { it + 1 }
@@ -103,14 +113,27 @@ internal class TradovateRestQueue(private val clock: TimeSource = TimeSource.Mon
 
     suspend fun <T> request(preferred: () -> Boolean, urgent: Boolean = false, background: Boolean = false,
         metadata: Boolean = false, beforeStart: suspend () -> Unit = {}, send: suspend () -> T): T {
+        // Keep the existing bounded flatten courtesy for other reads. User trades
+        // still observe every route epoch, the global gate and the standard interval.
+        if (background && !urgent) return readers.withPermit(preferred) {
+            dispatch(preferred, urgent, background, metadata, beforeStart, send)
+        }
+        return dispatch(preferred, urgent, background, metadata, beforeStart, send)
+    }
+
+    private suspend fun <T> dispatch(preferred: () -> Boolean, urgent: Boolean, background: Boolean,
+        metadata: Boolean, beforeStart: suspend () -> Unit, send: suspend () -> T): T {
+        val defer = background && !urgent
         var yielded = false
         while (true) {
+            if (defer) executions.first { it == 0 }
             if (background && !yielded && flattening.value > 0) {
                 yieldBackground()
                 yielded = true
             }
             val result = slots.withPermit(preferred, urgent) slot@{
                 // An optional read may already have been waiting when the flatten began.
+                if (defer && executions.value > 0) return@slot null
                 if (background && !yielded && flattening.value > 0) return@slot null
                 // All routes share the wire start gate. Only non-metadata requests
                 // take the longer gate, so a pending trade does not stall chart discovery.
@@ -126,6 +149,7 @@ internal class TradovateRestQueue(private val clock: TimeSource = TimeSource.Mon
                     // An urgent write can also arrive while this request waits behind
                     // the shared 100 ms gate. Re-check before any admission side effects.
                     if (yieldStandard && standard.urgentWaiting()) return@wire false
+                    if (defer && executions.value > 0) return@wire false
                     beforeStart()
                     lastRequest = clock.markNow()
                     if (!metadata) lastStandard = lastRequest

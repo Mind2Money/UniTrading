@@ -2,7 +2,13 @@
 
 ## 简体中文
 
+- Tradovate 下单、平仓、撤单与保护单修改优先于后台读取。补齐止损止盈时，手续费、交易统计和试算让出发送机会。支持净持仓先减少、保护单部分成交回报后到的数量核对。
+- 同条件下的自动试算可复用仍有效的正向结果。手续费归属明确时只补查对应成交。秒线持续推送期间，历史补取失败后保留实时订阅并间隔重试。
+
 ## English
+
+- Tradovate gives entries, exits, cancellations and protection changes priority over background reads. Fee lookups, analytics and quantity probes yield during bracket replacement. The adapter reconciles remaining coverage when a partial exit fill arrives after the net position drops.
+- Automatic preflight can reuse a current positive result for the same inputs. Identifiable fee updates refresh just the affected fill. A failed history join can retry with backoff while a healthy seconds feed stays connected.
 
 # v2.2.1
 

@@ -1,5 +1,7 @@
 package com.unitrading.tradovate
 
+import com.unitrading.broker.PROTECTION_TAG_PREFIX
+import com.unitrading.broker.Timeframe
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
@@ -255,6 +257,54 @@ class FeeReadSafetyTest {
                 assertEquals(4, sent.size)
                 assertEquals((1L..101L).associateWith { expectedFee(it) }, fees())
             }
+        }
+    }
+
+    @Test fun sparseNewRecordWithExactOwnershipRechecksOnlyThatFill() = runTest {
+        checkFixture(60, null) {
+            connect(); settle()
+            assertEquals(60, sent.size)
+            val old = fees()
+            priceRevision++
+            sent.clear()
+            val update = jsonBalance("""{"id":901,"fillId":1,"orderId":1,"accountId":100,"commission":42}""")
+            repeat(10) { fake.account.entity("fillFee", update) }
+            settle()
+            assertEquals(listOf(1L), sent.single().ids)
+            assertEquals(old + (1L to expectedFee(1)), fees())
+        }
+    }
+
+    @Test fun feeRefreshCannotTakeTheReplacementOcoSlot() = runTest {
+        checkFixture(2, null) {
+            connect(); settle()
+            broker.watch("MESZ6", Timeframe.M5)
+            advanceTimeBy(1000); runCurrent()
+            val session = broker.openSession("100")
+            val stamp = "2026-12-30T00:00:00Z"
+            fake.account.entity("position", quotaRow("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$stamp"}"""))
+            fake.account.entity("order", quotaRow("""{"id":701,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Working","timestamp":"$stamp"}"""))
+            fake.account.entity("orderVersion", quotaRow("""{"id":1701,"orderId":701,"orderQty":1,"orderType":"Stop","stopPrice":5490,"text":"${PROTECTION_TAG_PREFIX}first"}"""))
+            runCurrent()
+            val p = session.state.value.positions.single()
+            assertEquals("701", p.stopLossOrderId)
+            sent.clear()
+            val starts = mutableListOf<Pair<String, Long>>()
+            writes = { path, _ ->
+                starts += path to currentTime
+                if (path == "order/cancelorder") {
+                    fake.account.entity("fillFee", quotaRow("""{"id":1,"commission":1}"""))
+                    delay(200)
+                    fake.account.entity("order", quotaRow("""{"id":701,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Canceled","timestamp":"$stamp"}"""))
+                    quotaRow("""{"orderId":701}""")
+                } else quotaRow("""{"orderId":711,"ocoId":712}""")
+            }
+            val result = session.modifyProtection("replace", p.id, p.version, 5_490_000_000L, 5_510_000_000L)
+            assertTrue(result.accepted, result.message)
+            assertEquals(listOf("order/cancelorder", "order/placeoco"), starts.map { it.first })
+            assertEquals(300L, starts.last().second - starts.first().second)
+            settle()
+            assertTrue(sent.single().at >= starts.last().second + 300L)
         }
     }
 

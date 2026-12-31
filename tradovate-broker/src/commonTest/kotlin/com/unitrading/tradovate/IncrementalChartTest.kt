@@ -17,6 +17,42 @@ private const val NAMESPACE = "v2-demo-42"
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class IncrementalChartTest {
+
+    @Test fun failedSecondsGapRetainsLiveIdAndRepairsOnlyTheMissingHistory() = runTest {
+        var clock = CACHE_NOW
+        val key = "MESZ6" to Timeframe.ofSeconds(1)
+        val store = Store()
+        val seed = Candle(CACHE_NOW - 5000, 5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000)
+        CandleCache(store, NAMESPACE).write(key, listOf(seed))
+        val wire = Wire().apply { failBackfillAfter = 0 }
+        val broker = ready(wire, store, now = { clock })
+        try {
+            fun watch() = broker.watch(key.first, key.second)
+            watch(); runCurrent()
+            assertEquals(2, wire.charts.size)
+            val live = wire.liveId
+            wire.bars(live, CACHE_NOW, "5501.00"); runCurrent()
+            watch(); runCurrent()
+            repeat(10) { watch(); runCurrent() }
+            assertEquals(3, wire.charts.size)
+            assertEquals(1, wire.liveSubscriptions.size)
+            assertFalse(live.toString() in wire.cancelled)
+            assertEquals(listOf(seed), CandleCache(store, NAMESPACE).read(key, CACHE_NOW))
+            wire.bars(live, CACHE_NOW, "5501.25"); runCurrent()
+            assertEquals(5_501_250_000L, broker.history(key.first, key.second).last().close)
+            clock += PRELOAD_PAUSE_MS
+            wire.failBackfillAfter = null
+            wire.serverBars = listOf(seed.timeMs, CACHE_NOW)
+            wire.bars(live, clock, "5501.50"); runCurrent()
+            watch(); runCurrent()
+            assertEquals(4, wire.charts.size)
+            assertEquals(1, wire.liveSubscriptions.size)
+            assertFalse(live.toString() in wire.cancelled)
+            assertEquals(5_501_500_000L, broker.history(key.first, key.second).last().close)
+            assertEquals(seed.timeMs, broker.history(key.first, key.second).first().timeMs)
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
     @Test fun clearingRangeDropsAllOpenSizesAndRejectsOldPackets() = runTest {
         val wire = Wire().apply {
             stableRangeIds = true

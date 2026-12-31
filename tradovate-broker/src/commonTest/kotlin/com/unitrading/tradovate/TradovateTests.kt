@@ -129,6 +129,70 @@ class MockTradovateWire : TradovateWire {
 }
 
 class TradovateTests {
+
+    @Test fun commandTakesNextSlotAndCancellationCannotParkHistory() = runTest {
+        val queue = TradovateRestQueue(testScheduler.timeSource)
+        val order = mutableListOf<Pair<String, Long>>()
+        suspend fun write(name: String) = queue.request({ true }, urgent = true) { order += name to currentTime }
+        write("first")
+        val fee = launch { queue.request({ true }, background = true) { order += "fee" to currentTime } }
+        advanceTimeBy(100)
+        queue.duringExecution {
+            write("cancel")
+            delay(450) // WS confirms after the next standard send slot
+            write("oco")
+        }
+        fee.join()
+        assertEquals(listOf("first" to 0L, "cancel" to 300L, "oco" to 750L, "fee" to 1050L), order)
+        val cancelled = launch { queue.duringExecution { awaitCancellation() } }
+        runCurrent()
+        val resumed = async { queue.request({ true }, background = true) { currentTime } }
+        advanceTimeBy(2000)
+        assertFalse(resumed.isCompleted)
+        cancelled.cancelAndJoin()
+        assertEquals(3050L, resumed.await())
+    }
+
+    @Test fun slowHistoryLeavesTransportRoomForWrites() = runTest {
+        val queue = TradovateRestQueue(testScheduler.timeSource)
+        val gate = CompletableDeferred<Unit>()
+        var active = 0
+        val held = List(12) { launch {
+            queue.request({ true }, background = true) { active++; gate.await() }
+        } }
+        advanceTimeBy(2400)
+        assertEquals(6, active)
+        queue.duringExecution {
+            queue.request({ true }, urgent = true) { assertEquals(2400L, currentTime) }
+        }
+        gate.complete(Unit)
+        held.joinAll()
+        assertEquals(12, active)
+    }
+
+    @Test fun netFirstThenPartialTargetFillOnlyShrinksExcessStop() = runTest {
+        val (_, wire) = ready()
+        suspend fun position(net: Int) = wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":$net,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        position(50)
+        for (leg in 701..702) {
+            val terms = if (leg == 701) """"orderType":"Stop","stopPrice":5490""" else """"orderType":"Limit","price":5510"""
+            wire.account.entity("order", obj("""{"id":$leg,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Working","parentId":700,"ocoId":${1403-leg},"timestamp":"$TEST_INSTANT"}"""))
+            wire.account.entity("orderVersion", obj("""{"id":${1000+leg},"orderId":$leg,"orderQty":50,$terms}"""))
+        }
+        runCurrent()
+        position(30)
+        runCurrent()
+        wire.account.entity("fill", obj("""{"id":9001,"orderId":702,"contractId":200,"action":"Sell","qty":20,"price":5510,"active":true,"timestamp":"$TEST_INSTANT"}"""))
+        advanceTimeBy(1000); runCurrent()
+        val stop = wire.requests.single { it.path.startsWith("order/") }
+        assertEquals("order/modifyorder", stop.path)
+        assertEquals(701L, stop.body!!.long("orderId"))
+        assertEquals(30L, stop.body!!.long("orderQty"))
+        wire.account.entity("orderVersion", obj("""{"id":2701,"orderId":701,"orderQty":30,"orderType":"Stop","stopPrice":5490}"""))
+        advanceTimeBy(1000); runCurrent()
+        assertEquals(1, wire.requests.count { it.path.startsWith("order/") })
+    }
+
     @Test fun copySettlesCancelledEntryFromMatchingExecutionReportOnly() = runTest {
         val (broker, wire) = ready(copyReports = true)
         assertContains(wire.account.bodies.getValue("user/syncrequest"), "\"executionReport\"")

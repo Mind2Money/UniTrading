@@ -9,6 +9,29 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RiskConfigurationTest {
+
+    @Test fun exactAutomaticPreflightSharesFreshProofButCannotRenewIt() = runTest {
+        use {
+            load()
+            val checks = account.quantityChecks!!
+            val first = assertNotNull(checks.preflight(request, 700))
+            assertEquals(700L, first.maximumLotsHundredths)
+            val count = probes.size
+            repeat(20) {
+                assertSame(first, checks.preflight(request.copy(lotsHundredths = 500), 700))
+            }
+            assertEquals(count, probes.size)
+            tick(CAPACITY_FRESH_MS)
+            val second = assertNotNull(checks.preflight(request, 700))
+            assertNotSame(first, second)
+            assertTrue(probes.size > count)
+            push("position", obj("""{"id":900,"contractId":200,"netPos":3,"accountId":100,"netPrice":5500}"""))
+            val third = assertNotNull(checks.preflight(request, 700))
+            assertNotSame(second, third)
+            assertNotSame(third, account.orderCapacity(request, 700))
+        }
+    }
+
     private val request = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
     private fun obj(s: String) = Json.parseToJsonElement(s).jsonObject
     private fun rule(id: Int = 90, account: Int = 100) =

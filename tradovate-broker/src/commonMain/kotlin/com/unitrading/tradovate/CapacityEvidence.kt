@@ -20,7 +20,7 @@ internal data class CapacityEvidence(val context: CapacityContext, val at: Long,
     val unit = "ADDITIONAL_LOTS_HUNDREDTHS"
     val failureReason get() = result.message
     // Upper bound on *display/validation* freshness, aligned with the broker quote age.
-    // Never authorizes an order, a reduced number of probes, or skipping another refresh.
+    // Automatic preflight may reuse a matching proof. Manual refresh and final admission are independent.
     fun fresh(now: Long) = outcome in setOf(CapacityOutcome.CONFIRMED, CapacityOutcome.REJECTED, CapacityOutcome.LOCKED) &&
         now - at in 0L until CAPACITY_FRESH_MS
 }

@@ -142,6 +142,16 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
     private var freshPages = 0
     private var expansionStarted = false
 
+    // Retry with a clean history accumulator. Never promote a partial page to a
+    // checkpoint or discard ticks already received on the live subscription.
+    fun retryHistory(): ChartLoad {
+        check(failed && !extended)
+        return ChartLoad(cachedSnapshot, floor, maxFreshPages = maxFreshPages,
+            targetBars = targetBars, gapCapacity = maxBars).also {
+            it.accept(realtime, historical = false, endOfHistory = false, validPacket = true)
+        }
+    }
+
     fun beginPage(from: Long? = null) {
         pageOldest = null
         pageBarCount = 0
