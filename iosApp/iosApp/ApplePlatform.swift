@@ -87,6 +87,21 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
         }
     }
 
+    // In a clean simulator the license field is the only editor on launch. Use
+    // UIKit's input connection, without reading, submitting or logging a key.
+    private func focusedEditor(in view: UIView) -> UIKeyInput? {
+        if view.isFirstResponder, let editor = view as? UIKeyInput { return editor }
+        for child in view.subviews {
+            if let editor = focusedEditor(in: child) { return editor }
+        }
+        return nil
+    }
+
+    private var launchEditor: UIKeyInput? {
+        guard let window = presentingController?.viewIfLoaded?.window else { return nil }
+        return focusedEditor(in: window)
+    }
+
     func runUISelfTest() {
         reportUI("waiting for foreground scene")
         waitForUI("Compose root did not become active", until: {
@@ -95,29 +110,44 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
                 root.transitionCoordinator == nil && !window.isHidden
         }) {
             self.reportUI("foreground scene ready")
-            // Exercise the exported presenter protocol and the real WebKit controller without account credentials.
-            self.bridge.presenter?.open(environment: "demo", script: "/* UI host smoke test */")
-            guard let window = self.loginWindow, let login = window.topViewController as? TradovateWebLogin else {
-                preconditionFailure("Native login controller was not created")
-            }
-            self.waitForUI("Native login presentation did not finish", until: {
-                window.presentingViewController != nil && login.viewIfLoaded?.window != nil &&
-                    !window.isBeingPresented && window.transitionCoordinator == nil
-            }) {
-                precondition(window.view.window != nil && login.bridgeIsInstalled, "Login bridge missing")
-                self.reportUI("login presented and bridge installed")
-                self.close()
-                self.waitForUI("Native login dismissal did not return to the app", until: {
-                    self.loginWindow == nil && window.presentingViewController == nil &&
-                        window.viewIfLoaded?.window == nil && self.presentingController?.viewIfLoaded?.window != nil
-                }) {
-                    self.reportUI("login dismissed")
+            self.waitForUI("Activation input was not focused", until: { self.launchEditor != nil }) {
+                self.launchEditor?.insertText("221")
+                self.waitForUI("Activation input remained empty", until: { self.launchEditor?.hasText == true }) {
+                    self.launchEditor?.deleteBackward()
+                    self.launchEditor?.insertText("0")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                        precondition(self.loginWindow == nil && window.presentingViewController == nil &&
-                                     self.presentingController?.viewIfLoaded?.window != nil, "App lost after closing login")
-                        self.reportUI("PASS")
-                        exit(0)
+                        precondition(self.launchEditor?.hasText == true, "Lost activation input")
+                        self.reportUI("activation input edited")
+                        self.checkLoginWindow()
                     }
+                }
+            }
+        }
+    }
+
+    // Exercise the exported presenter protocol and the real WebKit controller without account credentials.
+    private func checkLoginWindow() {
+        self.bridge.presenter?.open(environment: "demo", script: "/* UI host smoke test */")
+        guard let window = self.loginWindow, let login = window.topViewController as? TradovateWebLogin else {
+            preconditionFailure("Native login controller was not created")
+        }
+        self.waitForUI("Native login presentation did not finish", until: {
+            window.presentingViewController != nil && login.viewIfLoaded?.window != nil &&
+                !window.isBeingPresented && window.transitionCoordinator == nil
+        }) {
+            precondition(window.view.window != nil && login.bridgeIsInstalled, "Login bridge missing")
+            self.reportUI("login presented and bridge installed")
+            self.close()
+            self.waitForUI("Native login dismissal did not return to the app", until: {
+                self.loginWindow == nil && window.presentingViewController == nil &&
+                    window.viewIfLoaded?.window == nil && self.presentingController?.viewIfLoaded?.window != nil
+            }) {
+                self.reportUI("login dismissed")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    precondition(self.loginWindow == nil && window.presentingViewController == nil &&
+                                 self.presentingController?.viewIfLoaded?.window != nil, "App lost after closing login")
+                    self.reportUI("PASS")
+                    exit(0)
                 }
             }
         }

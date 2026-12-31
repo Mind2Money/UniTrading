@@ -1,14 +1,14 @@
 name: Android release activation and chart
 on:
   push:
-    branches: ['feat/phase4a-community', 'verify/android-1.9.6', 'verify/android-1.9.7', 'verify/release-2.0.0*', 'verify/release-2.2.0-*']
+    branches: ['feat/phase4a-community', 'verify/android-1.9.6', 'verify/android-1.9.7', 'verify/release-2.0.0*', 'verify/release-2.2.0-*', 'verify/release-2.2.1-*']
   pull_request:
     branches: [main]
 permissions:
   contents: read
 jobs:
   phone:
-    if: github.event_name == 'push' || github.event.pull_request.number == 54 || github.event.pull_request.number == 58
+    if: github.event_name == 'push' || github.event.pull_request.number == 54 || github.event.pull_request.number == 58 || github.event.pull_request.number == 60
     runs-on: ubuntu-latest
     timeout-minutes: 38
     steps:

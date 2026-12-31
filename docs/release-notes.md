@@ -2,91 +2,61 @@
 
 ## 简体中文
 
-- 风控禁止开仓时，桌面下单面板保留手数、止盈止损和模板。下单按钮置灰并显示“风控已禁止下单”。符合原有规则的减仓和平仓仍可操作。
-- 常用模板按账户和品种保存，可直接点击切换。模板不保存方向和具体价格。图表最高价、最低价沿虚线标在右侧价格轴。
-- 桌面下单和撤单提示区分已受理、部分成交、已成交和已撤单等状态。TDV 和 Rithmic 未成交且未关联保护单的普通入场挂单可同时调整价格和数量。
-- 启动复制时优先提示当前需要处理的一项。连接就绪后可选择合约、填写各账户的 Mini 与 Micro 换算比例。详细检查和规则默认收起，自动平仓和无止损风险在确认前显示。
-- 复制组支持批量添加跟随账户。平仓确认显示处理范围、持仓和挂单数量，默认跳过已暂停的跟随账户。
-- 桌面下单面板移除交易预览卡和按数量或比例减仓入口，保留整仓平仓。打开下单面板后，图表仅在当前账户的对应合约空仓时显示新单预览。拖动止盈止损时恢复原有简短提示。
-- 复制组设置按基本信息、复制规则和跟随账户分区。底部显示整组上限及限制账户，打开额度明细可查看各账户变动。编辑时沿用已有试算结果。
-- 桌面端正常退出时会等待最后一批复制日志写入。重新启动后先显示最新一页，再在后台加载历史记录，加载完成后即可导出 CSV。写入短暂失败时会保留待保存的记录并重试。
-- Rithmic 分钟 K 线在收线后核对价格和成交量，断线或数据不全时只保留待核对时间。升级后自动复核旧缓存，分钟数据修正后同步更新受影响的大周期和常规时段图表。
-- 同一 Rithmic 连接的分屏合并重叠复核请求，连续空回报时逐步延长重试间隔。导出 API 日志时，若有 K 线诊断事件，压缩包会包含脱敏的 `rithmic-candles.csv`。
-- Rithmic 普通同向市价加仓后，UniTrading 会在成交记录和净仓一致时，按实际持仓量调整原先足额覆盖的止损和止盈，保留原价格。分批成交时按已成交数量调整。保护单只覆盖部分仓位或归属不清时不会自动扩大。
-- 桌面复制交易在主账户平仓后会持续核对持仓与成交。跟随账户的保护单晚到时，会核对归属，将已确认超出净仓的保护单缩至实际剩余数量。平仓回执不明时不会重复提交。
-- 同一登录下按账户核对复制指令。已受理的关联保护单改量不会单独阻塞该持仓的复制平仓。断线后短时间内原连接恢复时，只有主账户平仓成交明确、跟随仓位和成交记录未变化才自动平掉原复制残仓。主动暂停的账户不参与，恢复复制仍需手动确认。
-- 桌面端可通过「复制」标签旁的弹出按钮或拖出标签，在独立窗口查看和管理复制组。再次点击右侧「复制」可找回窗口。关闭独立窗口或将标签拖回主窗口可收回页面，运行中的复制不中断。
-- 交易和回放新设快捷键仅支持单键，不能包含 Shift、Alt、Win 或 Ctrl。已保存的组合键可在原动作上继续使用，改绑或删除并保存后无法重新添加。内置快捷键保持不变。
-- 桌面复制页集中显示复制组、账户盈亏、持仓与保护覆盖。可筛选异常账户，在下方切换跟单订单、当前持仓、保护挂单和执行日志。盈亏按账户当日回报汇总，包含独立交易。缺少回报时显示「—」。
-- 桌面指标库支持按名称、简称或作者搜索。可置顶自己的脚本、查看最近使用和当前图表，浏览内置指标、开源 Pine 和社区指标。预览使用模拟数据。
-- 可批量导入本地 Pine 文件或粘贴源码，选择仅保存或同时添加到图表。复制页、指标库和导入窗口沿用主界面的主题配色。
-- 「继续绘图」图标改为铅笔配回环箭头。连续绘制时不再反复弹出编辑栏，跨屏换工具也能保持连续模式。工具栏的测量尺可连续使用，Shift 临时测量仍只生效一次。插入图片可一次撤销，取消选图不留空白对象。
+## English
 
-- 分屏绘图时，先从工具栏或收藏栏选择工具，直接在任意图格落笔即可。多点图形由第一笔确定所属图格。开启「继续绘图」后，可以在不同图格连续画图，沿用原有绘图同步设置。
-- 切回标签页或重连时，订单流会保留同一合约、同一交易日已收到的逐笔数据。回补期间提示数据状态，已确认的区间会复用。TDV 历史分页超时后，额度允许时自动重试一次。可在订单流设置中选择「复制订单流诊断日志」。
+# v2.2.1
 
-- 在「设置 → 外观与图表 → 按布局设置」开启「高低点标记」，可在 K 线、气泡图和足迹图中查看可见范围的最高价和最低价。每个图格可单独设置，也可应用到全部已打开图格。
-- 桌面分屏时按住 Alt 并单击图格，可临时放大该图格。再次按住 Alt 单击可恢复原布局。拖动价格轴缩放更快，拖动止盈止损时十字线跟随预览价格。
-- 可关闭图表上的 Pine 日志提示，之后仍能从「Pine 性能」查看日志。
-- 将分屏切换为订单流后，原 K 线图上的指标不再占用额外行情订阅。其他图格仍使用的行情会继续保留。
-- 订单流中的 Pine 指标可通过 `request.security` 读取当前券商提供的其他品种，例如在 NQ 图上读取 `ES1!`。多个分屏共用行情订阅，只使用当前交易日内、截至订单流当前时间的 K 线。
-- 优化 Pine 数值数组的高低点扫描，减少 SMT 指标在单根 K 线上的计算量。脚本计算上限保持不变。
-- 首次分屏时，新图格复制第一屏的图表或订单流模式、指标参数、图例、副图高度和折叠状态。之后各屏可独立修改，重新打开已保存布局时按各屏的记录恢复。同一合约的订单流图格共用逐笔行情。
-- 桌面「复制」改为独立标签页。可搜索复制组，按合约对照目标持仓、实际持仓和止损覆盖，查看额度、执行统计并导出筛选后的本组日志。关闭标签页后，运行中的组会继续复制。复制仍在测试中，请勿使用实盘账户。
-- 从标签栏「＋」新建订单流时，直接在新图表中加载订单流，沿用图表工具栏、绘图栏、分屏、交易区和拆窗操作。右侧的「订单流」仍只切换当前图格。
+## 简体中文
 
-- 修复桌面复制交易在 TDV（含 FundedNext）主账户撤单后仍提示有在途委托的问题。核对撤单、成交与仓位后自动清除对应提示。回报不全时显示待核对的委托编号，支持同步账户后重试。暂停的组仍需手动恢复。
-- 桌面复制交易运行中按合约核对主从净仓。主账户空仓后，自动平掉跟随账户已确认的残仓，保留主账户入场挂单。子账户从第三方独立开仓也会自动平仓，包括复制范围外的合约。同合约同方向仅减掉超出复制目标的手数，核对后继续复制。请使用专用模拟账户。
-- 复制倍数最低为 1，原有低倍数配置需要手动修改。批量平仓默认跳过已暂停账户，可勾选仅本次纳入。改量后的额度按回报核对，实盘余额变化后的可新增量与总额度分开显示。额度缓存损坏时保留复制组和风控互斥。
-- 新增各账户成功率、跨通道耗时、按操作类型的统计、不利滑点和已匹配净盈亏差。支持按主成交查看跟随结果，CSV 记录合并成交编号和未跟原因。
-- 桌面复制交易在减仓被明确拒绝后保留已有持仓的保护与平仓管理，不重复提交同一目标。平仓回执不明且无法确认成交归属时暂停核对。主动暂停的账户不跟随任何交易操作。
-- 断线后可对照最近持仓与当前挂单、保护和新见成交，核对后手动恢复。不会自动补跟旧仓。复制组支持设置开仓延迟和报价偏离上限，默认为 2000 毫秒和 4 跳。同一账户内排队的平仓、撤单与止损操作优先。
-- 刷新额度保留手动上限。可查看 Mini 和 Micro 的限制账户、券商与本地额度。拒单按原因处理，避免无关缓存失效。
-- 复制标签页增加持仓偏差、止损覆盖、耗时统计和分级提醒。日志可按账户、合约、日期和成交编号筛选，默认在本机保留 30 天内最近 5000 条。可在设置中导出结构化 CSV。复制交易仍处于测试期，请仅使用模拟账户。
+**复制交易仍在测试中，请仅使用专用模拟账户。** 关闭复制标签页不会停止跟单。复制运行期间，主账户空仓后，系统会自动平掉已确认的跟随残仓。子账户在其他平台独立开的仓也可能被自动平掉，包括复制范围外的合约。复制倍数最低为 1，原有低倍数配置需要手动调整。
+
+- **桌面跟单**　可独立弹出复制工作台，批量添加跟随账户，筛选异常，查看持仓偏差、止损覆盖和执行耗时。账户当日盈亏包含独立交易。可按主成交追踪跟单结果，筛选并导出 CSV。日志默认在本机保留 30 天内最近 5000 条。
+- **恢复与核对**　断线后可核对持仓、挂单和新成交，再手动恢复，不自动补跟旧仓。批量平仓默认跳过已暂停账户。修复 TDV（含 FundedNext）撤单后仍提示有在途委托的问题，改进 Rithmic 加仓后的保护单数量核对。
+- **下单与风控**　禁止开仓时保留下单参数和模板。下单与撤单提示区分受理、部分成交、成交和撤单。TDV 与 Rithmic 未成交且未关联保护单的普通入场挂单可同时修改价格和数量。桌面下单面板移除按数量或比例减仓入口，保留整仓平仓。打开面板后，仅在对应合约空仓时显示新单预览。
+- **指标库**　可按名称、简称或作者搜索，批量导入 Pine 文件或粘贴源码。移除模拟图和右侧预览栏，直接在列表中保存脚本，点击「已保存」即可在「我的指标」中定位。指标库和跟单页配色跟随主界面。
+- **订单流**　支持覆盖当前品种或选定的本地模板，确认前可核对变更。切换标签页或重连后保留同一合约、同一交易日的逐笔数据。订单流 Pine 指标支持读取券商提供的其他品种行情。
+- **图表与行情**　首次分屏继承第一屏的模式、指标和副图布局。支持跨屏连续绘图、可见区间高低点标记和 Alt 单击临时放大图格。优化 Rithmic 分钟 K 线复核和大周期同步。新设交易和回放快捷键仅支持单键，已保存的组合键在改绑或删除前仍可使用。
+
+### 其他更新与优化
+
+- **跟单界面**　统一账户操作菜单、状态筛选菜单以及「操作指南」和「日志与提醒」的字号、图标与间距。可拖出复制标签页，再点右侧「复制」找回窗口。关闭独立窗口即可收回页面。
+- **复制组设置**　启动时优先提示下一项待处理问题，确认前展示自动平仓和无止损风险。按账户设置 Mini 和 Micro 换算比例，查看整组上限和限制账户。刷新额度会保留手动上限。
+- **执行与日志**　新增成功率、不利滑点和已匹配净盈亏差。支持按账户、合约、日期和成交编号筛选，CSV 记录合并成交编号和未跟原因。启动时先显示最新一页，历史记录在后台加载。写入短暂失败时自动重试，正常退出前等待日志保存。
+- **跟单保护**　同一账户优先处理排队的平仓、撤单和止损。开仓延迟和报价偏离上限默认分别为 2 秒和 4 跳。平仓结果不明时暂停核对，避免重复提交。短暂断线后，仅在原连接恢复、主账户平仓成交明确且跟随仓位与成交记录未变化时，才会自动清理原复制残仓。主动暂停的账户不参与。
+- **下单细节**　常用模板按账户和品种保存，不记录方向和具体价格。移除桌面下单面板的预览卡，拖动止盈止损时恢复简短提示，十字线跟随预览价格。
+- **指标与配色**　可置顶自己的脚本，查看最近使用和当前图表中的指标，浏览内置、开源 Pine 和社区指标。导入时可选择仅保存或同时添加到图表。移除指标库和跟单页的独立深浅色切换按钮。
+- **订单流与回补**　标签栏「＋」可新建订单流，右侧入口只切换当前图格。同合约分屏共享逐笔行情。回补时显示进度状态并复用已确认区间。TDV 历史分页超时且额度足够时自动重试一次。设置中可复制订单流诊断日志。
+- **分屏与绘图**　同步布局时保留订单流图格的指标和绘图。高低点可逐格设置或应用到全部图格，沿虚线标至右侧价格轴。加快拖动价格轴时的缩放。「继续绘图」更换图标，换屏或换工具后可连续绘制，不再反复弹出编辑栏。测量尺可连续使用，Shift 临时测量仍为单次。插入图片可一次撤销，取消选图不留空白对象。
+- **Pine 性能**　优化数值数组高低点扫描，减少 SMT 指标的重复计算。切换为订单流时释放不再使用的行情订阅。可关闭图表上的 Pine 日志提示，仍可从「Pine 性能」查看日志。
+- **Rithmic**　升级后自动复核旧缓存，合并分屏的重复请求，连续空回报时延长重试间隔。有诊断事件时，导出的 API 日志附带脱敏的 `rithmic-candles.csv`。普通同向市价加仓后，在成交和净仓一致时按实际成交量调整原本足额覆盖的止盈止损，保留价格。部分覆盖或归属不清时不自动扩大保护单。
+
+Windows、macOS（Apple 芯片及 Intel）、Android 和 iOS 均内置历史回放数据。iOS 提供未签名 IPA，需自行签名后安装。
 
 ## English
 
-- When risk controls block entry, the desktop ticket keeps its inputs and presets. The disabled submit button explains the restriction. Existing rules for reducing and closing positions still apply.
-- Save and switch order presets per account and product. Presets exclude the side and absolute prices. Chart highs and lows now have dotted guides and labels on the right price axis.
-- Desktop notices distinguish acceptance, partial fills, fills and cancellations. On TDV and Rithmic, eligible unfilled entry orders without linked exits can be edited for both price and quantity.
-- Copy startup shows the next issue to resolve, then contract selection and per-account Mini to Micro ratios. Detailed checks are collapsed by default. Warnings about automatic closing and copying without a stop remain visible before confirmation.
-- Add multiple followers at once. The Copy close dialog summarizes affected accounts, positions and orders. Paused followers are excluded by default.
-- Removed the duplicate desktop order preview card and the quantity and percentage close controls. Full close remains available. With the ticket open, the chart shows the draft when the account is flat on the selected contract. The original compact stop and target drag readout is back.
-- Copy group settings now separate account information, rules and followers. The footer highlights the group limit and the limiting account. Open the breakdown to compare individual limits using cached estimates.
-- The desktop app waits for the last batch of Copy logs on normal exit. On restart, the newest page appears while older entries load in the background. CSV export becomes available once all pages have loaded. Pending entries survive transient write failures and are retried.
-- Rithmic checks minute prices and volume after the close. Unconfirmed bars retain only a timestamp for recovery. Older caches are rechecked automatically, and minute corrections invalidate affected longer intervals and regular-session charts.
-- Charts on the same Rithmic connection share overlapping review requests and back off after empty replies. API log exports include a redacted `rithmic-candles.csv` when candle diagnostics are available.
-- After a regular Rithmic market order adds to a position, UniTrading resizes existing full-coverage stops and targets once the fills match the net position. Partial fills adjust coverage as they arrive. Prices stay unchanged. Partial or ambiguous protection is never scaled up.
-- Desktop Copy keeps checking positions and fills after a leader exits. It rechecks late protective orders and reduces verified oversized legs to the remaining position. A close with an uncertain outcome cannot be sent again while unresolved.
-- Copy checks pending commands by account within each login. An acknowledged resize of a linked protective order no longer holds up its position’s exit. After a brief disconnect, Copy can close an unchanged, verified follower position once the leader’s exit fills are confirmed. Paused followers are excluded. Resuming Copy still requires confirmation.
-- Open Copy in its own desktop window using the pop-out button or by dragging its tab out. Click Copy on the rail to bring the window forward. Close the window or drag the tab back to dock it. Active groups continue copying.
-- New trading and replay shortcuts use a single key without Shift, Alt, Win or Ctrl. Saved combinations still work on their original actions. Once a change or removal is saved, the old combination cannot be reassigned. Built-in shortcuts are unchanged.
-- Desktop Copy shows group and account P&L, positions and protective coverage. Filter accounts with discrepancies and switch between copied orders, positions, working protection and logs. Daily totals include independent trades. Missing amounts appear as a dash.
-- Search the desktop indicator library by name, abbreviation or author. Pin personal scripts, review recent and active indicators, and browse built-ins, open Pine scripts and community listings. Previews use simulated data.
-- Import multiple Pine files or paste source code. Save scripts for later or add them to the chart during import. Copy, the indicator library and the import dialog follow the main window’s theme.
-- Stay in drawing mode now shows a pencil with a repeat arrow. Repeated drawings leave the canvas clear of floating editors, even when switching tools across panes. The ruler can repeat, while Shift still measures once. Inserting an image takes a single undo step and cancelling the picker leaves no placeholder.
+**Copy trading is in beta. Use dedicated simulation accounts only.** Closing the Copy tab leaves copying active. Once the lead account is flat, confirmed residual follower positions are closed automatically. Independent positions opened on other platforms may also be closed, even for contracts outside the copy scope. The minimum multiplier is now 1. Adjust existing lower multipliers manually.
 
-- Select a drawing tool from the toolbar or favorites and start drawing in any split pane. The first point anchors the drawing to that pane. Keep Drawing lets you move between panes for successive drawings without changing sync settings.
-- Order flow retains available prints for the same contract and trading day across tab changes and reconnects. Recovery reuses confirmed intervals and flags gaps. TDV retries a timed-out history page once when the request budget permits. Use Copy order flow diagnostics in order flow settings to share the recent event log.
+- **Desktop copy trading** — Open the workspace in a separate window, add followers in bulk, filter exceptions and inspect position differences, stop coverage and execution times. Daily account P&L includes independent trades. Trace individual lead fills and export filtered results as CSV. By default, the latest 5,000 records from the past 30 days are kept locally.
+- **Recovery and reconciliation** — Review positions, working orders and new fills before resuming manually after a disconnect. Old positions are never copied on reconnect. Bulk flatten skips paused accounts by default. Fixed stale pending-order notices after TDV cancellations, including FundedNext, and improved protective order sizing checks after adding to Rithmic positions.
+- **Orders and risk** — The ticket retains inputs and presets when entries are blocked. Notices distinguish acceptance, partial fills, fills and cancellations. Unfilled, unlinked TDV and Rithmic entry orders support price and quantity changes together. The desktop ticket retains full close and removes the quantity and percentage reduction controls. New orders are previewed only with the ticket open and the contract flat.
+- **Indicator library** — Search by name, short name or author, import multiple Pine files or paste code. Save scripts directly from the list and click Saved to find them in My Indicators. Removed simulated charts and the preview sidebar. Indicators and Copy follow the main theme.
+- **Order flow** — Review changes before overwriting the current instrument’s template or another local template. Trades for the same contract and session survive tab switches and reconnects. Pine indicators can request other symbols available from the broker.
+- **Charts and market data** — New split panes inherit the first pane’s mode, indicators and subpane layout. Continue drawing across panes, mark visible highs and lows, and Alt-click to enlarge or restore a pane. Improved Rithmic minute-bar checks and higher-timeframe updates. New trading and replay shortcuts use a single key. Existing combinations work until edited or removed.
 
-- Turn on High and low markers under Layout settings to label the extremes of visible candles, bubbles and footprint bars. Change one pane or apply the setting to all open panes.
-- Alt-click a desktop chart to fill the split workspace. Alt-click again to restore the layout. Dragging the price axis zooms faster, and the crosshair follows the preview price while dragging stops or targets.
-- Dismiss the Pine log shortcut and reopen the logs from Pine performance.
-- Switching a split pane to order flow releases the hidden chart’s indicator requests while retaining any feeds in use by other panes.
-- Order flow Pine indicators can use `request.security` to read other symbols in the broker catalog, such as `ES1!` on an NQ chart. Panes share subscriptions and use bars from the current trading day up to the tape clock.
-- Faster numeric array scans reduce per-bar work for SMT indicators. Existing script limits still apply.
-- New split panes start with the first pane’s chart or order flow mode, indicator inputs, legend, study heights and collapsed studies. Edit each pane independently and reopen saved layouts with those edits intact. Order flow panes for the same contract share one trade feed.
-- Desktop Copy opens in its own tab. Search groups, compare target positions, actual positions and stop coverage by contract, inspect limits and execution metrics, and export filtered group activity. Closing the tab keeps active groups running. Copy is in testing. Please use demo accounts only.
-- The desktop tab bar’s + menu now opens order flow in a new chart workspace with the usual toolbar, drawing tools, split layouts, trade panel and window controls. The side rail still switches only the selected pane.
+### Other improvements
 
-- Fixed a stale desktop Copy warning after a leader canceled a TDV order, including on FundedNext. The warning clears when the cancellation, fills and positions agree. Incomplete reports show the affected order ID so you can sync the account and retry. Paused groups still require manual resumption.
-- While desktop Copy is running, verified residual follower positions are closed per contract after the leader is flat. Leader entry orders remain in place. Independent positions opened elsewhere also close automatically, including contracts outside the selected pairs. For same-direction additions only excess size above the copy target is reduced. Copying continues after verification. Use dedicated simulated accounts.
-- Multipliers below 1 require manual revision. Bulk exits skip paused followers by default, with a one-time opt-in. Edited quantities are reconciled against broker reports. LIVE estimates distinguish additional size from total limits. A damaged limit cache no longer removes follower bindings or risk exclusions.
-- Review completion rates, channel and action timing, adverse slippage and matched realized net differences. Inspect follower results per leader fill and export combined source IDs and skip categories.
-- Desktop Copy keeps managing verified protection and exits after a definite reduction rejection without replaying that target. Ambiguous exits without verifiable fill ownership require review. Manually paused followers remain untouched.
-- Compare positions, working orders, protection and newly observed fills after a disconnect. Resume manually without replaying old entries. Entry delay and quote drift limits default to 2,000 ms and four ticks. Queued exits, cancellations and stop updates have priority within each account.
-- Refreshing a broker estimate preserves manual ceilings. Inspect broker and local limits, including which members constrain Mini and Micro orders. Rejections invalidate only relevant estimates when the cause is known.
-- Review position differences, stop coverage, execution times and alert severity. Filter the local activity log by account, contract, date or fill ID. The default history holds up to 5,000 events from the last 30 days. Export structured CSV in Settings. Copy remains experimental. Use simulation accounts only.
+- **Copy interface** — Aligned account actions, filters, Guide and Logs & Alerts. Drag the tab out, select Copy to locate its window, or close the window to dock it again.
+- **Group setup** — Startup highlights the next issue and shows automatic flattening and unprotected position risks before confirmation. Set Mini/Micro ratios per account and see which account limits the group. Refreshing capacity preserves manual caps.
+- **Execution and logs** — Added success rates, adverse slippage and matched net P&L differences. Filter by account, contract, date or fill ID. CSV exports include merged fill IDs and reasons for missed copies. The latest page loads first, writes retry on transient failures, and normal exit waits for pending records.
+- **Follower protection** — Closes, cancellations and stops take priority in each account’s queue. Default entry limits are two seconds and four ticks of deviation. Uncertain close results pause for review. After a brief disconnect, automatic cleanup requires the original connection, confirmed lead closing fills and unchanged follower positions and fills. Manually paused accounts are excluded.
+- **Ticket details** — Presets are saved by account and product without direction or absolute prices. Removed the desktop preview card. Dragging a stop or target shows a short hint and moves the crosshair to the preview price.
+- **Indicators and colors** — Pin scripts, check recent and active indicators, or browse built-in, open-source Pine and community scripts. Imports may be saved alone or added to the chart as well. Removed separate theme toggles from Copy and the library.
+- **Order flow and backfill** — Use the tab bar’s plus button for a new tab or the sidebar to switch only the current pane. Panes share trades for the same contract. Backfills show status and reuse confirmed intervals. TDV retries timed-out history pages once when quota allows. Copy diagnostics from order flow settings.
+- **Panes and drawings** — Layout sync retains order flow drawings and indicators. Set high and low labels per pane or across all panes, with guides to the price axis. Price-axis drags zoom faster. Continuous drawing has a new icon and stays active across panes and tools without reopening the editor. Repeat ruler measurements or hold Shift for a single measurement. Undo image insertion in one step. Cancelling the picker leaves no empty drawing.
+- **Pine performance** — Faster array extrema scans reduce repeated SMT work. Switching to order flow releases unused subscriptions. Hide chart log notices while retaining access from Pine Performance.
+- **Rithmic** — Recheck older caches, combine overlapping pane requests and back off on repeated empty responses. API log exports include a redacted `rithmic-candles.csv` when diagnostics are available. On same-direction market adds, previously full-cover stops and targets resize at their original prices once fills match the net position. Partial or ambiguous coverage is never expanded automatically.
+
+Windows, macOS (Apple silicon and Intel), Android and iOS packages include historical replay data. The unsigned iOS IPA requires signing before installation.
 
 # v2.2.0
 

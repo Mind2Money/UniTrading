@@ -98,8 +98,6 @@ private val workbenchIcons by lazy {
         "info" to "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v5M12 8h.01",
         "clock" to "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3.5 2",
         "bell" to "M5 16c1-2 1.5-3.5 1.5-7a5.5 5.5 0 0 1 11 0c0 3.5.5 5 1.5 7l.5 1H4.5zM10 20q2 2 4 0",
-        "moon" to "M20.8 14.3A9 9 0 1 1 9.7 3.2a7.5 7.5 0 0 0 11.1 11.1Z",
-        "sun" to "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M19 19l-1.5-1.5M5 19l1.5-1.5M19 5l-1.5 1.5",
         "expand" to "M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5",
         "shrink" to "M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5",
         "check" to "m4 12 5 5L20 6",

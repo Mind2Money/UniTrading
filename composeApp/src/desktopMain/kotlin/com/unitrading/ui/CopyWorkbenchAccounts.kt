@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,6 +22,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
@@ -374,6 +376,55 @@ internal fun AccountName(view: CopyView, r: WorkspaceAccount, modifier: Modifier
 }
 
 @Composable
+private fun AccountMenu(open: Boolean, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val p = LocalWorkbenchPalette.current
+    DropdownMenu(open, dismiss, Modifier.width(if (LocalCopySizing.current.english) 204.dp else 164.dp),
+        offset = DpOffset(0.dp, 4.dp), shape = RoundedCornerShape(11.dp),
+        containerColor = p.paper, border = BorderStroke(1.dp, p.border),
+        tonalElevation = 0.dp, shadowElevation = 6.dp, content = content)
+}
+
+@Composable
+private fun AccountMenuRow(
+    title: String, icon: String, tag: String, checked: Boolean? = null,
+    enabled: Boolean = true, danger: Boolean = false, click: () -> Unit,
+) {
+    val p = LocalWorkbenchPalette.current
+    val input = remember { MutableInteractionSource() }
+    val over by input.collectIsHoveredAsState()
+    val focused by input.collectIsFocusedAsState()
+    val highlight = enabled && (over || focused)
+    val bg = when {
+        checked == true -> p.blueBg
+        highlight -> if (danger) p.redBg else p.hover
+        else -> Color.Transparent
+    }
+    val ink = when {
+        !enabled -> p.dim
+        danger -> p.red
+        checked == true || highlight -> p.blue
+        else -> p.body
+    }
+    Row(Modifier.padding(horizontal = 6.dp).fillMaxWidth().height(36.dp)
+        .clip(RoundedCornerShape(7.dp)).background(bg).testTag(tag)
+        .semantics { if (checked != null) selected = checked }
+        .clickable(input, LocalIndication.current, enabled, role = Role.Button, onClick = click)
+        .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        WorkbenchIcon(icon, if (enabled && !danger && checked != true && !highlight) p.sub else ink, 16.dp)
+        Text(title, Modifier.weight(1f), color = ink, fontSize = 13.sp, lineHeight = 19.sp, letterSpacing = 0.sp,
+            fontWeight = if (checked == true) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (checked == true) WorkbenchIcon("check", ink, 15.dp)
+    }
+}
+
+@Composable
+private fun AccountMenuDivider() {
+    HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), color = LocalWorkbenchPalette.current.rule)
+}
+
+@Composable
 private fun AccountToolbar(grid: AccountGrid, count: Int, issues: Int, contracts: List<String>, symbol: String?,
                            select: (String) -> Unit, filter: Int, setFilter: (Int) -> Unit, selected: Int,
                            clear: () -> Unit, configure: () -> Unit, review: (AccountTask) -> Unit) {
@@ -418,21 +469,29 @@ private fun AccountToolbar(grid: AccountGrid, count: Int, issues: Int, contracts
                 Text(t("只看异常", "Issues only"), color = p.sub, fontSize = 13.sp)
                 if (issues > 0) Text(issues.toString(), color = p.amber, fontSize = 13.sp)
             }
-            val choices = listOf(t("全部账户", "All accounts"), t("只看异常", "Issues only"), t("已暂停", "Paused"),
-                t("有持仓", "Open positions"), t("运行中", "Active"), t("持仓差异", "Mismatch"))
+            val choices = listOf(
+                t("全部账户", "All accounts") to "grid", t("只看异常", "Issues only") to "warn",
+                t("已暂停", "Paused") to "pause", t("有持仓", "Open positions") to "layers",
+                t("运行中", "Active") to "pulse", t("持仓差异", "Mismatch") to "swap",
+            )
             var more by remember { mutableStateOf(false) }
             Box {
+                val accent = more || filter > 0
                 Row(Modifier.height(31.dp).testTag("copy-account-filter").clip(shape)
+                    .background(if (accent) p.blueBg else Color.Transparent)
                     .clickable(role = Role.Button, onClickLabel = t("筛选账户", "Filter accounts")) { more = true }
-                    .padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (filter > 1) Text(choices.getOrElse(filter) { "" }, color = p.blue, fontSize = 12.sp)
-                    WorkbenchIcon("filter", if (filter > 1) p.blue else p.sub, 15.dp)
+                    .padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    WorkbenchIcon("filter", if (accent) p.blue else p.sub, 16.dp)
+                    if (filter > 1) Text(choices.getOrNull(filter)?.first.orEmpty(), color = p.blue, fontSize = 12.sp)
                 }
-                DropdownMenu(more, { more = false }) {
-                    choices.forEachIndexed { index, label ->
-                        DropdownMenuItem({ Text(label, color = if (filter == index) p.blue else p.body, fontSize = 13.sp) },
-                            { more = false; setFilter(index) }, Modifier.testTag("copy-account-filter-$index"),
-                            trailingIcon = if (filter == index) ({ WorkbenchIcon("check", p.blue) }) else null)
+                AccountMenu(more, { more = false }) {
+                    choices.forEachIndexed { index, (label, icon) ->
+                        AccountMenuRow(label, icon, "copy-account-filter-$index", checked = filter == index) {
+                            more = false
+                            setFilter(index)
+                        }
+                        if (index == 0) AccountMenuDivider()
                     }
                 }
             }
@@ -474,25 +533,28 @@ private fun AccountActions(g: CopyGroup, view: CopyView, r: WorkspaceAccount, gr
         var menu by remember(r.key) { mutableStateOf(false) }
         Box {
             Box(Modifier.size(23.dp, 26.dp).testTag("copy-more-$tag").clip(RoundedCornerShape(6.dp))
+                .background(if (menu) p.blueBg else Color.Transparent)
                 .clickable(role = Role.Button, onClickLabel = t("更多操作", "More actions")) { menu = true },
-                contentAlignment = Alignment.Center) { WorkbenchIcon("more", p.sub, 18.dp) }
-            DropdownMenu(menu, { menu = false }) {
+                contentAlignment = Alignment.Center) { WorkbenchIcon("more", if (menu) p.blue else p.sub, 18.dp) }
+            AccountMenu(menu, { menu = false }) {
                 @Composable fun entry(title: String, icon: String, key: String, enabled: Boolean = true,
-                                      color: Color = p.body, click: () -> Unit) {
-                    val tone = if (enabled) color else p.dim
-                    DropdownMenuItem({ Text(title, fontSize = 13.sp, color = tone) },
-                        { menu = false; click() }, Modifier.height(38.dp).testTag("copy-more-$tag-$key"),
-                        leadingIcon = { WorkbenchIcon(icon, tone) }, enabled = enabled)
+                                      danger: Boolean = false, click: () -> Unit) {
+                    AccountMenuRow(title, icon, "copy-more-$tag-$key", enabled = enabled, danger = danger) {
+                        menu = false
+                        click()
+                    }
                 }
                 entry(t("账户详情", "Account details"), "user", "details", click = show)
                 entry(t("关联订单", "Related orders"), "layers", "orders") { activity(true) }
                 entry(t("账户日志", "Account activity"), "log", "logs") { activity(false) }
+                AccountMenuDivider()
                 if (f == null) entry(t("切换主账户", "Change leader"), "swap", "leader", click = configure)
                 else {
                     entry(t("跟单倍数", "Multiplier"), "sliders", "multiplier", click = configure)
                     entry(if (r.paused) t("恢复跟单", "Resume following") else t("暂停跟单", "Pause following"),
                         if (r.paused) "play" else "pause", "toggle", change) { toggle(f) }
-                    entry(t("移出复制组", "Remove from group"), "trash", "remove", color = p.red, click = configure)
+                    AccountMenuDivider()
+                    entry(t("移出复制组", "Remove from group"), "trash", "remove", danger = true, click = configure)
                 }
             }
         }

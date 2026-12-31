@@ -62,11 +62,11 @@ class IndicatorPickerUiTest {
             val search = onNodeWithTag("indicator-search")
             search.performTextReplacement("chart HEL")
             onNodeWithTag("indicator-pick-mine-${saved.id}").assertTextContains("Chart helper").performClick()
-            onNodeWithTag("indicator-item-more").performClick()
+            onNodeWithTag("indicator-item-more-mine-${saved.id}").performClick()
             onNodeWithTag("indicator-add-again").performClick()
             waitUntil(timeoutMillis = 5_000) { chart.settings.value.indicators.size == 2 }
             assertEquals(2, chart.settings.value.indicators.map { it.id }.distinct().size)
-            onNodeWithTag("indicator-item-more").performClick()
+            onNodeWithTag("indicator-item-more-mine-${saved.id}").performClick()
             onNodeWithTag("delete-saved-pine-${saved.id}").performClick()
             assertEquals(saved.id, library.settings.value.scripts.single().id)
             onNodeWithTag("indicator-delete-confirm").performClick()

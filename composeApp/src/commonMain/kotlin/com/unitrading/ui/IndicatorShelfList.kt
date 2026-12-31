@@ -114,6 +114,7 @@ private fun NavigationTab(
 internal fun IndicatorListRow(
     item: IndicatorItem, mode: IndicatorTab?, selected: Boolean, added: Boolean, enabled: Boolean,
     height: Dp, compact: Boolean, pick: () -> Unit, favorite: () -> Unit, add: () -> Unit,
+    saved: Boolean, saveEnabled: Boolean, save: (() -> Unit)?, menu: @Composable () -> Unit,
 ) {
     val p = LocalIndicatorPalette.current
     val en = LocalLanguage.current == UiLanguage.ENGLISH
@@ -132,24 +133,7 @@ internal fun IndicatorListRow(
             }
         }) {
         val viewport = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
-        val showSpark = !library && viewport > 360.dp && maxWidth > 348.dp
-        val tiny = compact && maxWidth <= 410.dp
-        val sparkWidth = when {
-            tiny -> 49
-            viewport <= 722.dp -> 60
-            viewport <= 860.dp -> 80
-            compact -> 58
-            viewport <= 1194.dp -> 67
-            else -> 80
-        }.dp
-        val sparkMargin = when {
-            tiny -> 0
-            viewport <= 722.dp -> 4
-            viewport <= 860.dp -> 14
-            compact -> 4
-            viewport <= 1194.dp -> 6
-            else -> 13
-        }.dp
+        val available = with(LocalDensity.current) { constraints.maxWidth.toDp() }
         Row(Modifier.fillMaxSize().padding(start = if (compact) 3.dp else 6.dp, end = end),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
@@ -158,11 +142,10 @@ internal fun IndicatorListRow(
             } else if (item.type == IndicatorTab.CHART) {
                 Spacer(Modifier.size(33.dp, 36.dp))
             } else FavoriteButton(item, favorite)
-            Row(Modifier.weight(1f).fillMaxHeight().testTag("indicator-pick-" + item.id)
+            Box(Modifier.weight(1f).fillMaxHeight().testTag("indicator-pick-" + item.id)
                 .semantics { this.selected = selected }.clickable(role = Role.Button, onClick = pick),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(when { tiny -> 4.dp; compact -> 8.dp; else -> 18.dp })) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                contentAlignment = Alignment.CenterStart) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(item.title, Modifier.weight(1f, fill = false), color = p.ink, letterSpacing = .05.sp,
                             fontSize = if (viewport <= 722.dp) 14.sp else 14.5.sp, fontWeight = FontWeight(550),
@@ -173,11 +156,38 @@ internal fun IndicatorListRow(
                     if (metadata.isNotEmpty()) Text(metadata, color = p.sub, fontSize = if (viewport <= 610.dp) 11.5.sp else 12.sp,
                         lineHeight = 17.4.sp, letterSpacing = 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (showSpark) IndicatorSpark(item.kind,
-                    Modifier.padding(end = sparkMargin).size(sparkWidth, 33.dp).alpha(.97f), item.id)
             }
-            val viewOnly = library || item.locked
-            ShelfAction(item, added, selected, enabled || viewOnly, if (viewOnly) pick else add)
+            if (save != null) SaveIndicator(item, saved, saveEnabled, available, save)
+            menu()
+            ShelfAction(item, added, selected, enabled, add)
+        }
+    }
+}
+
+@Composable
+private fun SaveIndicator(item: IndicatorItem, saved: Boolean, enabled: Boolean, width: Dp, click: () -> Unit) {
+    val p = LocalIndicatorPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val saveLabel = reviewText("保存到我的指标", "Save to My indicators")
+    val action = if (saved) reviewText("在我的指标中查看", "View in My indicators") else saveLabel
+    val label = when {
+        saved -> reviewText("已保存", "Saved")
+        width < 555.dp -> reviewText("保存", "Save")
+        else -> saveLabel
+    }
+    val color = if (saved) p.mint else p.blue
+    DesktopHint(action) {
+        Row(Modifier.height(30.dp).alpha(if (enabled) 1f else .46f).clip(RoundedCornerShape(7.dp))
+            .background(color.copy(alpha = if (enabled && hovered) .15f else .075f))
+            .testTag("indicator-save-" + item.id)
+            .semantics { contentDescription = action + " · " + item.title; selected = saved }
+            .clickable(interaction, null, enabled, role = Role.Button, onClick = click)
+            .padding(horizontal = if (width < 396.dp) 7.dp else 9.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            IndicatorGlyph(if (saved) "Check" else "FolderInput", color, 16.dp)
+            if (width >= 396.dp) Text(label, color = color, fontSize = 12.sp, lineHeight = 17.sp,
+                letterSpacing = 0.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         }
     }
 }

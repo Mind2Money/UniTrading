@@ -76,4 +76,5 @@ for flag, marker, filename in [('--native-platform-self-test', 'NATIVE_PLATFORM_
         raise SystemExit(f'Native self-test did not pass: {flag}')
 PY
 grep -q 'NATIVE_PLATFORM_SELF_TEST PASS' "$artifacts/ios-platform-test.log"
+grep -q 'NATIVE_UI_SELF_TEST activation input edited' "$artifacts/ios-ui-test.log"
 grep -q 'NATIVE_UI_SELF_TEST PASS' "$artifacts/ios-ui-test.log"

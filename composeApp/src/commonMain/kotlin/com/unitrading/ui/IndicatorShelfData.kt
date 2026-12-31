@@ -26,7 +26,7 @@ internal enum class IndicatorTab(val zh: String, val en: String, val tag: String
 
 internal data class IndicatorItem(
     val id: String, val title: String, val type: IndicatorTab,
-    val kind: String = "plain", val where: String = "", val description: String = "",
+    val where: String = "",
     val badge: String = "", val author: String = "", val category: String = "", val license: String = "",
     val origin: String = "", val version: String = "", val lastUsed: String = "", val locked: Boolean = false,
     val keywords: String = "", val favorite: Boolean = false, val pinned: Boolean = false,
@@ -39,24 +39,8 @@ private val separators = Regex("""[\s._\-·/]+""")
 private fun normalize(value: String) = value.lowercase().replace(separators, "")
 private val overlay = Regex("""\boverlay\s*=\s*true\b""")
 private val pineVersion = Regex("""(?m)^\s*//@version\s*=\s*(\d+)""")
-private val shortDescription = Regex("""(?m)^\s*//\s*@description\s+(.+)""")
 private val firstItems = listOf("exponential-moving-average", "simple-moving-average", "volume-weighted-average-price",
     "bollinger-bands", "moving-average-convergence-divergence", "relative-strength-index", "average-true-range")
-
-private fun previewKind(label: String): String = with(label.lowercase()) {
-    when {
-        "smt" in this -> "smt"
-        "gap" in this || "缺口" in this || "fvg" in this -> "gap"
-        "profile" in this || "成交量分布" in this -> "profile"
-        "vwap" in this || "通道" in this || "band" in this -> "bands"
-        "orb" in this || "区间" in this -> "levels"
-        "atr" in this || "trend" in this -> "trend"
-        "cvd" in this || "macd" in this || "rsi" in this -> "momentum"
-        "量" in this || "vol" in this -> "volume"
-        "均线" in this || "ema" in this -> "ma"
-        else -> "plain"
-    }
-}
 
 internal class IndicatorCatalog(
     settings: IndicatorLibrarySettings, private val state: ShelfState, entries: List<PineIndicatorPack.Entry>,
@@ -89,12 +73,11 @@ internal class IndicatorCatalog(
         val origin = state.origins[script.id].orEmpty()
         val id = "mine-${script.id}"
         val version = pineVersion.find(script.source)?.groupValues?.get(1)?.let { "Pine v$it" } ?: "Pine"
-        IndicatorItem(id, script.title, IndicatorTab.MINE, previewKind(script.title), pane(overlay.containsMatchIn(script.source)),
-            description = shortDescription.find(script.source)?.groupValues?.get(1)?.trim()?.take(300).orEmpty(),
+        IndicatorItem(id, script.title, IndicatorTab.MINE, pane(overlay.containsMatchIn(script.source)),
             badge = version, origin = origins[when { origin == "paste" -> 0; origin.startsWith("community-") -> 2; else -> 1 }],
             version = version, lastUsed = last(id), favorite = script.favorite, pinned = id in state.pinned, saved = script)
     }
-    private val volume = IndicatorItem("volume", t("成交量", "Volume"), IndicatorTab.BUILTIN, "volume", pane(true),
+    private val volume = IndicatorItem("volume", t("成交量", "Volume"), IndicatorTab.BUILTIN, pane(true),
         badge = IndicatorTab.BUILTIN.title(english), author = "UniTrading", category = categories.getValue("量价"),
         keywords = "VOL Volume 成交量", favorite = IndicatorKind.VOLUME in settings.favorites, native = IndicatorKind.VOLUME)
     private val bundled = (entries.map { entry ->
@@ -102,8 +85,8 @@ internal class IndicatorCatalog(
         val type = if (entry.isBuiltIn) IndicatorTab.BUILTIN else IndicatorTab.PINE
         val title = if (english || label == null) entry.title else label.zh +
             if (entry.shortTitle != entry.title && entry.shortTitle.length <= 12) " · ${entry.shortTitle}" else ""
-        IndicatorItem("pack-${entry.id}", title, type, label?.kind ?: "plain", label?.let { pane(it.overlay) }.orEmpty(),
-            description = if (entry.title != title) entry.title else "", badge = type.title(english), author = label?.author.orEmpty(),
+        IndicatorItem("pack-${entry.id}", title, type, label?.let { pane(it.overlay) }.orEmpty(),
+            badge = type.title(english), author = label?.author.orEmpty(),
             category = categories[label?.category].orEmpty(), license = entry.license, version = entry.version.orEmpty(),
             keywords = "${entry.title} ${entry.shortTitle} ${label?.zh.orEmpty()}",
             favorite = entry.id in settings.bundledPineFavorites, pack = entry)
@@ -112,7 +95,7 @@ internal class IndicatorCatalog(
     }
     private val remote = listings.map { entry ->
         val key = "community-${entry.id}"
-        IndicatorItem(key, entry.title, IndicatorTab.COMMUNITY, previewKind(entry.title),
+        IndicatorItem(key, entry.title, IndicatorTab.COMMUNITY,
             badge = access[when (entry.access) { "open" -> 0; "protected" -> 1; else -> 2 }],
             author = entry.author, favorite = entry.id in state.favoriteReferences,
             locked = entry.access == "invite" && !entry.allowed && !entry.mine, listing = entry,
@@ -134,7 +117,7 @@ internal class IndicatorCatalog(
             else -> personal.find { it.saved?.source == text } ?: bundled.find { it.pack != null && it.pack.sha256 == hashes[config.id] }
         }
         val id = "chart-${config.id}"
-        val instance = base ?: IndicatorItem(id, config.indicatorTitle(), IndicatorTab.CHART, previewKind(config.indicatorTitle()),
+        val instance = base ?: IndicatorItem(id, config.indicatorTitle(), IndicatorTab.CHART,
             if (text.startsWith(LICENSED_PINE)) "" else pane(if (text.isEmpty()) config.kind.pane == IndicatorPane.OVERLAY
                 else overlay.containsMatchIn(text)), badge = if (text.startsWith(LICENSED_PINE)) access[1] else "")
         instance.copy(id = id, chart = config, where = if (config.kind == IndicatorKind.VOLUME) pane(config.volumeOnPrice) else instance.where)

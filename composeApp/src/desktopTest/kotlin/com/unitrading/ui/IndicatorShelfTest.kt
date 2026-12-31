@@ -80,14 +80,19 @@ class IndicatorShelfTest {
         }
         onNodeWithTag("indicator-section-pine").performClick()
         onNodeWithTag("indicator-search").performTextReplacement("FVG IFVG")
-        waitUntil(timeoutMillis = 8000) { onAllNodesWithTag("indicator-preview-save").fetchSemanticsNodes().isNotEmpty() }
-        onNodeWithTag("indicator-preview-save").performClick()
+        val save = "indicator-save-pack-fvg-mtf-v6"
+        waitUntil(timeoutMillis = 8000) { onAllNodesWithTag(save).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("indicator-theme").assertDoesNotExist()
+        onNodeWithTag("indicator-preview").assertDoesNotExist()
+        onNodeWithTag(save).assertIsNotSelected().performClick()
         waitUntil(timeoutMillis = 8000) { library.settings.value.scripts.size == 1 }
+        val saved = library.settings.value.scripts.single()
+        onNodeWithTag("indicator-search").assertTextContains("FVG IFVG")
+        onNodeWithTag(save).assertIsSelected().assertTextContains("已保存").performClick()
         onNodeWithTag("indicator-section-mine").assertIsSelected()
-        onNodeWithTag("indicator-search").performTextReplacement("FVG IFVG")
-        onNodeWithTag("indicator-pick-pack-fvg-mtf-v6").performClick()
-        onNodeWithTag("indicator-preview-save").performClick()
-        onNodeWithTag("indicator-section-mine").assertIsSelected()
+        onNodeWithTag("indicator-pick-mine-${saved.id}").assertIsDisplayed().assertIsSelected()
+        onNodeWithTag("indicator-save-mine-${saved.id}").assertDoesNotExist()
+        assertFalse(saved.favorite)
         assertTrue(chart.settings.value.indicators.isEmpty())
         assertEquals(1, library.settings.value.scripts.size)
     }
@@ -106,6 +111,12 @@ class IndicatorShelfTest {
             runOnIdle { scale = 2.25f }
             waitForIdle()
             assertNotEquals(initial, bounds())
+            onNodeWithTag("indicator-section-built-in").performScrollTo().performClick()
+            onNodeWithTag("indicator-catalog-results").performScrollToNode(hasTestTag("indicator-pick-volume"))
+            onNodeWithTag("indicator-pick-volume").assertIsDisplayed().performClick()
+            onNodeWithTag("indicator-catalog-results").assertIsDisplayed()
+            onNodeWithTag("indicator-preview").assertDoesNotExist()
+            onNodeWithTag("add-volume").assertIsDisplayed()
             onNodeWithTag("indicator-import-open").performClick()
             onNodeWithTag("indicator-import-back").performClick()
             runOnIdle { scale = 1.25f }

@@ -547,41 +547,48 @@ private fun FlowHeader(
         if (settings || shelf != null || reload != null || diagnostics != null) Box {
             var show by remember(shelf, s.tab) { mutableStateOf(false) }
             var templates by remember(shelf) { mutableStateOf(false) }
-            if (templates && shelf != null) FlowTemplateDialog(shelf, s) { templates = false }
+            var quickReplace by remember(shelf) { mutableStateOf<FlowShelf?>(null) }
+            if (templates && shelf != null) FlowTemplateDialog(shelf, s, quickReplace,
+                onApplied = { workspace.preferences?.markApplied(shelf, it) }) {
+                templates = false
+                quickReplace = null
+            }
             ActionIcon(AppIcons.Settings, "显示设置", "flow-settings", iconSize = 19.dp) { show = true }
-            FlowDropdown(show, { show = false }, Modifier.width(if (s.tab == FlowTool.BUBBLES) 384.dp else 312.dp)) {
+            FlowDropdown(show, { show = false }, Modifier.width(if (s.tab == FlowTool.BUBBLES) 384.dp else 336.dp).testTag("flow-settings-menu")) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChartPanelIcon(s.tab.glyph)
                     FlowText(s.tab.title, Modifier.weight(1f), size = 14, strong = true, align = TextAlign.Start)
                     if (shelf != null) ReviewLabel(shelf.product.orEmpty())
                 }
-                if (shelf != null || reload != null || diagnostics != null) {
-                    if (shelf != null) {
-                        val selected = remember(shelf) { runCatching { shelf.shelf().selected }.getOrNull() }
-                        WorkspaceMenuItem(text = {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("本地模板", color = c.Ink, fontSize = 13.sp)
-                                if (selected != null) FlowText(selected, Modifier.weight(1f), color = c.Accent, size = 12)
-                            }
-                        }, onClick = { show = false; templates = true }, modifier = Modifier.testTag("flow-templates"),
-                            trailingIcon = { Icon(AppIcons.ChevronRight, null, Modifier.size(17.dp), c.Muted) })
+                if (shelf != null) {
+                    // Read once for each opening. Keep this exact version for stale-write checks at confirmation.
+                    val snapshot = remember(shelf, show) { runCatching { shelf.shelf() }.getOrNull() }
+                    FlowTemplateSelector(snapshot, s, shelf) { target ->
+                        quickReplace = target
+                        show = false
+                        templates = true
                     }
-                    if (reload != null) WorkspaceMenuItem(text = { Text("从开盘重新回补", fontSize = 13.sp) },
-                        onClick = { show = false; s.frozen = null; reload() }, modifier = Modifier.testTag("flow-reload-open"),
-                        trailingIcon = { Icon(AppIcons.Sync, null, Modifier.size(17.dp), c.Muted) })
-                    if (diagnostics != null) {
-                        @Suppress("DEPRECATION")
-                        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-                        WorkspaceMenuItem(text = { Text(reviewText("复制订单流诊断日志", "Copy order flow diagnostics"), fontSize = 13.sp) },
-                            onClick = {
+                }
+                if (reload != null || diagnostics != null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (reload != null) FlowSettingsTool(AppIcons.Sync, reviewText("从开盘重新回补", "Reload from open"),
+                            "flow-reload-open", Modifier.weight(1f)) { show = false; s.frozen = null; reload() }
+                        if (diagnostics != null) {
+                            @Suppress("DEPRECATION")
+                            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                            if (reload != null) VerticalDivider(Modifier.height(14.dp), color = c.Border)
+                            FlowSettingsTool(WorkspaceIcons.copy, reviewText("复制诊断日志", "Copy diagnostics"),
+                                "flow-copy-diagnostics", Modifier.weight(1f)) {
                                 val report = "status=${data.frame.status} replay=$progress prints=${data.prints} gap=${data.frame.gap}\n" + diagnostics()
                                 clipboard.setText(androidx.compose.ui.text.AnnotatedString(report))
                                 show = false
-                            }, modifier = Modifier.testTag("flow-copy-diagnostics"))
+                            }
+                        }
                     }
-                    ChartToolDivider()
                 }
+                if (shelf != null || reload != null || diagnostics != null) ChartToolDivider()
                 if (s.tab == FlowTool.DELTA || !settings) {
                     Column(Modifier.padding(horizontal = 12.dp)) {
                         when (s.tab) {

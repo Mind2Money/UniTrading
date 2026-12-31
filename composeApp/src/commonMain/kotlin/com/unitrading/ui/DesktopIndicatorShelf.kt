@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -13,7 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,7 +57,8 @@ internal fun DesktopIndicatorShelf(
     var filter by remember { mutableStateOf("") }
     var order by remember { mutableIntStateOf(0) }
     var selection by remember { mutableStateOf<String?>(null) }
-    var details by remember { mutableStateOf(false) }
+    var reveal by remember { mutableStateOf<String?>(null) }
+    val matchedScripts = remember { mutableStateMapOf<String, String>() }
     var importing by remember { mutableStateOf<ImportOptions?>(null) }
     var editing by remember { mutableStateOf<ShelfEdit?>(null) }
     var viewer by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -114,12 +118,11 @@ internal fun DesktopIndicatorShelf(
             chart.indicators, hashes, en)
     }
     val (options, results) = remember(catalog, tab, query, filter, order) { catalog.browse(tab, query, filter, order) }
-    val selected = results.firstOrNull { it.id == selection } ?: results.firstOrNull()
     LaunchedEffect(feedback, failed) { if (feedback != null && !failed) { delay(2800); clear() } }
 
     fun change(searchFor: String) {
         query = searchFor
-        details = false
+        reveal = null
         selection = null
         filter = ""
         order = 0
@@ -146,7 +149,6 @@ internal fun DesktopIndicatorShelf(
         if (working) return
         when {
             managing -> leaveCommunity()
-            details -> details = false
             query.isNotEmpty() -> change("")
             else -> dismiss()
         }
@@ -192,7 +194,8 @@ internal fun DesktopIndicatorShelf(
                 val local = library.settings.value.scripts.firstOrNull { it.source == text }
                 if (local != null && local.id !in state.origins && !library.describeScript(local.id, item.key))
                     return@perform t("来源保存失败。", "Failed to save source label.")
-                if (local != null) { navigate(IndicatorTab.MINE); selection = "mine-${local.id}" }
+                // The same source may already have been imported from a file. Keep its original attribution.
+                if (local != null) matchedScripts[item.key] = local.id
             }
             error
         } else if (library.shelf.saveReference(listing.id, true)) null else t("保存失败。", "Save failed.")
@@ -208,9 +211,9 @@ internal fun DesktopIndicatorShelf(
     fun add(item: IndicatorItem, again: Boolean = false) {
         val active = catalog.active(item)
         when {
-            item.lib != null -> importing = ImportOptions(true)
-            active != null && !again -> modify(active, true)
+            item.lib != null -> read(item)
             item.locked -> manage("UT:s${item.listing?.id}")
+            active != null && !again -> modify(active, true)
             full -> perform(null) { t("当前图表指标已达上限。", "Indicator limit reached.") }
             item.native == IndicatorKind.VOLUME -> perform(addedMessage) {
                 if (controller.update { it + IndicatorConfig(newIndicatorId(), IndicatorKind.VOLUME, volumeOnPrice = true) }) {
@@ -251,13 +254,11 @@ internal fun DesktopIndicatorShelf(
                 val maxHeight = with(dpi) { constraints.maxHeight.toDp() }
                 val compact = maxWidth <= 960.dp
                 val tiny = maxWidth <= 610.dp
-                val narrow = maxWidth <= 860.dp
                 val short = maxHeight <= 700.dp
                 val width = when {
                     tiny -> maxWidth
-                    compact -> maxWidth - 16.dp
-                    maxWidth <= 1194.dp -> maxWidth - 32.dp
-                    else -> minOf(maxWidth - 64.dp, 1128.dp)
+                    managing -> minOf(maxWidth - 16.dp, 1128.dp)
+                    else -> minOf(maxWidth - if (compact) 16.dp else 32.dp, 912.dp)
                 }
                 val height = when {
                     tiny -> maxHeight
@@ -271,7 +272,6 @@ internal fun DesktopIndicatorShelf(
                     maxWidth <= 1194.dp -> 166.dp
                     else -> 184.dp
                 }
-                val preview = width * if (maxWidth <= 1194.dp) .31f else .33f
                 val row = when {
                     tiny -> 63.dp
                     compact -> 64.dp
@@ -316,7 +316,7 @@ internal fun DesktopIndicatorShelf(
                                 if (!tiny) Box(Modifier.width(rail).fillMaxHeight()) {
                                     IndicatorNavigation(mode, catalog.counts, compact, false, short, ::navigate)
                                 }
-                                if (!narrow || !details || selected == null) Column(Modifier.weight(1f).fillMaxHeight()) {
+                                Column(Modifier.weight(1f).fillMaxHeight()) {
                                     if (mode != IndicatorTab.LIBS)
                                         IndicatorShelfFilters(options, filter, order, compact,
                                             { filter = it; selection = null }, { order = it })
@@ -390,16 +390,42 @@ internal fun DesktopIndicatorShelf(
                                             }
                                         }
                                     } else key(mode, query, filter, order) {
-                                        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("indicator-catalog-results"),
+                                        val list = rememberLazyListState()
+                                        LaunchedEffect(reveal, results) {
+                                            val target = reveal ?: return@LaunchedEffect
+                                            val index = results.indexOfFirst { it.id == target }
+                                            if (index >= 0) list.scrollToItem(index)
+                                            reveal = null
+                                        }
+                                        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("indicator-catalog-results"), state = list,
                                             contentPadding = PaddingValues(if (compact) 6.dp else 10.dp, 6.dp)) {
                                             items(results, key = { it.id }) { item ->
-                                                val pick = { selection = item.id; details = narrow }
-                                                IndicatorListRow(item, mode, item == selected && !narrow,
-                                                    catalog.active(item) != null, enabled(item), row, compact, pick,
-                                                    { favorite(item) }, {
-                                                        selection = item.id
-                                                        if (item.lib != null || item.locked) pick() else add(item)
-                                                    })
+                                                val active = catalog.active(item)
+                                                val canSave = !item.locked && (item.type == IndicatorTab.PINE ||
+                                                    item.type == IndicatorTab.COMMUNITY)
+                                                val savedId = if (!canSave) null else catalog.savedId(item)
+                                                    ?: matchedScripts[item.key]?.takeIf { id -> settings.scripts.any { it.id == id } }
+                                                        ?.let { "mine-$it" }
+                                                IndicatorListRow(
+                                                    item = item, mode = mode, selected = selection == item.id,
+                                                    added = active != null, enabled = enabled(item), height = row, compact = compact,
+                                                    pick = { selection = item.id }, favorite = { favorite(item) },
+                                                    add = { selection = item.id; add(item) },
+                                                    saved = savedId != null, saveEnabled = !working,
+                                                    save = if (!canSave) null else ({
+                                                        if (savedId == null) save(item) else {
+                                                            navigate(IndicatorTab.MINE)
+                                                            selection = savedId
+                                                            reveal = savedId
+                                                        }
+                                                    }),
+                                                ) {
+                                                    ShelfMenu(item, active, !working, !full, { add(item, true) },
+                                                        { persist { library.shelf.pin(item.key) } }, { editing = ShelfEdit(item, it) },
+                                                        if (canRead(item)) ({ read(item) }) else null,
+                                                        { active?.let { modify(it, false) } }, { favorite(item) },
+                                                        if (item.listing != null) ({ manage("UT:s${item.listing.id}") }) else null)
+                                                }
                                             }
                                             if (more && pages.isNotEmpty() && browseCommunity) item {
                                                 TextButton({ page = pages.last().id }, Modifier.fillMaxWidth(), !loading) {
@@ -407,36 +433,6 @@ internal fun DesktopIndicatorShelf(
                                                 }
                                             }
                                         }
-                                    }
-                                }
-                                if (selected == null && !narrow) {
-                                    VerticalDivider(color = p.line)
-                                    Column(Modifier.width(preview).fillMaxHeight().background(p.tray),
-                                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                        IndicatorGlyph("ChartSpline", p.icon, 30.dp)
-                                        Spacer(Modifier.height(12.dp))
-                                        Text(t("选择指标查看预览", "Select an indicator to preview"), color = p.sub, fontSize = 13.sp)
-                                    }
-                                }
-                                if (selected != null && (!narrow || details)) Box(
-                                    if (narrow) Modifier.weight(1f) else Modifier.width(preview)
-                                ) {
-                                    val active = catalog.active(selected)
-                                    val readButton = canRead(selected) && selected.type == IndicatorTab.LIBS
-                                    val savedId = catalog.savedId(selected)
-                                    val offerSave = !selected.locked && selected.type in setOf(IndicatorTab.PINE, IndicatorTab.COMMUNITY)
-                                    IndicatorPreview(selected, active != null, enabled(selected),
-                                        if (narrow) ({ details = false }) else null, { add(selected) },
-                                        if (offerSave) ({
-                                            if (savedId == null) save(selected)
-                                            else { navigate(IndicatorTab.MINE); selection = savedId }
-                                        }) else null,
-                                        if (readButton) ({ read(selected) }) else null, saved = savedId != null, secondaryEnabled = !working) {
-                                        ShelfMenu(selected, active, !working, !full, { add(selected, true) },
-                                            { persist { library.shelf.pin(selected.key) } }, { editing = ShelfEdit(selected, it) },
-                                            if (canRead(selected) && !readButton) ({ read(selected) }) else null,
-                                            { active?.let { modify(it, false) } }, { favorite(selected) },
-                                            if (selected.listing != null) ({ manage("UT:s${selected.listing.id}") }) else null)
                                     }
                                 }
                             }
@@ -470,7 +466,7 @@ internal fun DesktopIndicatorShelf(
             ShelfEditDialog(edit, { editing = null }) { name ->
                 val item = edit.item
                 editing = null
-                if (!edit.rename) details = false
+                if (!edit.rename && selection == item.id) selection = null
                 when {
                     item.lib != null -> perform(null) { library.removePineLibrary(item.lib, controller.settings.value.indicators) }
                     item.saved != null -> persist {
@@ -510,12 +506,21 @@ private fun ShelfMenu(
     val p = LocalIndicatorPalette.current
     var open by remember(item.id) { mutableStateOf(false) }
     Box {
-        IconButton({ open = true }, Modifier.size(32.dp).testTag("indicator-item-more"), enabled) {
-            IndicatorGlyph("Ellipsis", p.sub, 20.dp)
+        val label = reviewText("更多操作", "More actions") + " · " + item.title
+        DesktopHint(label) {
+            Box(Modifier.size(30.dp).clip(RoundedCornerShape(7.dp))
+                .background(if (open) p.hi else Color.Transparent)
+                .testTag("indicator-item-more-" + item.id)
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = label) { open = true },
+                contentAlignment = Alignment.Center) {
+                IndicatorGlyph("Ellipsis", if (open) p.blue else p.sub, 18.dp)
+            }
         }
-        DropdownMenu(open, { open = false }, containerColor = p.bg) {
+        DropdownMenu(open, { open = false }, shape = RoundedCornerShape(10.dp), containerColor = p.bg,
+            border = BorderStroke(1.dp, p.line), tonalElevation = 0.dp, shadowElevation = 5.dp) {
             @Composable fun option(label: String, tag: String, action: () -> Unit) {
-                DropdownMenuItem({ Text(label, color = p.ink, fontSize = 14.sp) }, { open = false; action() }, Modifier.testTag(tag))
+                DropdownMenuItem({ Text(label, color = if (tag.startsWith("delete-")) p.coral else p.ink, fontSize = 13.sp) },
+                    { open = false; action() }, Modifier.height(36.dp).testTag(tag))
             }
             if (item.type !in setOf(IndicatorTab.LIBS, IndicatorTab.CHART))
                 option(if (item.favorite) reviewText("取消收藏", "Unfavorite") else reviewText("收藏", "Favorite"),

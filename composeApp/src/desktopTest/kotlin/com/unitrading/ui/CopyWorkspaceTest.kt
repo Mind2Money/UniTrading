@@ -106,11 +106,14 @@ class CopyWorkspaceTest {
     @Test fun runningSettingsAreReadOnlyAndDetailsFilterToTheSelectedFollower() =
         runDesktopComposeUiTest(width = 1368, height = 860) {
             render()
+            onNodeWithTag("copy-theme").assertDoesNotExist()
             onNodeWithTag("copy-settings-desk").performClick()
             onNodeWithTag("copy-view-settings").assertIsDisplayed()
             onNodeWithTag("copy-save").assertDoesNotExist()
             onNodeWithTag("copy-config-close").performClick()
-            onNodeWithTag("copy-expand-desk-0").performClick()
+            onNodeWithTag("copy-more-desk-0").performClick()
+            onNodeWithTag("copy-more-desk-0-remove").assertIsDisplayed()
+            onNodeWithTag("copy-more-desk-0-details").performClick()
             onNodeWithTag("copy-account-details").assertIsDisplayed()
             onNodeWithTag("copy-switch-desk-0").assertIsEnabled()
             runOnIdle {
@@ -121,7 +124,8 @@ class CopyWorkspaceTest {
             onNodeWithTag("copy-log-filter").assertTextContains("50K 考试")
             onNodeWithTag("copy-expand-history").performClick()
             onNodeWithTag("copy-account-filter").performClick()
-            onNodeWithTag("copy-account-filter-2").performClick()
+            onNodeWithTag("copy-account-filter-0").assertIsSelected()
+            onNodeWithTag("copy-account-filter-2").assertIsNotSelected().performClick()
             onNodeWithTag("copy-expand-leader-desk").assertIsDisplayed()
             onNodeWithTag("copy-expand-desk-0").assertDoesNotExist()
             onNodeWithTag("copy-expand-desk-1").assertIsDisplayed()

@@ -1,12 +1,10 @@
 package com.unitrading.ui
 
 import androidx.compose.runtime.*
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.unitrading.app.*
-import kotlinx.coroutines.launch
 
 // Both desktop workspaces use the terminal's actual palette, including custom price colours.
 internal class IndicatorPalette(c: TradingPalette) {
@@ -41,15 +39,3 @@ internal class IndicatorPalette(c: TradingPalette) {
 }
 
 internal val LocalIndicatorPalette = staticCompositionLocalOf { IndicatorPalette(themePalette(ThemeSettings())) }
-internal val LocalWorkspaceThemeController = staticCompositionLocalOf<ThemeController?> { null }
-
-@Composable
-internal fun workspaceThemeSwitch(): (() -> Unit)? {
-    val controller = LocalWorkspaceThemeController.current ?: return null
-    val settings by controller.settings.collectAsState()
-    val dark = settings.preset.isDark(isSystemInDarkTheme())
-    val scope = rememberCoroutineScope()
-    return { scope.launch {
-        controller.apply(controller.settings.value.copy(preset = if (dark) ThemePreset.LIGHT else ThemePreset.DARK))
-    } }
-}

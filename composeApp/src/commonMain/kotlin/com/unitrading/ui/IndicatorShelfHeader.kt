@@ -26,7 +26,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -49,7 +48,6 @@ internal fun IndicatorShelfHeader(
     val p = LocalIndicatorPalette.current
     val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
     val en = LocalLanguage.current == UiLanguage.ENGLISH
-    val toggle = workspaceThemeSwitch()
     BoxWithConstraints(Modifier.fillMaxWidth().background(p.bg)) {
         val slim = maxWidth < 710.dp
         val mobile = maxWidth <= 360.dp
@@ -89,11 +87,6 @@ internal fun IndicatorShelfHeader(
                         Text(reviewText("导入指标", if (compact) "Import" else "Import indicator"),
                             color = p.onSolid, fontSize = if (slim) 13.sp else 14.sp, letterSpacing = 0.sp,
                             fontWeight = FontWeight(550), maxLines = 1)
-                    }
-                    if (toggle != null) {
-                        val dark = p.bg.luminance() < .4f
-                        HeaderIcon(if (dark) "Sun" else "Moon", 19.dp, "indicator-theme", mobile,
-                            if (dark) reviewText("切换到浅色", "Light theme") else reviewText("切换到深色", "Dark theme"), toggle)
                     }
                     if (!compact) VerticalDivider(Modifier.padding(horizontal = 2.dp).height(19.dp), color = p.line)
                     HeaderIcon("X", 21.dp, "close-indicator-picker", mobile, reviewText("关闭指标库", "Close indicator library"), close)

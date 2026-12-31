@@ -169,18 +169,25 @@ internal val LocalManualProgress = staticCompositionLocalOf<HelpProgress?> { nul
 /** A modal tool owns its focus, so show the reader above the tool and keep its unsaved fields mounted. */
 @Composable
 internal fun ModalHelpButton(id: String, tag: String, title: String, label: String? = null) {
+    ModalHelp(id) { tablet, show ->
+        if (label != null) {
+            TextButton({ show() }, Modifier.height(34.dp).testTag(tag), contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Icon(WorkspaceIcons.help, title, Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(label, style = MaterialTheme.typography.labelMedium)
+            }
+        } else ActionIcon(WorkspaceIcons.help, title, tag, Modifier.size(if (tablet) 44.dp else 36.dp),
+            iconSize = 18.dp, tint = TradingColors.Muted) { show() }
+    }
+}
+
+@Composable
+internal fun ModalHelp(id: String, trigger: @Composable (tablet: Boolean, show: () -> Unit) -> Unit) {
     val progress = LocalManualProgress.current ?: return
     val tablet = LocalTabletWorkspace.current
     if (!desktopReview && !tablet) return
     var open by remember { mutableStateOf(false) }
-    if (label != null) {
-        TextButton({ open = true }, Modifier.height(34.dp).testTag(tag), contentPadding = PaddingValues(horizontal = 6.dp)) {
-            Icon(WorkspaceIcons.help, title, Modifier.size(17.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium)
-        }
-    } else ActionIcon(WorkspaceIcons.help, title, tag, Modifier.size(if (tablet) 44.dp else 36.dp),
-        iconSize = 18.dp, tint = TradingColors.Muted) { open = true }
+    trigger(tablet) { open = true }
     if (open) {
         val help = remember(progress, id) { WorkspaceHelpState(progress).apply { read(id, linked = true) } }
         if (!help.visible) {

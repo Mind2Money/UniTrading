@@ -123,9 +123,6 @@ private fun WorkbenchTop(view: CopyView, group: CopyGroup?, alert: Boolean, logs
             }
             Row(horizontalArrangement = Arrangement.spacedBy(if (size.width <= 760.dp) 5.dp else 10.dp)) {
                 Tool("bell", t("日志与提醒", "Logs & alerts"), "copy-log-toggle", alert || view.archiveError, logs)
-                workspaceThemeSwitch()?.let { toggle ->
-                    Tool(if (p.dark) "sun" else "moon", t("切换主界面深浅色", "Switch terminal theme"), "copy-theme", click = toggle)
-                }
                 Tool(if (full) "shrink" else "expand", t("切换全屏", "Toggle fullscreen"), "copy-fullscreen", click = fullscreen)
             }
         }
@@ -255,7 +252,9 @@ private fun WorkbenchGroups(view: CopyView, selected: CopyGroup?, flagged: Set<S
             Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp).padding(bottom = if (short) 5.dp else 15.dp)) {
                 if (!short) Channels(view)
                 if (switch != null) SideAction("swap", t("切换主账户", "Switch leader"), "copy-open-leaders", switch)
-                ModalHelpButton("16-01", "copy-guide", t("复制交易指南", "Copy trading guide"), t("操作指南", "Guide"))
+                ModalHelp("16-01") { _, show ->
+                    SideAction("help", t("操作指南", "Guide"), "copy-guide", show)
+                }
                 SideAction("log", t("日志与提醒", "Logs & alerts"), "copy-side-logs", logs)
             }
         }
@@ -266,11 +265,16 @@ private fun WorkbenchGroups(view: CopyView, selected: CopyGroup?, flagged: Set<S
 @Composable
 private fun SideAction(icon: String, text: String, tag: String, click: () -> Unit) {
     val p = LocalWorkbenchPalette.current
-    Row(Modifier.fillMaxWidth().height(39.dp).testTag(tag).clip(RoundedCornerShape(6.dp))
-        .clickable(role = Role.Button, onClick = click).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        WorkbenchIcon(icon, p.sub)
-        Text(text, color = p.sub, fontSize = 13.sp)
+    val source = remember { MutableInteractionSource() }
+    val hover by source.collectIsHoveredAsState()
+    val ink = if (hover) p.blue else p.sub
+    Row(Modifier.fillMaxWidth().height(39.dp).testTag(tag).clip(RoundedCornerShape(7.dp))
+        .background(if (hover) p.hover else Color.Transparent)
+        .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = click)
+        .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        WorkbenchIcon(icon, ink, 16.dp)
+        Text(text, color = ink, fontSize = 13.sp, lineHeight = 19.sp, letterSpacing = 0.sp, maxLines = 1)
     }
 }
 
