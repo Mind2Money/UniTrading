@@ -15,6 +15,24 @@ internal class TicketPanels {
     var count by mutableIntStateOf(0)
 }
 
+private const val PROTECTION_SETTLE_MS = 2_000L
+
+// Used only to choose the delay before an automatic search. Never use this key to validate
+// a proof. An unpaired, partially filled or ambiguous exit follows the ordinary update path.
+private fun AccountSnapshot.searchOrders(): List<PendingOrder> = orders.map { order ->
+    if (!holdingsComplete || !order.isProtection || !order.editable || order.positionId == null ||
+        order.filledLotsHundredths != 0L || order.request.entryPrice == null) return@map order
+    val position = positions.singleOrNull { it.id == order.positionId } ?: return@map order
+    val linked = when (order.role) {
+        OrderRole.STOP_LOSS -> position.stopLossOrderId == order.id && order.request.kind == OrderKind.STOP
+        OrderRole.TAKE_PROFIT -> position.takeProfitOrderId == order.id && order.request.kind == OrderKind.LIMIT
+        else -> false
+    }
+    if (!linked || !position.protectionEditable || position.symbol != order.request.symbol ||
+        position.side == order.request.side || position.lotsHundredths != order.request.lotsHundredths) order
+    else order.copy(version = 0, createdAtMs = 0, request = order.request.copy(entryPrice = null))
+}
+
 /** Reuse the current session's exact result on a return visit. Quantity edits only update the local reference. */
 @Composable
 internal fun rememberTicketCapacity(
@@ -58,10 +76,15 @@ internal fun rememberTicketCapacity(
             checks.reference(input.copy(lotsHundredths = lots)).collect { reference = it }
         }
     }
-    val holdings = listOf<Any?>(account.orderCapacityRevision) +
-        account.positions.map { listOf(it.symbol, it.side, it.lotsHundredths) } +
+    val positions = account.positions.map { listOf(it.symbol, it.side, it.lotsHundredths) }
+    val holdings = listOf<Any?>(account.orderCapacityRevision) + positions +
         account.orders.map { listOf(it.id, it.version, it.request, it.filledLotsHundredths, it.role, it.reduceOnly, it.ocoGroup) }
-    val version = remember(holdings) { Any() }
+    val version = remember(holdings, account.holdingsComplete) { Any() }
+    // The raw version revokes the previous proof immediately and cancels any in-flight
+    // effect. Only a confirmed exit price edit gets a longer trailing window.
+    val searchOrders = remember(version, account.positions, account.orders) { account.searchOrders() }
+    val firstVersion = remember(context, visible, mounted, account.orderCapacityRevision,
+        account.holdingsComplete, positions, searchOrders) { version }
     var previous by remember(context) { mutableStateOf(cache.entries.value[key.orEmpty()]) }
     var verifiedOn by remember(context, visible) { mutableStateOf<Any?>(null) }
     var proof by remember(context, visible) { mutableStateOf<CapacityVerification?>(null) }
@@ -110,8 +133,12 @@ internal fun rememberTicketCapacity(
                     return@LaunchedEffect
                 }
             }
+            // Keep manual refresh enabled while a burst of edits settles. No probe is
+            // running yet, and an explicit refresh cancels this effect immediately.
+            val reprice = mounted && automatic && firstVersion !== version
+            if (reprice) delay(PROTECTION_SETTLE_MS)
             loading = true
-            if (!fallback) delay(400)
+            if (!fallback && !reprice) delay(400)
             if (mounted && automatic) {
                 // Wait for initial risk metadata so it cannot invalidate an in-flight search.
                 // Later rule, quote and proof-expiry notifications do not restart this effect.

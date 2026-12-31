@@ -5241,6 +5241,7 @@ class TradovateBroker(
     private val capacityChanges = MutableStateFlow(0L)
     private fun capacityChanged() { capacityChanges.update { it + 1 } }
     private val exposureChanges = ExposureChanges()
+    private val capacityHints = CapacityHints()
     private val evidence = MutableStateFlow<Map<Pair<Long, OrderRequest>, CapacityEvidence>>(emptyMap())
     private fun owner(id: Long) = RuleOwner(credentials.environment, credentials.hosts.api, credentials.userId, id)
     private fun authorizedForCapacity(id: Long) = !stopped && connected && !synchronizing && eligibleBalance(id) &&
@@ -5265,6 +5266,7 @@ class TradovateBroker(
 
     private fun retireCapacity(id: Long?) {
         if (id == null) {
+            capacityHints.clear()
             quotaUsage.clear()
             capacityRevisions.clear()
             singleEvidence.value = emptyMap()
@@ -5462,20 +5464,23 @@ class TradovateBroker(
             eligible = { activeRead() }, onSend = onDispatch).jsonObject
     }
 
-    private suspend fun searchCapacity(c: CapacityContext, hint: Long?, trace: CapacityTrace?, copying: Boolean): OrderCapacity = capacityLock.withLock {
+    private suspend fun searchCapacity(c: CapacityContext, hint: Long?, trace: CapacityTrace?, copying: Boolean): OrderCapacity = capacityLock.withLock search@ {
         trace?.waitingForLock = false
         val id = c.owner.account
         // A cancelled last waiter removes this identity before cancelling its task.
         // A new group with equal input must not receive the old group's dispatch or commit.
         fun activeRead() = capacityFlights[c]?.context === c && currentCapacity(c, copying = copying)
-        if (!lock.withLock { activeRead() }) return@withLock changedCapacity()
-        val fallback = lock.withLock { riskReader.refused(id, c.contractId, productOf(c.contractId)) }
+        val (fallback, start) = lock.withLock {
+            if (!activeRead()) return@search changedCapacity()
+            riskReader.refused(id, c.contractId, productOf(c.contractId)) to
+                if (copying) null else capacityHints.start(c, accountFlows[id.toString()]?.value)
+        }
         if (fallback) trace?.event(Measure.CONFIG_FALLBACK)
         var sent = 0
         var locked = false
         trace?.begin()
         val result = try {
-            discoverOrderCapacity(hint, trace) { quantity ->
+            discoverOrderCapacity(hint, trace, start) { quantity ->
                 sendDryrun(c, quantity, trace, ::activeRead) { sent++ }.also {
                     locked = it.str("rejectReason") in blockedRejections
                 }
@@ -5498,6 +5503,8 @@ class TradovateBroker(
                 val records = evidence.value.toMutableMap()
                 if (records.size >= 128 && key !in records) records.remove(records.keys.first())
                 records[key] = CapacityEvidence(c, now(), result, outcome, fallback, sent)
+                if (!copying && outcome == CapacityOutcome.CONFIRMED)
+                    capacityHints.remember(c, accountFlows[id.toString()]?.value, checkNotNull(result.maximumLotsHundredths))
                 evidence.value = records
                 capacityChanged()
                 result

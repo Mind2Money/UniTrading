@@ -52,6 +52,38 @@ class OrderCapacityTest {
         assertEquals(listOf(5L, 6L), calls)
     }
 
+    @Test fun projectedBoundsAlwaysRequireLiveConfirmationEvenWhenTheHintIsWrong() = runTest {
+        val yes = result("Success")
+        val no = result("MaxPosLimitReached")
+        for (known in listOf(1L, 2L, 20L, 29L, 30L)) {
+            for (projected in listOf(-1L, 0L, 1L, 18L, 29L, 30L, 31L, Int.MAX_VALUE.toLong())) {
+                for (actual in 0L..32L) {
+                    val calls = mutableListOf<Long>()
+                    val answer = discoverOrderCapacity(start = CapacityHints.Start(known, projected)) { q ->
+                        assertTrue(q in 1..Int.MAX_VALUE.toLong())
+                        calls += q
+                        if (q <= actual) yes else no
+                    }
+                    assertEquals(actual * 100, answer.maximumLotsHundredths)
+                    if (actual > 0L) assertEquals(listOf(actual, actual + 1), calls.takeLast(2))
+                    else assertEquals(1L, calls.last())
+                }
+            }
+        }
+        val start = CapacityHints.Start(30, 20)
+        for (reason in listOf("NoQuote", "TradingLocked")) {
+            val calls = mutableListOf<Long>()
+            assertNull(discoverOrderCapacity(start = start) { q ->
+                calls += q
+                when (q) { 30L -> no; 20L -> yes; else -> result(reason) }
+            }.maximumLotsHundredths)
+            assertEquals(listOf(30L, 20L, 21L), calls)
+        }
+        assertFailsWith<CancellationException> {
+            discoverOrderCapacity(start = start) { q -> if (q == 30L) no else throw CancellationException() }
+        }
+    }
+
     @Test fun aChangedLimitFallsBackToTheFullSearch() = runTest {
         for ((known, actual) in listOf(500L to 3L, 300L to 9L, 0L to 4L, null to 4L)) {
             assertEquals(actual * 100, discoverOrderCapacity(known) { quantity -> result(if (quantity <= actual) "Success" else "MaxPosLimitReached") }.maximumLotsHundredths)

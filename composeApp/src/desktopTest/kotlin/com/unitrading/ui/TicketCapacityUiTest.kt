@@ -152,8 +152,12 @@ class TicketCapacityUiTest {
         }
     }
 
+    @Test fun mountedTicketPreflightsAndRefreshesWithIndependentSizing() = verifyMounted(protection = false)
+
+    @Test fun linkedExitPricesRevokeProofAtOnceButShareOneTrailingSearch() = verifyMounted(protection = true)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun mountedTicketPreflightsAndRefreshesWithIndependentSizing() {
+    private fun verifyMounted(protection: Boolean) {
         val scope = TestScope()
         val fake = MockTradovateWire()
         val broker = TradovateBroker(TradovateSession(TradovateEnvironment.DEMO,
@@ -210,6 +214,62 @@ class TicketCapacityUiTest {
             }
             drive(1000)
             assertTrue(probes.isEmpty())
+            // Drive the broker and the mounted ticket from the same account events.
+            // Updating a detached UI copy alone leaves the broker's proof valid.
+            fun push(type: String, data: String) {
+                runBlocking { fake.account.entity(type, Json.parseToJsonElement(data).jsonObject) }
+                scope.runCurrent()
+                compose.runOnIdle { account = session.state.value }
+            }
+            fun position(lots: Int) = push("position",
+                """{"id":900,"accountId":100,"contractId":200,"netPos":$lots,"netPrice":5500,"timestamp":"2026-10-28T12:35:00Z"}""")
+            if (protection) {
+                position(1)
+                fun leg(id: Int, other: Int) = push("order",
+                    """{"id":$id,"accountId":100,"contractId":200,"action":"Sell","ordStatus":"Working","parentId":700,"ocoId":$other,"timestamp":"2026-10-28T12:35:00Z"}""")
+                fun stop(n: Int, size: Int = 1) = push("orderVersion",
+                    """{"id":${1701+n},"orderId":701,"orderQty":$size,"orderType":"Stop","stopPrice":${5480+n}}""")
+                fun target(n: Int, size: Int = 1) = push("orderVersion",
+                    """{"id":${1801+n},"orderId":702,"orderQty":$size,"orderType":"Limit","price":${5510+n}}""")
+                leg(701, 702)
+                leg(702, 701)
+                stop(0)
+                target(0)
+                assertEquals("701", account.positions.single().stopLossOrderId)
+                assertEquals("702", account.positions.single().takeProfitOrderId)
+                compose.runOnIdle { shown = true }
+                awaitMaximum(2)
+                val prior = state.verification!!.result
+                for (n in 1..10) {
+                    if (n % 2 == 1) stop(n) else target(n)
+                    drive(650)
+                    assertNull(state.checkedMaximum)
+                    assertEquals(0L, session.quantityChecks!!.remainingMs(OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100), prior))
+                    assertEquals(2, probes.size, "No intermediate search during edit $n")
+                }
+                drive(1500)
+                awaitMaximum(4)
+                // The user can explicitly refresh during the quiet window.
+                target(11)
+                drive(100)
+                compose.onNodeWithTag("capacity-refresh").assertIsEnabled().performClick()
+                awaitMaximum(6)
+                drive(2300)
+                assertEquals(6, probes.size)
+                // Complete the broker's size update for both legs. Leaving either at one
+                // contract would trigger a separate protection repair and require its ack.
+                target(12)
+                drive(150)
+                position(2)
+                stop(11, size = 2)
+                target(13, size = 2)
+                drive(550)
+                assertTrue(state.loading || probes.size > 6, "Size changes must bypass the trailing delay")
+                awaitMaximum(8)
+                assertEquals(List(4) { listOf(5L, 6L) }.flatten(), probes)
+                assertTrue(fake.requests.none { it.path.startsWith("order/") && it.path != "order/dryrun" })
+                return
+            }
             // The two manual buttons were removed. Keep acceptance, rejection and
             // isolation coverage at the actual broker entry point.
             fun single(lots: Long, expected: QuantityDecision) {
@@ -239,15 +299,6 @@ class TicketCapacityUiTest {
             compose.onNodeWithTag("capacity-confirm").assertIsEnabled().performClick()
             awaitMaximum(6)
             assertEquals(listOf(1L,10L,5L,6L,5L,6L),probes)
-            // Drive the broker and the mounted ticket from the same account events.
-            // Updating a detached UI copy alone leaves the broker's proof valid.
-            fun push(type: String, data: String) {
-                runBlocking { fake.account.entity(type, Json.parseToJsonElement(data).jsonObject) }
-                scope.runCurrent()
-                compose.runOnIdle { account = session.state.value }
-            }
-            fun position(lots: Int) = push("position",
-                """{"id":900,"accountId":100,"contractId":200,"netPos":$lots,"netPrice":5500,"timestamp":"2026-10-28T12:35:00Z"}""")
             fun order(status: String) = push("order",
                 """{"id":710,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"$status","timestamp":"2026-10-28T12:35:00Z"}""")
             compose.runOnIdle {

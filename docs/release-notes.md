@@ -2,12 +2,14 @@
 
 ## 简体中文
 
+- Tradovate 按空仓和持仓分别记住试算起点。加减仓后优先核对附近的可开手数，仍需券商确认上限。连续修改已关联的止损止盈价格时，面板合并后台试算，交易指令和手动刷新不等待这段合并时间。
 - Tradovate 下单、平仓、撤单与保护单修改优先于后台读取。补齐止损止盈时，手续费、交易统计和试算让出发送机会。支持净持仓先减少、保护单部分成交回报后到的数量核对。
 - 双屏切回已试算的合约时，账户和订单条件未变即可读取内存记录，满 15 秒后仅显示历史参考。手动刷新仍会重新试算。秒线持续推送期间，历史补取失败后保留实时订阅并间隔重试。
 - Tradovate 官方 Demo 和 Live 默认主机按成交 ID 批量查询手续费，每批最多 50 笔。单笔费用修正只补查对应成交。组织专用主机保留逐笔查询，未确认的手续费和净盈亏显示为未知。
 
 ## English
 
+- Tradovate remembers separate starting points for flat and open positions and checks nearby quantities after a size change. The broker still confirms the limit. Repeated price edits on linked stops and targets share one background check. Trade commands and manual refreshes bypass this delay.
 - Tradovate gives entries, exits, cancellations and protection changes priority over background reads. Fee lookups, analytics and quantity probes yield during bracket replacement. The adapter reconciles remaining coverage when a partial exit fill arrives after the net position drops.
 - Returning to a contract reuses the in-memory result when account and order conditions still match. After 15 seconds it is shown only as a historical reference. Manual refresh still requests a new check. A failed history join can retry with backoff while a healthy seconds feed stays connected.
 - On the default Tradovate Demo and Live hosts, fees are requested in batches of up to 50 fill IDs. An individual fee correction only refreshes the affected fill. Organization hosts retain single-fill lookups. Unconfirmed fees and net P&L remain unknown.

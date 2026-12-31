@@ -124,6 +124,78 @@ class RiskConfigurationTest {
         try { f.block() } finally { f.broker.disconnect(); runCurrent(); ApiDiagnostics.disable() }
     }
 
+    @Test fun positionChangesUseFreshBoundsAndKeepFlatAndOpenSamplesSeparate() = runTest {
+        use(2) {
+            load()
+            val checks = account.quantityChecks!!
+            suspend fun change(size: Int) {
+                val old = assertNotNull(checks.cachedMaximum(request))
+                push("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":$size,"netPrice":5500,"timestamp":"2026-10-28T12:35:00Z"}"""))
+                assertNull(checks.cachedMaximum(request))
+                assertEquals(0L, checks.remainingMs(request, old))
+                tick(2000)
+                limit = 30L - size
+            }
+            suspend fun search(hint: Long, vararg expected: Long) {
+                probes.clear()
+                val proof = assertNotNull(checks.preflight(request, hint * 100))
+                assertEquals(limit * 100, proof.maximumLotsHundredths)
+                assertEquals(expected.toList(), probes)
+            }
+            limit = 30
+            search(30, 30, 31)
+            change(1)
+            search(30, 30, 29, 30)
+            change(0)
+            search(29, 30, 31)
+            change(10)
+            search(30, 29, 20, 21)
+            change(2)
+            search(20, 20, 21, 28, 29)
+
+            // No hint from this side or account may override another ticket's starting point.
+            probes.clear()
+            assertEquals(2800L, account.orderCapacity(request.copy(side = Side.SELL), 2800).maximumLotsHundredths)
+            assertEquals(listOf(28L, 29L), probes)
+            probes.clear()
+            limit = 7
+            assertEquals(700L, broker.openSession("101").orderCapacity(request, 700).maximumLotsHundredths)
+            assertEquals(listOf(7L, 8L), probes)
+            broker.resynchronize()
+            tick(2000)
+            search(7, 7, 8)
+        }
+    }
+
+    @Test fun projectedSearchDoesNotHoldTheWriteQueueBetweenProbes() = runTest {
+        for ((offset, expectedWait) in listOf(950L to 0L, 1050L to 250L, 3050L to 0L)) use {
+            load()
+            allowMockPlace = true
+            broker.watch("MESZ6", Timeframe.M5)
+            tick(1000)
+            val session = account
+            limit = 30
+            assertEquals(3000L, session.orderCapacity(request, 3000).maximumLotsHundredths)
+            probes.clear()
+            push("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"2026-10-28T12:35:00Z"}"""))
+            tick(3300)
+            fake.market.quote(time = 1798589000000 + currentTime)
+            tick()
+            limit = 29
+            val check = async { session.quantityChecks!!.preflight(request, 3000) }
+            tick(offset)
+            assertEquals(listOf(30L, 29L, 30L).take((offset / 1000).toInt() + 1), probes)
+            val sent = mutableListOf<Long>()
+            fake.onOrder = { _, _ -> sent += currentTime }
+            val before = currentTime
+            val reply = session.placeOrder("add-during-preflight", request)
+            assertTrue(reply.accepted, reply.message)
+            // Only the remaining part of the existing 300 ms start interval can delay this order.
+            assertEquals(expectedWait, sent.single() - before)
+            check.cancelAndJoin()
+        }
+    }
+
     @Test fun malformedAndConflictingRowsAreNeverBoundByOrder() {
         val valid = parsePositionRules(JsonArray(listOf(rule(91, 101), rule(), rule())), setOf(100L, 101L))
         assertEquals(90L, valid[100L]!!.single().id)
