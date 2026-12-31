@@ -1697,6 +1697,7 @@ class OrderFlowUiTest {
         state.value = empty.copy(positions = listOf(fill), orders = listOf(pending))
         waitForIdle()
         assertTrue(lines().contains("${other.symbol} 持仓") && lines().contains(other.formatPrice(price - 25)), lines())
+        assertTrue("预览" !in lines(), lines())
         capture("ticket-flow")
         val prefs = runtime.tradingPreferences
         val current = prefs.preferences.value.floatingUnit
@@ -1748,8 +1749,26 @@ class OrderFlowUiTest {
         state.value = empty
         waitForIdle()
         assertTrue(!lines().contains("持仓"), lines())
-
+        assertTrue(lines().contains("${other.symbol} 预览"), lines())
     }
+    // The demo book starts with a position. Draft controls belong to a flat contract.
+    // Leave existing orders in place so a working entry cannot suppress the draft.
+    private fun draftWorkspace(
+        tape: MutableStateFlow<OrderFlowSnapshot> = MutableStateFlow(snapshot(source.instruments.first())),
+        book: MutableStateFlow<AccountSnapshot>? = null,
+    ): TradingRuntime {
+        val delegate = plugin(tape)
+        val broker = object : BrokerPlugin by delegate {
+            override fun openSession(accountId: String): AccountSession {
+                val session = delegate.openSession(accountId)
+                return object : AccountSession by session {
+                    override val state = book ?: MutableStateFlow(session.state.value.copy(positions = emptyList()))
+                }
+            }
+        }
+        return TradingRuntime(MemorySnapshotStore(), listOf(broker)).apply { paused.value = true }
+    }
+
     private fun workspaceWithOrders() = TradingRuntime(MemorySnapshotStore(),
         listOf(plugin(MutableStateFlow(snapshot(source.instruments.first()))))).apply { paused.value = true }
 
@@ -1923,7 +1942,8 @@ class OrderFlowUiTest {
         }
 
     @Test fun orderFlowDrawingMenuAndTradePreviewUseVisibleContract() = runDesktopComposeUiTest(width = 1640, height = 1000) {
-        val runtime = workspaceWithOrders()
+        val book = MutableStateFlow(source.openSession(source.accounts.first().id).state.value)
+        val runtime = draftWorkspace(book = book)
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1640.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
@@ -1981,6 +2001,12 @@ class OrderFlowUiTest {
         onNodeWithTag("plot-menu-BUY-LIMIT").performScrollTo().performClick()
         loaded("desktop-order")
         loaded("flow-trades")
+        // Opening a ticket is allowed while holding the contract. Its lines stay hidden until flat.
+        val held = onNodeWithTag("flow-trades", true).fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription].joinToString()
+        assertTrue("持仓" in held && "预览" !in held, held)
+        runOnIdle { book.value = book.value.copy(positions = emptyList(), orders = emptyList()) }
+        waitForIdle()
         val desc = onNodeWithTag("flow-trades", true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription].joinToString()
         assertTrue(desc.contains("预览") && desc.contains("限价"),desc)
         menu(.79f)
@@ -2191,14 +2217,15 @@ class OrderFlowUiTest {
     }
 
     @Test fun entryQuantityAndSubmitUseTheCurrentOrderTicket() = runDesktopComposeUiTest(width=1600,height=1000) {
-        val runtime = workspaceWithOrders()
+        val runtime = draftWorkspace()
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
         openFlowTab()
         loaded("flow-bubble-plot")
         onNodeWithTag("flow-account-bar", true).assertIsDisplayed()
-        onNodeWithTag("flow-bubble-plot").performMouseInput { rightClick(Offset(width * .4f, height * .68f)) }
+        onNodeWithTag("flow-bubble-plot").performMouseInput { rightClick(Offset(width * .4f, height * .84f)) }
+        loaded("desktop-plot-menu")
         onNodeWithTag("plot-menu-BUY-LIMIT").performScrollTo().performClick()
         loaded("flow-edit-quantity")
         fun text() = onNodeWithTag("flow-trades",true).fetchSemanticsNode().config[
@@ -2224,13 +2251,14 @@ class OrderFlowUiTest {
     }
 
     @Test fun draftDragEditsTicketAndTouchCanPullNewBrackets() = runDesktopComposeUiTest(width=1600,height=1000) {
-        val runtime = workspaceWithOrders()
+        val runtime = draftWorkspace()
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1600.dp, 1000.dp)) { TradingScreen(runtime) }
         } }
         openFlowTab()
         loaded("flow-bubble-plot")
-        onNodeWithTag("flow-bubble-plot").performMouseInput { rightClick(Offset(width * .40f, height * .68f)) }
+        onNodeWithTag("flow-bubble-plot").performMouseInput { rightClick(Offset(width * .40f, height * .84f)) }
+        loaded("desktop-plot-menu")
         onNodeWithTag("plot-menu-BUY-LIMIT").performScrollTo().performClick()
         loaded("desktop-order")
         loaded("flow-line-handles")
@@ -2383,7 +2411,7 @@ class OrderFlowUiTest {
         val spec = source.instruments.first()
         val other = source.instruments[1]
         val tape = MutableStateFlow(snapshot(spec))
-        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(plugin(tape))).apply { paused.value = true }
+        val runtime = draftWorkspace(tape)
         setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) {
             Box(Modifier.requiredSize(1680.dp, 1010.dp)) { TradingScreen(runtime) }
         } }

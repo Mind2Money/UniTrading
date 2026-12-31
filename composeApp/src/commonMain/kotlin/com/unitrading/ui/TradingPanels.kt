@@ -116,12 +116,13 @@ internal fun OrderTicket(
     market: MarketSnapshot? = null,
     platformName: String? = null,
     chartControl: TicketChartControl? = null,
+    riskBlocked: Boolean = false,
 ) = DesktopPanelTheme {
     val editor = LocalTicketEditor.current
     if (floating && (LocalTouchTicket.current || desktopPanel && !compactFloating) && editor != null && !editor.saved.enabled) {
         DesktopTicket(editor, instrument, quote, capabilities, draft, onDraft, preview, busy, onSubmit, modifier,
             environment, capacity, onRefreshCapacity, skipConfirmation, onClose, bracketOrder, accountName, platformName,
-            rememberOrderMarketSession(instrument, market, environment), chartControl)
+            rememberOrderMarketSession(instrument, market, environment), chartControl, riskBlocked)
         return@DesktopPanelTheme
     }
     var advanced by remember(instrument.symbol) { mutableStateOf(false) }
@@ -159,7 +160,7 @@ internal fun OrderTicket(
             skipConfirmation, showKinds = true, detailsOpen = !compactFloating, brackets = brackets, bracketOrder = bracketOrder, orderNotice = orderNotice,
             dockAdvanced = advanced, onDockAdvanced = if (compactFloating) ({ advanced = it }) else null,
             showPriceExplanation = showPriceExplanation, showEstimates = showEstimates, quoteFirst = floating,
-            marketSession = rememberOrderMarketSession(instrument, market, environment))
+            marketSession = rememberOrderMarketSession(instrument, market, environment), riskBlocked = riskBlocked)
     }
 }
 

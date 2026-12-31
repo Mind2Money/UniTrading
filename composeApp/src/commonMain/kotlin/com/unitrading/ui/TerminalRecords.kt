@@ -112,7 +112,8 @@ internal fun TerminalOrder(order: PendingOrder, spec: Instrument?, brackets: Lis
                     ProtectionChip(bracket, spec, levels, pnl, !spec.estimatesIncludeFees, busy, actions.cancel, actions.edit)
                 }
             }
-            if (order.filledLotsHundredths > 0) TerminalValue(reviewText("已成交 ", "Filled ") +
+            if (order.filledLotsHundredths > 0) TerminalValue((if (order.filledLotsHundredths < r.lotsHundredths)
+                reviewText("部分成交 ", "Partially filled ") else reviewText("已成交 ", "Filled ")) +
                 spec.formatQuantity(order.filledLotsHundredths) + " " + LocalLanguage.current.render(spec.quantityUnit), color = colors.Caution)
         } else TerminalNote(reviewText("缺少合约规格，交易操作不可用。", "Missing contract specifications. Actions unavailable."))
         (listOfNotNull(order.note) + brackets.mapNotNull { it.note }).distinct().forEach { TerminalNote(LocalLanguage.current.render(it)) }

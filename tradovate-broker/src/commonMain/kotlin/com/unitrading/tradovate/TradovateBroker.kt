@@ -5604,6 +5604,14 @@ class TradovateBroker(
             book.list("fill").none { it.long("orderId") == id && it.bool("active") != false }
     }
 
+    suspend fun orderCancellationConfirmed(accountId: String, symbol: String, orderId: String): Boolean = lock.withLock {
+        val id = orderId.toLongOrNull() ?: return@withLock false
+        val row = book.item("order", id) ?: return@withLock false
+        val contract = row.long("contractId") ?: return@withLock false
+        row.long("accountId")?.toString() == accountId && contractSpecs[contract]?.symbol == symbol &&
+            row.str("ordStatus") in setOf("Canceled", "Cancelled")
+    }
+
     /** A missing working row alone is not an acknowledgement of cancellation. */
     suspend fun copyTerminalLots(accountId: String, symbol: String, orderId: String): Long? = lock.withLock {
         if (!connected || synchronizing || stopped || connecting) return@withLock null
@@ -5668,13 +5676,22 @@ class TradovateBroker(
                     val estimate = changeEstimate(accountId, order, price, lotsHundredths)
                     require(estimate.valid) { estimate.errors.joinToString("；") }
                     val spec = instruments.first { it.symbol == order.request.symbol }
-                    val raw = lock.withLock { book.item("order", orderId.toLong()) }
+                    val entrySize = if (order.editableEntrySize) lotsHundredths / 100 else null
+                    val raw = lock.withLock {
+                        val row = book.item("order", orderId.toLong())
+                        if (entrySize != null) require(row?.long("accountId")?.toString() == accountId &&
+                            (row.long("cumQty") ?: 0) == 0L &&
+                            book.orderVersion(orderId.toLong())?.long("orderQty") == order.request.lotsHundredths / 100 &&
+                            book.list("fill").none { it.long("orderId")?.toString() == orderId && it.bool("active") != false }
+                        ) { "挂单已变化，请重新选择" }
+                        row
+                    }
                     require(raw?.str("ordStatus") == "Working") { "订单正在处理，暂不可修改" }
                     val limit = order.request.kind == OrderKind.LIMIT
                     sendWrite(accountId, requestId, "modify", orderId.toLong(), "order/modifyorder", buildJsonObject {
                         put("orderId", orderId.toLong()); put("orderQty", lotsHundredths / 100); put("orderType", if (limit) "Limit" else "Stop")
                         put(if (limit) "price" else "stopPrice", jsonNumber(price, spec.priceDecimals)); put("clOrdId", tag(requestId)); put("isAutomated", false)
-                    })
+                    }, entrySize = entrySize)
                 }
             override suspend fun placeOrder(requestId: String, request: OrderRequest) = command(accountId, requestId, "place:$request") {
                 currentCoroutineContext()[ReviewedCapacity]?.let { reviewed ->
@@ -5861,6 +5878,11 @@ class TradovateBroker(
      */
     private fun changeEstimate(accountId: String, order: PendingOrder, price: Long, lotsHundredths: Long): OrderPreview {
         fun refused(message: String) = OrderPreview(null, errors = listOf(message), marginKnown = false, feesKnown = false)
+        if (order.editableEntrySize && lotsHundredths != order.request.lotsHundredths) {
+            if (lotsHundredths <= 0L || lotsHundredths % 100 != 0L) return refused("期货数量必须为正整数张")
+            return estimate(accountId, order.request.copy(entryPrice = price, lotsHundredths = lotsHundredths),
+                modifying = true, restingOnly = true)
+        }
         if (!order.standaloneEditable) return refused("这张订单不能单独修改，请刷新后重试")
         if (lotsHundredths <= order.filledLotsHundredths) return refused("数量须大于已成交的 ${order.filledLotsHundredths / 100} 张")
         val estimate = estimate(accountId, order.request.copy(entryPrice = price, lotsHundredths = lotsHundredths, stopLoss = null, takeProfit = null),
@@ -6069,7 +6091,7 @@ class TradovateBroker(
         return null
     }
 
-    private suspend fun sendWrite(account: String, requestId: String, kind: String, entity: Long?, route: String, body: JsonObject, resize: ProtectionShrink? = null): TradeResult {
+    private suspend fun sendWrite(account: String, requestId: String, kind: String, entity: Long?, route: String, body: JsonObject, resize: ProtectionShrink? = null, entrySize: Long? = null): TradeResult {
         val key = "$account/$requestId"
         val execution = currentCoroutineContext()[FlattenExecution]?.takeIf {
             it.broker === this && it.account == account && (kind == "close" || kind == "cancel")
@@ -6079,7 +6101,7 @@ class TradovateBroker(
             entity?.let { book.orderVersion(it)?.long("id") } ?: 0,
             if (body["stopPrice"] != null) "stopPrice" else if (body["price"] != null) "price" else null,
             body.priceValue("stopPrice") ?: body.priceValue("price"),
-            if (kind == "close") book.list("position").firstOrNull { it.long("accountId")?.toString() == account && it.long("contractId") == entity }?.long("id") else null, resize?.total) }
+            if (kind == "close") book.list("position").firstOrNull { it.long("accountId")?.toString() == account && it.long("contractId") == entity }?.long("id") else null, resize?.total ?: entrySize) }
         var handedOff = false
         fun registerWrite() {
             handedOff = true
@@ -6245,7 +6267,10 @@ class TradovateBroker(
                 } ?: (wait.entity != null && (deletedOrderId == wait.entity || completeAccount))
                 "modify" -> book.item("order", wait.entity ?: 0)?.let { order ->
                     val version = book.orderVersion(wait.entity ?: 0)
-                    !activeOrder(order) || order.str("clOrdId") == wait.tag || version != null &&
+                    if (wait.resizeTotal != null) !activeOrder(order) || version != null &&
+                        (version.long("id") ?: 0) > wait.baselineVersion && version.long("orderQty") == wait.resizeTotal &&
+                        wait.priceKey != null && version.priceValue(wait.priceKey) == wait.expectedPrice
+                    else !activeOrder(order) || order.str("clOrdId") == wait.tag || version != null &&
                         (version.long("id") ?: 0) > wait.baselineVersion && wait.priceKey != null && version.priceValue(wait.priceKey) == wait.expectedPrice
                 } == true
                 "cancel" -> book.item("order", wait.entity ?: 0)?.let { !activeOrder(it) }

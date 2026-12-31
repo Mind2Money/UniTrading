@@ -128,13 +128,6 @@ class TerminalDataTest {
         assertTrue(trace.record(emptyList()).isEmpty())
     }
 
-    @Test fun demoSizeMustLeaveALegalRemainder() {
-        val size = spec.copy(minLotsHundredths = 200)
-        for (bad in listOf("0", "1", "4", "5.1", "6", "-2", "")) assertNull(reviewedDemoSize(size, 500L, bad))
-        assertEquals(200L, reviewedDemoSize(size, 500L, "2"))
-        assertEquals(500L, reviewedDemoSize(size, 500L, "5"))
-    }
-
     @Test fun localReductionRetainsExitsAndBalancesAcrossReloadAndRetry() = runBlocking {
         val config = DemoConfigs.all.first()
         val demo = DemoBroker(config)

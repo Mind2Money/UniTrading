@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import com.unitrading.app.IndicatorController
 import com.unitrading.app.IndicatorSettings
+import com.unitrading.app.UiLanguage
 import com.unitrading.broker.*
 import com.unitrading.chart.*
 import com.unitrading.chart.drawing.*
@@ -129,12 +130,13 @@ internal fun FlowPriceSurface(
     val surface = if (axis != null && window != null && LocalFlowAxisSettings.current.showExtremes) {
         val colors = TradingColors
         val measure = rememberTextMeasurer(cacheSize = 8)
+        val chinese = LocalLanguage.current == UiLanguage.CHINESE
         background.drawWithContent {
             drawContent()
             val plot = Rect(left.toPx(), top.toPx(), size.width - right.toPx(), size.height - bottom.toPx())
             if (plot.width > 1f && plot.height > 1f) clipRect(plot.left, plot.top, plot.right, plot.bottom) {
                 drawVisibleExtremes(data.candles, window.start until window.end, plot,
-                    PriceScale(range.low, range.high, plot.top, plot.bottom), spec, colors, measure) { i ->
+                    PriceScale(range.low, range.high, plot.top, plot.bottom), spec, colors, measure, chinese) { i ->
                     plot.left + axis.x(i - window.start) * plot.width
                 }
             }

@@ -69,15 +69,24 @@ internal class MobileOrderSession(instrument: Instrument) {
     val draft = mutableStateOf(initialDraft)
     val panelState = mutableStateOf(MobileOrderPanelState.CLOSED)
     val previewVisible = mutableStateOf(false)
+    private var desktopForms by mutableIntStateOf(0)
+    val desktopFormOpen get() = desktopForms > 0
+
+    @Composable
+    fun BindDesktopForm(flat: Boolean) {
+        DisposableEffect(this, flat) {
+            desktopForms++
+            previewVisible.value = flat
+            onDispose { desktopForms-- }
+        }
+    }
 
     // The acknowledgement can arrive after the user has moved to a different chart or
     // edited this ticket. Only consume the exact revision submitted from this session.
     fun startNextTicket(submitted: OrderDraft, source: TicketEditor, terms: TicketTerms) {
         if (editor !== source || draft.value !== submitted || source.terms !== terms) return
         draft.value = initialDraft
-        source.lastRisk = ""
-        source.terms = source.initialTerms()
-        previewVisible.value = true
+        source.resetInputs()
     }
 }
 

@@ -25,7 +25,7 @@ import com.unitrading.broker.Position
 
 internal enum class NoticeTone { INFO, ATTENTION }
 internal data class TradingNotice(val id: Long, val message: String, val tone: NoticeTone = NoticeTone.INFO, val persistent: Boolean = false, val quota: CapacityCountdown? = null,
-    val closePhase: CloseNoticePhase? = null)
+    val closePhase: CloseNoticePhase? = null, val stage: OrderStage? = null, val receipt: OrderReceipt? = null)
 
 /** An in-app overlay: only the card consumes pointer input, so the rest of the workbench stays interactive. */
 @Composable
@@ -39,17 +39,20 @@ internal fun FloatingNoticeCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val phase = if (desktopReview) notice.closePhase else null
+    val stage = if (desktopReview) notice.stage else null
     val heading = when (phase) {
         CloseNoticePhase.CLEAR -> reviewText("已核对，空仓且无挂单", "Verified flat with no working orders")
         CloseNoticePhase.ORDERS -> reviewText("已空仓，仍有挂单", "Flat with working orders")
         CloseNoticePhase.PAUSED -> reviewText("已空仓，交易状态待核对", "Flat, trading status pending")
         CloseNoticePhase.UNKNOWN -> reviewText("交易结果待核对", "Verify the trade result")
-        null -> title
+        null -> stage?.let { reviewText(it.zh, it.en) } ?: title
     }
     val attention = notice.tone == NoticeTone.ATTENTION
     val tint = when {
         phase == CloseNoticePhase.CLEAR -> TradingColors.Profit
         phase == CloseNoticePhase.ORDERS -> TradingColors.Caution
+        stage == OrderStage.FILLED || stage == OrderStage.CANCELLED -> TradingColors.Profit
+        stage == OrderStage.PARTIAL || stage == OrderStage.REMAINDER || stage == OrderStage.CHECK -> TradingColors.Caution
         attention -> scheme.error
         else -> TradingColors.Accent
     }
@@ -65,13 +68,13 @@ internal fun FloatingNoticeCard(
         .pointerInput(Unit) { detectTapGestures() }
         .semantics { liveRegion = LiveRegionMode.Polite },
         shape = MaterialTheme.shapes.large, color = TradingColors.Surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (attention || phase != null) tint.copy(alpha = .48f) else TradingColors.Border),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (attention || phase != null || stage != null) tint.copy(alpha = .48f) else TradingColors.Border),
         contentColor = scheme.onSurface, shadowElevation = 6.dp) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
             Icon(if (phase == CloseNoticePhase.CLEAR) AppIcons.Check else if (attention) AppIcons.ErrorOutline else AppIcons.Info, contentDescription = null, Modifier.padding(top = 12.dp).size(20.dp),
                 tint = tint)
             Column(Modifier.weight(1f).padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(heading, style = MaterialTheme.typography.titleSmall, color = if (attention || phase != null) tint else TradingColors.Ink)
+                Text(heading, style = MaterialTheme.typography.titleSmall, color = if (attention || phase != null || stage != null) tint else TradingColors.Ink)
                 val body = notice.quota?.let {
                     if (it.seconds == 0L) it.text() else notice.message + "\n" + it.text()
                 } ?: notice.message

@@ -19,20 +19,6 @@ class TerminalPreviewTest {
     private val spec = Instrument("@MCL", "Micro WTI", "期货", 2, tickSize = 1, tickValueMicrosPerLot = 1_000_000L,
         minStopTicks = 1L, isContinuous = true, tradeSymbol = "MCLG7")
 
-    @Test fun verticalStopDragUsesContractTicksAndNeverSuppliesAnImplicitStop() {
-        assertNull(draggedTicketStop(spec, Side.BUY, 8069, null, 0))
-        assertNull(draggedTicketStop(spec, Side.BUY, 8069, null, -12))
-        assertNull(draggedTicketStop(spec, Side.SELL, 8068, null, 4))
-        assertEquals(8057L, draggedTicketStop(spec, Side.BUY, 8069, null, 12))
-        assertEquals(8080L, draggedTicketStop(spec, Side.SELL, 8068, null, -12))
-        assertEquals(8078L, draggedTicketStop(spec, Side.SELL, 8068, 8080, 2))
-        assertNull(draggedTicketStop(spec, Side.SELL, Long.MAX_VALUE, null, -12))
-        val grid = spec.copy(tickSize = 25, minStopTicks = 3)
-        assertEquals(7925L, draggedTicketStop(grid, Side.BUY, 8000, null, 1))
-        assertNull(draggedTicketStop(grid, Side.BUY, 8001, null, 1))
-        assertNull(draggedTicketStop(grid, Side.BUY, 50, null, 1))
-    }
-
     private fun exerciseDrag(side: Side, fromChart: Boolean, env: BrokerEnvironment) =
         runDesktopComposeUiTest(width = 1570, height = 1080) {
             val broker = OfflineOrderBroker()
@@ -58,33 +44,15 @@ class TerminalPreviewTest {
             }
             onNodeWithTag("order-tp-unit").performScrollTo().performClick()
             onNodeWithTag("order-tp-R").performClick()
-            val preview = onNodeWithTag("ticket-preview-sl").performScrollTo()
+            onNodeWithTag("ticket-preview-sl").assertDoesNotExist()
+            onNodeWithTag("ticket-trade-preview").assertDoesNotExist()
             onNodeWithTag("review-order").assertIsNotEnabled()
-            onNodeWithTag("ticket-preview-sl-price").assertTextEquals("—")
             val chart = onNodeWithTag("trading-chart")
-            fun buttons() = chart.fetchSemanticsNode().config[OrderTagButtons]
-            assertTrue("拖动设置止损" in buttons())
-            assertFalse("提交买入订单" in buttons())
-            onNodeWithTag("ticket-preview-visibility").performClick()
-            assertFalse("拖动设置止损" in buttons())
-            onNodeWithTag("ticket-preview-visibility").performClick()
-            val handle = assertNotNull(buttons()["拖动设置止损"]).center
+            val buttons = chart.fetchSemanticsNode().config[OrderTagButtons]
+            val handle = assertNotNull(buttons["拖动设置止损"]).center
             val delta = Offset(0f, if (buy) 64f else -64f)
-            if (!fromChart) {
-                preview.performMouseInput { click(center) }
-                onNodeWithTag("ticket-preview-sl-price").assertTextEquals("—")
-                preview.performMouseInput {
-                    moveTo(center)
-                    press()
-                    moveBy(Offset(0f, 24f))
-                    moveBy(Offset(0f, 16f))
-                    release()
-                }
-                onNodeWithTag("ticket-preview-sl-price").assertTextEquals("—")
-                onNodeWithTag("review-order").assertIsNotEnabled()
-            }
-            (if (fromChart) chart else preview).performMouseInput {
-                moveTo(if (fromChart) handle else center)
+            chart.performMouseInput {
+                moveTo(handle)
                 press()
                 moveBy(delta / 4f)
                 moveBy(delta * .75f)
@@ -95,37 +63,23 @@ class TerminalPreviewTest {
             val entry = if (buy) 550025L else 550000L
             assertTrue(if (buy) stop < entry else stop > entry)
             assertEquals(0L, stop % broker.spec.tickSize)
-            val target = entry + 2L * (entry - stop)
-            onNodeWithTag("ticket-preview-tp").assertTextEquals("TP  " + broker.spec.formatPrice(target))
+            onNodeWithTag("ticket-preview-tp").assertDoesNotExist()
+            onNodeWithTag("order-tp-enabled").assertIsOn()
             onNodeWithTag("review-order").assertIsEnabled()
             onNodeWithTag("confirm-action").assertDoesNotExist()
             assertTrue(broker.placed.isEmpty())
         }
 
     @Test fun blankPriceAndTwoRHaveADraggableChartStop() = exerciseDrag(Side.BUY, true, BrokerEnvironment.REMOTE_DEMO)
-    @Test fun shortUsesTheTicketHandleAndRecalculatesTwoR() = exerciseDrag(Side.SELL, false, BrokerEnvironment.RITHMIC_PAPER)
+    @Test fun shortUsesTheChartHandleAndRecalculatesTwoR() = exerciseDrag(Side.SELL, false, BrokerEnvironment.RITHMIC_PAPER)
 
-    @Test fun switchingContractsDuringADragDiscardsTheGesture() = runDesktopComposeUiTest(width = 336, height = 300) {
-        val broker = OfflineOrderBroker()
-        val editor = TicketEditor(RiskPresets(MemorySnapshotStore()), broker, broker.accounts.single(), AccountBrackets())
-        val original = OrderDraft(quantity = "1")
-        var visible by mutableStateOf(spec)
-        var draft by mutableStateOf(original)
-        setContent {
-            TradingTheme {
-                TicketTradePreview(TicketChartControl(true, true) {}, editor, visible, draft, 8069L, null, false) { draft = it }
-            }
-        }
-        val handle = onNodeWithTag("ticket-preview-sl")
-        handle.performMouseInput { moveTo(center); press(); moveBy(Offset(0f, 30f)); moveBy(Offset(0f, 20f)) }
-        runOnIdle {
-            assertEquals(original, draft)
-            visible = spec.copy(tradeSymbol = "MCLH7")
-        }
-        handle.performMouseInput { moveBy(Offset(0f, 10f)); release() }
-        runOnIdle { assertEquals(original, draft) }
-        onNodeWithTag("ticket-preview-sl-price").assertTextEquals("—")
-        assertTrue(broker.placed.isEmpty())
+    @Test fun chartPreviewUsesTheRoutedMonthAndConfirmedAccountOnly() {
+        val position = Position("open", "MCLG7", Side.SELL, 100, 8025, 100, marginMicros = 0)
+        val snapshot = AccountSnapshot("a", 10000000L, positions = listOf(position))
+        assertFalse(snapshot.flatForTicket("a", spec))
+        assertTrue(snapshot.flatForTicket("a", spec.copy(tradeSymbol = "MCLH7")))
+        assertFalse(snapshot.flatForTicket("b", spec.copy(tradeSymbol = "MCLH7")))
+        assertFalse(snapshot.copy(holdingsComplete = false).flatForTicket("a", spec.copy(tradeSymbol = "MCLH7")))
     }
 
     @Test fun sessionClockUsesBoundMonthAndEndsAtFirstBreak() {

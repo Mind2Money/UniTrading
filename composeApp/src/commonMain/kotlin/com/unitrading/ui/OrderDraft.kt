@@ -84,7 +84,7 @@ internal const val MAIN_CHART = "main"
 /** The key a chart window's bounds are saved under. */
 internal fun chartWindowKey(id: String) = "chart-$id"
 
-internal data class PendingEntryEdit(val order: PendingOrder, val entry: String)
+internal data class PendingEntryEdit(val order: PendingOrder, val entry: String, val quantity: String? = null)
 internal data class PendingProtectionEdit(val order: PendingOrder, val stopLoss: String, val takeProfit: String)
 internal data class ProtectionEdit(val position: Position, val stopLoss: String, val takeProfit: String)
 internal sealed interface Confirmation {

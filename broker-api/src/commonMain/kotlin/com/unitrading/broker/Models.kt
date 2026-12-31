@@ -292,6 +292,11 @@ data class PendingOrder(
     val reduceOnly: Boolean = false,
 ) {
     val isProtection: Boolean get() = role == OrderRole.STOP_LOSS || role == OrderRole.TAKE_PROFIT
+    /** A quantity replacement must not detach exits or change a partially filled or linked order. */
+    val editableEntrySize: Boolean get() = role == OrderRole.ENTRY && editable && !reduceOnly &&
+        filledLotsHundredths == 0L && positionId == null && ocoGroup == null && !standaloneEditable &&
+        (request.kind == OrderKind.LIMIT || request.kind == OrderKind.STOP) && request.entryPrice != null &&
+        request.stopLoss == null && request.takeProfit == null && stopLossOrderId == null && takeProfitOrderId == null
 }
 @Serializable
 data class ClosedTrade(

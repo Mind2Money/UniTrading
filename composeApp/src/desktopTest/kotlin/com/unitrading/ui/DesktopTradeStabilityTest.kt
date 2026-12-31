@@ -28,20 +28,58 @@ class DesktopTradeStabilityTest {
 
     private fun ComposeUiTest.buttons() = onNodeWithTag("trading-chart").fetchSemanticsNode().config[OrderTagButtons]
 
-    @Test fun passiveDockWaitsForAUserClickAndStillAllowsHiding() = runDesktopComposeUiTest(width = 1570, height = 1080) {
-        val broker = OfflineOrderBroker()
-        mount(broker)
-        assertTrue(buttons().isEmpty())
-        onNodeWithTag("order-quantity").performMouseInput { click(center) }
-        assertTrue("拖动设置止损" in buttons())
-        onNodeWithTag("ticket-preview-visibility").performScrollTo().performMouseInput { click(center) }
-        assertTrue(buttons().isEmpty())
-        onNodeWithTag("rail-order").performClick()
-        onNodeWithTag("order-quantity").assertDoesNotExist()
-        onNodeWithTag("rail-order").performClick()
-        assertTrue("拖动设置止损" in buttons())
-        assertTrue(broker.placed.isEmpty())
-    }
+    @Test fun switchingAnOrderPresetChangesTheDraftWithoutSendingIt() =
+        runDesktopComposeUiTest(width = 1570, height = 1080) {
+            val broker = OfflineOrderBroker()
+            mount(broker)
+            onNodeWithTag("legend-buy").performClick()
+            onNodeWithTag("order-quantity-preset-200").performScrollTo().performClick()
+            onNodeWithTag("ticket-manage-presets").performScrollTo().performClick()
+            onNodeWithTag("ticket-preset-name").performTextInput("日内")
+            onNodeWithTag("ticket-preset-save").assertIsEnabled().performClick()
+            waitUntil(timeoutMillis = 5_000L) { onAllNodesWithTag("ticket-preset-日内").fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithTag("order-quantity-preset-300").performScrollTo().performClick()
+            onNodeWithTag("order-quantity").assertTextContains("3")
+            onNodeWithTag("ticket-preset-日内").performScrollTo().performClick()
+            onNodeWithTag("order-quantity").assertTextContains("2")
+            assertTrue(broker.placed.isEmpty())
+        }
+
+    @Test fun onlyTheChartShowsTheFlatPreviewAndOnlyForTheCurrentPosition() =
+        runDesktopComposeUiTest(width = 1570, height = 1080) {
+            val broker = OfflineOrderBroker()
+            val raw = broker.openSession(broker.accounts.single().id)
+            val reports = MutableStateFlow(raw.state.value)
+            val session = object : AccountSession by raw { override val state = reports }
+            mount(object : BrokerPlugin by broker {
+                override fun openSession(accountId: String) = session
+            })
+            fun checkLines(visible: Boolean) {
+                waitForIdle()
+                onNodeWithTag("ticket-trade-preview").assertDoesNotExist()
+                onNodeWithTag("ticket-preview-visibility").assertDoesNotExist()
+                onNodeWithText("交易预览").assertDoesNotExist()
+                assertEquals(visible, "关闭下单预览" in buttons())
+            }
+            val flat = reports.value
+            val position = Position("fixture", broker.spec.symbol, Side.BUY, 200, 550000, broker.time, marginMicros = 0)
+            checkLines(true)
+            runOnIdle { reports.value = flat.copy(positions = listOf(position)) }
+            checkLines(false)
+            onNodeWithTag("order-quantity-preset-200").performScrollTo().performClick()
+            checkLines(false)
+            runOnIdle { reports.value = flat.copy(positions = listOf(position.copy(symbol = broker.other.symbol))) }
+            checkLines(true)
+            runOnIdle { reports.value = flat.copy(holdingsComplete = false) }
+            checkLines(false)
+            runOnIdle { reports.value = flat }
+            checkLines(true)
+            onNodeWithTag("rail-order").performClick()
+            checkLines(false)
+            onNodeWithTag("rail-order").performClick()
+            checkLines(true)
+            assertTrue(broker.placed.isEmpty())
+        }
 
     @Test fun tdvDragAndAcceptedOrderLeaveANewDefaultDraftAtTheSameScale() =
         runDesktopComposeUiTest(width = 1570, height = 1080) {
@@ -75,8 +113,8 @@ class DesktopTradeStabilityTest {
             assertTrue("拖动设置止损" in buttons())
             onNodeWithTag("order-sl-enabled").assertIsOff()
             onNodeWithTag("order-tp-enabled").assertIsOff()
-            onNodeWithTag("ticket-preview-sl-price").assertTextEquals("—")
-            onNodeWithTag("ticket-preview-tp").assertTextEquals("TP  —")
+            onNodeWithTag("ticket-trade-preview").assertDoesNotExist()
+            onNodeWithTag("ticket-preview-tp").assertDoesNotExist()
             assertEquals("1", onNodeWithTag("order-quantity").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
             assertEquals(bounds, chart.fetchSemanticsNode().boundsInRoot)
             assertEquals(axis, chart.chartAxis(1f))
@@ -146,8 +184,9 @@ class DesktopTradeStabilityTest {
             val stopText = onNodeWithTag("order-sl").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
             val stop = assertNotNull(broker.spec.parsePrice(stopText))
             assertEquals(scale.price(start.y + 84f, broker.spec.tickSize), stop)
-            val entry = if (limit) 549900L else 550150L
-            onNodeWithTag("ticket-preview-tp").assertTextEquals("TP  " + broker.spec.formatPrice(entry + 2 * (entry - stop)))
+            onNodeWithTag("ticket-preview-tp").assertDoesNotExist()
+            onNodeWithTag("order-tp-enabled").assertIsOn()
+            onNodeWithTag("review-order").assertIsEnabled()
             assertTrue(broker.placed.isEmpty())
         }
 
@@ -207,6 +246,6 @@ class DesktopTradeStabilityTest {
         session.startNextTicket(later, editor, terms)
         assertEquals(OrderDraft(quantity = "1"), session.draft.value)
         assertEquals(defaults, editor.terms)
-        assertTrue(session.previewVisible.value)
+        assertFalse(session.previewVisible.value) // No desktop ticket is mounted in this unit test.
     }
 }

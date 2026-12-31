@@ -3930,6 +3930,14 @@ class RithmicBroker(
             fills.values.none { it.accountId == accountId && it.symbol == symbol && it.basketId == orderId }
     }
 
+    suspend fun orderCancellationConfirmed(accountId: String, symbol: String, orderId: String): Boolean = lock.withLock {
+        val row = orders[orderId] ?: return@withLock false
+        val status = row.status.trim().lowercase()
+        row.accountId == accountId && row.symbol == symbol && !row.active &&
+            (status in setOf("cancelled", "canceled") || status in setOf("complete", "completed") &&
+                row.completionReason?.trim()?.lowercase() in setOf("cancel", "cancelled", "canceled"))
+    }
+
     /** A missing working row alone is not an acknowledgement of cancellation. */
     suspend fun copyTerminalLots(accountId: String, symbol: String, orderId: String): Long? = lock.withLock {
         val row = orders[orderId] ?: return@withLock null
@@ -3985,8 +3993,13 @@ class RithmicBroker(
                     require(estimate.valid) { estimate.errors.joinToString("；") }
                     val (spec, raw) = lock.withLock { specs[order.request.symbol] to orders[orderId] }
                     require(spec != null && raw != null && raw.active) { "订单正在处理，暂不可修改" }
-                    sendWrite(accountId, requestId, "modify", orderId, Rt.REQUEST_MODIFY_ORDER, order.request.symbol, price, raw.sequence) { placement ->
-                        modifyBody(placement, accountId, orderId, spec, raw.quantity, order.request.kind, price)
+                    val entrySize = if (order.editableEntrySize) lotsHundredths / 100 else null
+                    if (entrySize != null) require(raw.filled == 0L && !raw.commandInFlight && raw.accountId == accountId &&
+                        raw.quantity == order.request.lotsHundredths / 100 && raw.symbol == order.request.symbol &&
+                        raw.priceType in setOf(RithmicEnums.PRICE_LIMIT, RithmicEnums.PRICE_STOP_MARKET)) { "挂单已变化，请重新选择" }
+                    sendWrite(accountId, requestId, "modify", orderId, Rt.REQUEST_MODIFY_ORDER, order.request.symbol, price,
+                        raw.sequence, entrySize = entrySize) { placement ->
+                        modifyBody(placement, accountId, orderId, spec, entrySize ?: raw.quantity, order.request.kind, price)
                     }
                 }
             override suspend fun placeOrder(requestId: String, request: OrderRequest) = command(accountId, requestId, "place:$request") {
@@ -4215,11 +4228,15 @@ class RithmicBroker(
     }
 
     /**
-     * [order] changed on its own to [price]: the checks of an entry at that price, said of an order that may close a
-     * position. The quantity stays: a bracket leg changed in size on its own has not been tried against the server.
+     * Only a plain unfilled entry can change size. A stand-alone bracket edit keeps its original quantity.
      */
     private fun changeEstimate(accountId: String, order: PendingOrder, price: Long, lotsHundredths: Long): OrderPreview {
         fun refused(message: String) = OrderPreview(null, errors = listOf(message), marginKnown = false, feesKnown = false)
+        if (order.editableEntrySize && lotsHundredths != order.request.lotsHundredths) {
+            if (lotsHundredths <= 0L || lotsHundredths % 100 != 0L) return refused("期货数量必须为正整数张")
+            return estimate(accountId, order.request.copy(entryPrice = price, lotsHundredths = lotsHundredths),
+                modifying = true, restingOnly = true)
+        }
         if (!order.standaloneEditable) return refused("这张订单不能单独修改，请刷新后重试")
         if (lotsHundredths != order.request.lotsHundredths) return refused("Rithmic 这里只能单独改价格，数量请在 R | Trader 修改")
         return estimate(accountId, order.request.copy(entryPrice = price, stopLoss = null, takeProfit = null),
@@ -4369,7 +4386,7 @@ class RithmicBroker(
     /** [label] is the user tag the request's orders carry, by which their notifications settle it. */
     private suspend fun sendWrite(account: String, requestId: String, kind: String, entity: String?, template: Int, symbol: String, expectedPrice: Long?,
         baselineSequence: String? = null, label: String = tag(requestId), resize: ProtectionShrink? = null,
-        original: RithmicOrder? = null, entry: OrderRequest? = null, encode: ProtoWriter.(placement: Int) -> Unit): TradeResult {
+        original: RithmicOrder? = null, entry: OrderRequest? = null, entrySize: Long? = null, encode: ProtoWriter.(placement: Int) -> Unit): TradeResult {
         // Capture the origin before handing encoding to the plant. OCO has one placement field per leg.
         val copied = currentCoroutineContext()[CopyOrderOrigin.Key] != null
         val exit = currentCoroutineContext()[CopyLiquidation]?.takeIf { copied && (kind == "close" || kind == "cancel") }
@@ -4379,7 +4396,7 @@ class RithmicBroker(
         val plant = orderPlant ?: return TradeResult(false, "订单连接不可用")
         val key = "$account/$requestId"
         var add = lock.withLock {
-            awaiting[key] = Awaiting(account, kind, entity, label, now(), expectedPrice, baselineSequence, symbol, resize?.total)
+            awaiting[key] = Awaiting(account, kind, entity, label, now(), expectedPrice, baselineSequence, symbol, resize?.total ?: entrySize)
             publish()
             if (!copied && template == Rt.REQUEST_NEW_ORDER && entry?.kind == OrderKind.MARKET)
                 accountFlows[account]?.value?.let { marketAdds.begin(it, entry) }
@@ -4481,7 +4498,9 @@ class RithmicBroker(
                 } ?: fullSnapshot
                 "modify" -> orders[wait.entity]?.let { order ->
                     val price = order.price ?: order.triggerPrice
-                    !order.active || (order.sequence != null && order.sequence != wait.baselineSequence) ||
+                    if (wait.resizeTotal != null) !order.active || (!order.commandInFlight && order.accountId == wait.account &&
+                        order.quantity == wait.resizeTotal && price != null && specs[order.symbol]?.scale?.units(price) == wait.expectedPrice)
+                    else !order.active || (order.sequence != null && order.sequence != wait.baselineSequence) ||
                         (wait.expectedPrice != null && price != null && specs[order.symbol]?.scale?.units(price) == wait.expectedPrice)
                 } ?: fullSnapshot
                 "bracket-stop" -> fullSnapshot || orders[wait.entity]?.active == false || brackets[wait.entity]?.stopTicks == wait.expectedPrice

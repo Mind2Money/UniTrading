@@ -184,35 +184,12 @@ class OrderFlowWorkspaceLinkTest {
         assertEquals(20.0, stride.choose(12.0, 20.0))
     }
 
-    @Test fun blockedSymbolRemovesEditorButLeavesCloseAndReduceActions() =
-        runDesktopComposeUiTest(width = 520, height = 720) {
-            val rule = AccountOrderLimits(blockedSymbols = setOf("NQ"))
-            assertNull(rule.blockedCode("MNQH7", "@MNQ"))
-            assertEquals("NQ", rule.blockedCode("NQH7", "@NQ"))
-            assertNull(AccountOrderLimits(blockedSymbols = setOf("NQM7")).blockedCode("NQH7", "@NQ"))
-            var code by mutableStateOf<String?>("NQ")
-            var canReduce by mutableStateOf(false)
-            var closed = false
-            setContent {
-                TradingTheme {
-                    RestrictedOrderPanel(code, Instrument("NQH7", "NQ", "CME", 2, 25, 1000), null,
-                        OrderDraft(), "Test", Modifier.requiredSize(420.dp, 620.dp), { closed = true }, "dismiss", canReduce) {
-                        Box(Modifier.requiredSize(40.dp).testTag("editor"))
-                    }
-                }
-            }
-            onNodeWithTag("order-restricted-fields").assertIsNotEnabled()
-            onNodeWithTag("order-restricted-reason").assertTextContains("NQ", substring = true)
-            onNodeWithTag("editor").assertDoesNotExist()
-            onNodeWithTag("dismiss").performClick()
-            runOnIdle { assertTrue(closed); canReduce = true }
-            onNodeWithTag("order-reduce-only").performClick()
-            onNodeWithTag("editor").assertExists()
-            runOnIdle { canReduce = false }
-            onNodeWithTag("editor").assertDoesNotExist()
-            runOnIdle { code = null }
-            onNodeWithTag("editor").assertExists()
-        }
+    @Test fun restrictionsMatchTheSelectedContractWithoutBlockingOtherRoots() {
+        val rule = AccountOrderLimits(blockedSymbols = setOf("NQ"))
+        assertNull(rule.blockedCode("MNQH7", "@MNQ"))
+        assertEquals("NQ", rule.blockedCode("NQH7", "@NQ"))
+        assertNull(AccountOrderLimits(blockedSymbols = setOf("NQM7")).blockedCode("NQH7", "@NQ"))
+    }
 
     @Test fun overlayAvoidsBothOrderFlowStatsAndTicket() {
         val stats = Rect(500f, 6f, 900f, 46f)
@@ -238,15 +215,26 @@ class OrderFlowWorkspaceLinkTest {
             onNodeWithTag("desktop-order").assertExists()
             limit("OTHR")
             onNodeWithTag("desktop-order").assertExists()
+            onNodeWithTag("order-quantity-preset-200").performScrollTo().performClick()
+            onNodeWithTag("review-order").assertIsEnabled()
+            val bounds = onNodeWithTag("desktop-order").fetchSemanticsNode().boundsInRoot
             limit("TEST")
-            onNodeWithTag("order-restricted-fields").assertIsNotEnabled()
-            onNodeWithTag("desktop-order").assertExists()
-            onNodeWithTag("review-order").assertDoesNotExist()
+            waitForIdle()
+            onNodeWithTag("order-restricted-fields").assertDoesNotExist()
+            onNodeWithTag("review-order").assertIsNotEnabled().assertTextEquals("风控已禁止下单")
+            onNodeWithTag("review-order").performMouseInput { click() }
+            onNodeWithTag("confirm-action").assertDoesNotExist()
             onNodeWithTag("legend-sell").assertIsNotEnabled()
             onNodeWithTag("legend-buy").assertIsNotEnabled()
+            onNodeWithTag("order-quantity").assertIsEnabled().assertTextContains("2")
+            assertEquals(bounds, onNodeWithTag("desktop-order").fetchSemanticsNode().boundsInRoot)
+            onNodeWithTag("order-quantity-preset-300").performClick()
+            onNodeWithTag("review-order").assertIsNotEnabled().assertTextEquals("风控已禁止下单")
             limit()
-            onNodeWithTag("order-restricted-fields").assertDoesNotExist()
-            onNodeWithTag("review-order").assertExists()
+            waitForIdle()
+            onNodeWithText("风控已禁止下单").assertDoesNotExist()
+            onNodeWithTag("order-quantity").assertTextContains("3")
+            onNodeWithTag("review-order").assertIsEnabled()
             onNodeWithTag("legend-buy").assertIsEnabled()
             assertTrue(broker.placed.isEmpty())
         }

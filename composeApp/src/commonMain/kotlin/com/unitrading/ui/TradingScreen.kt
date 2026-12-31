@@ -403,6 +403,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var nextNoticeId by remember { mutableLongStateOf(0) }
         val closeHistory = remember(session, accountKey) { mutableStateListOf<ReviewActivity>() }
         val reviewDesktop = desktopReview
+        // Follow only the visible receipt on its original session, using local broker state.
+        notice?.let { current ->
+            current.receipt?.takeIf { it.account == accountId }?.let { receipt ->
+                LaunchedEffect(session, current.id, account) {
+                    val cancelled = when (val broker = plugin) {
+                        is TradovateBroker -> broker.orderCancellationConfirmed(accountId, receipt.request.symbol, receipt.id)
+                        is RithmicBroker -> broker.orderCancellationConfirmed(accountId, receipt.request.symbol, receipt.id)
+                        else -> false
+                    }
+                    val stage = receipt.stage(account, cancelled)
+                    if (notice?.id == current.id && stage != current.stage) notice = current.copy(stage = stage)
+                }
+            }
+        }
         var closingNotice by remember(session) { mutableStateOf<PendingCloseNotice?>(null) }
         // A missing HTTP receipt may be followed by a definitive order/position update.
         // Read only the original session. A later notice must never be dismissed by this one.
@@ -911,7 +925,6 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         }
         // Pass a Boolean to the mobile workspace. D8 miscompiled the nullable preview check inside its large lambda.
         val exitAllowed = restricted == null || request?.let { newOrderExposure(account, hedging, it).harmless } == true
-        val canReduce = restricted != null && !hedging && account.positions.any { it.symbol == ticketExecution }
         val canSubmitDraft = exitAllowed && request != null && preview?.valid == true
         /**
          * The quantity limit [order] is checked against. The order panel's limit belongs to its own side; an order on the
@@ -1586,6 +1599,11 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             return currentBroker === plugin && currentAccount == accountId
         }
         fun changeDraft(value: OrderDraft) {
+            if (ticket.applyingPreset) {
+                draft = value
+                showDraft = true
+                return
+            }
             if (value.side == draft.side && value.kind == draft.kind) {
                 if (value.stopLoss != draft.stopLoss || value.stopLossEnabled != draft.stopLossEnabled)
                     ticket.terms = ticket.terms.copy(sl = TicketUnit.PRICE)
@@ -1598,7 +1616,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             else value
             showDraft = true
         }
-        fun perform(onAccepted: () -> Unit = {}, requireCurrentAccount: Boolean = true, closing: Position? = null, action: suspend () -> TradeResult) {
+        fun perform(onAccepted: () -> Unit = {}, requireCurrentAccount: Boolean = true, closing: Position? = null,
+            entry: OrderRequest? = null, cancelling: PendingOrder? = null, action: suspend () -> TradeResult) {
             if (busy) return
             if (requireCurrentAccount && !accountContextCurrent()) {
                 showNotice("账户已切换，请重新检查后操作", attention = true)
@@ -1606,11 +1625,26 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             }
             busy = true
             val origin = accountName
+            val tracked = (entry ?: cancelling?.request)?.takeIf { reviewDesktop && closing == null }
+            if (tracked != null && notice?.persistent != true && (closingNotice == null || closingNotice?.id != notice?.id)) {
+                notice = TradingNotice(++nextNoticeId, "$origin · ${tracked.symbol}",
+                    stage = if (cancelling != null) OrderStage.CANCELLING else OrderStage.SUBMITTING)
+            }
             scope.launch {
                 try {
                     val result = action()
                     runtime.save()
-                    showNotice("$origin：${result.message}", attention = !result.accepted || result.outcome == CommandOutcome.UNKNOWN)
+                    val attention = !result.accepted || result.outcome == CommandOutcome.UNKNOWN
+                    if (tracked == null || !accountContextCurrent()) {
+                        showNotice("$origin：${result.message}", attention = attention)
+                    } else {
+                        val stage = result.orderStage(cancelling != null)
+                        val id = cancelling?.id ?: result.entityId
+                        val receipt = if (attention || id.isNullOrBlank()) null else
+                            OrderReceipt(accountId, id, tracked, cancelling != null, cancelling?.filledLotsHundredths ?: 0L)
+                        notice = TradingNotice(++nextNoticeId, "$origin：${result.message}",
+                            if (attention) NoticeTone.ATTENTION else NoticeTone.INFO, persistent = attention, stage = stage, receipt = receipt)
+                    }
                     if (closing != null && plugin is TradovateBroker && result.outcome == CommandOutcome.UNKNOWN && accountContextCurrent()) {
                         closingNotice = PendingCloseNotice(nextNoticeId, accountId, closing, origin, "$origin：${result.message}")
                     }
@@ -1808,6 +1842,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 } else false
             }.focusable()) {
                 val nativeDesktop = LocalChartPlatform.current == ChartPlatform.DESKTOP
+                val desktopPreview = nativeDesktop
+                val flatTicket = desktopPreview && account.flatForTicket(accountId, ticketInstrument)
+                val showTicketLines = showDraft && (!desktopPreview || (orderSession.desktopFormOpen && flatTicket))
                 // Measure the workspace outside IME padding. On platforms that resize the host view first,
                 // defer a height decrease briefly until the IME visibility signal has had time to arrive.
                 val unoccludedHeight = remember(maxWidth, nativeDesktop) { mutableStateOf(maxHeight) }
@@ -2010,7 +2047,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 fun closeOrder() {
                     focusManager.clearFocus()
                     orderPanelState = MobileOrderPanelState.CLOSED
-                    ticket.terms = ticket.initialTerms()
+                    ticket.resetInputs()
                     // The sheet clears the draft once it has slid away, so its form does not change while it leaves.
                     if (orderLayout != OrderPanelLayout.SHEET) draft = OrderDraft(quantity = if (ticketInstrument.quantityDecimals == 0) "1" else "0.10")
                     showDraft = false
@@ -2117,7 +2154,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     if ((nativeDesktop && !compact) || activeFlowTicket != null) orderSession.startNextTicket(submitted, ticket, submittedTerms)
                                     else if (compact) closeOrder()
                                 }
-                            }, closing = action.closing?.takeIf { order.kind == OrderKind.MARKET }) {
+                            }, closing = action.closing?.takeIf { order.kind == OrderKind.MARKET }, entry = order) {
                                 val exit = action.closing?.let { position ->
                                     KeyboardExit(position) { verify ->
                                         scope.launch {
@@ -2143,7 +2180,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (current == null || current.version != action.order.version || current.request != action.order.request) {
                                 showNotice("挂单已成交、已撤销或已更新，请重新选择", attention = true); return
                             }
-                            perform { session.cancelOrder(requestId(), current.id) }
+                            perform(cancelling = current) { session.cancelOrder(requestId(), current.id) }
                         }
                         Confirmation.Reset -> perform(requireCurrentAccount = false) { runtime.resetAll(); TradeResult(true, "已重置全部本地模拟数据") }
                     }
@@ -2470,7 +2507,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else -> tab.orderOpen
                     }
                     LaunchedEffect(trading, formOpen, orderSession) {
-                        if (trading && formOpen) showDraft = true
+                        if (!desktopPreview && trading && formOpen) showDraft = true
                     }
                     val drawings = runtime.drawingsForChart(tab.toolsId)
                     val flowRestricted = restrictedCode(paneAccountId ?: mainAccountId, flowSpec) != null
@@ -2481,8 +2518,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val editable = trading && !busy && !flowSession.account.readOnly && flowContract != null
                     fun current() = editable && targetCurrent() && accountContextCurrent() && !accountOperationPending()
                     val unit = LocalFloatingUnit.current
-                    val visibleDraft = chartDraft.takeIf { trading && showDraft && exitAllowed }
-                    val livePreview = preview.takeIf { trading && showDraft && exitAllowed }
+                    val visibleDraft = chartDraft.takeIf { trading && showTicketLines && exitAllowed }
+                    val livePreview = preview.takeIf { trading && showTicketLines && exitAllowed }
                     val capabilities = plugin.capabilities
                     val inputKey = remember(orderSession, draft, terms, savedRule, showDraft) { Any() }
                     val gestures = remember(orderSession, tab.controls.period, tab.controls.tab, tab.controls.grid,
@@ -2823,7 +2860,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         else if (displayedSession != null && displayedAccountId == accountId && accountContextCurrent()) block()
                     }
                     // Minimizing hides only the form; the active draft remains editable on the chart.
-                    val draftShown = exitAllowed && activeFlowTicket == null && active && displayedAccountId == accountId && accountContextCurrent() && if (compact) orderActive else showDraft
+                    val draftShown = exitAllowed && activeFlowTicket == null && active && displayedAccountId == accountId && accountContextCurrent() && if (compact) orderActive else showTicketLines
                     // Draft lines take a drop at once; pending orders and positions wait for the confirmation dialogs.
                     val marketStop = if (nativeDesktop && draftShown && !busy && draft.kind == OrderKind.MARKET &&
                         terms.tp == TicketUnit.R && quote != null && reducible == 0L && !brackets.controls(true)) {
@@ -3351,22 +3388,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         tablet, width = 420.dp, height = 760.dp) {
                         Box {
                         Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                            RestrictedOrderPanel(restricted, ticketInstrument, ticketQuote, draft, accountName,
-                                Modifier.widthIn(max = 420.dp).fillMaxHeight(.94f).imePadding().testTag("order-popup"),
-                                dismissOrder, "close-order-dialog", canReduce) {
-                                OrderTicket(ticketInstrument, ticketQuote, plugin.capabilities, draft, ::changeDraft, preview, busy, {
-                                    if (!exitAllowed) showNotice("风控已禁止 $restricted 开仓", attention = true)
-                                    else if (popupVisible) reviewMobileOrder()
-                                    else request?.let { reviewTrade(Confirmation.Place(it, ticket = ticketReview)); showOrder = false }
-                                }, Modifier.widthIn(max = 420.dp)
-                                    .fillMaxHeight(.94f).imePadding().testTag("order-popup"), environment = environment, capacity = capacity,
-                                    onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation, onClose = dismissOrder,
-                                    brackets = brackets, bracketOrder = request,
-                                    onChartAdjust = if (popupVisible) dismissOrder else null,
-                                    orderNotice = if (popupVisible) orderNotice else ({}),
-                                    onDiscard = if (popupVisible) ({ closeOrder() }) else null,
-                                    accountName = accountName, market = market, platformName = loginName)
-                            }
+                            if (desktopPreview) orderSession.BindDesktopForm(flatTicket)
+                            OrderTicket(ticketInstrument, ticketQuote, plugin.capabilities, draft, ::changeDraft, preview, busy, {
+                                if (!exitAllowed) showNotice("风控已禁止 $restricted 开仓", attention = true)
+                                else if (popupVisible) reviewMobileOrder()
+                                else request?.let { reviewTrade(Confirmation.Place(it, ticket = ticketReview)); showOrder = false }
+                            }, Modifier.widthIn(max = 420.dp)
+                                .fillMaxHeight(.94f).imePadding().testTag("order-popup"), environment = environment, capacity = capacity,
+                                onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation, onClose = dismissOrder,
+                                brackets = brackets, bracketOrder = request,
+                                onChartAdjust = if (popupVisible) dismissOrder else null,
+                                orderNotice = if (popupVisible) orderNotice else ({}),
+                                onDiscard = if (popupVisible) ({ closeOrder() }) else null,
+                                accountName = accountName, market = market, platformName = loginName, riskBlocked = !exitAllowed)
                         }
                         if (popupVisible && desktopStyle) shownNotice()?.let { current ->
                             FloatingNoticeCard(current, "trade-notice", { dismissNotice(current) },
@@ -3402,11 +3436,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         val spec = catalog.instruments.first { it.symbol == p.symbol }
                         DemoCloseReview(p, spec, market.quotes[p.symbol], accountName, busy,
                             onDismiss = { confirmation = null },
-                            onConfirm = { quantity ->
+                            onConfirm = {
                                 if (confirmation === action && !busy) {
                                     confirmation = null
-                                    if (quantity == p.lotsHundredths) executeTrade(action)
-                                    else perform { session.reduceDemoPosition(requestId(), p, quantity) }
+                                    executeTrade(action)
                                 }
                             })
                     } else if (action is Confirmation.Place) {
@@ -3488,21 +3521,37 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val spec = catalog.instruments.first { it.symbol == order.request.symbol }
                     val current = account.orders.firstOrNull { it.id == order.id }
                     val price = spec.parsePrice(edit.entry)
-                    val estimate = price?.let { session.previewOrderModification(order.id, it) }
-                    val validVersion = current != null && current.version == order.version && current.role == OrderRole.ENTRY && current.editable
+                    val canSize = nativeDesktop && order.editableEntrySize && (plugin is TradovateBroker || plugin is RithmicBroker)
+                    val originalSize = order.request.lotsHundredths
+                    val quantity = edit.quantity ?: spec.formatQuantity(originalSize)
+                    val lots = if (canSize) spec.parseQuantity(quantity)?.takeIf { it > 0L } else originalSize
+                    val validVersion = current != null && current.version == order.version && current.request == order.request &&
+                        current.role == OrderRole.ENTRY && current.editable && (!canSize || current.editableEntrySize)
+                    val estimate = when {
+                        price == null || lots == null || !validVersion -> null
+                        lots != originalSize -> session.previewOrderChange(order.id, price, lots)
+                        else -> session.previewOrderModification(order.id, price)
+                    }
                     TradingFormDialog(
                         modifier = Modifier.testTag("pending-entry-dialog"),
                         onDismissRequest = { if (!busy) pendingEdit = null },
-                        title = { Text("修改挂单入场价") },
+                        title = { Text(if (canSize) reviewText("修改挂单", "Edit order") else "修改挂单入场价") },
                         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("${order.request.symbol} · ${order.request.side.label()}${order.request.kind.label()} · ${spec.formatQuantity(order.request.lotsHundredths)} ${spec.quantityUnit}", style = MaterialTheme.typography.titleSmall)
                             Text("原入场价 ${spec.formatPrice(order.request.entryPrice!!)}", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             PriceInput("新入场价", edit.entry, { pendingEdit = edit.copy(entry = it) }, "pending-entry")
+                            if (canSize) {
+                                PriceInput(reviewText("委托数量", "Quantity"), quantity, { pendingEdit = edit.copy(quantity = it) }, "pending-entry-size")
+                                if (lots == null) Text(reviewText("请输入有效数量。", "Enter a valid quantity."), color = colors.Loss)
+                                else if (lots != originalSize) EstimateRow(reviewText("数量变化", "Quantity change"),
+                                    "${spec.formatQuantity(originalSize)} → ${spec.formatQuantity(lots)}")
+                            }
                             EstimateRow("预计保证金", estimate?.takeIf { it.marginKnown }?.let { "${money(it.marginMicros)} USD" } ?: "—")
                             protectionDisplay(spec, order.request.side, price).Estimates(order.request.stopLoss, order.request.takeProfit,
                                 estimate?.stopLossPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置",
                                 estimate?.takeProfitPnlMicros?.let { "${money(it, true)} USD" } ?: "未设置")
-                            Text("本次只改入场价，订单类型、数量和 SL/TP 不变。确认后会按最新报价重新校验。", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
+                            Text(if (canSize) reviewText("确认后按最新账户状态和报价重新校验。", "Account and quote will be checked again on confirmation.")
+                                else "本次只改入场价，订单类型、数量和 SL/TP 不变。确认后会按最新报价重新校验。", color = colors.Muted, style = MaterialTheme.typography.bodySmall)
                             if (!validVersion) Text("挂单已成交、已撤销或版本已更新，请取消后重新选择。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
                             if (price == null) Text("请输入符合品种精度的有效价格。", color = colors.Loss, style = MaterialTheme.typography.bodySmall)
                             estimate?.errors?.forEach { Text(it, color = colors.Loss, style = MaterialTheme.typography.bodySmall) }
@@ -3510,10 +3559,21 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         } },
                         confirmButton = { Button({
                             val newPrice = price ?: return@Button
+                            val newSize = lots ?: return@Button
+                            val latest = session.state.value.orders.singleOrNull { it.id == order.id }
+                            if (latest == null || latest.version != order.version || latest.request != order.request ||
+                                !latest.editable || latest.role != OrderRole.ENTRY || (newSize != originalSize && !latest.editableEntrySize)) {
+                                showNotice("挂单已成交、已撤销或已更新，请重新选择", attention = true)
+                                return@Button
+                            }
                             pendingEdit = null
-                            perform { session.modifyOrder(requestId(), order.id, order.version, newPrice) }
+                            perform {
+                                if (newSize != originalSize) session.changeOrder(requestId(), order.id, order.version, newPrice, newSize)
+                                else session.modifyOrder(requestId(), order.id, order.version, newPrice)
+                            }
                         }, Modifier.testTag("confirm-pending-entry").dialogButtonSize(), shape = dialogButtonShape,
-                            enabled = !busy && validVersion && estimate?.valid == true, colors = brandButtonColors()) { Text(if (skipConfirmation) "应用改价" else "确认改价") } },
+                            enabled = !busy && validVersion && estimate?.valid == true, colors = brandButtonColors()) { Text(if (canSize) reviewText("确认改单", "Confirm changes")
+                                else if (skipConfirmation) "应用改价" else "确认改价") } },
                         dismissButton = { DialogCancelButton({ pendingEdit = null }, enabled = !busy) { Text("取消") } },
                     )
                 }
@@ -4289,25 +4349,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 LocalTicketCopyLabel provides if (nativeDesktop && !tablet)
                                     LocalTicketRole.current(plugin.descriptor.id, session.account.id) else null,
                             ) {
-                                val chartControl = if (nativeDesktop && !tablet && !savedBrackets.enabled &&
-                                    chartDraft?.let { newOrderExposure(account, hedging, it).reduces } != true) {
-                                    // A docked ticket also mounts on login. Wait for an explicit order edit or
-                                    // preview request so a passive panel never intercepts chart interactions.
-                                    TicketChartControl(showDraft && chartDraft != null, chartDraft != null) {
+                                if (desktopPreview) orderSession.BindDesktopForm(flatTicket)
+                                val chartControl = if (desktopPreview && !savedBrackets.enabled && flatTicket && exitAllowed) {
+                                    TicketChartControl(showTicketLines && chartDraft != null, chartDraft != null) {
                                         if (readyForWorkspace(target)) showDraft = it
                                     }
                                 } else null
-                                RestrictedOrderPanel(restricted, ticketInstrument, ticketQuote, draft, accountName, m,
-                                    minimize, "desktop-order-minimize", canReduce) {
-                                    OrderTicket(ticketInstrument, ticketQuote, plugin.capabilities, draft, ::changeDraft, preview, busy,
-                                        { if (exitAllowed) submitWorkspaceOrder.value(target)
-                                          else showNotice("风控已禁止 $restricted 开仓", attention = true) },
-                                        m.background(colors.Surface), environment = environment, capacity = capacity,
-                                        onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation,
-                                        onClose = minimize, closeLabel = "收起下单面板", closeTag = "desktop-order-minimize", brackets = brackets, bracketOrder = request,
-                                        accountName = accountName, floating = floating || (desktopStyle && !savedBrackets.enabled), compactFloating = tablet,
-                                        market = market, platformName = loginName, chartControl = chartControl)
-                                }
+                                OrderTicket(ticketInstrument, ticketQuote, plugin.capabilities, draft, ::changeDraft, preview, busy,
+                                    { if (exitAllowed) submitWorkspaceOrder.value(target)
+                                      else showNotice("风控已禁止 $restricted 开仓", attention = true) },
+                                    m.background(colors.Surface), environment = environment, capacity = capacity,
+                                    onRefreshCapacity = refreshCapacity, skipConfirmation = skipConfirmation,
+                                    onClose = minimize, closeLabel = "收起下单面板", closeTag = "desktop-order-minimize", brackets = brackets, bracketOrder = request,
+                                    accountName = accountName, floating = floating || (desktopStyle && !savedBrackets.enabled), compactFloating = tablet,
+                                    market = market, platformName = loginName, chartControl = chartControl, riskBlocked = !exitAllowed)
                             }
                         }
                         @Composable fun workspaceTerminal(target: String, m: Modifier) {

@@ -355,9 +355,6 @@ private fun PositionDetails(row: PositionRow, spec: Instrument, busy: Boolean, a
             if (row.orders.isEmpty() || row.state == ExitState.VERIFY)
                 TerminalValue("SL  ${levels.price(p.stopLoss)}    TP  ${levels.price(p.takeProfit)}")
         }
-        actions.chooseDemoSize?.let { choose ->
-            TerminalButton(reviewText("按数量平仓", "Close by size"), "choose-demo-size-${p.id}", !busy) { choose(p) }
-        }
         if (row.state == ExitState.SIZE) TerminalNote(reviewText("保护单数量与当前持仓不符，请核对下方委托。", "Exit sizes differ from this position. Check the orders below."))
         if (row.state == ExitState.VERIFY) TerminalNote(reviewText("保护单关联或执行状态尚未确认。", "Exit linkage or status is unconfirmed."))
         if (!LocalTabletTerminal.current) CoverageSummary(row, spec)

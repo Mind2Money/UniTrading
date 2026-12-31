@@ -1728,8 +1728,6 @@ fun TradingChart(
                 }
                 paintPriceObjects(false)
             }
-            if (axis.showExtremes) drawVisibleExtremes(paintDisplay, paintDisplay.indices, plotRect,
-                scale, instrument, colors, textMeasurer) { barX((range.first + it).toDouble()) }
             computedIndicators.forEach { indicator ->
                 val pane = indicator.pine ?: return@forEach
                 if (pane.result.priceTables.isEmpty()) return@forEach
@@ -1820,6 +1818,22 @@ fun TradingChart(
                 if (showBarDetails && it.priority == 2 && !it.reference && countdown != null && axis.showCountdown) lineHeight else 0f
             }
             val centers = spreadLabelCenters(tags.map { scale.y(it.price) }, firstCenter, lastCenter, tagGap, above, below)
+            val extremeMarks = if (showPricePane && axis.showExtremes) {
+                drawVisibleExtremes(paintDisplay, paintDisplay.indices, plotRect, scale, instrument, colors,
+                    textMeasurer, chinese, { y0, y1 ->
+                        val gap = 2.dp.toPx()
+                        val badge = centers.indices.any { n ->
+                            centers[n] + lineHeight / 2 + below[n] + gap > y0 &&
+                                centers[n] - lineHeight / 2 - above[n] - gap < y1
+                        }
+                        var edge = if (axis.left || badge) right else this.size.width
+                        orderTags.forEach { tag ->
+                            if (tag.bounds.bottom + gap > y0 && tag.bounds.top - gap < y1)
+                                edge = minOf(edge, tag.bounds.left - gap)
+                        }
+                        edge
+                    }) { barX((range.first + it).toDouble()) }
+            } else emptyList()
             // Place scale text after the badges are laid out so no partial digits peek out at their edges.
             val drawnPriceLabels = mutableSetOf<String>()
             if (showPricePane) for (i in 0..priceIntervals) {
@@ -1828,7 +1842,8 @@ fun TradingChart(
                     val delta = y - centers[index]
                     delta >= -lineHeight - above[index] && delta <= lineHeight + below[index]
                 }
-                if (covered) continue
+                if (covered || !axis.left && extremeMarks.any { it.right > right &&
+                    it.top < y + labelHeight / 2 && it.bottom > y - labelHeight / 2 }) continue
                 val label = axisPrice(scale.price(y, instrument.tickSize))
                 if (!drawnPriceLabels.add(label)) continue
                 val labelX = if (axis.left) (left - textMeasurer.measure(label, labelStyle).size.width - 7.dp.toPx())

@@ -1093,6 +1093,23 @@ class RithmicBrokerTest {
         assertTrue("modify pending" in locked.note.orEmpty(), locked.note)
     }
 
+    @Test fun unfilledEntrySizeAndPriceChangeInOneCommand() = runTest {
+        val server = FakeRithmicServer().apply { openOrders += limitEntry("E1", RithmicEnums.BUY, 1, 5490.0) }
+        val broker = ready(server)
+        val session = broker.openSession("ACC1")
+        val order = session.state.value.orders.single()
+        assertTrue(order.editableEntrySize)
+        assertFalse(session.previewOrderChange("E1", 549100, 150).valid)
+        assertFalse(session.changeOrder("old", "E1", order.version + 1, 549100, 300).accepted)
+        assertTrue(server.requests(Rt.REQUEST_MODIFY_ORDER).isEmpty())
+        val result = session.changeOrder("change-size", "E1", order.version, 549100, 300)
+        assertTrue(result.accepted, result.message)
+        val sent = server.requests(Rt.REQUEST_MODIFY_ORDER).single()
+        assertEquals(3, sent.int(Rf.QUANTITY))
+        assertEquals(5491.0, sent.double(Rf.PRICE))
+        assertFalse(broker.orderCancellationConfirmed("ACC1", order.request.symbol, order.id))
+    }
+
     @Test fun pendingEntryCanBeRepricedAndCancelled() = runTest {
         val server = FakeRithmicServer().apply { openOrders += limitEntry("E1", RithmicEnums.BUY, 1, 5490.0) }
         val broker = ready(server)

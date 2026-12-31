@@ -310,6 +310,30 @@ class ProtectionBrokerIntegrationTest {
         }
         assertTrue(wire.requests.none { it.path.startsWith("order/") })
     }
+    @Test fun plainEntryCanChangeSizeWithoutCancellingOrReplacingItsId() = runTest {
+        val wire = MockTradovateWire()
+        val broker = broker(wire)
+        broker.connect()
+        broker.watch("MESZ6", Timeframe.M5)
+        runCurrent()
+        val entry = order(713, "Limit")
+        wire.account.entity("order", entry.first)
+        wire.account.entity("orderVersion", entry.second)
+        runCurrent()
+        val session = broker.openSession("100")
+        val pending = session.state.value.orders.single { it.id == "713" }
+        assertTrue(pending.editableEntrySize)
+        assertFalse(session.previewOrderChange("713", 5_512_000_000, 150).valid)
+        assertFalse(session.changeOrder("stale", "713", pending.version + 1, 5_512_000_000, 300).accepted)
+        assertFalse(broker.orderCancellationConfirmed("100", "MESZ6", "713"))
+        val result = session.changeOrder("resize", "713", pending.version, 5_512_000_000, 300)
+        assertTrue(result.accepted, result.message)
+        val request = wire.requests.single { it.path.startsWith("order/") }
+        assertEquals("order/modifyorder", request.path)
+        assertEquals(713, request.body?.long("orderId"))
+        assertEquals(3, request.body?.long("orderQty"))
+    }
+
     /** The locked stop and target and the unresolved order each change on their own, by their id, price and size. */
     @Test fun exitsThatCannotMoveWithTheirPositionChangeOnTheirOwn() = runTest {
         val wire = MockTradovateWire()
