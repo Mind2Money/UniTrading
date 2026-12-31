@@ -131,6 +131,7 @@ class CopyWorkspaceTest {
     @Test fun exactMiniConversionKeepsResidualMicroExposureAndDoesNotRequestATrial() =
         runDesktopComposeUiTest(width = 1260, height = 806) {
             render()
+            onNodeWithTag("copy-open-limits").performClick()
             val tag = "copy-metric-limit"
             onNodeWithTag(tag).assertTextContains("整组额度 · Mini").assertTextContains("2").assertTextContains(" / 10 张")
             runOnIdle {
@@ -140,7 +141,9 @@ class CopyWorkspaceTest {
             onNodeWithTag(tag).assertTextContains("整组额度 · Micro").assertTextContains("23").assertTextContains(" / 100 张")
             runOnIdle { current = view.copy(limits = emptyMap(), events = emptyList()) }
             onNodeWithTag(tag).assertTextContains("—")
-            onNodeWithTag("copy-metric-latency").assertTextContains("暂无完整成交")
+            onNodeWithText("关闭").performClick()
+            onNodeWithTag("copy-metric-latency").assertTextContains("—").performClick()
+            onNodeWithTag("copy-execution-list").assertIsDisplayed()
             assertTrue(calls.isEmpty())
         }
 

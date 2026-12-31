@@ -57,7 +57,7 @@ class CopyWindowTest {
             onNodeWithTag("copy-select-B").performClick()
             onNodeWithTag("copy-compare-MNQH7").performClick()
             onNodeWithTag("copy-section-2").performClick()
-            onNodeWithTag("copy-execution-list").assertIsDisplayed()
+            onNodeWithTag("copy-protections-B").assertIsDisplayed()
             onNodeWithTag("detach-workspace-copy").performMouseInput { click() }
             onNodeWithTag("workspace-tab-copy").assertDoesNotExist()
             onNodeWithTag("desktop-copy").assertDoesNotExist()
@@ -66,7 +66,7 @@ class CopyWindowTest {
             onNodeWithTag("desktop-chart").assertIsDisplayed()
             onNodeWithTag("detached-copy").assertIsDisplayed()
             onNodeWithTag("copy-group-B").assertIsDisplayed()
-            onNodeWithTag("copy-execution-list").assertIsDisplayed()
+            onNodeWithTag("copy-protections-B").assertIsDisplayed()
             onAllNodesWithTag("copy-manager").assertCountEquals(1)
             onNodeWithTag("rail-copy").performScrollTo().performClick()
             onNodeWithTag("copy-warning-message").assertDoesNotExist()
@@ -82,7 +82,7 @@ class CopyWindowTest {
             onNodeWithTag("detached-copy").assertDoesNotExist()
             onNodeWithTag("workspace-tab-copy").assertIsSelected()
             onNodeWithTag("copy-group-B").assertIsDisplayed()
-            onNodeWithTag("copy-execution-list").assertIsDisplayed()
+            onNodeWithTag("copy-protections-B").assertIsDisplayed()
             onNodeWithTag("detach-workspace-copy").performClick()
             runOnIdle {
                 val window = windows.open.getValue(COPY_WINDOW)

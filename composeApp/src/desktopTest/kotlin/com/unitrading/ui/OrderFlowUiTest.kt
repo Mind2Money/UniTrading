@@ -1163,11 +1163,17 @@ class OrderFlowUiTest {
         loaded("orderflow-footprint-bars")
         onNodeWithTag("flow-indicators").performClick()
         loaded("indicator-picker")
-        onNodeWithTag("indicator-section-pine").performClick()
         fun add(script: String, count: Int) {
+            onNodeWithTag("indicator-section-mine").assertIsSelected()
+            onNodeWithTag("indicator-import-open").performClick()
+            onNodeWithTag("indicator-import-paste-tab").performClick().assertIsSelected()
+            onNodeWithTag("indicator-import-apply").assertIsOn()
             onNodeWithTag("indicator-pine-add-source").performTextReplacement("//@version=6\n$script")
-            onNodeWithTag("indicator-pine-add").performScrollTo().performClick()
-            waitUntil(timeoutMillis = 15_000L) { stack.settings.value.indicators.size == count }
+            onNodeWithTag("indicator-pine-add").assertIsDisplayed().assertIsEnabled().performClick()
+            waitUntil(timeoutMillis = 15_000L) {
+                stack.settings.value.indicators.size == count &&
+                    onAllNodesWithTag("indicator-import-panel").fetchSemanticsNodes().isEmpty()
+            }
             waitForIdle()
         }
         add("indicator(\"Flow EMA\", overlay=true)\nplot(ta.ema(close, 3))", 1)

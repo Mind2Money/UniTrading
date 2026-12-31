@@ -131,7 +131,8 @@ private fun PineRemoval(confirm: Boolean, enabled: Boolean, label: String, click
 
 @Composable
 internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndicator>, query: String,
-    draft: String, chartFull: Boolean, enabled: Boolean, login: () -> Unit, onQuery: (String) -> Unit = {}, add: (String) -> Unit) {
+    draft: String, chartFull: Boolean, enabled: Boolean, login: () -> Unit, onQuery: (String) -> Unit = {},
+    publishOnOpen: Boolean = false, add: (String) -> Unit) {
     val en = LocalLanguage.current == UiLanguage.ENGLISH
     fun t(cn: String, english: String) = if (en) english else cn
     val scope = rememberCoroutineScope()
@@ -152,7 +153,7 @@ internal fun CommunityPinePanel(api: CommunityPine, scripts: List<SavedPineIndic
     var status by remember(epoch) { mutableStateOf("") }
     var entries by remember(epoch) { mutableStateOf(emptyList<Listing>()) }
     var more by remember(epoch) { mutableStateOf(false) }
-    var publishing by remember(epoch) { mutableStateOf(false) }
+    var publishing by remember(epoch) { mutableStateOf(publishOnOpen) }
     var text by remember(epoch) { mutableStateOf("") }
     var checked by remember(epoch) { mutableStateOf("") }
     var selected by remember(epoch) { mutableStateOf<Listing?>(null) }

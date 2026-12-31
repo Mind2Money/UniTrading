@@ -70,7 +70,7 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> 
         COPY_EXPORT_TAG, ::export, enabled = !busy && !loading)
 }
 
-private fun chooseCopyLog(title: String): File? {
+internal fun chooseCopyLog(title: String): File? {
     val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
     val dialog = if (owner is Dialog) FileDialog(owner, title, FileDialog.SAVE)
         else FileDialog(owner as? Frame, title, FileDialog.SAVE)
@@ -88,7 +88,7 @@ private val credential = Regex(
     """(?i)bearer\s+|eyJ[\w.-]{12,}|(?:password|passwd|secret|token|authorization|cookie|api[_-]?key|密码|密钥)["'\s]*[:=：]"""
 )
 
-private fun csvMessage(event: String): String {
+internal fun csvMessage(event: String): String {
     // Keep credentials from broker errors out of the file. Group names are user input.
     if (credential.containsMatchIn(event)) return "[redacted]"
     val line = event.replace('\r', ' ').replace('\n', ' ').replace("\"", "\"\"")
@@ -127,7 +127,7 @@ internal fun exportCopyLog(file: File, newestFirst: List<String>) = writeCopyCsv
     }
 }
 
-private fun writeCopyCsv(file: File, write: (java.io.BufferedWriter) -> Unit) {
+internal fun writeCopyCsv(file: File, write: (java.io.BufferedWriter) -> Unit) {
     val target = file.toPath().toAbsolutePath()
     val temp = Files.createTempFile(target.parent, ".ut-copy-", ".tmp")
     try {

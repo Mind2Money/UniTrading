@@ -163,7 +163,9 @@ plot(close, "Close")"""
         val controller = runtime.indicatorsForChart("main")
         setContent { TradingTheme { CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.DESKTOP) { TradingScreen(runtime) } } }
         onNodeWithTag("chart-indicators").performClick()
-        onNodeWithTag("indicator-section-pine").performClick()
+        onNodeWithTag("indicator-import-open").performClick()
+        onNodeWithTag("indicator-import-paste-tab").performClick().assertIsSelected()
+        onNodeWithTag("indicator-import-apply").assertIsOn()
         onNodeWithTag("indicator-pine-add-source").performTextInput(source)
         onNodeWithTag("indicator-pine-add").performClick()
         waitUntilExactlyOneExists(hasTestTag("pine-input-confirmation"), timeoutMillis = 10_000)
@@ -199,7 +201,9 @@ plot(close, "Close")"""
         val controller = runtime.indicatorsForChart("main")
         setContent { TradingTheme { CompositionLocalProvider(LocalChartPlatform provides ChartPlatform.DESKTOP) { TradingScreen(runtime) } } }
         onNodeWithTag("chart-indicators").performClick()
-        onNodeWithTag("indicator-section-pine").performClick()
+        onNodeWithTag("indicator-import-open").performClick()
+        onNodeWithTag("indicator-import-paste-tab").performClick().assertIsSelected()
+        onNodeWithTag("indicator-import-apply").assertIsOn()
         onNodeWithTag("indicator-pine-add-source").performTextInput(source)
         onNodeWithTag("indicator-pine-add").performClick()
         for (anchor in anchors) {

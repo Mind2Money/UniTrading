@@ -56,7 +56,7 @@ private enum class IndicatorSection(val label: String, val tag: String) {
 }
 
 private data class IndicatorFeedback(val text: String, val isError: Boolean)
-private data class PineInputConfirmation(
+internal data class PineInputConfirmation(
     val title: String, val inputs: List<PineInputSpec>, val apply: (Map<String, String>) -> Unit,
 )
 
@@ -123,6 +123,18 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                 val error = action()
                 if (error != null) feedback = IndicatorFeedback(error, true)
                 else if (success != null) feedback = IndicatorFeedback(success, false)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (failure: PineHttpError) {
+                feedback = IndicatorFeedback(when (failure.status) {
+                    401 -> "请登录社区后重试。"
+                    403 -> "当前账号没有此指标的使用权限。"
+                    else -> "社区指标暂不可用，请重试。"
+                }, true)
+            } catch (failure: PineException) {
+                feedback = IndicatorFeedback(failure.message ?: "Pine 编译失败。", true)
+            } catch (_: Exception) {
+                feedback = IndicatorFeedback("操作失败，请检查连接后重试。", true)
             } finally {
                 working = false
             }
@@ -175,10 +187,16 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
         null
     }
 
+    val desktop = desktopReview && !phone && !tablet
+    if (desktop) {
+        DesktopIndicatorShelf(controller, library, onConfirmPine, initialCommunity, onDismiss,
+            bundledCatalog, working, feedback?.text, feedback?.isError == true, { feedback = null }, ::perform, ::addPine)
+    }
     confirmation?.let { pending ->
         PineInputConfirmationDialog(pending.title, pending.inputs, onCancel = { confirmation = null }, onApply = pending.apply)
     }
 
+    if (desktop) return
     TabletPanelDialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false), tablet, width = 752.dp, height = 736.dp) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp).imePadding(), contentAlignment = Alignment.Center) {
             val focus = LocalFocusManager.current
@@ -507,7 +525,7 @@ private fun IndicatorPickerRow(title: String, favorite: Boolean, favoriteTag: St
 }
 
 @Composable
-private fun IndicatorOrderDialog(controller: IndicatorController, onDismiss: () -> Unit) {
+internal fun IndicatorOrderDialog(controller: IndicatorController, onDismiss: () -> Unit) {
     val initial = remember { controller.settings.value.indicators }
     var items by remember { mutableStateOf(initial) }
     var saving by remember { mutableStateOf(false) }

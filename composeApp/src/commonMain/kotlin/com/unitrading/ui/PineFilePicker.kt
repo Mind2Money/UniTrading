@@ -36,3 +36,17 @@ internal fun decodePineFile(name: String, bytes: ByteArray): String {
 
 @Composable
 internal expect fun rememberPineFilePicker(onResult: (Result<String>) -> Unit): () -> Unit
+
+internal data class PineImportFile(val name: String, val text: String = "", val error: String? = null) {
+    companion object {
+        fun read(name: String, result: Result<String>) = result.fold(
+            { PineImportFile(name, it) },
+            { PineImportFile(name, error = (it as? IllegalArgumentException)?.message ?: "无法读取该文件。") })
+    }
+}
+
+internal class PineImportFiles(val choose: () -> Unit, val drop: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier)
+
+@Composable
+internal expect fun rememberPineImportFiles(multiple: Boolean, enabled: Boolean, hover: (Boolean) -> Unit,
+                                            receive: (List<PineImportFile>) -> Unit): PineImportFiles

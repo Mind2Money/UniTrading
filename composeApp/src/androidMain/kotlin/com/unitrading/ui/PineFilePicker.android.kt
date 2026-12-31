@@ -35,3 +35,8 @@ internal actual fun rememberPineFilePicker(onResult: (Result<String>) -> Unit): 
     // File providers frequently label .pine as application/octet-stream.
     return remember(launcher) { { launcher.launch(arrayOf("*/*")) } }
 }
+
+@Composable
+internal actual fun rememberPineImportFiles(multiple: Boolean, enabled: Boolean, hover: (Boolean) -> Unit,
+                                            receive: (List<PineImportFile>) -> Unit): PineImportFiles =
+    PineImportFiles(rememberPineFilePicker { if (enabled) receive(listOf(PineImportFile.read("Pine Script", it))) })

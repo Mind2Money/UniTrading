@@ -201,7 +201,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
     val desktopUi = if (desktopReview) runtime.tradingPreferences.desktopAppearance.collectAsState().value
         else LocalDesktopUi.current
     val floatingTickets = if (desktopReview) remember { mutableStateMapOf<Any, TicketBounds>() } else null
-    CompositionLocalProvider(LocalTicketObstacles provides floatingTickets,
+    CompositionLocalProvider(LocalTicketObstacles provides floatingTickets, LocalWorkspaceThemeController provides runtime.theme,
         LocalDesktopUi provides desktopUi, LocalDensity provides scaledDensity(desktopFont),
         LocalAxisPreferences provides runtime.chartPreferences,
         LocalAccountAliases provides aliases, LocalLanguage provides display.language, LocalSpreadDisplay provides display.spreadDisplay,

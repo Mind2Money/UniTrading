@@ -17,7 +17,9 @@
 - 同一登录下按账户核对复制指令。已受理的关联保护单改量不会单独阻塞该持仓的复制平仓。断线后短时间内原连接恢复时，只有主账户平仓成交明确、跟随仓位和成交记录未变化才自动平掉原复制残仓。主动暂停的账户不参与，恢复复制仍需手动确认。
 - 桌面端可通过「复制」标签旁的弹出按钮或拖出标签，在独立窗口查看和管理复制组。再次点击右侧「复制」可找回窗口。关闭独立窗口或将标签拖回主窗口可收回页面，运行中的复制不中断。
 - 交易和回放新设快捷键仅支持单键，不能包含 Shift、Alt、Win 或 Ctrl。已保存的组合键可在原动作上继续使用，改绑或删除并保存后无法重新添加。内置快捷键保持不变。
-- 桌面复制页左侧可搜索复制组，中间对照主从持仓、止损和额度，下方可查看本组日志、合约持仓及执行统计。点击账户行可查看详情或切换账户，运行时点击齿轮可查看组设置。
+- 桌面复制页集中显示复制组、账户盈亏、持仓与保护覆盖。可筛选异常账户，在下方切换跟单订单、当前持仓、保护挂单和执行日志。盈亏按账户当日回报汇总，包含独立交易。缺少回报时显示「—」。
+- 桌面指标库支持按名称、简称或作者搜索。可置顶自己的脚本、查看最近使用和当前图表，浏览内置指标、开源 Pine 和社区指标。预览使用模拟数据。
+- 可批量导入本地 Pine 文件或粘贴源码，选择仅保存或同时添加到图表。复制页、指标库和导入窗口沿用主界面的主题配色。
 - 「继续绘图」图标改为铅笔配回环箭头。连续绘制时不再反复弹出编辑栏，跨屏换工具也能保持连续模式。工具栏的测量尺可连续使用，Shift 临时测量仍只生效一次。插入图片可一次撤销，取消选图不留空白对象。
 
 - 分屏绘图时，先从工具栏或收藏栏选择工具，直接在任意图格落笔即可。多点图形由第一笔确定所属图格。开启「继续绘图」后，可以在不同图格连续画图，沿用原有绘图同步设置。
@@ -59,7 +61,9 @@
 - Copy checks pending commands by account within each login. An acknowledged resize of a linked protective order no longer holds up its position’s exit. After a brief disconnect, Copy can close an unchanged, verified follower position once the leader’s exit fills are confirmed. Paused followers are excluded. Resuming Copy still requires confirmation.
 - Open Copy in its own desktop window using the pop-out button or by dragging its tab out. Click Copy on the rail to bring the window forward. Close the window or drag the tab back to dock it. Active groups continue copying.
 - New trading and replay shortcuts use a single key without Shift, Alt, Win or Ctrl. Saved combinations still work on their original actions. Once a change or removal is saved, the old combination cannot be reassigned. Built-in shortcuts are unchanged.
-- The desktop Copy tab pairs a searchable group list with positions, stop coverage and limits. Review group activity, positions and execution below. Click an account for details or to switch accounts. The gear shows settings while a group is running.
+- Desktop Copy shows group and account P&L, positions and protective coverage. Filter accounts with discrepancies and switch between copied orders, positions, working protection and logs. Daily totals include independent trades. Missing amounts appear as a dash.
+- Search the desktop indicator library by name, abbreviation or author. Pin personal scripts, review recent and active indicators, and browse built-ins, open Pine scripts and community listings. Previews use simulated data.
+- Import multiple Pine files or paste source code. Save scripts for later or add them to the chart during import. Copy, the indicator library and the import dialog follow the main window’s theme.
 - Stay in drawing mode now shows a pencil with a repeat arrow. Repeated drawings leave the canvas clear of floating editors, even when switching tools across panes. The ruler can repeat, while Shift still measures once. Inserting an image takes a single undo step and cancelling the picker leaves no placeholder.
 
 - Select a drawing tool from the toolbar or favorites and start drawing in any split pane. The first point anchors the drawing to that pane. Keep Drawing lets you move between panes for successive drawings without changing sync settings.

@@ -5,7 +5,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,75 +50,6 @@ internal fun EmptyRow(text: String) {
 }
 
 @Composable
-internal fun CopyHistory(
-    g: CopyGroup, view: CopyView, events: List<CopyEvent>, contracts: List<String>, full: Boolean, expand: () -> Unit,
-    modifier: Modifier, tab: Int, page: (Int) -> Unit, filter: Int, owner: CopyAccount?, select: (Int, CopyAccount?) -> Unit,
-    inspect: (CopyAccount) -> Unit,
-) {
-    val c = TradingColors
-    val t = copyWords()
-    val size = LocalCopySizing.current
-    var detail by remember { mutableStateOf<CopyEvent?>(null) }
-    var advanced by remember(tab) { mutableStateOf(false) }
-    val members = g.members()
-    val names = listOf(t("全部日志", "All events"), t("异常记录", "Issues"), t("成交记录", "Fills"), t("操作记录", "Operations")) +
-        members.map { view.label(it) }
-    val rows = remember(events, filter, owner) {
-        when {
-            owner != null -> events.filter { it.account == owner }
-            filter == 1 -> events.filter { it.issue }
-            filter == 2 -> events.filter { it.kind == CopyEventKind.FILL }
-            filter == 3 -> events.filter { !it.issue && it.kind != CopyEventKind.FILL }
-            else -> events
-        }
-    }
-    Column(modifier.testTag("copy-history")) {
-        Row(Modifier.fillMaxWidth().height(if (size.compact) 43.dp else 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            val pages = listOf(t("复制日志", "Activity"), t("合约持仓", "Positions"), t("执行统计", "Execution"))
-            Row(Modifier.weight(1f).fillMaxHeight().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(if (size.tight) 14.dp else 22.dp)) {
-                pages.forEachIndexed { i, name ->
-                    val active = tab == i
-                    Box(Modifier.fillMaxHeight().width(IntrinsicSize.Max).testTag("copy-section-$i")
-                        .clickable(role = Role.Tab) { page(i) }, contentAlignment = Alignment.Center) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(name, fontSize = 13.sp, color = if (active) c.Accent else c.Muted,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
-                            if (i == 0) CopyBadge(rows.size.toString(), if (active) c.Accent else c.Muted, count = true, selected = active)
-                        }
-                        if (active) HorizontalDivider(Modifier.align(Alignment.BottomCenter), 2.dp, c.Accent)
-                    }
-                }
-            }
-            if (tab == 0) {
-                FilterMenu("copy-log-filter", names, if (owner == null) filter else 4 + members.indexOf(owner), flat = true) {
-                    select(if (it < 4) it else 0, members.getOrNull(it - 4))
-                }
-                Spacer(Modifier.width(6.dp))
-                DesktopCopyExportRow({ emptyList() }, { rows }, compact = true, loading = view.archiveLoading)
-            } else TextButton({ advanced = !advanced }, Modifier.testTag("copy-more-data"), contentPadding = PaddingValues(horizontal = 6.dp)) {
-                Text(if (advanced) t("返回列表", "List") else if (tab == 1) t("委托与保护详情", "Orders & protection")
-                    else t("执行质量详情", "Execution details"), color = c.Muted, fontSize = 12.sp)
-            }
-            VerticalDivider(Modifier.height(15.dp).padding(horizontal = 7.dp), color = c.copyBorder)
-            ActionIcon(if (full) CopyGlyph.Shrink else CopyGlyph.Expand, if (full) t("收起", "Restore") else t("展开", "Expand"),
-                "copy-expand-history", Modifier.size(28.dp), tint = c.Muted, iconSize = 16.dp, onClick = expand)
-        }
-        HorizontalDivider(color = c.copyBorder)
-        when (tab) {
-            0 -> key(owner, filter) { LogTable(rows, g, view) { detail = it } }
-            1 -> if (advanced) Column(Modifier.verticalScroll(rememberScrollState())) { CopyOrderDetails(g, view, contracts) }
-                else PositionTable(g, view, contracts, inspect)
-            2 -> if (advanced) Column(Modifier.verticalScroll(rememberScrollState())) {
-                CopyHealthHeader(view, g, initiallyExpanded = true)
-                if (!g.needsReview) CopyGroupDetails(g, view)
-            } else ExecutionTable(g, view, events, inspect)
-        }
-    }
-    detail?.let { event -> EventDetail(event, view) { detail = null } }
-}
-
-@Composable
 private fun DataLine(fields: List<String>, weights: List<Float>, right: Set<Int>, modifier: Modifier = Modifier,
                      heading: Boolean = false, result: Int? = null, tone: Color? = null) {
     val c = TradingColors
@@ -138,102 +74,6 @@ private fun DataLine(fields: List<String>, weights: List<Float>, right: Set<Int>
         }
     }
     HorizontalDivider(color = if (heading) c.copyBorder else c.copyLine)
-}
-
-@Composable
-private fun ColumnScope.LogTable(rows: List<CopyEvent>, g: CopyGroup, view: CopyView, show: (CopyEvent) -> Unit) {
-    val t = copyWords()
-    val c = TradingColors
-    val weights = listOf(1.48f, 1.32f, .94f, 1.47f, .81f, 1.34f, 1.07f, 1.5f, .78f)
-    val right = setOf(4, 5, 6, 8)
-    DataLine(listOf(t("时间", "Time"), t("账户", "Account"), t("合约", "Contract"), t("操作", "Action"),
-        t("数量", "Qty"), t("成交价", "Fill price"), t("耗时", "Latency"), t("结果", "Result"), ""),
-        weights, right, heading = true, result = 7)
-    if (rows.isEmpty()) EmptyRow(t("当前筛选条件下没有日志", "No matching events in this group"))
-    else LazyColumn(Modifier.weight(1f).testTag("copy-log-rows")) {
-        items(rows.size) { i ->
-            val e = rows[i]
-            val receipt = e.receipt
-            val leader = e.account == g.master
-            val result = when (e.kind) {
-                CopyEventKind.REVIEW -> t("待核对", "Review")
-                CopyEventKind.DISCONNECT -> t("连接中断", "Disconnected")
-                CopyEventKind.SKIP -> t("已跳过", "Skipped")
-                CopyEventKind.INTENT -> t("已请求", "Requested")
-                CopyEventKind.INFO -> t("已记录", "Logged")
-                CopyEventKind.FILL -> when {
-                    receipt == null || leader -> t("已成交", "Filled")
-                    receipt.cumulative < receipt.requested -> t("部分成交", "Partial")
-                    else -> t("复制成功", "Copied")
-                }
-            }
-            val action = when {
-                leader && e.kind == CopyEventKind.FILL -> t("主账户成交", "Leader fill")
-                e.kind == CopyEventKind.INFO -> e.message
-                e.kind == CopyEventKind.SKIP -> e.action?.label(t) ?: t("跳过复制", "Skip copy")
-                e.kind == CopyEventKind.REVIEW -> t("核对账户", "Review account")
-                e.kind == CopyEventKind.DISCONNECT -> t("通道断开", "Connection lost")
-                else -> e.action?.label(t) ?: e.channel ?: e.message
-            }
-            val tone = when {
-                e.issue -> c.Caution
-                e.kind == CopyEventKind.FILL && !leader && receipt != null ->
-                    if (receipt.cumulative < receipt.requested) c.Caution else c.Profit
-                e.kind == CopyEventKind.INFO -> c.Muted
-                else -> c.Accent
-            }
-            DataLine(listOf(e.at.localCopyTime().substringAfter(' '), e.account?.let { view.label(it) } ?: t("整组", "Group"),
-                e.symbol ?: "—", action, receipt?.quantity?.contracts() ?: "—", receipt?.fillPrice ?: "—",
-                receipt?.latencyMs?.let { "$it ms" } ?: "—", result, t("详情", "Details")), weights, right,
-                Modifier.testTag("copy-event-$i").clickable { show(e) }, result = 7, tone = tone)
-        }
-    }
-}
-
-@Composable
-private fun ColumnScope.PositionTable(g: CopyGroup, view: CopyView, contracts: List<String>, inspect: (CopyAccount) -> Unit) {
-    val c = TradingColors
-    val t = copyWords()
-    val members = g.members()
-    val rows = remember(g, view.books, view.accounts, view.positionPrices, contracts) {
-        members.flatMap { account ->
-            contracts.mapNotNull { symbol ->
-                val pos = view.comparedPosition(account, symbol)
-                if (pos == null || pos.net == 0L) null else Triple(account, symbol, pos)
-            }
-        }
-    }
-    val unknown = members.any { k ->
-        view.books[k]?.complete != true || view.accounts.none { it.account == k && it.ready } ||
-            view.books[k]?.rows?.any { it.unresolved } == true || contracts.any { view.comparedPosition(k, it) == null }
-    }
-    val weights = listOf(1.4f, 1f, 1f, 1.22f, 1.2f, 1.2f, 1.4f)
-    val right = setOf(3, 4, 5)
-    Column(Modifier.weight(1f).fillMaxWidth().testTag("copy-orders-${g.id}")) {
-        DataLine(listOf(t("账户", "Account"), t("合约", "Contract"), t("持仓", "Position"), t("开仓均价", "Entry"),
-            t("止损价", "Stop"), t("止盈价", "Target"), t("保护状态", "Protection")), weights, right, heading = true, result = 6)
-        LazyColumn(Modifier.fillMaxWidth()) {
-            if (unknown) item { Text(t("部分账户持仓未确认，请查看委托与保护详情。", "Some positions are unconfirmed. Check orders & protection."),
-                Modifier.padding(8.dp), color = c.Caution, fontSize = 12.sp) }
-            if (rows.isEmpty() && !unknown) item { EmptyRow(t("本组暂无持仓", "No open positions")) }
-            items(rows.size) { i ->
-                val (key, symbol, pos) = rows[i]
-                val f = g.followers.firstOrNull { it.account == key }
-                val manual = g.id !in view.active || f?.paused == true
-                val mismatch = f?.let { view.difference(g, it, symbol)?.difference }?.let { it != 0L } == true
-                val protected = pos.row?.covered == true && !mismatch && pos.row.inScope
-                val status = when {
-                    manual -> t("自行管理", "Manual")
-                    protected -> t("已保护", "Protected")
-                    pos.row?.noStop == true -> t("无止损", "No stop")
-                    else -> t("待核对", "Review")
-                }
-                DataLine(listOf(view.label(key), symbol, pos.net.positionLabel(t), pos.prices?.entry ?: "—",
-                    pos.prices?.stop ?: "—", pos.prices?.target ?: "—", status), weights, right,
-                    Modifier.clickable { inspect(key) }, result = 6, tone = when { manual -> c.Muted; protected -> c.Profit; else -> c.Caution })
-            }
-        }
-    }
 }
 
 /** The graph, group average and execution table must count the same receipts after a reconnect. */
@@ -323,4 +163,225 @@ private fun EventDetail(event: CopyEvent, view: CopyView, close: () -> Unit) {
                 }
             }
         }, confirmButton = { DialogActionButton(close) { Text(t("关闭", "Close")) } })
+}
+
+private fun historyFilters(tab: Int, t: CopyWords) = listOf(t("全部", "All")) + when (tab) {
+    0 -> listOf(t("原单异常", "Incomplete"), t("全部成交", "Filled"), t("买入", "Buy"), t("卖出", "Sell"))
+    1 -> listOf(t("持仓异常", "Needs review"))
+    2 -> listOf(t("止损", "Stop loss"), t("止盈", "Take profit"))
+    else -> listOf(t("仅异常", "Issues"), t("非异常", "Non-issues"), t("成交记录", "Fills"), t("操作记录", "Operations"))
+}
+
+@Composable
+internal fun CopyHistory(
+    g: CopyGroup, view: CopyView, events: List<CopyEvent>, contracts: List<String>, full: Boolean, expand: () -> Unit,
+    modifier: Modifier, tab: Int, page: (Int) -> Unit, filter: Int, owner: CopyAccount?, select: (Int, CopyAccount?) -> Unit,
+    inspect: (CopyAccount) -> Unit,
+) {
+    val c = LocalWorkbenchPalette.current
+    val t = copyWords()
+    val size = LocalCopySizing.current
+    val shape = RoundedCornerShape(size.radius)
+    var detail by remember(g.id) { mutableStateOf<CopyEvent?>(null) }
+    var trace by remember(g.id) { mutableStateOf<HistoryOrder?>(null) }
+    var advanced by remember(tab, g.id) { mutableStateOf(false) }
+    var query by remember(tab, g.id, owner) { mutableStateOf("") }
+    var linked by remember(g.id) { mutableStateOf<HistorySource?>(null) }
+    val members = remember(g, events, tab) {
+        if (tab == 0 || tab == 3) (g.members() + events.mapNotNull { it.account }).distinct() else g.members()
+    }
+    val orders = remember(events, view.executions, view.specs) { historyOrders(view, events) }
+    val book = remember(g, view.books, view.accounts, view.positionPrices, view.workingOrders, contracts, view.active,
+        view.runningFollowers, view.routes, view.waitingRoutes, view.busyRoutes, view.trialSetups) { view.historyBook(g, contracts) }
+    val counts = listOf(orders.size, book.positions.size, book.orders.size, events.size)
+    val labels = historyFilters(tab, t)
+    val mode = filter.takeIf { it in labels.indices } ?: 0
+    val relation = linked?.takeIf { tab == 3 }
+    val rows = remember(tab, orders, book.takeIf { tab == 1 || tab == 2 }, events,
+        view.accounts.takeIf { query.isNotBlank() }, query, mode, owner, relation, t) {
+        historySelection(tab, orders, book, events, view, query, mode, owner, relation, t)
+    }
+    fun reset() {
+        query = ""
+        linked = null
+        select(0, null)
+    }
+    Column(modifier.testTag("copy-history").clip(shape).background(c.paper).border(1.dp, c.border, shape).padding(1.dp)) {
+        HistoryBar(tab, counts, full, expand, change = {
+            query = ""
+            linked = null
+            advanced = false
+            select(0, owner)
+            page(it)
+        }, controls = { small ->
+            if (tab == 4 || advanced) {
+                Text(if (advanced) t("返回列表", "Back to list") else t("执行质量详情", "Execution details"),
+                    Modifier.testTag("copy-more-data").clickable { advanced = !advanced }.padding(6.dp),
+                    fontSize = 13.sp, color = c.blue)
+            } else {
+                HistorySearch(query, tab, small) { query = it }
+                HistoryFilter(small, labels, mode, owner, members, view, select, if (tab == 1 || tab == 2) ({ advanced = true }) else null)
+                if (!small) VerticalDivider(Modifier.height(16.dp), color = c.border)
+                HistoryExport(tab, rows, view.archiveLoading && (tab == 0 || tab == 3))
+            }
+        })
+        if (!advanced && tab != 4 && (owner != null || mode != 0 || relation != null)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 18.dp, bottom = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                owner?.let { CopyBadge(view.label(it), c.blue) }
+                if (mode != 0) CopyBadge(labels[mode], c.blue)
+                relation?.let { CopyBadge(it.fills.joinToString(" / ").ifEmpty { it.localId ?: t("关联日志", "Linked events") }, c.blue) }
+                Text(t("清空筛选", "Clear filters"), Modifier.testTag("copy-history-clear").clickable { reset() },
+                    fontSize = 12.sp, color = c.blue)
+            }
+        }
+        when {
+            advanced -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (tab == 4) {
+                    CopyHealthHeader(view, g, initiallyExpanded = true)
+                    if (!g.needsReview) CopyGroupDetails(g, view)
+                } else CopyOrderDetails(g, view, contracts)
+            }
+            tab == 4 -> ExecutionTable(g, view, events, inspect)
+            else -> key(g.id, tab, query, owner, mode, relation) {
+                HistoryGrid(tab, g, rows, view, inspect, { trace = it }, { detail = it }, { advanced = true },
+                    if (owner != null || mode != 0 || relation != null || query.isNotBlank()) ({ reset() }) else null)
+            }
+        }
+    }
+    trace?.let { order ->
+        HistoryTrace(orders.firstOrNull { it.key == order.key } ?: order, view, { trace = null }, { detail = it }) {
+            trace = null
+            page(3)
+            select(0, null)
+            linked = order.key
+            query = ""
+        }
+    }
+    detail?.let { event -> EventDetail(event, view) { detail = null } }
+}
+
+@Composable
+private fun HistoryBar(tab: Int, counts: List<Int>, full: Boolean, expand: () -> Unit,
+                       change: (Int) -> Unit, controls: @Composable RowScope.(Boolean) -> Unit) {
+    val t = copyWords()
+    val c = LocalWorkbenchPalette.current
+    val size = LocalCopySizing.current
+    val gutter = when { size.large -> 24; size.width <= 920.dp -> 13; size.width <= 1320.dp -> 16; else -> 20 }.dp
+    val titles = listOf(t("跟单订单", "Copy orders"), t("当前持仓", "Positions"),
+        t("保护挂单", "Protection"), t("执行日志", "Activity"))
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = gutter)) {
+        val split = maxWidth < if (size.english) 740.dp else 670.dp
+        val small = !split && maxWidth < if (size.english) 915.dp else 826.dp
+        val spacing = when {
+            split || small -> 14.dp
+            size.width <= 1320.dp -> 20.dp
+            else -> (size.width * .021f).coerceAtMost(44.dp)
+        }
+        @Composable fun tabs(modifier: Modifier) {
+            Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+                titles.forEachIndexed { i, name ->
+                    val active = tab == i
+                    val ink = if (active) c.blue else c.sub
+                    Box(Modifier.fillMaxHeight().width(IntrinsicSize.Max).testTag("copy-section-$i")
+                        .semantics { selected = active }.clickable(role = Role.Tab) { change(i) }, contentAlignment = Alignment.Center) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (small) 4.dp else 7.dp)) {
+                            Text(name, fontSize = if (small) 13.sp else 14.sp, color = ink,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
+                            Box(Modifier.height(19.dp).widthIn(min = 20.dp)
+                                .background(if (active) c.blueBg else c.bg, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center) {
+                                Text(counts[i].toString(), fontSize = 12.sp, lineHeight = 14.sp, color = ink, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        if (active) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                            .background(c.blue, RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)))
+                    }
+                }
+            }
+        }
+        @Composable fun RowScope.buttons() {
+            controls(small)
+            val hint = if (full) t("退出放大", "Restore") else t("放大明细区", "Expand details")
+            DesktopHint(hint) {
+                Box(Modifier.size(25.dp, 30.dp).testTag("copy-expand-history")
+                    .clickable(role = Role.Button, onClickLabel = hint, onClick = expand), contentAlignment = Alignment.Center) {
+                    WorkbenchIcon(if (full) "shrink" else "expand", c.sub, 18.dp)
+                }
+            }
+        }
+        Column {
+            if (split) tabs(Modifier.fillMaxWidth().height(42.dp))
+            Row(Modifier.fillMaxWidth().height(if (split) 40.dp else if (size.height <= 850.dp) 48.dp else 56.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (size.width <= 1320.dp) 7.dp else 9.dp)) {
+                if (!split) tabs(Modifier.weight(1f).fillMaxHeight())
+                buttons()
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistorySearch(query: String, tab: Int, small: Boolean, change: (String) -> Unit) {
+    val t = copyWords()
+    val c = LocalWorkbenchPalette.current
+    val width = if (small) 154.dp else (LocalCopySizing.current.width * .14f).coerceIn(172.dp, 244.dp)
+    val shape = RoundedCornerShape(7.dp)
+    val hint = when (tab) {
+        1 -> t("搜索账户 / 合约", "Account / ticker")
+        3 -> t("订单 / 通道 / 事件", if (small) "Find events" else "Order / event")
+        else -> t("搜索订单号 / 账户", if (small) "Find order" else "Order / account")
+    }
+    Row(Modifier.width(width).height(32.dp).border(1.dp, c.border, shape).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        WorkbenchIcon("search", c.dim, 15.dp)
+        BasicTextField(query, { change(it.take(128)) }, Modifier.weight(1f).testTag("copy-history-search"),
+            singleLine = true, textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, color = c.ink),
+            cursorBrush = SolidColor(c.blue), decorationBox = { field ->
+                Box {
+                    if (query.isEmpty()) Text(hint, fontSize = 13.sp, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    field()
+                }
+            })
+        if (query.isNotEmpty()) Box(Modifier.clickable { change("") }) { WorkbenchIcon("close", c.sub, 14.dp) }
+    }
+}
+
+@Composable
+private fun HistoryFilter(small: Boolean, labels: List<String>, mode: Int, owner: CopyAccount?, members: List<CopyAccount>,
+                          view: CopyView, select: (Int, CopyAccount?) -> Unit, more: (() -> Unit)?) {
+    val c = LocalWorkbenchPalette.current
+    val t = copyWords()
+    val shape = RoundedCornerShape(7.dp)
+    var open by remember { mutableStateOf(false) }
+    val active = owner != null || mode != 0
+    Box {
+        Row(Modifier.height(31.dp).clip(shape).border(1.dp, if (active) c.blueLine else c.border, shape)
+            .background(if (active) c.blueBg else c.paper).testTag("copy-log-filter")
+            .clickable(role = Role.Button, onClickLabel = t("筛选", "Filter")) { open = true }
+            .padding(horizontal = if (small) 7.dp else 11.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            WorkbenchIcon("filter", if (active) c.blue else c.body)
+            if (!small) Text(owner?.let(view::label) ?: t("筛选", "Filter"), Modifier.widthIn(max = 114.dp),
+                fontSize = 13.sp, color = if (active) c.blue else c.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        DropdownMenu(open, { open = false }) {
+            @Composable fun option(label: String, tag: String, checked: Boolean, click: () -> Unit) {
+                DropdownMenuItem({ Text(label, color = if (checked) c.blue else c.body, fontSize = 13.sp) },
+                    { open = false; click() }, Modifier.testTag(tag).height(35.dp),
+                    trailingIcon = if (!checked) null else ({ WorkbenchIcon("check", c.blue) }))
+            }
+            labels.forEachIndexed { i, label ->
+                option(label, "copy-log-filter-$i", i == mode) { select(i, owner) }
+            }
+            if (more != null) option(t("委托与保护详情", "Orders & protection"), "copy-more-data", false, more)
+            HorizontalDivider(color = c.border)
+            option(t("全部账户", "All accounts"), "copy-history-all", owner == null) { select(mode, null) }
+            members.forEachIndexed { i, key ->
+                val name = listOf(view.label(key), key.account, key.broker).distinct().joinToString(" · ")
+                option(name, "copy-history-owner-$i", owner == key) { select(mode, key) }
+            }
+        }
+    }
 }

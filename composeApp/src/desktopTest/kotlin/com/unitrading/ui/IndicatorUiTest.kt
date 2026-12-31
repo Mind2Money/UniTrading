@@ -157,6 +157,7 @@ class IndicatorUiTest {
         restoreNativeIndicators(IndicatorKind.EXPMA, IndicatorKind.RSI)
         render()
         openIndicators()
+        compose.onNodeWithTag("indicator-section-chart").performClick().assertIsSelected()
         compose.onNodeWithTag("indicator-sort").performClick()
         val distance = compose.onNodeWithTag("indicator-order-row-1").fetchSemanticsNode().boundsInRoot.top -
             compose.onNodeWithTag("indicator-order-row-0").fetchSemanticsNode().boundsInRoot.top

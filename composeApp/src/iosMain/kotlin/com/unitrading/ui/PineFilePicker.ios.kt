@@ -70,3 +70,8 @@ private fun readPineDocument(url: NSURL): String {
         file.closeFile()
     }
 }
+
+@Composable
+internal actual fun rememberPineImportFiles(multiple: Boolean, enabled: Boolean, hover: (Boolean) -> Unit,
+                                            receive: (List<PineImportFile>) -> Unit): PineImportFiles =
+    PineImportFiles(rememberPineFilePicker { if (enabled) receive(listOf(PineImportFile.read("Pine Script", it))) })

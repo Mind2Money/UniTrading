@@ -2,17 +2,16 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,268 +25,134 @@ internal data class WorkspaceAccount(
     val leader get() = follower == null
     val paused get() = follower?.paused == true
     val mismatch get() = delta != null && delta.difference != 0L
+    val needsCheck get() = issue || mismatch || choice?.ready != true || position?.row?.noStop == true
     val synced get() = choice?.ready == true && !issue && !paused && delta?.difference == 0L && position?.row?.noStop != true
     fun tag(group: CopyGroup) = if (leader) group.id else "${group.id}-$index"
 }
 
 @Composable
-internal fun AccountTable(
-    g: CopyGroup, view: CopyView, rows: List<WorkspaceAccount>, contracts: List<String>,
-    symbol: String?, select: (String) -> Unit, filter: Int, setFilter: (Int) -> Unit, inspect: (CopyAccount) -> Unit,
-    toggle: (CopyFollower) -> Unit, resume: (CopyFollower) -> Unit,
-) {
-    val t = copyWords()
-    val c = TradingColors
-    val size = LocalCopySizing.current
-    val running = view.runningFollowers[g.id].orEmpty()
-    val active = g.id in view.active
-    val filters = listOf(t("全部账户", "All accounts"), t("待核对", "Review"), t("已暂停", "Paused"),
-        t("有持仓", "Open positions"), t("运行中", "Active"), t("持仓差异", "Mismatch"))
-    val shown = rows.filter {
-        it.leader || when (filter) {
-            1 -> it.issue || it.mismatch
-            2 -> it.paused || !active
-            3 -> (it.position?.net ?: 0L) != 0L
-            4 -> active && it.key in running
-            5 -> it.mismatch
-            else -> true
-        }
-    }
-    Row(Modifier.fillMaxWidth().height(if (size.compact) 49.dp else 56.dp).padding(top = if (size.compact) 3.dp else 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Text(t("账户明细", "Accounts"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        CopyBadge(shown.size.toString(), count = true)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-            if (contracts.isNotEmpty()) Row(Modifier.clip(RoundedCornerShape(7.dp)).background(c.copyRaised)
-                .horizontalScroll(rememberScrollState()).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                contracts.forEach { s ->
-                    val selected = symbol == s
-                    Text(s, Modifier.testTag("copy-compare-$s").clip(RoundedCornerShape(5.dp))
-                        .background(if (selected) c.Surface else Color.Transparent)
-                        .clickable(role = Role.Tab) { select(s) }.padding(11.dp, 4.dp), lineHeight = 17.sp, fontSize = 12.sp,
-                        color = if (selected) c.Accent else c.Muted, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
-            }
-        }
-        FilterMenu("copy-account-filter", filters, filter, change = setFilter)
-    }
-    val shape = RoundedCornerShape(9.dp)
-    BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).border(1.dp, c.copyBorder, shape).testTag("copy-details-${g.id}")) {
-        val english = LocalLanguage.current == UiLanguage.ENGLISH
-        val width = maxOf(maxWidth, if (english) 827.dp else 702.dp)
-        val icons = width >= 816.dp
-        val margin = if (width < 900.dp) 10.dp else 18.dp
-        Column(Modifier.horizontalScroll(rememberScrollState()).width(width)) {
-            Row(Modifier.fillMaxWidth().background(c.copyRaised).height(35.dp).padding(horizontal = margin),
-                verticalAlignment = Alignment.CenterVertically) {
-                accountHeaders(t, c)
-            }
-            val state = androidx.compose.foundation.lazy.rememberLazyListState()
-            LaunchedEffect(filter, symbol) { state.scrollToItem(0) }
-            LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().testTag("copy-account-list"), state = state) {
-                if (g.followers.any { it.account in view.disconnects }) item { CopyRecovery(view, g, resume) }
-                items(shown, key = { it.key }) { r ->
-                    if (!r.leader) HorizontalDivider(color = c.copyLine)
-                    AccountLine(g, view, r, icons, margin, symbol, { inspect(r.key) }, toggle)
-                }
-                if (shown.size == 1 && filter != 0) item {
-                    EmptyRow(t("没有符合条件的跟随账户", "No matching followers"))
-                }
-            }
-        }
-    }
-}
-
-private val widths = listOf(2.92f, 1.42f, .92f, 1.06f, 1.28f, 1.12f, 1.18f, 1.02f)
-
-@Composable
-private fun RowScope.accountHeaders(t: CopyWords, c: TradingPalette) {
-    listOf(t("账户 / 通道", "Account / channel"), t("余额 (USD)", "Balance (USD)"), t("倍数", "Size"),
-        t("目标持仓", "Target"), t("实际持仓", "Position"), t("止损覆盖", "Stop cover"),
-        t("状态", "Status"), t("操作", "Action")).forEachIndexed { i, name ->
-        Text(name, Modifier.weight(widths[i]).then(if (i == 6) Modifier.padding(start = 8.dp) else Modifier),
-            fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = c.Muted, textAlign = when (i) {
-                0, 6 -> TextAlign.Start
-                1, 7 -> TextAlign.End
-                else -> TextAlign.Center
-            })
-    }
-}
-
-@Composable
-private fun AccountLine(g: CopyGroup, view: CopyView, r: WorkspaceAccount, icons: Boolean, margin: Dp, symbol: String?,
-                        show: () -> Unit, toggle: (CopyFollower) -> Unit) {
-    val c = TradingColors
-    val t = copyWords()
-    val size = LocalCopySizing.current
-    val f = r.follower
-    val tag = r.tag(g)
-    val active = g.id in view.active
-    val managed = active && !r.paused && (r.leader || r.key in view.runningFollowers[g.id].orEmpty())
-    val waiting = symbol != null && (view.waitingRoutes + view.busyRoutes).any {
-        it.account == r.key && (it.symbol == symbol || copyDelivery(it.symbol)?.let { id -> id == copyDelivery(symbol) } == true)
-    }
-    val position = r.position
-    val problem = r.choice?.ready != true || r.issue || r.mismatch || position?.row?.noStop == true
-    val state = when {
-        r.choice?.ready != true -> t("未就绪", "Offline")
-        r.paused -> t("已暂停", "Paused")
-        r.issue -> t("待核对", "Review")
-        !active && g.id in view.preparing -> t("准备中", "Preparing")
-        !active -> if (g.id in view.startedGroups) t("已暂停", "Paused") else t("未启动", "Inactive")
-        waiting || position == null || !managed -> t("待确认", "Pending")
-        position.row?.noStop == true -> t("无止损", "No stop")
-        f == null -> t("监听中", "Listening")
-        r.mismatch -> t("待核对", "Mismatch")
-        r.synced -> t("已同步", "In sync")
-        else -> view.followerStatus(t, g, f, r.issue)
-    }
-    val tone = when {
-        problem || waiting || managed && position == null -> c.Caution
-        !managed -> c.Muted.copy(alpha = .76f)
-        else -> c.Profit
-    }
-    val ink = if (managed) c.Ink else c.Muted
-    val bg = when { r.issue || r.mismatch -> c.Caution.copy(alpha = .06f); r.leader -> c.copyTint; else -> c.Surface }
-    Box(Modifier.fillMaxWidth().background(bg)) {
-        // Keep the account cells and the pause / resume button separately accessible.
-        Box(Modifier.matchParentSize().testTag(if (r.leader) "copy-expand-leader-$tag" else "copy-expand-$tag")
-            .clickable(role = Role.Button, onClickLabel = view.label(r.key) + " " + t("账户详情", "Account details"), onClick = show))
-        Row(Modifier.fillMaxWidth().heightIn(min = size.row - 1.dp).padding(margin, 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            AccountName(view, r, icons, Modifier.weight(widths[0]))
-            Text(copyBalance(r.choice?.balanceMicros), Modifier.weight(widths[1]).testTag("copy-balance-$tag"),
-                fontSize = size.text, color = ink, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(f?.multiple(t) ?: "—", Modifier.weight(widths[2]), fontSize = size.text, textAlign = TextAlign.Center, color = ink)
-            @Composable fun cell(net: Long?, index: Int, id: String, missing: String) {
-                val color = when {
-                    net == null || net == 0L -> c.Muted
-                    index == 4 && r.mismatch -> c.Caution
-                    net > 0 -> c.Profit
-                    else -> c.Loss
-                }
-                Column(Modifier.weight(widths[index]), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(net?.positionLabel(t) ?: missing, Modifier.testTag(id), fontSize = size.text, color = color, maxLines = 1,
-                        fontWeight = if (net != null && net != 0L) FontWeight.SemiBold else FontWeight.Normal)
-                    if (index == 4 && r.mismatch) {
-                        val difference = requireNotNull(r.delta).difference
-                        Text((if (difference > 0) "+" else "−") + difference.contracts(), color = c.Caution, fontSize = 11.sp)
-                    }
-                }
-            }
-            cell(r.delta?.expected, 3, "copy-target-$tag", "—")
-            cell(position?.net, 4, "copy-position-$tag", t("未确认", "Unknown"))
-            val stop = position?.row?.stopLots
-            val coverage = when {
-                position == null || position.net == 0L -> "—"
-                !managed -> t("自行管理", "Manual")
-                stop == null -> t("未确认", "Unknown")
-                else -> "${stop.contracts()} / ${position.net.contracts()}"
-            }
-            val protected = position?.row?.covered == true && position.row.inScope && !r.mismatch
-            val shield = when {
-                position == null || position.net == 0L || !managed -> c.Muted
-                protected -> c.Profit
-                else -> c.Caution
-            }
-            Row(Modifier.weight(widths[5]), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
-                if (icons && managed && position != null && position.net != 0L && stop != null)
-                    Icon(if (protected) CopyGlyph.Shield else CopyGlyph.Warn, null, Modifier.size(15.dp), shield)
-                Text(coverage, Modifier.testTag("copy-coverage-$tag"), fontSize = 12.sp, maxLines = 1, color = shield)
-            }
-            Row(Modifier.weight(widths[6]).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                StatusDot(tone, size = 6.dp)
-                Text(state, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (problem || waiting) c.Caution else ink)
-            }
-            Box(Modifier.weight(widths[7]), contentAlignment = Alignment.CenterEnd) {
-                if (f == null || g.needsReview || !active && !f.paused) {
-                    CopyButton(t("详情", "Details"), CopyGlyph.Right, "copy-details-action-$tag", tone = c.Accent,
-                        height = 30.dp, padding = 4.dp, onClick = show)
-                } else CopyButton(if (r.paused) t("恢复", "Resume") else t("暂停", "Pause"),
-                    if (r.paused) CopyGlyph.Play else CopyGlyph.Pause, "copy-follower-toggle-$tag",
-                    tone = if (r.paused) c.Accent else c.Ink, fill = if (r.paused) c.copyTint else c.Surface,
-                    border = if (r.paused) null else c.copyBorder, height = 30.dp, padding = if (icons) 9.dp else 5.dp) { toggle(f) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccountName(view: CopyView, r: WorkspaceAccount, icons: Boolean, modifier: Modifier) {
-    val c = TradingColors
-    val t = copyWords()
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-        if (icons) Box(Modifier.size(31.dp).background(if (r.leader) c.Selection else c.copyRaised, RoundedCornerShape(8.dp)),
-            contentAlignment = Alignment.Center) {
-            Icon(if (r.leader) CopyGlyph.Crown else CopyGlyph.Link, null, Modifier.size(17.dp), if (r.leader) c.Accent else c.Muted)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(view.label(r.key), Modifier.weight(1f, fill = false), fontSize = if (icons) 13.5.sp else 12.sp, lineHeight = 19.sp,
-                    fontWeight = FontWeight.SemiBold, color = c.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (r.leader) CopyBadge(t("主账户", "Leader"), c.Accent)
-                if (r.choice?.live == true) CopyBadge(t("实盘", "LIVE"), c.Loss)
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(r.choice.channel(r.key), Modifier.weight(1f, fill = false), color = c.Muted, fontSize = 11.5.sp,
-                    maxLines = 1, lineHeight = 16.sp, overflow = TextOverflow.Ellipsis)
-                Text(" · •••• ${r.key.account.takeLast(4)}", color = c.Muted, fontSize = 11.5.sp, lineHeight = 16.sp, maxLines = 1)
-            }
-        }
-    }
-}
-
-@Composable
 internal fun AccountDetails(r: WorkspaceAccount, g: CopyGroup, view: CopyView, latest: () -> CopyView,
                             contracts: List<String>, close: () -> Unit, logs: () -> Unit, toggle: (CopyFollower) -> Unit,
-                            details: @Composable () -> Unit) {
+                            orders: (() -> Unit)? = null, details: @Composable () -> Unit) {
     val t = copyWords()
     val c = TradingColors
-    val name = view.label(r.key)
-    TradingFormDialog(onDismissRequest = close,
-        title = { Text(name + " · " + if (r.leader) t("主账户", "Leader") else t("跟随账户", "Follower")) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()).testTag("copy-account-details"),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth().background(c.copyRaised, RoundedCornerShape(9.dp)).padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    AccountName(view, r, true, Modifier.weight(1f))
-                    CopySwitchAction(g, r.key, r.tag(g), view, latest, Modifier.width(108.dp))
+    val p = LocalWorkbenchPalette.current
+    Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Row(Modifier.fillMaxSize()) {
+            Spacer(Modifier.weight(1f).fillMaxHeight().clickable(onClick = close))
+            Column(Modifier.width(520.dp).fillMaxHeight().background(p.paper).testTag("copy-account-details")) {
+                Row(Modifier.fillMaxWidth().padding(22.dp, 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("账户详情", "Account details"), Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Box(Modifier.size(30.dp).testTag("copy-account-close")
+                        .clickable(role = Role.Button, onClickLabel = t("关闭", "Close"), onClick = close),
+                        contentAlignment = Alignment.Center) { WorkbenchIcon("close", p.sub, 18.dp) }
                 }
-                r.follower?.let { FieldPair(t("复制倍数", "Multiplier"), it.multiple(t)) }
-                for (symbol in contracts) {
-                    val pos = view.comparedPosition(r.key, symbol)
-                    FieldPair(symbol, pos?.net?.positionLabel(t) ?: t("未确认", "Unknown"))
-                    pos?.prices?.let { prices ->
-                        FieldPair(t("止损 / 止盈", "Stop / target"), "${prices.stop ?: "—"} / ${prices.target ?: "—"}")
-                    }
-                }
-                HorizontalDivider(color = c.copyBorder)
-                details()
-                if (r.follower != null) Text(t("跟随账户的独立交易风控已锁定，移出复制组后才可设置。",
-                    "Independent risk rules remain locked until the follower is removed."), fontSize = 12.sp, color = c.Muted)
-                if (r.paused || g.id !in view.active) {
-                    Text(t("已暂停，已有持仓和委托需自行管理。", "Paused. Manage existing positions and orders manually."),
-                        color = c.Caution, fontSize = 13.sp)
-                    if (r.follower != null && !r.paused && !g.needsReview)
-                        TextButton({ close(); toggle(r.follower) }, Modifier.testTag("copy-follower-toggle-${r.tag(g)}")) {
-                            Text(t("单独暂停此账户", "Pause this follower"))
+                HorizontalDivider(color = p.rule)
+                val scroll = rememberScrollState()
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            AccountName(view, r, Modifier.weight(1f), font = 16.sp)
+                            CopySwitchAction(g, r.key, r.tag(g), view, latest, Modifier.width(108.dp))
                         }
+                        AccountSummary(g, r, view, contracts)
+                        HorizontalDivider(color = p.rule)
+                        details()
+                        val recent = remember(view.events, g.id, r.key) {
+                            view.events.asSequence().filter { it.group == g.id && it.account == r.key }.take(5).toList()
+                        }
+                        if (recent.isNotEmpty()) {
+                            Text(t("最近事件", "Recent activity"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            recent.forEach { event ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    StatusDot(if (event.issue) p.amber else p.blue, Modifier.padding(top = 6.dp), size = 7.dp)
+                                    Text(event.line, color = if (event.issue) p.amber else p.sub, fontSize = 12.sp, lineHeight = 18.sp)
+                                }
+                            }
+                        }
+                        if (r.follower != null) Text(t("跟随账户的独立交易风控已锁定，移出复制组后才可设置。",
+                            "Independent risk rules remain locked until the follower is removed."), fontSize = 12.sp, color = c.Muted)
+                        if (r.paused || g.id !in view.active) {
+                            Text(t("已暂停，已有持仓和委托需自行管理。", "Paused. Manage existing positions and orders manually."),
+                                color = c.Caution, fontSize = 13.sp)
+                        }
+                    }
+                    if (scroll.canScrollForward || scroll.canScrollBackward) VerticalScrollbar(rememberScrollbarAdapter(scroll),
+                        Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(7.dp))
+                }
+                HorizontalDivider(color = p.rule)
+                Row(Modifier.fillMaxWidth().padding(22.dp, 16.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.End)) {
+                    if (orders != null) WorkbenchButton(t("关联订单", "Orders"), "layers", "copy-account-orders", onClick = orders)
+                    val f = r.follower
+                    if (f != null && !g.needsReview && g.id !in view.preparing) {
+                        WorkbenchButton(if (f.paused) t("恢复跟单", "Resume") else t("暂停跟单", "Pause"),
+                            if (f.paused) "play" else "pause", "copy-account-toggle-${r.tag(g)}") {
+                            close()
+                            toggle(f)
+                        }
+                    }
+                    WorkbenchButton(t("账户日志", "Account activity"), "log", "copy-account-events", primary = true, onClick = logs)
                 }
             }
-        },
-        confirmButton = { DialogActionButton(logs, Modifier.testTag("copy-account-events")) { Text(t("查看账户日志", "Account activity")) } },
-        dismissButton = { DialogCancelButton(close, Modifier.testTag("copy-account-close")) { Text(t("关闭", "Close")) } })
+        }
+    }
 }
 
 @Composable
-private fun FieldPair(title: String, value: String) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(title, Modifier.weight(1f), color = TradingColors.Muted, fontSize = 13.sp)
-        Text(value, color = TradingColors.Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+private fun AccountSummary(g: CopyGroup, r: WorkspaceAccount, view: CopyView, contracts: List<String>) {
+    val t = copyWords()
+    val p = LocalWorkbenchPalette.current
+    val pnl = view.pnl[r.key]
+    @Composable fun card(title: String, content: @Composable ColumnScope.() -> Unit) {
+        Text(title, Modifier.padding(top = 8.dp), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = p.ink)
+        Column(Modifier.fillMaxWidth().background(p.soft, RoundedCornerShape(9.dp)).padding(18.dp, 17.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp), content = content)
     }
+    card(t("账户盈亏 · USD", "Account P&L · USD")) {
+        CopySettingPair({
+            SettingValueLabel(t("余额", "Balance"), copyBalance(r.choice?.balanceMicros))
+        }, {
+            SettingValueLabel(t("今日盈亏", "Today's P&L"), workbenchMoney(pnl?.total), p.tone(pnl?.total))
+        })
+        CopySettingPair({
+            SettingValueLabel(t("已实现盈亏", "Realized P&L"), workbenchMoney(pnl?.realized), p.tone(pnl?.realized))
+        }, {
+            SettingValueLabel(t("浮动盈亏", "Open P&L"), workbenchMoney(pnl?.floating), p.tone(pnl?.floating))
+        })
+    }
+    for (symbol in contracts) {
+        val pos = view.comparedPosition(r.key, symbol)
+        val expected = if (r.leader) pos?.net else if (pos == null) null
+            else r.follower?.let { view.difference(g, it, symbol)?.expected }
+        val multiple = r.follower?.let { "  ·  " + it.multiple(t) }.orEmpty()
+        card(symbol + t(" 持仓", " position") + multiple) {
+            CopySettingPair({
+                SettingValueLabel(t("当前持仓", "Position"), pos?.net?.positionLabel(t) ?: t("未确认", "Unknown"))
+            }, {
+                SettingValueLabel(t("目标持仓", "Target"), expected?.positionLabel(t) ?: "—")
+            })
+            if (pos != null && pos.net != 0L) {
+                CopySettingPair({
+                    SettingValueLabel(t("开仓均价", "Average entry"), pos.prices?.entry ?: "—")
+                }, {
+                    SettingValueLabel(t("最新价", "Last trade"), pos.prices?.last ?: "—")
+                })
+                CopySettingPair({
+                    SettingValueLabel(t("止损", "Stop loss"), pos.prices?.stop ?: "—")
+                }, {
+                    SettingValueLabel(t("止盈", "Take profit"), pos.prices?.target ?: "—")
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingValueLabel(name: String, value: String, color: Color = TradingColors.Ink) {
+    Text(name, color = TradingColors.Muted, fontSize = 12.sp, lineHeight = 17.sp)
+    Text(value, Modifier.padding(top = 6.dp), fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = color)
 }
 
 @Composable

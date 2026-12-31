@@ -406,12 +406,18 @@ internal fun CopyManager(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // A narrow desktop tab collapses the group list instead of reverting to the dock.
             val tab = LocalCopyDock.current != null
-            val wide = (maxWidth >= 900.dp || tab && maxWidth >= 620.dp) && maxHeight >= 460.dp
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val wide = with(density) {
+                val width = constraints.maxWidth.toDp()
+                (width >= 900.dp || tab && width >= 620.dp) && constraints.maxHeight.toDp() >= 460.dp
+            }
             if (wide) {
-                CopyWorkspace(view, group, flagged, { chosen = it }, ::create, { logs = true },
-                    if (picker != null && (running.size > 1 || running.isNotEmpty() && currentLeader == null)) ({ manualPick = true }) else null) {
-                    if (view.message.isNotBlank() && editor == null && !logs) CopyMessage(view.message)
-                    if (group != null) groupView(group, true)
+                WorkbenchTheme {
+                    CopyWorkspace(view, group, flagged, { chosen = it }, ::create, { logs = true },
+                        if (picker != null && (running.size > 1 || running.isNotEmpty() && currentLeader == null)) ({ manualPick = true }) else null) {
+                        if (view.message.isNotBlank() && editor == null && !logs) CopyMessage(view.message)
+                        if (group != null) groupView(group, true)
+                    }
                 }
             }
             @Composable fun content() {
@@ -510,7 +516,7 @@ internal fun CopyManager(
             }
             if (!wide) content()
             else if (editor != null || logs) {
-                CopyWorkspaceDialog(logs, ::cancel) { content() }
+                WorkbenchTheme { CopyWorkspaceDialog(logs, ::cancel) { content() } }
             }
         }
     }
@@ -586,13 +592,12 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
                 TextButton(edit, Modifier.testTag("copy-review-${g.id}")) { Text(t("去确认", "Review")) }
             }
         } else Row(if (wide) Modifier else Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            horizontalArrangement = Arrangement.spacedBy(if (wide) 9.dp else 6.dp), verticalAlignment = Alignment.CenterVertically) {
             @Composable fun flattenMenu() {
                 var flatten by remember { mutableStateOf(false) }
                 Box {
-                    if (wide) CopyButton(t("平仓", "Flatten"), CopyGlyph.Out, "copy-flatten-${g.id}",
-                        tone = c.Loss, border = c.Loss.copy(alpha = .29f), down = true, height = 34.dp, fontSize = 13.sp,
-                        padding = 12.dp) { flatten = true }
+                    if (wide) WorkbenchButton(t("平仓", "Flatten"), "flat", "copy-flatten-${g.id}",
+                        danger = true) { flatten = true }
                     else TextButton({ flatten = true }, Modifier.testTag("copy-flatten-${g.id}"), contentPadding = PaddingValues(4.dp)) {
                         Text(t("平仓", "Flatten"), color = c.Loss)
                         Icon(AppIcons.ExpandMore, null, Modifier.size(16.dp), c.Loss)
@@ -605,20 +610,19 @@ private fun CopyGroupCard(g: CopyGroup, view: CopyView, latestView: () -> CopyVi
             }
             val recoverable = active && view.routes.any { (key, route) -> key.account in running && route.mode != CopyRouteMode.READY }
             val label = when {
-                active && wide -> t("暂停整组", "Pause group")
+                active && wide -> t("暂停跟单", "Pause copy")
                 active -> t("暂停复制", "Pause")
                 preparing -> t("取消启动", "Cancel start")
                 g.id in view.startedGroups -> t("恢复复制", "Resume")
+                wide -> t("启动跟单", "Start copy")
                 else -> t("启动复制", "Start")
             }
             val change: () -> Unit = { if (active) pendingPause = PauseRequest() else if (preparing) pause() else review(CopyAction.START) }
             if (wide) {
-                CopyButton(if (recoverable) t("核对并恢复", "Check & resume") else t("核对", "Check"),
-                    CopyGlyph.Sync, "copy-check-${g.id}", tone = c.Ink, border = c.copyBorder, height = 34.dp,
-                    fontSize = 13.sp, padding = 12.dp, onClick = check)
-                CopyButton(label, if (active) CopyGlyph.Pause else CopyGlyph.Play, "copy-toggle-${g.id}",
-                    tone = c.OnBrand, fill = c.Brand, enabled = active || !allPaused, height = 34.dp, fontSize = 13.sp,
-                    padding = 13.dp, onClick = change)
+                WorkbenchButton(if (recoverable) t("核对并恢复", "Check & resume") else t("核对持仓", "Check positions"),
+                    "refresh", "copy-check-${g.id}", onClick = check)
+                WorkbenchButton(label, if (active) "pause" else "play", "copy-toggle-${g.id}",
+                    primary = true, enabled = active || !allPaused, onClick = change)
                 flattenMenu()
             } else {
                 flattenMenu()

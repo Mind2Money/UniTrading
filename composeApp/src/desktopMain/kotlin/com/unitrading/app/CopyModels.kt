@@ -1,6 +1,9 @@
 package com.unitrading.app
 
+import com.unitrading.broker.Execution
 import com.unitrading.broker.Instrument
+import com.unitrading.broker.OrderRole
+import com.unitrading.broker.Side
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
@@ -148,7 +151,18 @@ internal data class CopyExposureRow(
 internal data class CopyBook(val rows: List<CopyExposureRow> = emptyList(), val complete: Boolean = false)
 
 /** Display values from the same snapshot as the book, excluded from the order review identity. */
-internal data class CopyPositionPrices(val entry: String, val stop: String?, val target: String?)
+internal data class CopyPositionPrices(
+    val entry: String, val stop: String?, val target: String?, val last: String? = null, val floating: Long? = null,
+)
+
+internal data class CopyWorkingOrder(
+    val id: String, val symbol: String, val price: String?, val remaining: Long,
+    val role: OrderRole, val side: Side, val at: Long,
+)
+
+internal data class CopyPnl(
+    val total: Long?, val realized: Long?, val floating: Long?, val tradingDay: String? = null, val updatedAtMs: Long? = null,
+)
 
 internal data class CopyView(
     val groups: List<CopyGroup> = emptyList(),
@@ -176,6 +190,10 @@ internal data class CopyView(
     val routes: Map<CopyRouteKey, CopyRouteState> = emptyMap(),
     val preparing: Set<String> = emptySet(),
     val positionPrices: Map<CopyRouteKey, CopyPositionPrices> = emptyMap(),
+    val pnl: Map<CopyAccount, CopyPnl> = emptyMap(),
+    val workingOrders: Map<CopyAccount, List<CopyWorkingOrder>> = emptyMap(),
+    val executions: Map<CopyAccount, List<Execution>> = emptyMap(),
+    val specs: Map<CopyRouteKey, Instrument> = emptyMap(),
     val startedGroups: Set<String> = emptySet(), // session only, never auto-resume
     val previewLimits: List<StoredCopyLimit> = emptyList(),
     val archiveLoading: Boolean = false, // preview only until full history is available for export

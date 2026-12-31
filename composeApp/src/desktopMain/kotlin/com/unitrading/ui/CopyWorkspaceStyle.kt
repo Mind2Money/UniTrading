@@ -49,27 +49,17 @@ internal object CopyGlyph {
 }
 
 internal data class CopySizing(val width: Dp, val height: Dp, val english: Boolean = false) {
-    val large = width >= 1592.dp
-    val tight = width < 1158.dp
-    val compact = height < 762.dp
-    val drawer = width < if (english) 1090.dp else 936.dp
-    val side = when {
-        drawer -> 240
-        width < 1036.dp -> 182
-        tight -> 195
-        width < 1328.dp -> 211
-        large -> 264
-        else -> 230
-    }.dp
-    val inset = when {
-        width < 1036.dp -> 13
-        tight -> 15
-        width < 1328.dp -> 18
-        large -> 32
-        else -> 24
-    }.dp
-    val row = when { compact -> 54; large -> 67; tight -> 59; else -> 62 }.dp
+    val large = width >= 1580.dp
+    val tight = width <= 1320.dp
+    val compact = height <= 850.dp
+    val drawer = width <= 1120.dp
+    val side = when { large -> 244; tight -> 207; else -> 222 }.dp
+    val inset = when { width <= 920.dp -> 12; tight -> 16; large -> 28; else -> 24 }.dp
+    val row = when { width <= 920.dp -> 52; compact -> 51; large -> 62; else -> 59 }.dp
     val text = if (large) 14.sp else 13.sp
+    val gap = when { compact || width <= 920.dp -> 12; large -> 18; tight -> 14; else -> 16 }.dp
+    val header = when { compact || width <= 920.dp -> 48; large -> 58; else -> 55 }.dp
+    val radius = if (compact || width <= 920.dp) 10.dp else 12.dp
 }
 internal val LocalCopySizing = staticCompositionLocalOf { CopySizing(1371.dp, 894.dp) }
 

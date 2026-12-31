@@ -235,30 +235,19 @@ internal class CopyController(
     }
 
     private fun book(key: CopyAccount, setup: CopyTrialSetup?,
-                     prices: MutableMap<CopyRouteKey, CopyPositionPrices>? = null,
-                     closed: MutableMap<CopyAccount, List<ClosedTrade>>? = null): CopyBook {
+                     display: CopyDisplay? = null): CopyBook {
         val broker = plugin(key) ?: return CopyBook()
         if (!broker.market.value.connected) return CopyBook()
         val snapshot = runCatching { broker.openSession(key.account).state.value }
             .getOrNull()?.takeIf { it.accountId == key.account } ?: return CopyBook()
         val result = runCatching { snapshot.copyBook(setup) }.getOrNull() ?: return CopyBook()
-        if (closed != null && result.complete && snapshot.trades.isNotEmpty()) closed[key] = snapshot.trades
-        // Resolve decimals locally on the owning login. An incomplete or ambiguous
-        // position has no display price. The execution and review paths skip this work.
-        if (prices != null && result.complete) for (row in result.rows) {
-            if (row.positionId == null || row.unresolved) continue
-            val position = snapshot.positions.singleOrNull { it.id == row.positionId && it.symbol == row.symbol } ?: continue
-            val spec = broker.instruments.singleOrNull { it.symbol == row.symbol && it.copyEligible() } ?: continue
-            prices[CopyRouteKey(key, row.symbol)] = CopyPositionPrices(spec.formatPrice(position.entryPrice),
-                position.stopLoss?.let(spec::formatPrice), position.takeProfit?.let(spec::formatPrice))
-        }
+        if (display != null && result.complete) display.capture(key, result, broker, snapshot)
         return result
     }
 
     private fun CopyView.withDisplayBooks(): CopyView {
-        val prices = mutableMapOf<CopyRouteKey, CopyPositionPrices>()
-        val closed = mutableMapOf<CopyAccount, List<ClosedTrade>>()
-        val snapshots = books(prices, closed)
+        val display = CopyDisplay()
+        val snapshots = books(display)
         val lost = disconnects.filter { (key, value) ->
             groups.any { g -> g.id == value.group && g.followers.any { it.account == key && !it.paused } }
         }.mapValues { (key, value) ->
@@ -266,7 +255,8 @@ internal class CopyController(
             if (snapshot == null || snapshots[key]?.complete != true) value else value.copy(
                 newFills = snapshot.executions.filter { it.id !in value.fillsBefore }.map { it.id })
         }
-        val next = copy(books = snapshots, positionPrices = prices, disconnects = lost, closed = closed)
+        val next = copy(books = snapshots, positionPrices = display.prices, disconnects = lost, closed = display.closed,
+            pnl = display.pnl, workingOrders = display.orders, executions = display.executions, specs = display.specs)
         return next.copy(alerts = signalFilter.update(next))
     }
 
@@ -291,10 +281,9 @@ internal class CopyController(
         record(text, event = CopyEvent(entry.time, text, CopyEventKind.DISCONNECT, g.id, child))
     }
 
-    private fun books(prices: MutableMap<CopyRouteKey, CopyPositionPrices>? = null,
-                      closed: MutableMap<CopyAccount, List<ClosedTrade>>? = null) = disk.groups.flatMap { group ->
+    private fun books(display: CopyDisplay? = null) = disk.groups.flatMap { group ->
         val setup = setup(group)
-        group.members().map { key -> key to book(key, setup, prices, closed) }
+        group.members().map { key -> key to book(key, setup, display) }
     }.toMap()
 
     private fun contracts() = disk.groups.map { it.master.broker }.distinct().associateWith { id ->
