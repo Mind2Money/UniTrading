@@ -26,7 +26,15 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -43,7 +51,7 @@ import com.unitrading.chart.drawing.WorkspaceFavoriteDrawingsBar
 @Composable
 private fun ChartSplitPane(
     horizontal: Boolean, id: String, initialFraction: Float, ratios: MutableMap<String, Float>, modifier: Modifier,
-    first: @Composable () -> Unit, second: @Composable () -> Unit, phone: Boolean, remaining: Int,
+    first: @Composable () -> Unit, second: @Composable () -> Unit, phone: Boolean, remaining: Int, focusedChild: Char?,
 ) {
     val language = LocalLanguage.current
     val density = LocalDensity.current
@@ -64,20 +72,34 @@ private fun ChartSplitPane(
                 ratios[id] = (current + delta / usable).coerceIn(minFraction, maxFraction)
             }, if (horizontal) Orientation.Horizontal else Orientation.Vertical)
             .semantics { contentDescription = language.render("拖动调整图表大小") }
-        if (horizontal) Row(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(ratio).fillMaxHeight()) { first() }
-            Box(divider.width(dividerWidth).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
-                if (phone) Box(Modifier.size(3.dp, 26.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
+        // Keep both subtrees composed and measured when one is enlarged. In particular, hiding
+        // a chart must not tear down its tape, indicator workers or viewport and recreate them.
+        Layout(content = {
+            Box(Modifier.fillMaxSize()) { first() }
+            Box(divider, contentAlignment = Alignment.Center) {
+                Box((if (horizontal) Modifier.width(1.dp).fillMaxHeight() else Modifier.height(1.dp).fillMaxWidth())
+                    .background(MaterialTheme.colorScheme.outlineVariant))
+                if (phone) Box((if (horizontal) Modifier.size(3.dp, 26.dp) else Modifier.size(26.dp, 3.dp))
+                    .background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
             }
-            Box(Modifier.weight(1f - ratio).fillMaxHeight()) { second() }
-        } else Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(ratio).fillMaxWidth()) { first() }
-            Box(divider.height(dividerWidth).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(Modifier.height(1.dp).fillMaxWidth().background(MaterialTheme.colorScheme.outlineVariant))
-                if (phone) Box(Modifier.size(26.dp, 3.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
+            Box(Modifier.fillMaxSize()) { second() }
+        }, modifier = Modifier.fillMaxSize()) { children, limits ->
+            val width = limits.maxWidth
+            val height = limits.maxHeight
+            val total = if (horizontal) width else height
+            val gap = dividerWidth.roundToPx().coerceAtMost(total)
+            val before = ((total - gap) * ratio).roundToInt()
+            fun part(length: Int) = if (horizontal) Constraints.fixed(length, height) else Constraints.fixed(width, length)
+            val a = children[0].measure(part(if (focusedChild == '0') total else before))
+            val handle = children[1].measure(part(gap))
+            val b = children[2].measure(part(if (focusedChild == '1') total else total - gap - before))
+            layout(width, height) {
+                if (focusedChild != '1') a.placeRelative(0, 0)
+                if (focusedChild == null) {
+                    handle.placeRelative(if (horizontal) before else 0, if (horizontal) 0 else before)
+                    b.placeRelative(if (horizontal) before + gap else 0, if (horizontal) 0 else before + gap)
+                } else if (focusedChild == '1') b.placeRelative(0, 0)
             }
-            Box(Modifier.weight(1f - ratio).fillMaxWidth()) { second() }
         }
     }
 }
@@ -112,7 +134,8 @@ internal fun ChartLayoutMenu(
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Box {
-        DesktopHint(reviewText("分屏与多图同步", "Split charts and sync")) {
+        DesktopHint(reviewText("分屏与多图同步 · Alt + 单击图格放大或还原",
+            "Split charts and sync · Alt-click a pane to enlarge or restore it")) {
             AdaptiveChartChip(reviewText("分屏", "Split"), onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
                 label = { Text(if (desktopReview) reviewText("分屏", "Split") else "布局", maxLines = 1) },
                 leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(16.dp)) },
@@ -269,6 +292,39 @@ internal fun ChartNewWorkspaceButton(onClick: () -> Unit, enabled: Boolean) {
             labelColor = colors.onSurface), border = BorderStroke(1.dp, colors.outlineVariant))
 }
 
+/** Reserve the whole Alt+primary gesture before a drawing, order handle or quick trade
+ * button sees it. A drag, cancellation or a second button must never become a click. */
+@Composable
+private fun Modifier.paneZoomGesture(id: String, toggle: () -> Unit): Modifier {
+    val onClick by rememberUpdatedState(toggle)
+    return pointerInput(id) {
+        val tolerance = 5.dp.toPx()
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val down = event.changes.singleOrNull() ?: continue
+                if (down.type != PointerType.Mouse || !down.changedToDown() ||
+                    !event.keyboardModifiers.isAltPressed || !event.buttons.isPrimaryPressed ||
+                    event.buttons.isSecondaryPressed) continue
+                down.consume()
+                var click = true
+                while (true) {
+                    val next = awaitPointerEvent(PointerEventPass.Initial)
+                    val pointer = next.changes.firstOrNull { it.id == down.id } ?: break
+                    if (next.changes.size != 1 || next.buttons.isSecondaryPressed || pointer.isConsumed ||
+                        next.type == PointerEventType.Exit || next.type == PointerEventType.Scroll ||
+                        (pointer.position - down.position).getDistance() > tolerance) click = false
+                    pointer.consume()
+                    if (!pointer.pressed) {
+                        if (click && next.type == PointerEventType.Release) onClick()
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ChartSplitWorkspace(
     layout: ChartSplitLayout,
@@ -281,11 +337,21 @@ internal fun ChartSplitWorkspace(
     showFrames: Boolean = true,
     phone: Boolean = false,
     lockSelection: Boolean = false,
+    onAltSelect: ((String) -> Boolean)? = null,
 ) {
     val defaultRatios = remember { mutableStateMapOf<String, Float>() }
     val ratios = ratiosOverride ?: defaultRatios
-    Box(modifier.testTag("split-workspace")) {
-        ChartSplitContent(layout, layout.panes, "", ratios, phone) { path ->
+    var zoomedPath by remember(layout) { mutableStateOf<String?>(null) }
+    val allowZoom = !phone && !lockSelection && layout.count > 1 && onAltSelect != null
+    val focused = zoomedPath?.takeIf { allowZoom && chartId(layout.cellId(it)) == activeChart }
+    LaunchedEffect(focused, activeChart) { if (focused == null) zoomedPath = null }
+    Box(modifier.testTag("split-workspace").onPreviewKeyEvent { event ->
+        if (focused != null && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+            zoomedPath = null
+            true
+        } else false
+    }) {
+        ChartSplitContent(layout, layout.panes, "", ratios, phone, focused) { path ->
             val id = chartId(layout.cellId(path))
             val selectedCell = id == activeChart && layout.count > 1
             val frame = when {
@@ -294,8 +360,15 @@ internal fun ChartSplitWorkspace(
                 showFrames -> Modifier.chartFrame(active = selectedCell)
                 else -> Modifier
             }
-            Box(Modifier.fillMaxSize().then(frame).clipToBounds().testTag("split-cell-$id")) {
-                key(id) { chart(id, Modifier.fillMaxSize()) }
+            val gesture = if (!allowZoom) Modifier else Modifier.paneZoomGesture(id) {
+                if (focused != null) zoomedPath = null
+                else if (onAltSelect?.invoke(id) == true) zoomedPath = path
+            }
+            Box(Modifier.fillMaxSize().then(frame).clipToBounds().then(gesture).testTag("split-cell-$id")) {
+                val source = favoriteDrawings.takeIf { layout.count > 1 && !phone && !lockSelection }
+                CompositionLocalProvider(com.unitrading.chart.drawing.LocalSplitDrawingSource provides source) {
+                    key(id) { chart(id, Modifier.fillMaxSize()) }
+                }
                 // While a draft belongs to another symbol, keep this feed visible but
                 // never let a touch retarget the order or start a second ticket.
                 if (lockSelection && !selectedCell) Box(Modifier.matchParentSize()
@@ -317,15 +390,16 @@ internal fun Modifier.chartFrame(active: Boolean = false): Modifier {
 @Composable
 private fun ChartSplitContent(
     layout: ChartSplitLayout, pane: ChartLayoutPane, path: String, ratios: MutableMap<String, Float>,
-    phone: Boolean, chart: @Composable (String) -> Unit,
+    phone: Boolean, focused: String?, chart: @Composable (String) -> Unit,
 ) {
     when (pane) {
         ChartLayoutPane.Cell -> chart(path)
         is ChartLayoutPane.Split -> ChartSplitPane(
             pane.sideBySide, pane.savedId ?: "${layout.name}:$path", if (phone && path.isEmpty() && layout in listOf(ChartSplitLayout.THREE_LEFT, ChartSplitLayout.THREE_TOP)) .57f else pane.fraction,
             ratios, Modifier.fillMaxSize(),
-            { ChartSplitContent(layout, pane.first, path + "0", ratios, phone, chart) },
-            { ChartSplitContent(layout, pane.second, path + "1", ratios, phone, chart) },
+            { ChartSplitContent(layout, pane.first, path + "0", ratios, phone, focused, chart) },
+            { ChartSplitContent(layout, pane.second, path + "1", ratios, phone, focused, chart) },
+            focusedChild = focused?.takeIf { it.startsWith(path) }?.getOrNull(path.length),
             phone = phone, remaining = if (pane.second is ChartLayoutPane.Split && pane.second.sideBySide == pane.sideBySide) 2 else 1,
         )
     }

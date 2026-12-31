@@ -183,7 +183,7 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("margin-confirm").performClick()
         compose.waitUntil(5000) { runtime.chartPreferences.preferences.value.marginsFor("main")?.rightBars == 17 }
         compose.waitForIdle()
-        chart().performMouseInput { moveTo(center); press(MouseButton.Secondary); release(MouseButton.Secondary) }
+        rightClick(549_000)
         compose.onNodeWithTag("plot-reset").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(-17.0, chartState().getValue("offset").toDouble())
@@ -565,7 +565,7 @@ class ChartContextMenuUiTest {
         render()
         rightClick(549_000)
         item("BUY-LIMIT").performClick()
-        compose.onNodeWithTag("fullscreen-ticket-close").performClick()
+        compose.onNodeWithTag("desktop-order").assertIsDisplayed()
         clickDraftButton("编辑下单数量")
         compose.onNodeWithTag("chart-draft-quantity").performTextReplacement("2")
         compose.onNodeWithContentDescription("关闭数量编辑").performClick()
@@ -581,7 +581,7 @@ class ChartContextMenuUiTest {
         render(skipConfirmation = true)
         rightClick(549_000)
         item("BUY-LIMIT").performClick()
-        compose.onNodeWithTag("fullscreen-ticket-close").performClick()
+        compose.onNodeWithTag("desktop-order").assertIsDisplayed()
         clickDraftButton("编辑下单数量")
         val input = compose.onNodeWithTag("chart-draft-quantity")
         input.performTextReplacement("2")
@@ -604,6 +604,8 @@ class ChartContextMenuUiTest {
 
     @Test fun atTheLastPriceOnlyMarketsRemainWithinTheSpread() {
         render()
+        compose.onNodeWithTag("fullscreen-ticket-close").performClick()
+        compose.onNodeWithTag("desktop-order").assertDoesNotExist()
         assertFalse("拖动设置止损" in chart().fetchSemanticsNode().config[OrderTagButtons])
         val quote = Quote(549_975, 550_025, broker.time, lastTrade = 550_000)
         compose.runOnIdle { broker.market.value = broker.market.value.copy(quotes = mapOf(broker.spec.symbol to quote)) }

@@ -87,6 +87,57 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
         }
     }
 
+    // The first key responder can appear before Compose attaches the field.
+    // Wait for a live text selection, then check document lengths only.
+    private func focusedEditor(in view: UIView) -> UITextInput? {
+        if view.isFirstResponder, let editor = view as? UITextInput, editor.selectedTextRange != nil {
+            return editor
+        }
+        for child in view.subviews {
+            if let editor = focusedEditor(in: child) { return editor }
+        }
+        return nil
+    }
+
+    private var launchEditor: UITextInput? {
+        guard let root = presentingController?.viewIfLoaded else { return nil }
+        return focusedEditor(in: root)
+    }
+
+    private var inputLength: Int? {
+        guard let editor = launchEditor else { return nil }
+        return editor.offset(from: editor.beginningOfDocument, to: editor.endOfDocument)
+    }
+
+    private func checkActivationInput(step: Int = 0) {
+        // Opening the keyboard can replace the initial field with the compact layout.
+        // Allow it to settle, then reacquire the live editor for each operation.
+        let expected = [0, 3, 2, 3][step]
+        waitForUI("Activation field failed at step \(step)", until: { self.inputLength == expected }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (step == 0 ? 1.5 : 0.4)) {
+                guard let editor = self.launchEditor, self.inputLength == expected else {
+                    preconditionFailure("Activation editor lost state at step \(step)")
+                }
+                switch step {
+                case 0:
+                    self.reportUI("activation editor ready")
+                    editor.insertText("221")
+                case 1:
+                    self.reportUI("activation input received")
+                    editor.deleteBackward()
+                case 2:
+                    self.reportUI("activation character deleted")
+                    editor.insertText("0")
+                default:
+                    self.reportUI("activation input edited")
+                    self.checkLoginWindow()
+                    return
+                }
+                self.checkActivationInput(step: step + 1)
+            }
+        }
+    }
+
     func runUISelfTest() {
         reportUI("waiting for foreground scene")
         waitForUI("Compose root did not become active", until: {
@@ -95,29 +146,33 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
                 root.transitionCoordinator == nil && !window.isHidden
         }) {
             self.reportUI("foreground scene ready")
-            // Exercise the exported presenter protocol and the real WebKit controller without account credentials.
-            self.bridge.presenter?.open(environment: "demo", script: "/* UI host smoke test */")
-            guard let window = self.loginWindow, let login = window.topViewController as? TradovateWebLogin else {
-                preconditionFailure("Native login controller was not created")
-            }
-            self.waitForUI("Native login presentation did not finish", until: {
-                window.presentingViewController != nil && login.viewIfLoaded?.window != nil &&
-                    !window.isBeingPresented && window.transitionCoordinator == nil
+            self.checkActivationInput()
+        }
+    }
+
+    // Exercise the exported presenter protocol and the real WebKit controller without account credentials.
+    private func checkLoginWindow() {
+        self.bridge.presenter?.open(environment: "demo", script: "/* UI host smoke test */")
+        guard let window = self.loginWindow, let login = window.topViewController as? TradovateWebLogin else {
+            preconditionFailure("Native login controller was not created")
+        }
+        self.waitForUI("Native login presentation did not finish", until: {
+            window.presentingViewController != nil && login.viewIfLoaded?.window != nil &&
+                !window.isBeingPresented && window.transitionCoordinator == nil
+        }) {
+            precondition(window.view.window != nil && login.bridgeIsInstalled, "Login bridge missing")
+            self.reportUI("login presented and bridge installed")
+            self.close()
+            self.waitForUI("Native login dismissal did not return to the app", until: {
+                self.loginWindow == nil && window.presentingViewController == nil &&
+                    window.viewIfLoaded?.window == nil && self.presentingController?.viewIfLoaded?.window != nil
             }) {
-                precondition(window.view.window != nil && login.bridgeIsInstalled, "Login bridge missing")
-                self.reportUI("login presented and bridge installed")
-                self.close()
-                self.waitForUI("Native login dismissal did not return to the app", until: {
-                    self.loginWindow == nil && window.presentingViewController == nil &&
-                        window.viewIfLoaded?.window == nil && self.presentingController?.viewIfLoaded?.window != nil
-                }) {
-                    self.reportUI("login dismissed")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                        precondition(self.loginWindow == nil && window.presentingViewController == nil &&
-                                     self.presentingController?.viewIfLoaded?.window != nil, "App lost after closing login")
-                        self.reportUI("PASS")
-                        exit(0)
-                    }
+                self.reportUI("login dismissed")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    precondition(self.loginWindow == nil && window.presentingViewController == nil &&
+                                 self.presentingController?.viewIfLoaded?.window != nil, "App lost after closing login")
+                    self.reportUI("PASS")
+                    exit(0)
                 }
             }
         }

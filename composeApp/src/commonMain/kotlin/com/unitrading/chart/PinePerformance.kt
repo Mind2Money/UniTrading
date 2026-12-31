@@ -94,7 +94,7 @@ internal fun PineChartNotice(configs: List<IndicatorConfig>, active: Set<String>
 
 @Composable
 internal fun PinePerformanceDialog(configs: List<IndicatorConfig>, active: Set<String>, runs: Map<String, ChartPineRun>,
-    onEdit: ((String, String) -> Unit)?, onDismiss: () -> Unit) {
+    onEdit: ((String, String) -> Unit)?, onLogs: (() -> Unit)? = null, onDismiss: () -> Unit) {
     val colors = TradingColors
     val type = MaterialTheme.typography
     val language = LocalLanguage.current
@@ -187,6 +187,8 @@ internal fun PinePerformanceDialog(configs: List<IndicatorConfig>, active: Set<S
                     }
                 }
             }
+        }, dismissButton = onLogs?.let { open ->
+            { DialogActionButton(open, Modifier.testTag("pine-performance-logs")) { Text("Pine 日志") } }
         }, confirmButton = { DialogActionButton(onDismiss, Modifier.testTag("pine-performance-close")) { Text("关闭") } })
 }
 

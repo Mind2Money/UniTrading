@@ -148,7 +148,8 @@ internal fun WorkspaceChoices(action: WorkspaceLauncher, english: Boolean, dismi
         dismiss(); action.copy()
     }
     action.openOrderFlow?.let { open ->
-        choice(t("打开订单流", "Open order flow"), WorkspaceIcons.orderFlow, "workspace-order-flow", TradingColors.Accent) {
+        choice(if (tablet) t("打开订单流", "Open order flow") else t("新建订单流", "New order flow"),
+            WorkspaceIcons.orderFlow, "workspace-order-flow", TradingColors.Accent, enabled = tablet || canCreate) {
             dismiss()
             open()
         }

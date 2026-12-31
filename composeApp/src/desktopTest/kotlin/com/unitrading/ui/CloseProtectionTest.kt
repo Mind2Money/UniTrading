@@ -41,6 +41,28 @@ class CloseProtectionTest {
         assertEquals(listOf("sl", "tp"), broker.orderIds("200"))
     }
 
+    @Test fun onlyAcknowledgedCopyShrinkCanChangeTheOriginalQuantityDuringCleanup() = runTest {
+        for (mode in listOf("no-ack", "price", "ok")) {
+            broker.events.clear()
+            val large = stop.copy(request = stop.request.copy(lotsHundredths = 600))
+            hold(listOf(large))
+            val gate = if (mode == "no-ack") CopyReadiness.READY else
+                CopyReadiness(true, listOf(CopyReadiness.Wait("change", "100", "sl")))
+            val exit = CopyLiquidation("100", held, listOf(large), gate)
+            val cleanup = CloseProtection(broker, raw, state.value, held, exit)
+            val after = if (mode == "price") stop.copy(request = stop.request.copy(entryPrice = 547000)) else stop
+            broker.hold("100", orders = listOf(after.copy(positionId = null, version = 2)))
+            val result = cleanup.settle(TradeResult(true, "accepted"))
+            if (mode == "ok") {
+                assertEquals(CommandOutcome.ACCEPTED, result.outcome)
+                assertEquals(listOf("cancel:sl"), broker.events)
+            } else {
+                assertEquals(CommandOutcome.UNKNOWN, result.outcome)
+                assertTrue(broker.events.isEmpty())
+            }
+        }
+    }
+
     @Test fun aLateProtectionRowRequiresThePreCloseIdAndMatchingOrderTerms() = runTest {
         hold(emptyList())
         broker.onClose = {

@@ -166,10 +166,9 @@ internal suspend fun replayTapeDay(
     current: () -> Boolean,
 ) {
     val fromMs = stream.historyFromMs
-    val ranges = stream.historyIntervals.asReversed().mapNotNull {
-        val from = maxOf(it.openMs, fromMs)
-        val before = minOf(it.closeMs, cutoff)
-        if (from < before) from to before else null
+    val ranges = stream.historyIntervals.asReversed().flatMap {
+        stream.missingHistory(it.openMs, minOf(it.closeMs, cutoff)).asReversed()
+            .map { range -> range.first to range.last + 1 }
     }
     var previousRequest: kotlin.time.TimeMark? = null
     var accepted = 0L
@@ -208,6 +207,7 @@ internal suspend fun replayTapeDay(
             if (!current()) return null
             if (!retried && (problem == TapeReplayStatus.TIMEOUT || problem == TapeReplayStatus.FAILED)) {
                 retried = true
+                stream.noteAutomaticRetry(problem)
                 stream.historyState(TapeReplayStatus.RETRYING)
                 delay(1_000)
             } else {
@@ -246,7 +246,7 @@ internal suspend fun replayTapeDay(
                         count += page.trades.size
                         page.trades.minOfOrNull { it.timeMs }?.let { earliest = minOf(earliest, it) }
                         accepted += page.trades.size
-                        stream.sendHistory { join.history(page) }
+                        stream.sendHistoryPage(lo, hi) { join.history(page) }
                     }
                     stream.reportHistory(lo, accepted)
                 }
@@ -270,6 +270,7 @@ internal suspend fun replayTapeDay(
         }
         if (emptyRetries == 0) {
             emptyRetries++
+            stream.noteAutomaticRetry(TapeReplayStatus.EMPTY)
             stream.historyState(TapeReplayStatus.RETRYING)
             delay(1_000)
         } else {

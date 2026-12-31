@@ -9,7 +9,7 @@ internal class DesktopCopyPolicy(
     private val registry: BrokerRegistry,
     private val state: StateFlow<CopyView>,
     private val pause: (String, CopyAccount, String) -> Unit,
-    private val reject: (CopyAccount, String) -> Unit,
+    private val reject: (CopyAccount, String, String) -> Unit,
     private val refreshLive: (suspend (CopyGroup) -> Unit)? = null,
 ) : CopyRiskPolicy, CopyGrowthPreflight {
     val reservations = CopyReservations()
@@ -92,7 +92,14 @@ internal class DesktopCopyPolicy(
         }
     }
 
+    fun restricted(view: CopyView, g: CopyGroup): CopyAccount? =
+        g.master.takeIf { it in manageOnly } ?: g.followers.firstOrNull {
+            !it.paused && it.account in view.runningFollowers[g.id].orEmpty() && it.account in manageOnly
+        }?.account
+
     private fun CopyView.budgets(g: CopyGroup): Collection<CopyQuota> {
+        // Leader writes use restrictionFor. A sibling's reject must not cancel
+        // another follower's dispatch for an already confirmed leader fill.
         if (g.master in manageOnly) return emptyList()
         val setup = trialSetups[g.id] ?: return emptyList()
         return g.quotas(capacities, setup)?.values?.toList().orEmpty()
@@ -123,6 +130,7 @@ internal class DesktopCopyPolicy(
         val setup = trialSetups[g.id]
         if (setup != null && !setup.leaderBindingCurrent(g, symbol)) return COPY_BINDING_CHANGED
         if (setup?.allows(symbol) != true) return setup.restriction()
+        restricted(this, g)?.let { return "${it.account} 仅管理持仓，请暂停并核对后重启复制组" }
         val child = suspendedRoute(g, symbol) ?: return null
         return "${child.account} 的 $symbol 复制异常，请先核对并恢复该合约"
     }
@@ -196,7 +204,7 @@ internal class DesktopCopyPolicy(
             view.liveFeeds(g, broker, session) else emptyList()
         require(feeds.all { view.current(it) }) { "实盘余额或额度已变化，请重新核对" }
         val budgets = view.budgets(g)
-        val reservation = reservations.reserve(g.master, before, budgets, action) { reject(g.master, it) } ?: return null
+        val reservation = reservations.reserve(g.master, before, budgets, action) { reject(g.master, it, symbol) } ?: return null
         return object : CopyRiskReservation by reservation {
             override fun validForSend(): Boolean {
                 val latest = state.value

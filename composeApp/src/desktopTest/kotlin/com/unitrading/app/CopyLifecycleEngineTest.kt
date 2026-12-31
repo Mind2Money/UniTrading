@@ -263,11 +263,15 @@ class CopyLifecycleEngineTest {
         assertTrue(b.sent.isEmpty())
     }
 
-    @Test fun externalEntryOnBoundSymbolPausesTheAccount() = runBlocking {
+    @Test fun externalEntryWaitsWithoutCopyingOrCancellingIt() = runBlocking {
         val link = link()
         b.rest(b.price)
-        assertFails { link.step() }
-        assertTrue(interference)
+        repeat(3) { link.step() }
+        assertFalse(interference)
+        assertEquals("entry", b.endpoint.frame().entries.single().id)
+        b.fill(100, "entry")
+        repeat(3) { link.step() }
+        assertTrue(b.endpoint.frame().clean())
         assertTrue(b.sent.isEmpty())
     }
 
@@ -388,7 +392,7 @@ class CopyLifecycleEngineTest {
         assertTrue(reservations.isEmpty())
         assertTrue(b.endpoint.frame().clean())
         assertTrue(limited.isEmpty())
-        assertTrue(audits.any { "余量已撤销并核对" in it })
+        assertEquals(1, audits.count { it == "主账户平仓 · 复制订单的未成交部分已撤销并核对 · copy-1" })
     }
 
     @Test fun reconciledPartialExitCanFollowTheNextLeaderEntryWithoutCatchUp() = runBlocking {
@@ -435,15 +439,15 @@ class CopyLifecycleEngineTest {
         assertEquals(1, reconciled)
     }
 
-    @Test fun knownStopPausesOnlyTheMatchingContractAndNeverReopensIt() = runBlocking {
+    @Test fun knownStopWaitsForNextCycleWithoutReopening() = runBlocking {
         val link = link()
         a.fill(100)
         repeat(2) { link.step() }
         b.fill(0, "sl")
         link.step()
         assertFalse(interference)
-        assertContains(protected.single(), "止损")
-        assertTrue(stopped.single().clean())
+        assertTrue(audits.any { "止损 已成交" in it })
+        assertTrue(link.waitingForNextEntry && stopped.isEmpty())
         a.fill(200)
         repeat(2) { link.step() }
         assertEquals(1, b.sent.size)
@@ -457,8 +461,8 @@ class CopyLifecycleEngineTest {
         b.fill(0, "tp")
         repeat(3) { link.step() }
         assertFalse(interference)
-        assertTrue(stopped.single().clean())
-        assertContains(protected.single(), "止盈")
+        assertTrue(link.waitingForNextEntry && stopped.isEmpty())
+        assertTrue(audits.any { "止盈 已成交" in it })
         assertEquals(1, b.sent.size)
     }
 
@@ -468,8 +472,9 @@ class CopyLifecycleEngineTest {
         repeat(2) { link.step() }
         b.fill(0, "sl")
         repeat(2) { link.step() }
-        assertContains(protected.single(), "在途委托 copy-1")
-        assertEquals("copy-1", stopped.single().entries.single().id)
+        assertEquals(1, audits.count { it.startsWith("撤销复制订单的未成交部分 · ") })
+        assertTrue(stopped.isEmpty())
+        assertTrue(b.endpoint.frame().entries.isEmpty())
         assertEquals(setOf("copy-1"), reservations)
         assertFalse(interference)
         assertEquals(1, b.sent.size)
@@ -480,8 +485,10 @@ class CopyLifecycleEngineTest {
         a.fill(100)
         repeat(2) { link.step() }
         b.fill(200, "sl")
-        assertFails { link.step() }
-        assertTrue(interference)
+        repeat(3) { link.step() }
+        assertFalse(interference)
+        assertEquals(100L, b.net)
+        assertTrue(audits.any { "独立开仓" in it })
         assertTrue(protected.isEmpty())
     }
 

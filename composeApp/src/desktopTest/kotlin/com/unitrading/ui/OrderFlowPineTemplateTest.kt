@@ -158,6 +158,71 @@ class OrderFlowPineTemplateTest {
             onNodeWithTag("flow-template-apply-open").assertExists()
         }
 
+    @Test fun rowOverwriteKeepsTheNameAndSavesTheNewSettingsForThisProductOnly() =
+        runDesktopComposeUiTest(width = 960, height = 720) {
+            val settings = slot()
+            val tab = workspace("NQH7", settings)
+            val shelf = settings.shelf
+            val controls = tab.controls
+            controls.minimum = 35
+            val first = shelf.edit(FlowShelf(), "开盘", controls)
+            controls.minimum = 40
+            val before = shelf.edit(first, "日内", controls)
+            controls.minimum = 62
+            controls.adjacentMs = 4
+            controls.bubble = controls.bubble.copy(transparency = 28)
+            setContent {
+                TradingTheme {
+                    FlowTemplateDialog(settings.shelf, controls, onApplied = { settings.markApplied(shelf, it) }) {}
+                }
+            }
+            onNodeWithTag("flow-template-overwrite-开盘").performClick()
+            onNodeWithTag("flow-template-target").assertTextContains("开盘")
+            onNodeWithText("50% → 28%", substring = true).assertIsDisplayed()
+            onNodeWithTag("flow-template-cancel").performClick()
+            runOnIdle { assertEquals(before, shelf.shelf()) }
+            onNodeWithTag("flow-template-overwrite-开盘").performClick()
+            onNodeWithTag("flow-template-confirm").performClick()
+            onNodeWithTag("flow-template-default-开盘").assertExists()
+            runOnIdle {
+                val updated = shelf.shelf()
+                assertEquals("开盘", updated.selected)
+                assertEquals(before.items.keys, updated.items.keys)
+                assertEquals(before.items["日内"], updated.items["日内"])
+                assertEquals(shelf.template(controls.viewSettings()), updated.active)
+                controls.minimum = 77
+                settings.refresh(controls)
+                assertEquals(77L, controls.minimum)
+                tab.instrument = spec("ESM7")
+                assertTrue(settings.shelf.shelf().items.isEmpty())
+                tab.instrument = spec("NQM7")
+                assertEquals(62L, controls.minimum)
+                val fresh = workspace("@NQ", slot("reopened"))
+                assertEquals(62L, fresh.controls.minimum)
+                assertEquals(4L, fresh.controls.adjacentMs)
+                assertEquals(28, fresh.controls.bubble.transparency)
+            }
+        }
+
+    @Test fun staleQuickOverwriteKeepsTheNewerTemplateAndAllowsReview() =
+        runDesktopComposeUiTest(width = 840, height = 660) {
+            val settings = slot()
+            val tab = workspace("NQH7", settings)
+            val shelf = settings.shelf
+            val before = shelf.edit(FlowShelf(), "NQ", tab.controls)
+            tab.controls.minimum = 60
+            setContent { TradingTheme { FlowTemplateDialog(shelf, tab.controls, before) {} } }
+            onNodeWithTag("flow-template-target").assertTextContains("NQ")
+            val updated = runOnIdle { shelf.edit(before, "NQ", FlowControls().apply { minimum = 99 }) }
+            onNodeWithTag("flow-template-confirm").performClick()
+            onNodeWithTag("flow-template-result").assertIsDisplayed()
+            onNodeWithTag("flow-template-confirm").assertDoesNotExist()
+            runOnIdle { assertEquals(updated, shelf.shelf()) }
+            onNodeWithTag("flow-template-overwrite-NQ").performClick()
+            onNodeWithTag("flow-template-confirm").performClick()
+            runOnIdle { assertEquals(shelf.template(tab.controls.viewSettings()), shelf.shelf().active) }
+        }
+
     @Test fun confirmationButtonsCancelWithoutWritingAndCannotFollowTheNextProduct() =
         runDesktopComposeUiTest(width = 780, height = 660) {
             val settings = slot()

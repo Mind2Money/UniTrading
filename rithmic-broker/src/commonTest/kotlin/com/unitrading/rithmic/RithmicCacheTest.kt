@@ -51,15 +51,15 @@ class RithmicCacheTest {
         broker.disconnect(); runCurrent()
     }
 
-    @Test fun coldRestartReplaysOnlyTheOverlapAndMissingTailAndCountsActualRequests() = runTest {
+    @Test fun coldRestartRechecksLastHourInOneRequestAndCountsActualRequests() = runTest {
         val disk = Store()
         val first = FakeRithmicServer().apply { bars = 10; filterHistoryRange = true }
         val before = client(first, disk)
         before.connect(); before.watch(symbol, Timeframe.M1); runCurrent()
         // Keep the initial snapshot and request count on the test clock. The public
         // history reader dispatches to Default and lets scheduled prefix repairs run.
-        val cache = CandleCache(disk, namespace)
-        val old = cache.read(symbol to Timeframe.M1, start)
+        val cache = RithmicCloseChecks(disk, "test", 120)
+        val old = cache.inspect(symbol to Timeframe.M1, start).rows
         assertEquals(10, old.size)
         before.disconnect(); runCurrent()
         val server = FakeRithmicServer().apply { bars = 30; filterHistoryRange = true }
@@ -70,9 +70,10 @@ class RithmicCacheTest {
         try {
             restored.connect(); restored.watchAll(List(4) { symbol to Timeframe.M1 }); runCurrent()
             val request = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).single()
-            assertEquals(old.last().timeMs / 1_000, request.long(Rf.START_INDEX))
-            val fresh = cache.read(symbol to Timeframe.M1, start + minute * 3)
-            assertEquals(old.dropLast(1), fresh.take(9))
+            assertEquals(old.first().timeMs / 1_000, request.long(Rf.START_INDEX))
+            val fresh = cache.inspect(symbol to Timeframe.M1, start + minute * 3).rows
+            assertEquals(old.map { it.timeMs }, fresh.take(10).map { it.timeMs })
+            assertEquals(1300L, fresh.first().volume)
             assertEquals(400L, fresh.single { it.timeMs == old.last().timeMs }.volume)
             assertEquals(start + 2 * minute, fresh.last().timeMs)
             assertEquals(13, fresh.map { it.timeMs }.distinct().size)
@@ -87,7 +88,7 @@ class RithmicCacheTest {
     @Test fun completeBasisDisplaysImmediatelyButDisconnectCannotCertifyAnUncheckedProjection() = runTest {
         val disk = Store()
         val source = List(50) { i -> bar(start - (50 - i) * minute, i.toLong() + 1) }
-        CandleCache(disk, namespace).write(symbol to Timeframe.M1, source)
+        seedMinutes(disk, "test", symbol, source, start)
         val server = FakeRithmicServer().apply {
             replayOverride = { req -> if (req.int(Rf.BAR_PERIOD) == 1) listOf(source.last()) else emptyList() }
         }
@@ -122,7 +123,7 @@ class RithmicCacheTest {
     @Test fun retryOfFailedReplayStillChecksTheServerAfterTheBasisWarmsUp() = runTest {
         val disk = Store()
         val source = List(50) { i -> bar(start - (50 - i) * minute) }
-        CandleCache(disk, namespace).write(symbol to Timeframe.M1, source)
+        seedMinutes(disk, "test", symbol, source, start)
         val server = FakeRithmicServer().apply {
             rejectTimeReplayCode = "14"
             rejectTimeReplay = { it.int(Rf.BAR_PERIOD) == 5 }
@@ -201,6 +202,10 @@ class RithmicCacheTest {
         }
         push(5590.0, 400); runCurrent()
         push(5501.0, 100); runCurrent()
+        assertTrue(RithmicCloseChecks(disk, "test", 120).inspect(symbol to Timeframe.M1, start + minute).rows.isEmpty())
+        server.replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 1)
+            listOf(bar(start, 100).copy(high = 550100)) else emptyList() }
+        advanceTimeBy(3_100); runCurrent()
         broker.disconnect(); runCurrent()
         val base = RithmicBasisCache(disk, "test", 120, CandleCache(disk, namespace))
         val row = base.read(symbol to Timeframe.M1, start + minute).single()
@@ -211,7 +216,8 @@ class RithmicCacheTest {
             replayOverride = { req -> if (req.int(Rf.BAR_TYPE) == RithmicEnums.BAR_SECOND)
                 List(10) { i -> bar(start + minute + i * 1_000L) } else emptyList() }
         }
-        val restored = client(next, disk) { start + minute + currentTime }
+        val reopened = currentTime
+        val restored = client(next, disk) { start + minute + currentTime - reopened }
         restored.connect(); restored.watch(symbol, Timeframe.H1)
         advanceTimeBy(2_100); runCurrent()
         assertTrue(next.requests(Rt.REQUEST_TIME_BAR_REPLAY).none {
@@ -237,6 +243,9 @@ class RithmicCacheTest {
             double(Rf.CLOSE_PRICE, 5500.25); int64(Rf.BAR_VOLUME, 555)
         }
         runCurrent()
+        assertEquals(100L, broker.history(symbol, Timeframe.M1).last().volume)
+        server.replayOverride = { listOf(bar(start - minute, 555)) }
+        advanceTimeBy(3_100); runCurrent()
         assertEquals(555L, broker.history(symbol, Timeframe.M1).last().volume)
         assertTrue(broker.market.value.connected)
         broker.disconnect(); runCurrent()
@@ -272,4 +281,11 @@ class RithmicCacheTest {
         val sec = Timeframe.ofSeconds(30)
         assertEquals(List(3) { 30L }, projectedTail(rows, sec, start, 3).map { it.volume })
     }
+}
+
+internal suspend fun seedMinutes(store: CandleCacheStore, id: String, symbol: String, rows: List<Candle>, at: Long) {
+    val key = symbol to Timeframe.M1
+    val checks = RithmicCloseChecks(store, id, 120)
+    checks.accept(key, rows.map { CheckedClose(it, it, at, CloseSource.HISTORY) })
+    checks.save(key, checks.capture(key))
 }

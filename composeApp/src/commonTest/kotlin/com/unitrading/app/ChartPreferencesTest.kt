@@ -9,6 +9,23 @@ import kotlinx.datetime.offsetAt
 import kotlin.test.*
 
 class ChartPreferencesTest {
+    @Test fun orderFlowTabRestoresByWorkspaceAndDoesNotLeakIntoReusedIds() = runTest {
+        val store = MemorySnapshotStore()
+        val prefs = ChartPreferencesController(store)
+        suspend fun save(order: List<String>, flow: Set<String>? = null) {
+            assertTrue(prefs.setWorkspaces("test", emptyMap(), emptyMap(), emptyList(), emptyMap(), emptySet(),
+                "main", order, orderFlow = flow))
+        }
+        fun restored() = ChartPreferencesController(store).preferences.value.orderFlowWorkspaces
+        assertTrue(restored().isEmpty())
+        save(listOf("main", "c1"), setOf("c1"))
+        save(listOf("c1", "main"))
+        assertEquals(setOf("c1"), restored())
+        save(listOf("main"))
+        save(listOf("main", "c1"))
+        assertTrue(restored().isEmpty())
+    }
+
     @Test fun omittedLegacyTimeIsOffWhileExplicitLayoutChoicesRoundTrip() = runTest {
         val store = MemorySnapshotStore()
         store.write("chart-v1", """{"workspaceSync":{"main":{},"extra":{"symbol":true,"crosshair":false}}}""")

@@ -26,9 +26,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unitrading.app.IndicatorController
+import com.unitrading.broker.BrokerPlugin
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
-import com.unitrading.broker.Timeframe
 import com.unitrading.broker.marketdata.TapeStatus
 import com.unitrading.chart.*
 import com.unitrading.chart.pine.PineInputAnchor
@@ -82,6 +82,7 @@ internal fun FlowIndicatorDialogs(menu: FlowIndicatorMenu) {
 @Composable
 internal fun rememberFlowIndicators(
     menu: FlowIndicatorMenu, configs: List<IndicatorConfig>, data: FlowView, spec: Instrument,
+    plugin: BrokerPlugin, subscriptions: FlowPineSubscriptions?,
 ): FlowIndicators {
     val period = data.query.period
     val bars = data.candles
@@ -96,8 +97,9 @@ internal fun rememberFlowIndicators(
     } else {
         val library by menu.controller.pineLibrary.settings.collectAsState()
         val live = data.frame.status == TapeStatus.LIVE
-        var missing by remember(pine) { mutableStateOf(emptySet<Pair<String, Timeframe>>()) }
-        // This panel must never join the main chart's worker, open a quote subscription or fetch prior days.
+        // Keep the independent tape worker. Only other symbols/sessions use shared chart subscriptions.
+        val catalog by plugin.catalog.collectAsState()
+        val cross = rememberFlowCrossFeeds(plugin, subscriptions, data)
         rememberChartPine(
             marketDataSource = menu, instrument = spec, timeframe = period,
             settings = pine, activeIds = pine.mapTo(mutableSetOf()) { it.id }, candles = bars,
@@ -108,8 +110,8 @@ internal fun rememberFlowIndicators(
             libraries = library.pineLibraries, footprintTape = data.pineTape,
             onRequests = { menu.request = menu.request.copy(frames = it) },
             onFootprintRequest = { menu.request = menu.request.copy(footprint = it) },
-            onCrossRequests = { missing = it },
-            crossUnavailable = missing.associateWith { "订单流仅提供当前合约的本交易日数据" },
+            crossInstruments = catalog.instruments, crossFeeds = cross.bars,
+            onCrossRequests = cross.onRequests, crossUnavailable = cross.errors,
         )
     }
     return remember(bars, active, builtin, runs, spec, period) {

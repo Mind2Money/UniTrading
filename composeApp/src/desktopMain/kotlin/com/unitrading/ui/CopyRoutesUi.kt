@@ -44,8 +44,9 @@ internal fun CopyRouteRows(view: CopyView, group: CopyGroup, key: CopyAccount,
                         }
                     }
                 }
-                if (fault && status.note.isNotBlank()) Text(status.note, color = c.Caution,
+                if (fault && status.note.isNotBlank()) Text(t("发生时 · ", "At event · ") + status.note, color = c.Caution,
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 6.dp))
+                if (fault) CurrentCopyLeg(view, route)
             }
         }
     }
@@ -61,7 +62,8 @@ internal fun CopyRouteRows(view: CopyView, group: CopyGroup, key: CopyAccount,
                     recover(route)
                 }, tag = "copy-route-resume-confirm", cancelTag = "copy-route-resume-cancel", enabled = flat) {
                 val name = view.accounts.firstOrNull { it.account == key }?.alias?.takeIf { it.isNotBlank() } ?: key.account
-                ReviewSummary("$name · ${route.symbol}", current.note)
+                ReviewSummary("$name · ${route.symbol}", t("发生时 · ", "At event · ") + current.note)
+                CurrentCopyLeg(view, route)
                 ReviewNote(t.stopRule(group.requireStop), if (group.requireStop) c.Muted else c.Caution)
                 ReviewNote(t("仅恢复此跟随合约。若主账户还有持仓，将等主账户平仓后再跟随新的开仓，不补跟旧仓。",
                     "Resume only this contract. A current leader position must close before a new entry is copied."))
@@ -94,4 +96,13 @@ internal fun CopyBookSummary(book: CopyBook?, manual: Boolean, reviewing: Boolea
             .filter { it.isNotEmpty() }.joinToString(" · "), Modifier.testTag("copy-book-${row.symbol}"),
             style = MaterialTheme.typography.bodySmall, color = if (label.isNotEmpty()) c.Caution else c.Muted)
     }
+}
+
+@Composable
+private fun CurrentCopyLeg(view: CopyView, route: CopyRouteKey) {
+    val t = copyWords()
+    val book = view.books[route.account]
+    val rows = book?.rows.orEmpty().filter { copyDelivery(it.symbol) == copyDelivery(route.symbol) }
+    Text(t("当前 · 只读核对", "Now · read-only"), style = MaterialTheme.typography.labelSmall, color = TradingColors.Muted)
+    CopyReviewBook(t, book?.copy(rows = rows))
 }

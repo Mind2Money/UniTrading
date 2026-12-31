@@ -1,6 +1,9 @@
 package com.unitrading.app
 
+import com.unitrading.broker.Execution
 import com.unitrading.broker.Instrument
+import com.unitrading.broker.OrderRole
+import com.unitrading.broker.Side
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
@@ -59,11 +62,14 @@ internal data class CopyGroup(
     @SerialName("mode") private val storedMode: StoredCopyMode = StoredCopyMode.FILL,
     // Old groups have no flag. Starting always requires a fresh, visible review.
     val requireStop: Boolean = false,
+    val maxDelayMs: Int = 2000,
+    val maxDriftTicks: Int = 4,
 )
 
 internal val CopyGroup.needsReview: Boolean
     get() = symbol != COPY_AUTO || followers.any {
-        it.symbol != COPY_AUTO || !it.size.supported || it.protection != CopyProtection.PRICE
+        it.symbol != COPY_AUTO || !it.size.supported || (it.size == CopySize.RATIO && it.value < 1.0) ||
+            it.protection != CopyProtection.PRICE
     }
 
 internal enum class CopyExposure {
@@ -88,14 +94,19 @@ internal data class CopyCapacity(
     val rms: CopyRms? = null,
     // Confirmed cash at the last order check. Never use floating equity as a trigger.
     val liveBalanceMicros: Long? = null,
+    // Last TDV dry-run headroom, for display only. It is not a gross limit.
+    val probedAdditional: Int? = null,
     // Combined limits are derived locally. Only the individual dated entries go to disk.
     @kotlinx.serialization.Transient val byContract: Map<String, CopyCapacity> = emptyMap(),
+    @kotlinx.serialization.Transient val ceilings: CopyCeilings? = null,
 )
 internal data class CopyLimit(
     val max: Int, val held: Int, val working: Int, val pending: Int, val remaining: Int,
     val limiting: Set<CopyAccount>,
     val miniMax: Int = max, val microMax: Int = max,
     val miniRemaining: Int = remaining, val microRemaining: Int = remaining,
+    val usageDetail: CopyLimitDetail? = null,
+    val miniRoom: Int = miniRemaining, val microRoom: Int = microRemaining,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -135,18 +146,38 @@ internal data class CopyExposureRow(
     val positionId: String? = null, val positionVersion: Long? = null,
     val orderVersions: Map<String, Long> = emptyMap(),
     val noStop: Boolean = false,
+    val stopLots: Long? = null, val targetLots: Long? = null,
 )
 internal data class CopyBook(val rows: List<CopyExposureRow> = emptyList(), val complete: Boolean = false)
 
 /** Display values from the same snapshot as the book, excluded from the order review identity. */
-internal data class CopyPositionPrices(val entry: String, val stop: String?, val target: String?)
+internal data class CopyPositionPrices(
+    val entry: String, val stop: String?, val target: String?, val last: String? = null, val floating: Long? = null,
+)
+
+internal data class CopyWorkingOrder(
+    val id: String, val symbol: String, val price: String?, val remaining: Long,
+    val role: OrderRole, val side: Side, val at: Long,
+)
+
+internal data class CopyPnl(
+    val total: Long?, val realized: Long?, val floating: Long?, val tradingDay: String? = null, val updatedAtMs: Long? = null,
+)
 
 internal data class CopyView(
     val groups: List<CopyGroup> = emptyList(),
     val accounts: List<CopyChoice> = emptyList(),
     val active: Set<String> = emptySet(),
     val status: Map<CopyAccount, String> = emptyMap(),
-    val logs: List<String> = emptyList(), // newest first
+    val logs: List<String> = emptyList(), // fast, newest-first preview
+    val events: List<CopyEvent> = emptyList(),
+    val closed: Map<CopyAccount, List<com.unitrading.broker.ClosedTrade>> = emptyMap(),
+    val preferences: CopyPreferences = CopyPreferences(),
+    val busyRoutes: Set<CopyRouteKey> = emptySet(),
+    val waitingRoutes: Set<CopyRouteKey> = emptySet(),
+    val disconnects: Map<CopyAccount, CopyDisconnect> = emptyMap(),
+    val alerts: Set<CopyAlert> = emptySet(),
+    val archiveError: Boolean = false,
     val message: String = "",
     val bound: Map<CopyAccount, Set<String>> = emptyMap(),
     // An enabled follower may have stopped on a disconnect or a safety check.
@@ -159,5 +190,11 @@ internal data class CopyView(
     val routes: Map<CopyRouteKey, CopyRouteState> = emptyMap(),
     val preparing: Set<String> = emptySet(),
     val positionPrices: Map<CopyRouteKey, CopyPositionPrices> = emptyMap(),
+    val pnl: Map<CopyAccount, CopyPnl> = emptyMap(),
+    val workingOrders: Map<CopyAccount, List<CopyWorkingOrder>> = emptyMap(),
+    val executions: Map<CopyAccount, List<Execution>> = emptyMap(),
+    val specs: Map<CopyRouteKey, Instrument> = emptyMap(),
     val startedGroups: Set<String> = emptySet(), // session only, never auto-resume
+    val previewLimits: List<StoredCopyLimit> = emptyList(),
+    val archiveLoading: Boolean = false, // preview only until full history is available for export
 )

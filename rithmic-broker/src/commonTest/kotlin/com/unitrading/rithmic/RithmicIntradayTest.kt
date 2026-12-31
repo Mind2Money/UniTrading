@@ -3,7 +3,10 @@ package com.unitrading.rithmic
 import com.unitrading.broker.*
 import com.unitrading.broker.orderflow.OrderFlowFrame
 import com.unitrading.broker.orderflow.orderFlow
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
@@ -38,6 +41,91 @@ class RithmicIntradayTest {
             double(Rf.OPEN_PRICE, 5500.0); double(Rf.HIGH_PRICE, high); double(Rf.LOW_PRICE, low)
             double(Rf.CLOSE_PRICE, 5500.25); int64(Rf.BAR_VOLUME, size)
         }
+
+    @Test fun matchedTapeWaitsThreeSecondsAndNeedsNoNativeReplayPerMinute() = runTest {
+        val store = object : CandleCacheStore {
+            val rows = mutableMapOf<String, String>()
+            override suspend fun read(key: String) = rows[key]
+            override suspend fun write(key: String, value: String) { rows[key] = value }
+        }
+        val env = RithmicEnvironment.TEST
+        val clock = { start - 1_000L + currentTime }
+        val server = FakeRithmicServer().apply { historyNow = clock; replayOverride = { emptyList() } }
+        // Finish the previous subscription minute so no unrelated recovery timer
+        // fires while counting requests for the fully observed minute.
+        server.replayOverride = { req ->
+            if (req.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE)
+                listOf(Candle(start - 60_000, 550000, 550100, 549900, 550025, 15))
+            else emptyList()
+        }
+        val broker = RithmicBroker(RithmicCredentials(env, FAKE_GATEWAY, env.defaultSystemName, "tester", "offline"),
+            server, backgroundScope, clock, store, 10, 120, cacheIdentity = "audit", onDemandHistory = true)
+        val key = symbol to Timeframe.M1
+        val checks = RithmicCloseChecks(store, "audit", 120)
+        broker.connect()
+        broker.watch(symbol, Timeframe.M1)
+        runCurrent()
+        advanceTimeBy(1_000)
+        for ((i, price) in listOf(5500.0, 5501.0, 5499.0, 5500.25).withIndex()) {
+            server.print(clock(), price, i + 1)
+            runCurrent()
+            advanceTimeBy(1_000)
+        }
+        advanceTimeBy(56_000)
+        fun minuteReads() = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).count {
+            it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && it.int(Rf.BAR_PERIOD) == 1
+        }
+        val reads = minuteReads()
+        server.minute(start, 5501.0, 10L)
+        runCurrent()
+        assertEquals(10L, broker.history(symbol, Timeframe.M1).last().volume)
+        advanceTimeBy(2_999)
+        assertTrue(checks.inspect(key, clock()).rows.none { it.timeMs == start })
+        assertTrue(start in checks.inspect(key, clock()).pending)
+        advanceTimeBy(2_002)
+        runCurrent()
+        assertEquals(10L, checks.inspect(key, clock()).rows.single { it.timeMs == start }.volume)
+        assertEquals(reads, minuteReads())
+        broker.disconnect()
+    }
+
+    @Test fun unconfirmedCloseSurvivesDisconnectAsTimeOnlyAndReplaysOnReconnect() = runTest {
+        val store = object : CandleCacheStore {
+            val files = mutableMapOf<String, String>()
+            override suspend fun read(key: String) = files[key]
+            override suspend fun write(key: String, value: String) { files[key] = value }
+        }
+        val env = RithmicEnvironment.TEST
+        val clock = { start + 60_000L + currentTime }
+        val server = FakeRithmicServer().apply { historyNow = clock; replayOverride = { emptyList() } }
+        val key = symbol to Timeframe.M1
+        fun open(wire: FakeRithmicServer) = RithmicBroker(
+            RithmicCredentials(env, FAKE_GATEWAY, env.defaultSystemName, "tester", "offline"),
+            wire, CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext.job)),
+            clock, store, 10, 120, cacheIdentity = "disconnect", onDemandHistory = true)
+        val b = open(server)
+        b.connect()
+        b.watch(symbol, Timeframe.M1)
+        runCurrent()
+        server.minute(start, 5588.0, 100)
+        runCurrent()
+        b.disconnect()
+        runCurrent()
+        val inspect = RithmicCloseChecks(store, "disconnect", 120)
+        assertEquals(listOf(start), inspect.inspect(key, clock()).pending)
+        assertTrue(store.files.values.none { "558800" in it })
+        val expected = Candle(start, 550000, 550100, 549900, 550025, 75)
+        val next = open(FakeRithmicServer().apply {
+            historyNow = clock
+            replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 1) listOf(expected) else emptyList() }
+        })
+        next.connect()
+        next.watch(symbol, Timeframe.M1)
+        runCurrent()
+        assertEquals(listOf(expected), inspect.inspect(key, clock()).rows)
+        assertTrue(inspect.inspect(key, clock()).pending.isEmpty())
+        next.disconnect()
+    }
 
     private fun row(offset: Long, price: Double, size: Long, contract: String = symbol,
                     count: Int = 1, key: String? = null): ProtoWriter.() -> Unit = {

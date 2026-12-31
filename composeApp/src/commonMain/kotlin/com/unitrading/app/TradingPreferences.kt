@@ -154,7 +154,14 @@ class TradingPreferencesController(private val store: SnapshotStore) {
     suspend fun setShortcuts(value: TradingShortcuts): Boolean {
         val saved = value.copy(bindings = value.bindings.toMap(), quantities = value.quantities.toList())
         if (!saved.valid) return false
-        return update { it.copy(shortcuts = saved.takeUnless { profile -> profile == TradingShortcuts.from(it.tradingKeys) }) }
+        return update { previous ->
+            // Compare under the write lock. A stale editor must not restore a removed chord.
+            if (saved.hasCombinationsMissingFrom(previous.effectiveShortcuts)) {
+                error.value = SINGLE_KEY_REQUIRED
+                return@update null
+            }
+            previous.copy(shortcuts = saved.takeUnless { it == TradingShortcuts.from(previous.tradingKeys) })
+        }
     }
     internal val audioFiles = FillAudioFiles(store)
     suspend fun setSpreadDisplay(mode: SpreadDisplay) = update { it.copy(spreadDisplay = mode) }
@@ -170,10 +177,10 @@ class TradingPreferencesController(private val store: SnapshotStore) {
         guide in current.value.viewedGuides || update { it.copy(viewedGuides = it.viewedGuides + guide) }
 
     /** Saves the changed preferences first; a failed save leaves them as they were. */
-    private suspend fun update(change: (TradingPreferences) -> TradingPreferences): Boolean = mutex.withLock {
+    private suspend fun update(change: (TradingPreferences) -> TradingPreferences?): Boolean = mutex.withLock {
         saving.value = true
         try {
-            val next = change(current.value)
+            val next = change(current.value) ?: return@withLock false
             withContext(Dispatchers.Default) { store.write(KEY, json.encodeToString(next)) }
             current.value = next
             error.value = null

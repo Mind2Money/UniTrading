@@ -199,7 +199,8 @@ class TradingRuntime(private val store: SnapshotStore, additionalPlugins: List<c
         chartCacheBars = chartCacheBars, cacheSize = { candleCacheSettings.size.value },
         rithmicCacheSize = { candleCacheSettings.sizeFor(CandleCacheProvider.RITHMIC).value },
         automaticHistoryLimit = automaticHistoryLimit,
-        verifiedFillFeeItemsHost = verifiedFillFeeItemsHost, budgetSnapshots = store)
+        verifiedFillFeeItemsHost = verifiedFillFeeItemsHost, budgetSnapshots = store,
+        copyExecutionReports = { accountRisk.copyPolicy.value != null })
     private val candleReset = Mutex()
     internal val candleResetRevision = MutableStateFlow(CandleResetRevision())
 

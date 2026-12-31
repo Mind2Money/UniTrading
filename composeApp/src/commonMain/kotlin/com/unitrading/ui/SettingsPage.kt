@@ -285,6 +285,7 @@ internal fun SettingsPage(
                 feature("settings-candle-colors", "K线颜色 K线配色 影线 实体 边框 蜡烛图 candle colors")
                 feature("settings-axis-colors", "标签与线条样式 颜色 坐标轴 axis labels lines")
                 feature("settings-bid-ask", "显示 Bid / Ask Bid/Ask BidAsk 买价 卖价 买一 卖一 盘口 K线最新价 价格线 last price")
+                feature("settings-extremes", "高低点标记 最高价 最低价 high and low markers visible extremes")
                 feature("settings-chart-margins", "图表留白 价格轴 顶部 底部 右侧 K线间距 重置 chart margins padding bars")
                 feature("settings-chart-watermark", "图表水印 商品代码与周期水印 watermark")
                 feature("settings-trading-day-divider", "交易日分割线 分隔线 trading day divider")
@@ -377,6 +378,24 @@ internal fun SettingsPage(
                     runtime.chartPreferences.setLayoutAxis(priceChartId, layoutAxis.copy(bidAskLines = enabled))
                 }
             }).testTag("settings-bid-ask"),
+        )
+        if (showFeature("settings-extremes")) PreferenceRow(
+            headlineContent = { Text(reviewText("高低点标记", "High and low markers")) },
+            supportingContent = { Text(reviewText("标出当前可见范围的最高价和最低价", "Mark the highest and lowest visible prices")) },
+            leadingContent = { Icon(SettingsGlyph.history, contentDescription = null) },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ApplyCurrentSetting("settings-extremes-all", priceChartId to layoutAxis.showExtremes) {
+                        runtime.chartPreferences.setVisibleExtremes(openPriceCharts, layoutAxis.showExtremes, phone)
+                    }
+                    CompactSwitch(layoutAxis.showExtremes, onCheckedChange = null)
+                }
+            },
+            modifier = Modifier.toggleable(layoutAxis.showExtremes, role = Role.Switch, onValueChange = { enabled ->
+                preferenceScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    runtime.chartPreferences.setVisibleExtremes(setOf(priceChartId), enabled, phone)
+                }
+            }).testTag("settings-extremes"),
         )
         SettingsRow("标签与线条样式", if (appearance.axisColors == AxisColors()) "默认设置" else "自定义",
             SettingsGlyph.label, "settings-axis-colors", { navigation.detail = SettingsDetail.AXIS_COLORS }, navigates = true)

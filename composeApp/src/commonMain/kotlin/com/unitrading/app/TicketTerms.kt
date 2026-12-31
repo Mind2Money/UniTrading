@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 internal enum class TicketUnit(val label: String) { PRICE("价格"), TICKS("Ticks"), CASH("金额"), R("盈亏比 R") }
 
 /** The price controls live in OrderDraft. Relative instructions belong to the reviewed order only. */
+@kotlinx.serialization.Serializable
 internal data class TicketTerms(
     val risk: String? = null, val ceiling: String = "",
     val sl: TicketUnit = TicketUnit.PRICE, val stop: String = "",
@@ -101,6 +102,7 @@ internal class TicketReview(val input: OrderRequest, val terms: TicketTerms, val
 
 internal class RiskPresets(private val store: SnapshotStore) {
     val defaults = TicketDefaults(store)
+    val named = NamedTickets(store)
     private val lock = Mutex()
     private val key = "ticket-risk-presets-v1"
     private fun load(): Map<String,List<String>> = store.read(key)?.let { Json.decodeFromString<Map<String,List<String>>>(it) }.orEmpty()
@@ -169,5 +171,51 @@ internal class TicketDefaults(private val store: SnapshotStore) {
             }
             true
         } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    }
+}
+
+/** A favourite stores relative inputs only. Never persist a side, entry or absolute exit. */
+@kotlinx.serialization.Serializable
+internal data class NamedTicket(val name: String, val kind: OrderKind, val size: String?, val terms: TicketTerms) {
+    fun valid(spec: Instrument): Boolean {
+        fun sizeOk(s: String?) = s?.let(spec::parseQuantity)?.let {
+            it in spec.minLotsHundredths..spec.maxLotsHundredths && spec.lotStepHundredths > 0 && it % spec.lotStepHundredths == 0L
+        } == true
+        return name.isNotBlank() && name.length <= 24 && terms == terms.relativeDefaults() &&
+            if (terms.risk == null) sizeOk(size) else size == null && sizeOk(terms.ceiling)
+    }
+}
+
+internal class NamedTickets(private val store: SnapshotStore) {
+    private val file = "ticket-named-v1"
+    private val mutex = Mutex()
+    private fun read() = store.read(file)?.let { Json.decodeFromString<Map<String, List<NamedTicket>>>(it) }.orEmpty()
+    private val saved = MutableStateFlow(runCatching { read() }.getOrDefault(emptyMap()))
+    val state = saved.asStateFlow()
+    fun key(owner: String, spec: Instrument) = Json.encodeToString(listOf(owner, spec.futures?.exchange.orEmpty(),
+        spec.futures?.productCode?.takeIf(String::isNotBlank) ?: spec.symbol))
+
+    suspend fun edit(owner: String, spec: Instrument, before: NamedTicket?, after: NamedTicket?): Boolean = mutex.withLock {
+        if (after != null && !after.valid(spec)) return false
+        val key = key(owner, spec)
+        try {
+            withContext(NonCancellable + Dispatchers.Default) {
+                val all = read()
+                val list = all[key].orEmpty().toMutableList()
+                if (before != null && before !in list) return@withContext false
+                if (after != null && list.any { it != before && it.name == after.name }) return@withContext false
+                when {
+                    before != null && after == null -> list.remove(before)
+                    before != null -> list[list.indexOf(before)] = requireNotNull(after)
+                    after != null -> list.add(after)
+                    else -> return@withContext false
+                }
+                val next = if (list.isEmpty()) all - key else all + (key to list.toList())
+                store.write(file, Json.encodeToString(next))
+                saved.value = next
+                true
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
     }
 }

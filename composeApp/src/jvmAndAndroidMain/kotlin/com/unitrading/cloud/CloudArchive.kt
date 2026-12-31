@@ -59,6 +59,13 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
             if (index == id || index.isEmpty() || !index.all { it in '0'..'9' }) return null
             return (if (to == "main") "split" else to + "s") + index
         }
+        // Embedded order-flow indicators and drawings have their own per-cell controller.
+        private fun toolCell(id: String, from: String, to: String): String? {
+            if (!id.startsWith("orderflow-")) return cell(id, from, to)
+            val raw = id.removePrefix("orderflow-").substringBefore('-')
+            if (id != "orderflow-$raw-$raw") return null
+            return cell(raw, from, to)?.let { "orderflow-$it-$it" }
+        }
         private val scopedName = Regex("chart-([a-f0-9]+)-(.+)")
         private fun move(key: String, from: String, to: String): String? {
             val match = scopedName.matchEntire(key)
@@ -71,16 +78,16 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
                 ByteArray(hex.length / 2) { hex.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
                     .decodeToString(throwOnInvalidSequence = true) to match.groupValues[2]
             }
-            val next = cell(id, from, to) ?: run {
+            val next = toolCell(id, from, to) ?: run {
                 val prefix = listOf("drawing-sync-layout-", "drawing-chart-").firstOrNull(id::startsWith) ?: return null
-                val target = cell(id.removePrefix(prefix).substringBeforeLast('-'), from, to) ?: return null
+                val target = toolCell(id.removePrefix(prefix).substringBeforeLast('-'), from, to) ?: return null
                 prefix + target + "-" + id.substringAfterLast('-')
             }
             if (tail != "indicators-v1.json" && tail != "chart-drawings-v1.json" && tail != "chart-object-layers-v1.json" &&
                 !tail.startsWith("chart-drawing-image-")) return null
             return if (next == "main") tail else scoped(next) + tail
         }
-        private val perChart = "workspaceLayouts workspaceSelections workspaceRatios workspaceSync chartLegendCollapsed chartIndicatorListCollapsed indicatorPaneFractions chartSessions chartStyles chartRangeTicks drawingLayoutEpochs".split(' ')
+        private val perChart = "workspaceLayouts workspaceSelections workspaceRatios workspaceSync chartLegendCollapsed chartIndicatorListCollapsed indicatorPaneFractions chartStudyPanes chartOrderFlows chartMargins chartSessions chartStyles chartRangeTicks drawingLayoutEpochs".split(' ')
         private val shared = "favoriteMinutes customMinutes favoriteSeconds customSeconds legendCollapsed".split(' ')
         private val displayKeys = setOf("showChartWatermark", "chartTimeZone", "tradingDayDivider", "axisColors", "candleColors")
         private fun Map<String,JsonElement>.display(id: String): JsonObject {
@@ -210,6 +217,9 @@ internal data class CloudArchive(val flags: Int, val files: Map<String, String>)
             }
             b[key] = JsonObject(entries)
         }
+        val flowTabs = (b["orderFlowWorkspaces"] as? JsonArray).orEmpty().filterNot { it == JsonPrimitive(to) }.toMutableList()
+        if (JsonPrimitive(from) in (a["orderFlowWorkspaces"] as? JsonArray).orEmpty()) flowTabs.add(JsonPrimitive(to))
+        if (flowTabs.isEmpty()) b.remove("orderFlowWorkspaces") else b["orderFlowWorkspaces"] = JsonArray(flowTabs)
         shared.forEach { key -> a[key]?.let { b[key] = it } }
         val axes = b["workspaceAxes"].mapOrEmpty().filterKeys { cell(it, to, to) == null }.toMutableMap()
         for ((id, axis) in a["workspaceAxes"].mapOrEmpty()) {

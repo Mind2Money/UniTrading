@@ -91,6 +91,7 @@ internal fun CopyComparisonRow(
     val login = a?.login?.takeIf { it.isNotBlank() } ?: key.broker
     val position = view.comparedPosition(key, symbol)
     val net = position?.net
+    val delta = if (symbol != null && follower != null) view.difference(g, follower, symbol) else null
     val tag = if (leader) g.id else "${g.id}-$index"
     val role = if (leader) t("主", "L") else t("跟", "F")
     val status = when {
@@ -147,6 +148,15 @@ internal fun CopyComparisonRow(
                     fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                 if (net != null && net != 0L) Text(position.prices?.entry ?: "—", Modifier.testTag("copy-avg-$tag"),
                     color = c.Muted, style = type.bodySmall, textAlign = TextAlign.Center)
+                if (delta != null) {
+                    val diff = delta.difference / 100
+                    val flag = if (diff > 0) "+$diff" else diff.toString()
+                    val pending = delta.difference != 0L && view.alerts.none {
+                        it.key.account == key && delivery(it.key.symbol) == symbol?.let(::delivery) }
+                    Text(if (pending) t("同步中", "Pending") else
+                        t("应 ${delta.expected / 100} · 差 $flag", "Exp ${delta.expected / 100} · Δ $flag"),
+                        color = if (pending) c.Accent else if (diff != 0L) c.Loss else c.Muted, style = type.labelSmall)
+                }
                 if (status != null) Text(status, style = type.labelSmall, color = if (problem || position?.row?.noStop == true) c.Caution else c.Muted)
             }
         }

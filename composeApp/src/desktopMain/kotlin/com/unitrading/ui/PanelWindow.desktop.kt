@@ -50,8 +50,10 @@ private object DesktopPanelWindows : PanelWindowHost {
     override fun canDockAtPointer(): Boolean = runCatching {
         val pointer = MouseInfo.getPointerInfo()?.location ?: return@runCatching false
         Frame.getFrames().firstOrNull { frame ->
+            // Portable preview builds append their PR ID to the main window title.
+            val title = frame.title?.substringBefore("  ·  PR")
             frame.isVisible && (frame.extendedState and Frame.ICONIFIED) == 0 &&
-                (frame.title == "UniTrading · 交易终端" || frame.title == "UniTrading · 本地模拟 · 不连接真实账户")
+                (title == "UniTrading · 交易终端" || title == "UniTrading · 本地模拟 · 不连接真实账户")
         }?.let { main ->
             val bounds = main.bounds
             val top = bounds.y + main.insets.top

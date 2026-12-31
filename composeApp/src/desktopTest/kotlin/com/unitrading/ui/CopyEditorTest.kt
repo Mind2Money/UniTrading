@@ -87,11 +87,21 @@ class CopyEditorTest {
         assertEquals("$-1,200.01", copyBalance(-1_200_019_000))
     }
 
+    @Test fun flattenCountsOnlyInScopeAndDoesNotGuessMissingOrders() {
+        val group = draft.group(demo, t)
+        val row = CopyExposureRow("NQH7", 100, 0, 1, true, true, false)
+        val book = CopyBook(listOf(row, row.copy(symbol = "ES", inScope = false)), true)
+        val view = demo.copy(groups = listOf(group), books = mapOf(child to book))
+        assertEquals("范围 1 户 · 持仓 1 · 挂单 1", view.review(CopyAction.FOLLOWERS, group).flattenSummary(t))
+        assertEquals("范围 2 户 · 持仓 — · 挂单 —", view.review(CopyAction.ALL, group).flattenSummary(t))
+    }
+
     @Test fun roundTripCrossChannelChanges() {
-        val leg = draft.legs.single().copy(size = CopySize.RATIO, value = ".5", max = "3")
+        val leg = draft.legs.single().copy(size = CopySize.RATIO, value = "1.5", max = "3")
+        assertFailsWith<IllegalArgumentException> { draft.copy(legs = listOf(leg.copy(value = "0.5"))).group(demo, t) }
         val g = draft.copy(legs = listOf(leg)).group(demo, t)
         assertEquals(g, CopyDraft(g).group(demo.copy(groups = listOf(g)), t))
-        assertEquals(0.5, g.followers.single().value)
+        assertEquals(1.5, g.followers.single().value)
         assertEquals(CopyProtection.PRICE, g.followers.single().protection)
     }
 
@@ -115,7 +125,10 @@ class CopyEditorTest {
         )).group(view, t)
         assertEquals(group.followers.reversed(), swapped.followers)
         assertTrue(view.review(CopyAction.START, group).canStart())
-        assertEquals(setOf("NQH27"), view.review(CopyAction.FOLLOWERS, group).bound[offline])
+        for (action in listOf(CopyAction.FOLLOWERS, CopyAction.ALL)) {
+            assertNull(view.review(action, group).bound[offline])
+            assertEquals(setOf("NQH27"), view.review(action, group, includePaused = true).bound[offline])
+        }
         val paused = group.copy(followers = group.followers.map { it.copy(paused = true) })
         assertFalse(view.review(CopyAction.START, paused).canStart())
         assertFalse(view.review(CopyAction.START, group).current(view.copy(groups = listOf(paused))))
@@ -243,7 +256,8 @@ class CopyEditorUiTest {
         for (tag in listOf("copy-fixed", "copy-auto", "copy-master-symbol", "copy-follower-0-symbol")) {
             compose.onNodeWithTag(tag).assertDoesNotExist()
         }
-        compose.onNodeWithText("仅跟随同品种、同到期月").assertIsDisplayed()
+        compose.onNodeWithTag("copy-price-protection").assertTextEquals("跟随价格")
+        compose.onNodeWithText("仅跟随成交，入场挂单不会同步。").assertExists()
         val tag = "copy-follower-0-size"
         openMenu(tag)
         compose.onNodeWithTag("$tag-SAME").assertIsSelected()
@@ -279,6 +293,7 @@ class CopyEditorUiTest {
         compose.onNodeWithTag("copy-save").assertIsNotEnabled()
         compose.onNodeWithTag("copy-accept-rules").performClick()
         compose.onNodeWithTag("copy-save").assertIsNotEnabled()
+        compose.onNodeWithTag("copy-editor").performScrollToNode(hasTestTag("copy-follower-0-size"))
         openMenu("copy-follower-0-size")
         compose.onNodeWithTag("copy-follower-0-size-SAME").performClick()
         compose.onNodeWithTag("copy-save").assertIsEnabled().performClick()
@@ -523,6 +538,41 @@ class CopyEditorUiTest {
         compose.onNodeWithText("NQH7、MNQH7、ESH7、MESH7", substring = true).assertExists()
         confirm.assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(setup, confirmed) }
+    }
+
+    @Test fun batchAdditionDoesNotReuseAnotherAccountsLimit() {
+        val other = CopyAccount("tdv", "303")
+        val group = draft.group(demo, CopyWords(false))
+        val view = demo.copy(groups = listOf(group), accounts = demo.accounts + CopyChoice(other, "Gamma (303)", false, true, alias = "Gamma"),
+            trialSetups = mapOf(group.id to CopyTrialSetup("NQH7", group.members().associateWith { 10 })),
+            capacities = mapOf(leader to CopyCapacity(20, "TDV", 100), child to CopyCapacity(10, "Rithmic", 100)))
+        render(CopyDraft(group), view)
+        compose.onNodeWithTag("copy-cap-value", true).assertTextEquals("10")
+        compose.onNodeWithTag("copy-batch").performScrollTo().performClick()
+        compose.onNodeWithTag("copy-batch-search").performTextInput("Gam")
+        compose.onNodeWithText("Gamma", substring = true, useUnmergedTree = true).performClick()
+        compose.onNodeWithTag("copy-batch-apply").performClick()
+        compose.onNodeWithTag("copy-cap-value", true).assertTextEquals("待试算")
+    }
+
+    @Test fun disconnectedLeaderHasOneNextStepEvenWithSavedContracts() {
+        val group = draft.group(demo, CopyWords(false))
+        val view = demo.copy(groups = listOf(group), accounts = listOf(demo.accounts.first().copy(ready = false), demo.accounts.last()),
+            trialContracts = mapOf(leader.broker to listOf(tdv)),
+            trialSetups = mapOf(group.id to CopyTrialSetup("NQH7", group.members().associateWith { 10 })))
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(.7f)) {
+                TradingTheme { CopyActionReview(view.review(CopyAction.START, group), view, {}) { fail("Must not start") } }
+            }
+        }
+        compose.onNodeWithTag("copy-confirm-START").assertIsNotEnabled()
+        compose.onNodeWithTag("copy-start-issue").assertExists()
+        compose.onNodeWithTag("copy-trial-contract").assertDoesNotExist()
+        compose.onNodeWithTag("copy-trial-ratio-tdv-101").assertDoesNotExist()
+        compose.onNodeWithText("账户连接").assertDoesNotExist()
+        compose.onNodeWithTag("copy-start-details").performClick()
+        compose.onNodeWithText("账户连接").assertExists()
+        compose.onNodeWithTag("copy-confirm-START").assertIsNotEnabled()
     }
 
     @Test fun startNeedsADatedLeaderContractAndExplicitRatiosForAllMembers() {

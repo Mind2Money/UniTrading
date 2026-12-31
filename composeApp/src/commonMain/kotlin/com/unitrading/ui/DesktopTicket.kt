@@ -549,6 +549,7 @@ internal fun DesktopTicket(
     env: BrokerEnvironment, cap: QuantityCapacityState, refresh: (() -> Unit)?, skip: Boolean,
     close: (() -> Unit)?, order: OrderRequest?, accountName: String?, platform: String?, market: MarketSessionState?,
     chartControl: TicketChartControl? = null,
+    riskBlocked: Boolean = false,
 ) {
     cap.panels?.let { panels ->
         DisposableEffect(panels) { panels.count++; onDispose { panels.count-- } }
@@ -560,8 +561,7 @@ internal fun DesktopTicket(
         (if (draft.side == Side.BUY) quote?.ask else quote?.bid) else spec.parsePrice(draft.entry)
     var details by remember(editor) { mutableStateOf(false) }
     val currentControl by rememberUpdatedState(chartControl?.takeUnless { busy })
-    // Observe, never consume the gesture. In particular the visibility button must
-    // still be able to hide the preview and scrolling the ticket is not a click.
+    // Reopen manually hidden chart lines on a click, without consuming scroll or form gestures.
     val activatePreview = if (chartControl == null) Modifier else Modifier.pointerInput(editor, spec) {
         awaitPointerEventScope {
             var down: androidx.compose.ui.geometry.Offset? = null
@@ -701,8 +701,8 @@ internal fun DesktopTicket(
                         }
                         if (touch) Spacer(Modifier.height(12.dp))
                         if (cap.reducible == null) SaveTicketSettings(editor, spec, draft, busy, accountName)
-                        if (chartControl != null && cap.reducible == null && !touch && !editor.replay && !editor.saved.enabled) {
-                            TicketTradePreview(chartControl, editor, spec, draft, entry, order, busy, change)
+                        if (cap.reducible == null && !touch && !editor.replay && LocalChartPlatform.current == ChartPlatform.DESKTOP) {
+                            TicketLibrary(editor, spec, draft, busy, accountName, change)
                         }
                         if (!fixedSummary) summary(spec,order,entry,risk,Modifier.fillMaxWidth())
                         if (details) {
@@ -739,7 +739,7 @@ internal fun DesktopTicket(
                     if (error != null) Text(error,Modifier.fillMaxWidth().heightIn(max = if (compactHeight || short && !scrollCard) 42.dp else 76.dp)
                         .verticalScroll(rememberScrollState()).testTag("order-error"),color = red,fontSize = ticketFont(16).sp)
                     if (!short && !compactHeight) capacityRow()
-                    val enabled = !busy && order != null && preview?.valid == true
+                    val enabled = !riskBlocked && !busy && order != null && preview?.valid == true
                     val buy = draft.side == Side.BUY
                     val action = if (touch) { if (buy) Color(0xff006c56) else Color(0xffb12b40) }
                         else actionFill(if (buy) green else red)
@@ -752,6 +752,7 @@ internal fun DesktopTicket(
                         val lots = order?.let { spec.formatQuantity(it.lotsHundredths) } ?: "—"
                         val quantity = "$lots ${spec.quantityUnit}"
                         val label = when {
+                            riskBlocked -> blockedOrderLabel()
                             busy -> "处理中…"
                             touch -> (if (skip) "" else "检查") + draft.side.label() + " $quantity"
                             else -> {

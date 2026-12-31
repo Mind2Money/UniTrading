@@ -62,7 +62,7 @@ class WorkspaceTabClickTest {
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f)) {
                     TradingTheme {
-                        val tabs = listOf("main", "c1", FLOW_TAB).map {
+                        val tabs = listOf("main", "c1", FLOW_TAB, COPY_TAB).map {
                             WorkspaceTabData(it, "@MNQ", "28,065.50", "-0.73%", -1)
                         }
                         WorkspaceTabStrip(tabs, "main", { actions += "select-$it" },
@@ -81,13 +81,13 @@ class WorkspaceTabClickTest {
                 moveBy(Offset(dx / 2f, 0f)); release()
             }
             runOnIdle { assertEquals(listOf("c1, main"), actions) }
-            for (id in listOf("c1", FLOW_TAB, REPLAY_TAB)) {
+            for (id in listOf("c1", FLOW_TAB, REPLAY_TAB, COPY_TAB)) {
                 onNodeWithTag("workspace-tab-$id").performMouseInput {
                     moveTo(Offset(width * .25f, height * .5f)); press()
                     moveBy(Offset(1f, 1f)); moveBy(Offset(0f, 43f)); release()
                 }
                 waitForIdle()
             }
-            assertEquals(listOf("c1, main", "detach-c1", "detach-$FLOW_TAB", "detach-$REPLAY_TAB"), actions)
+            assertEquals(listOf("c1, main", "detach-c1", "detach-$FLOW_TAB", "detach-$REPLAY_TAB", "detach-$COPY_TAB"), actions)
         }
 }

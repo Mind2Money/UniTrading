@@ -1388,6 +1388,50 @@ internal class PineRuntime(
         return ArrayLoopBound(name, offset, call.line)
     }
 
+    /**
+     * A numeric array search whose only effect is setting a flag to a constant.
+     * The first iteration binds the actual built-in. Leave the last iteration to the interpreter
+     * for the final counter, branch result (including NoBranch) and v6 end check.
+     */
+    private fun scanFlag(statement: PineStmt.For, scope: Scope, first: Int, last: Int): Boolean {
+        val branch = statement.body.singleOrNull() as? PineStmt.If ?: return false
+        if (branch.elseBranch.isNotEmpty()) return false
+        val assign = branch.thenBranch.singleOrNull() as? PineStmt.Assign ?: return false
+        if (assign.operator != ":=" || (assign.value as? PineExpr.Literal)?.value !is Boolean ||
+            assign.name == statement.variable || scope.variable(assign.name)?.get(bar) !is Boolean) return false
+        fun fixedName(expr: PineExpr): Boolean = expr is PineExpr.Name && expr.parts == null &&
+            !expr.isMarket && expr.path != statement.variable && expr.path != assign.name
+        // Re-evaluating a dynamic bound could be observable even when the array never changes.
+        val end = statement.to
+        if (!(fixedName(end) || end is PineExpr.Literal ||
+                end is PineExpr.Binary && end.operator == "-" && fixedName(end.left) &&
+                (end.right as? PineExpr.Literal)?.value is Double)) return false
+        val test = branch.condition as? PineExpr.Binary ?: return false
+        if (test.operator != ">" && test.operator != "<") return false
+        val get = test.left as? PineExpr.Call ?: return false
+        val plan = scope.calls[get.id]?.plan ?: return false
+        if (plan.name != "array.get" || plan.function != null || get.arguments.size != 2 ||
+            get.arguments.any { it.name != null }) return false
+        val id = get.arguments[0].value as? PineExpr.Name ?: return false
+        val index = get.arguments[1].value as? PineExpr.Name ?: return false
+        val limit = test.right as? PineExpr.Name ?: return false
+        if (index.path != statement.variable || index.isMarket || !fixedName(id) || !fixedName(limit)) return false
+        val array = scope.variable(id.path)?.get(bar) as? PineArray ?: return false
+        if ((array.type != "float" && array.type != "int") || array.sliceState != null || last >= array.values.size) return false
+        val threshold = scope.variable(limit.path)?.get(bar) as? Double ?: return false
+        activeLine = test.line
+        for (i in first until last) {
+            chargeWork(1)
+            countedIterations++
+            val value = pineNumber(array.values[i], test.line)
+            if (numericComparison(value, test.operator, threshold, test.line)) {
+                block(branch.thenBranch, childScope(scope, branch.thenKey))
+                break
+            }
+        }
+        return true
+    }
+
     private fun loop(statement: PineStmt.For, parent: Scope, oneIteration: Boolean = false): Any? {
         val from = pineNumber(eval(statement.from, parent), statement.line)
         var to = pineNumber(eval(statement.to, parent), statement.line)
@@ -1417,7 +1461,10 @@ internal class PineRuntime(
             catch (_: PineBreak) { break }
             catch (_: PineContinue) { /* evaluate the next loop boundary */ }
             if (oneIteration) break
-            index += if (ascending) step else -step
+            if (index == from && from >= 0 && step == 1.0 && to - from >= 3 && to <= Int.MAX_VALUE &&
+                scanFlag(statement, scope, from.toInt() + 1, to.toInt())) {
+                index = to
+            } else index += if (ascending) step else -step
             // v5 captured the inclusive end once, even if the body resized its source array.
             if (script.program.legacyAt(statement.line)) continue
             to = if (arrayBound == null) pineNumber(eval(statement.to, parent), statement.line) else {
@@ -1542,9 +1589,19 @@ internal class PineRuntime(
 
     private fun binary(expr: PineExpr.Binary, scope: Scope): Any? {
         if (expr.numericOperands == true) {
-            val left = evalNumber(expr.left, scope)
-            val right = evalNumber(expr.right, scope)
-            if (expr.arithmetic) return expr.arithmeticResult(left, right)
+            // Compare local numeric operands in a single instruction. Read through the scope
+            // on each visit: loop counters and shadowed locals are not stable between iterations.
+            val a = expr.left
+            val b = expr.right
+            if (expr.arithmetic) return expr.arithmeticResult(evalNumber(a, scope), evalNumber(b, scope))
+            val direct = a is PineExpr.Name && a.parts == null && !a.isMarket &&
+                (b is PineExpr.Name && b.parts == null && !b.isMarket || b is PineExpr.Literal && b.value is Double)
+            val left = if (direct) numberName(a, scope, bar) else evalNumber(a, scope)
+            val right = when {
+                direct && b is PineExpr.Name -> numberName(b, scope, bar)
+                direct && b is PineExpr.Literal && b.value is Double -> b.value
+                else -> evalNumber(b, scope)
+            }
             if (script.program.legacyAt(expr.line) && (left.isNaN() || right.isNaN())) return null
             return numericComparison(left, expr.operator, right, expr.line)
         }

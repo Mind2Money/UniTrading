@@ -202,6 +202,11 @@ internal class FlowViewStore(private val store: SnapshotStore, id: String) {
 
     private fun readShelf() = runCatching { shelf.shelf() }.onFailure { loadFailed = true }.getOrDefault(FlowShelf())
 
+    // Returning to the tab should not undo edits made after our own last save or selection.
+    fun markApplied(source: FlowTemplates, book: FlowShelf) {
+        if (source === shelf) applied = book.selected to book.active
+    }
+
     // Re-entering a parked tab picks up a named default changed in another tab, but
     // leaves its unsaved adjustments alone if that default has not changed.
     fun refresh(controls: FlowControls) {

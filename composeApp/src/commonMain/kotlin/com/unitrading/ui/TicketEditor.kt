@@ -41,6 +41,27 @@ internal class TicketEditor(
     fun initialTerms() = if (replay || saved.enabled) TicketTerms() else presets.defaults.state.value[id] ?: TicketTerms()
     var terms by mutableStateOf(initialTerms())
     var lastRisk = ""
+    var applyingPreset = false
+        private set
+    var appliedPreset by mutableStateOf<NamedTicket?>(null)
+        private set
+
+    fun resetInputs() {
+        terms = initialTerms()
+        lastRisk = ""
+        appliedPreset = null
+    }
+
+    fun applyPreset(preset: NamedTicket, draft: OrderDraft, change: (OrderDraft) -> Unit) {
+        applyingPreset = true
+        try {
+            change(preset.fill(draft))
+            terms = preset.terms
+            lastRisk = terms.risk.orEmpty()
+            appliedPreset = preset
+        } finally { applyingPreset = false }
+    }
+
     fun switch(risk: Boolean, spec: Instrument, draft: OrderDraft, order: OrderRequest?, change: (OrderDraft) -> Unit) {
         if (saved.enabled || risk == (terms.risk != null)) return
         if (!risk) {

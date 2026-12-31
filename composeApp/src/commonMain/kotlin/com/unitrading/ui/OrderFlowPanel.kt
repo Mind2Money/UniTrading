@@ -226,6 +226,69 @@ private fun <T> Pick(tag: String, value: T, items: List<T>, label: (T) -> String
     }
 }
 
+private fun FlowControls.panelQuery(frame: Timeframe, menu: FlowIndicatorMenu?, indicators: Boolean): FlowQuery {
+    val timed = tab != FlowTool.PROFILE && tab != FlowTool.TAPE
+    return query(frame).copy(period = frame, pine = if (timed && indicators && menu != null) menu.request else FlowPineRequest())
+}
+
+// Host subscriptions above chart cells so switching tabs or reparenting a chart
+// never starts a second history request. Do not read the live frames in the parent.
+@Composable
+internal fun rememberWorkspaceTapes(
+    plugin: BrokerPlugin, source: MarketDataSource,
+    panes: Map<OrderFlowWorkspace, Pair<Instrument, Timeframe>>,
+): Map<Pair<OrderFlowWorkspace, Instrument>, State<FlowView>> {
+    val result = mutableMapOf<Pair<OrderFlowWorkspace, Instrument>, State<FlowView>>()
+    for ((spec, group) in panes.keys.groupBy { panes.getValue(it).first }) {
+        key(plugin, source, spec.symbol, spec.executionSymbol) {
+            val requests = group.associateWith { tab ->
+                key(tab) {
+                    val settings by tab.menu.controller.settings.collectAsState()
+                    tab.controls.panelQuery(panes.getValue(tab).second, tab.menu, settings.indicators.isNotEmpty())
+                }
+            }
+            val latest by rememberUpdatedState(requests.values.toSet())
+            val views = remember {
+                source.splitFlowViews(spec.symbol, latest, snapshotFlow { latest }).onStart {
+                    source.prepareChartTape(plugin)
+                }
+            }
+            val frames = views.collectAsState(emptyMap())
+            for ((tab, request) in requests) {
+                result[tab to spec] = remember(request, frames) {
+                    val empty = FlowView(request)
+                    derivedStateOf { frames.value[request] ?: empty }
+                }
+            }
+        }
+    }
+    return result
+}
+
+private fun MarketDataSource.prepareChartTape(plugin: BrokerPlugin) {
+    if (this is SharedTradeFeed) {
+        val broker = plugin.descriptor
+        persistTape("${broker.id}|${broker.environment}|${broker.name}")
+    }
+}
+
+@Composable
+private fun rememberFlowView(
+    plugin: BrokerPlugin, source: MarketDataSource, instrument: Instrument, query: FlowQuery,
+): State<FlowView> {
+    val current by rememberUpdatedState(query)
+    return key(source, instrument.symbol, instrument.executionSymbol) {
+        // Opt in only on opening a real order-flow view. Login, the ordinary chart
+        // and headless quote subscriptions must never wait for a disk lookup.
+        val views = remember {
+            source.flowViews(instrument.symbol, query, snapshotFlow { current }).onStart {
+                source.prepareChartTape(plugin)
+            }
+        }
+        views.collectAsState(remember { FlowView(query) })
+    }
+}
+
 @Composable
 internal fun OrderFlowPanel(
     plugin: BrokerPlugin,
@@ -235,6 +298,8 @@ internal fun OrderFlowPanel(
     indicators: IndicatorController? = null,
     workspace: OrderFlowWorkspace? = null,
     onNewTab: (() -> Unit)? = null,
+    hostedView: State<FlowView>? = null,
+    pineSubscriptions: FlowPineSubscriptions? = null,
     onClose: () -> Unit,
 ) {
     val source = plugin.marketData ?: return
@@ -243,21 +308,9 @@ internal fun OrderFlowPanel(
     val timed = controls.tab != FlowTool.PROFILE && controls.tab != FlowTool.TAPE
     val configs = indicators?.settings?.collectAsState()?.value?.indicators.orEmpty()
     val period = if (workspace != null && !workspace.id.isFlowTab()) timeframe else controls.period ?: timeframe
-    val query = controls.query(period).copy(period = period, pine = if (timed && configs.isNotEmpty() && menu != null)
-        menu.request else FlowPineRequest())
-    val current by rememberUpdatedState(query)
+    val query = controls.panelQuery(period, menu, configs.isNotEmpty())
     key(source, instrument.symbol, instrument.executionSymbol) {
-        // Opt in only on opening a real order-flow view. Login, the ordinary chart
-        // and headless quote subscriptions must never wait for a disk lookup.
-        val views = remember {
-            source.flowViews(instrument.symbol, query, snapshotFlow { current }).onStart {
-                if (source is SharedTradeFeed) {
-                    val broker = plugin.descriptor
-                    source.persistTape("${broker.id}|${broker.environment}|${broker.name}")
-                }
-            }
-        }
-        val data by views.collectAsState(remember { FlowView(query) })
+        val data by (hostedView ?: rememberFlowView(plugin, source, instrument, query))
         // A paused display must not carry any rows across a reconnect, contract change or session boundary.
         val contract = data.frame.contract
         LaunchedEffect(contract) { controls.frozen = null }
@@ -289,7 +342,11 @@ internal fun OrderFlowPanel(
                 com.unitrading.chart.LocalChartPineState provides null) {
                 if (menu != null) key(menu) { FlowIndicatorDialogs(menu) }
                 val plotted = if (menu != null && timed && configs.isNotEmpty() && data.candles.isNotEmpty())
-                    key(menu, contract, data.query.period) { rememberFlowIndicators(menu, configs, data, spec) } else null
+                    key(menu, contract, data.query.period) {
+                        val chartSpec = instrument.takeIf { it.isContinuous && it.executionSymbol == spec.symbol &&
+                            it.priceDecimals == spec.priceDecimals && it.tickSize == spec.tickSize } ?: spec
+                        rememberFlowIndicators(menu, configs, data, chartSpec, plugin, pineSubscriptions)
+                    } else null
                 val legend: @Composable (Int, androidx.compose.ui.unit.Dp) -> Unit = { index, titleWidth ->
                     FlowPriceLegend(plugin, instrument, spec, data, index, menu, configs, plotted, titleWidth,
                         table = controls.tab == FlowTool.FOOTPRINT || controls.grid)
@@ -298,6 +355,7 @@ internal fun OrderFlowPanel(
                     if (!focused) {
                         FlowHeader(controls, data, spec, narrow, veryShort, inlineSummary, onClose, workspace,
                             menu.takeIf { timed && workspace == null }, progress, onNewTab,
+                            (source as? SharedTradeFeed)?.let { feed -> { feed.diagnosticLog() } },
                             (replay as? TradeStream)?.let { stream -> { stream.reloadFromOpen() } }) { replay?.retryReplay() }
                         DividerLine()
                     }
@@ -371,7 +429,8 @@ internal fun FlowStatusBar(value: FlowFooter, modifier: Modifier, tight: Boolean
         FlowText(if (value.tdv) "TDV" else "Rithmic", color = c.Accent, size = 11, strong = true)
         if (progress?.canRetry == true) {
             FlowText(historyLabel(progress).orEmpty(), color = c.Caution, size = 11)
-        } else if (value.incomplete) {
+        }
+        if (value.incomplete) {
             FlowText("数据不完整", color = c.Caution, size = 11)
         }
         if (progress == TapeReplayStatus.LOADING || progress == TapeReplayStatus.RETRYING) {
@@ -431,13 +490,14 @@ private fun Waiting(status: TapeStatus, progress: TapeReplayStatus?, detail: Tap
 private fun FlowHeader(
     s: FlowControls, data: FlowView, spec: Instrument, narrow: Boolean, short: Boolean, inlineSummary: Boolean,
     close: () -> Unit, workspace: OrderFlowWorkspace?, menu: FlowIndicatorMenu?,
-    progress: TapeReplayStatus?, onNewTab: (() -> Unit)?, reload: (() -> Unit)?, retry: () -> Unit,
+    progress: TapeReplayStatus?, onNewTab: (() -> Unit)?, diagnostics: (() -> String)?,
+    reload: (() -> Unit)?, retry: () -> Unit,
 ) {
     val c = TradingColors
     val recovering = progress?.canRetry == true && data.frame.status != TapeStatus.UNAVAILABLE
     val history = historyLabel(progress)
     val status = history ?: when (data.frame.status) {
-        TapeStatus.LIVE -> "实时"
+        TapeStatus.LIVE -> if (data.frame.gap || data.frame.truncated) "数据不完整" else "实时"
         TapeStatus.WAITING_FOR_CONTRACT -> "待确认"
         TapeStatus.DISCONNECTED -> "连接中断"
         TapeStatus.CLOSED -> "休市"
@@ -448,6 +508,7 @@ private fun FlowHeader(
         val tint = when {
             recovering -> c.Caution
             history != null -> c.Accent
+            data.frame.gap || data.frame.truncated -> c.Caution
             data.frame.status == TapeStatus.LIVE -> c.Profit
             else -> c.Muted
         }
@@ -483,34 +544,51 @@ private fun FlowHeader(
             }
         }
         val shelf = workspace?.preferences?.shelf
-        if (settings || shelf != null || reload != null) Box {
+        if (settings || shelf != null || reload != null || diagnostics != null) Box {
             var show by remember(shelf, s.tab) { mutableStateOf(false) }
             var templates by remember(shelf) { mutableStateOf(false) }
-            if (templates && shelf != null) FlowTemplateDialog(shelf, s) { templates = false }
+            var quickReplace by remember(shelf) { mutableStateOf<FlowShelf?>(null) }
+            if (templates && shelf != null) FlowTemplateDialog(shelf, s, quickReplace,
+                onApplied = { workspace.preferences?.markApplied(shelf, it) }) {
+                templates = false
+                quickReplace = null
+            }
             ActionIcon(AppIcons.Settings, "显示设置", "flow-settings", iconSize = 19.dp) { show = true }
-            FlowDropdown(show, { show = false }, Modifier.width(if (s.tab == FlowTool.BUBBLES) 384.dp else 312.dp)) {
+            FlowDropdown(show, { show = false }, Modifier.width(if (s.tab == FlowTool.BUBBLES) 384.dp else 336.dp).testTag("flow-settings-menu")) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ChartPanelIcon(s.tab.glyph)
                     FlowText(s.tab.title, Modifier.weight(1f), size = 14, strong = true, align = TextAlign.Start)
                     if (shelf != null) ReviewLabel(shelf.product.orEmpty())
                 }
-                if (shelf != null || reload != null) {
-                    if (shelf != null) {
-                        val selected = remember(shelf) { runCatching { shelf.shelf().selected }.getOrNull() }
-                        WorkspaceMenuItem(text = {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("本地模板", color = c.Ink, fontSize = 13.sp)
-                                if (selected != null) FlowText(selected, Modifier.weight(1f), color = c.Accent, size = 12)
-                            }
-                        }, onClick = { show = false; templates = true }, modifier = Modifier.testTag("flow-templates"),
-                            trailingIcon = { Icon(AppIcons.ChevronRight, null, Modifier.size(17.dp), c.Muted) })
+                if (shelf != null) {
+                    // Read once for each opening. Keep this exact version for stale-write checks at confirmation.
+                    val snapshot = remember(shelf, show) { runCatching { shelf.shelf() }.getOrNull() }
+                    FlowTemplateSelector(snapshot, s, shelf) { target ->
+                        quickReplace = target
+                        show = false
+                        templates = true
                     }
-                    if (reload != null) WorkspaceMenuItem(text = { Text("从开盘重新回补", fontSize = 13.sp) },
-                        onClick = { show = false; s.frozen = null; reload() }, modifier = Modifier.testTag("flow-reload-open"),
-                        trailingIcon = { Icon(AppIcons.Sync, null, Modifier.size(17.dp), c.Muted) })
-                    ChartToolDivider()
                 }
+                if (reload != null || diagnostics != null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (reload != null) FlowSettingsTool(AppIcons.Sync, reviewText("从开盘重新回补", "Reload from open"),
+                            "flow-reload-open", Modifier.weight(1f)) { show = false; s.frozen = null; reload() }
+                        if (diagnostics != null) {
+                            @Suppress("DEPRECATION")
+                            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                            if (reload != null) VerticalDivider(Modifier.height(14.dp), color = c.Border)
+                            FlowSettingsTool(WorkspaceIcons.copy, reviewText("复制诊断日志", "Copy diagnostics"),
+                                "flow-copy-diagnostics", Modifier.weight(1f)) {
+                                val report = "status=${data.frame.status} replay=$progress prints=${data.prints} gap=${data.frame.gap}\n" + diagnostics()
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(report))
+                                show = false
+                            }
+                        }
+                    }
+                }
+                if (shelf != null || reload != null || diagnostics != null) ChartToolDivider()
                 if (s.tab == FlowTool.DELTA || !settings) {
                     Column(Modifier.padding(horizontal = 12.dp)) {
                         when (s.tab) {

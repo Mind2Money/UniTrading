@@ -330,7 +330,7 @@ class DesktopTradeTerminalTest {
             assertTrue(calls.isEmpty())
         }
 
-    @Test fun localReviewCancelsWithoutMutatingHoldingsAndRejectsOversize() = runDesktopComposeUiTest(width = 1440, height = 930) {
+    @Test fun terminalOnlyOffersFullCloseAndCancelPreservesHoldings() = runDesktopComposeUiTest(width = 1440, height = 930) {
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
         val plugin = runtime.registry.plugins.first()
         val session = plugin.openSession(plugin.accounts.first().id)
@@ -342,9 +342,9 @@ class DesktopTradeTerminalTest {
         onNodeWithTag("terminal-maximize").performClick()
         onNodeWithTag("resize-terminal").assertExists()
         onNodeWithTag("close-position-${held.id}").performClick()
-        onNodeWithTag("demo-close-size").performTextReplacement("999")
-        onNodeWithTag("confirm-action").assertIsNotEnabled()
-        onNodeWithTag("demo-close-half").performClick()
+        for (tag in listOf("demo-close-size", "demo-close-half", "demo-close-full", "choose-demo-size-${held.id}"))
+            onNodeWithTag(tag).assertDoesNotExist()
+        for (label in listOf("按数量平仓", "25%", "50%", "75%")) onNodeWithText(label).assertDoesNotExist()
         onNodeWithTag("confirm-action").assertIsEnabled()
         onNodeWithText("取消").performClick()
         assertEquals(listOf(held), session.state.value.positions)

@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.offsetAt
 import kotlin.time.Instant
@@ -123,6 +124,16 @@ data class LayoutDisplay(
     }
 }
 
+// One chart cell, including a cell parked when switching to a smaller grid.
+@Serializable
+data class ChartStudyPanes(
+    val fractions: Map<String, Float> = emptyMap(),
+    val folded: Set<String> = emptySet(),
+)
+
+@Serializable
+data class ChartFlowView(val product: String, val settings: JsonObject)
+
 @Serializable
 data class ChartPreferences(
     val favoriteMinutes: List<Int> = Timeframe.defaultFavorites.map { it.seconds / Timeframe.MINUTE },
@@ -130,7 +141,10 @@ data class ChartPreferences(
     val legendCollapsed: Boolean? = null,
     val chartLegendCollapsed: Map<String, Boolean> = emptyMap(),
     val chartIndicatorListCollapsed: Map<String, Boolean> = emptyMap(),
+    // Legacy shared sizes remain the fallback for charts without saved measurements.
     val indicatorPaneFractions: Map<String, Float> = emptyMap(),
+    val chartStudyPanes: Map<String, ChartStudyPanes> = emptyMap(),
+    val chartOrderFlows: Map<String, ChartFlowView> = emptyMap(),
     val lastSymbols: Map<String, String> = emptyMap(),
     val lastTimeframeMinutes: Int? = null,
     val favoriteSeconds: List<Int>? = null,
@@ -147,6 +161,8 @@ data class ChartPreferences(
     val selectedWorkspace: String = "main",
     /** Visual order of all workspaces, including the main and temporarily detached tabs. */
     val workspaceOrder: List<String> = emptyList(),
+    // Desktop workspaces created with order flow in their first cell.
+    val orderFlowWorkspaces: Set<String> = emptySet(),
     /** Drawing generations distinguish a new workspace from a closed workspace whose visible id was reused. */
     val drawingLayoutEpochs: Map<String, Long> = emptyMap(),
     /** The desktop chart is locked: the mouse wheel moves it through time instead of zooming. */
@@ -199,19 +215,21 @@ data class ChartPreferences(
         else selected
 
     // Old workspaces without an axis record may inherit scale preferences, but never
-    // inherit a change of price source from the main tab.
+    // inherit changes to the price source or extreme markers from the main tab.
     internal fun axisForLayout(id: String, fallback: PriceAxisSettings = priceAxis): PriceAxisSettings {
         workspaceAxes[id]?.let { return it }
         if (id == "main") return fallback
-        // A split starts in Last mode even when its sibling already displays bid/ask.
+        // Legacy cells without stored settings default to Last. New cells save an explicit axis.
         val inherited = workspaceAxes[chartWorkspaceId(id)] ?: fallback
-        return if (inherited.bidAskLines) inherited.copy(bidAskLines = false) else inherited
+        return if (inherited.bidAskLines || inherited.showExtremes)
+            inherited.copy(bidAskLines = false, showExtremes = false) else inherited
     }
 
     internal fun withLayoutAxis(id: String, axis: PriceAxisSettings): ChartPreferences =
         if (id == "main" && id !in workspaceAxes) copy(priceAxis = axis, priceAxisConfigured = true)
         else copy(workspaceAxes = workspaceAxes + (id to axis))
 
+    fun studyPanesFor(id: String) = chartStudyPanes[id] ?: ChartStudyPanes(indicatorPaneFractions)
     fun sessionForChart(chartId: String): ChartSession = chartSessions[chartId] ?: chartSession
     fun styleForChart(chartId: String): ChartStyle = chartStyles[chartId] ?: ChartStyle.CANDLES
     private val favoriteLengths: List<Int> get() = favoriteSeconds ?: favoriteMinutes.map(::minutes)
@@ -232,6 +250,13 @@ data class ChartPreferences(
             id.isNotBlank() && id.length <= 16 && value in 0 until Long.MAX_VALUE
         }) { "绘图布局标识无效" }
         val maxWorkspaceCharts = (MAX_EXTRA_CHARTS + 1) * MAX_WORKSPACE_PANES
+        require(chartStudyPanes.size <= maxWorkspaceCharts && chartStudyPanes.all { (key, panes) ->
+            key.isNotBlank() && key.length <= 64 && panes.folded.none(String::isBlank) &&
+                panes.fractions.all { (id, value) -> id.isNotBlank() && value.isFinite() && value > 0f && value <= .75f }
+        }) { "副图设置无效" }
+        require(chartOrderFlows.size <= maxWorkspaceCharts && chartOrderFlows.all { (key, value) ->
+            key.isNotBlank() && key.length <= 64 && value.product.isNotBlank() && value.product.length <= 128
+        }) { "订单流分屏设置无效" }
         require(chartMargins.size <= maxWorkspaceCharts && chartMargins.keys.all { it.isNotBlank() && it.length <= 64 })
         require(chartSessions.size <= maxWorkspaceCharts && chartSessions.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表时段设置无效" }
         require(chartStyles.size <= maxWorkspaceCharts && chartStyles.keys.all { it.isNotBlank() && it.length <= 64 }) { "图表类型设置无效" }
@@ -248,6 +273,9 @@ data class ChartPreferences(
         require(lastSymbols.all { (broker, symbol) -> broker.isNotBlank() && symbol.isNotBlank() && symbol.length <= 64 }) { "上次图表品种无效" }
         require(workspaceOrder.size <= MAX_EXTRA_CHARTS + 1 && workspaceOrder.distinct().size == workspaceOrder.size &&
             workspaceOrder.all { it.isNotBlank() && it.length <= 16 }) { "图表窗口顺序无效" }
+        require(orderFlowWorkspaces.size <= MAX_EXTRA_CHARTS + 1 && orderFlowWorkspaces.all { it.isNotBlank() && it.length <= 16 }) {
+            "订单流窗口设置无效"
+        }
         require(workspaceSync.size <= MAX_EXTRA_CHARTS + 1 && workspaceSync.keys.all { it.isNotBlank() && it.length <= 16 }) {
             "图表同步设置无效"
         }
@@ -356,14 +384,21 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         }
     }
 
-    /** A one-time copy. Keep each open layout's own scale, labels and other settings. */
-    internal suspend fun applyPriceSourceToAll(source: String, open: Set<String>): Boolean = saveMutex.withLock {
+    internal suspend fun applyPriceSourceToAll(source: String, open: Set<String>): Boolean =
+        updateAxes(open) { saved, axis -> axis.copy(bidAskLines = saved.axisForLayout(source).bidAskLines) }
+
+    internal suspend fun setVisibleExtremes(charts: Set<String>, enabled: Boolean, phone: Boolean = false): Boolean =
+        updateAxes(charts, phone) { _, axis -> axis.copy(showExtremes = enabled) }
+
+    /** Apply just the chosen field. Read all axes from the same snapshot, even if main is updated first. */
+    private suspend fun updateAxes(charts: Set<String>, phone: Boolean = false,
+        change: (ChartPreferences, PriceAxisSettings) -> PriceAxisSettings): Boolean = saveMutex.withLock {
         val current = preferences.value
-        val enabled = current.axisForLayout(source).bidAskLines
         var next = current
-        for (id in open) {
-            val axis = current.axisForLayout(id)
-            if (axis.bidAskLines != enabled) next = next.withLayoutAxis(id, axis.copy(bidAskLines = enabled))
+        for (id in charts) {
+            val axis = current.axisForLayout(id, current.axisForScreen(phone))
+            val changed = change(current, axis)
+            if (changed != axis) next = next.withLayoutAxis(id, changed)
         }
         if (next == current) return@withLock true
         if (!persist(next)) return@withLock false
@@ -532,15 +567,36 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         preferences.value.indicatorPaneFractions == fractions || persist(preferences.value.copy(indicatorPaneFractions = fractions))
     }
 
+    // Only initialize new cells. Clear stale values left by a previously closed chart id.
+    internal suspend fun copyCellDisplay(from: String, targets: List<String>): Boolean = saveMutex.withLock {
+        val p = preferences.value
+        fun <T> Map<String, T>.inherit() = (this - targets) + targets.mapNotNull { id -> this[from]?.let { id to it } }
+        val next = p.copy(
+            chartLegendCollapsed = p.chartLegendCollapsed.inherit(),
+            chartIndicatorListCollapsed = p.chartIndicatorListCollapsed.inherit(),
+            chartSessions = p.chartSessions + targets.associateWith { p.sessionForChart(from) },
+            chartStyles = p.chartStyles + targets.associateWith { p.styleForChart(from) },
+            chartMargins = p.chartMargins + targets.associateWith { p.marginsFor(from) },
+            workspaceAxes = p.workspaceAxes + targets.associateWith { p.axisForLayout(from) },
+        )
+        next == p || persist(next)
+    }
+
     /** Persists each tab's layout and subcharts without replacing unrelated preferences. */
     suspend fun setWorkspaces(broker: String, layouts: Map<String, String>, ratios: Map<String, Map<String, Float>>,
         cells: List<Triple<String, String, Timeframe>>, selections: Map<String, String>, detached: Set<String>, selected: String,
-        order: List<String>, synchronization: Map<String, ChartSyncSettings>? = null): Boolean = saveMutex.withLock {
+        order: List<String>, synchronization: Map<String, ChartSyncSettings>? = null,
+        orderFlow: Set<String>? = null, studies: Map<String, ChartStudyPanes>? = null,
+        flows: Map<String, ChartFlowView>? = null): Boolean = saveMutex.withLock {
         val current = preferences.value
         val known = current.workspaceCells.associateBy { it.id }
         val nextCells = cells.map { (id, symbol, frame) -> SavedChart(id, known[id]?.symbols.orEmpty() + (broker to symbol), frame.seconds) }
+        val allocated = order.toSet() + nextCells.map { it.id }
         val next = current.copy(workspaceLayouts = layouts, workspaceRatios = ratios, workspaceCells = nextCells, workspaceSelections = selections,
             detachedWorkspaces = detached, selectedWorkspace = selected, workspaceOrder = order,
+            chartStudyPanes = (studies ?: current.chartStudyPanes).filterKeys { it in allocated },
+            chartOrderFlows = (flows ?: current.chartOrderFlows).filterKeys { it in allocated },
+            orderFlowWorkspaces = (orderFlow ?: current.orderFlowWorkspaces).intersect(order.toSet()),
             workspaceSync = synchronization ?: current.workspaceSync)
         next == current || persist(next)
     }

@@ -229,6 +229,8 @@ private fun desktopApplication(args: Array<String>) = application {
             )
             if (failure == null) {
                 runtime.registry.plugins.forEach { it.disconnect() }
+                // Keep the process alive until the last Copy page is durable and its lock released.
+                copyController?.closeAsync()?.join()
                 exitApplication()
             } else { inTray = false; exitError = failure; closing = false }
         }
@@ -293,12 +295,14 @@ private fun desktopApplication(args: Array<String>) = application {
                         copyController = copy
                         onDispose {
                             copyController = null
-                            copy.close()
+                            copy.closeAsync()
                         }
                     }
-                    if (trayAvailable) CopyAlarmEffect(copy) { message ->
-                        val title = if (preferences.language == com.unitrading.app.UiLanguage.ENGLISH) "UniTrading · Copy" else "UniTrading · 复制"
-                        tray.sendNotification(Notification(title, message))
+                    CopyAlarmEffect(copy) { message ->
+                        if (trayAvailable) {
+                            val title = if (preferences.language == com.unitrading.app.UiLanguage.ENGLISH) "UniTrading · Copy" else "UniTrading · 复制"
+                            tray.sendNotification(Notification(title, message))
+                        }
                     }
                     val copyDock = remember(copy) {
                         CopyDock(rail = { open, toggle -> DesktopCopyRail(copy, open, toggle) },
@@ -312,7 +316,11 @@ private fun desktopApplication(args: Array<String>) = application {
                         com.unitrading.ui.LocalTicketRole provides { broker, account ->
                             com.unitrading.ui.ticketRole(copy, broker, account)
                         },
-                        com.unitrading.ui.LocalCopyExportRow provides { com.unitrading.ui.DesktopCopyExportRow({ copy.state.value.logs }) },
+                        com.unitrading.ui.LocalCopyExportRow provides {
+                            val view by copy.state.collectAsState()
+                            com.unitrading.ui.DesktopCopyExportRow({ view.logs }, archive = { view.events },
+                                loading = view.archiveLoading)
+                        },
                         com.unitrading.ui.LocalApiExportRow provides { com.unitrading.ui.DesktopApiExportRow() }) {
                         TradingScreen(runtime, login, updates = updates)
                     }

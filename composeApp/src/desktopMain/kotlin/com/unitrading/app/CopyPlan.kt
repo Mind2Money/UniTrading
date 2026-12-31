@@ -6,7 +6,11 @@ import java.math.RoundingMode
 import kotlin.math.abs
 import kotlin.math.sign
 
+internal val COPY_DELAY_RANGE = 100..10_000
+internal val COPY_DRIFT_RANGE = 0..100
+
 internal fun CopyGroup.validate(others: List<CopyGroup>) {
+    require(maxDelayMs in COPY_DELAY_RANGE && maxDriftTicks in COPY_DRIFT_RANGE) { "请核对复制延迟和报价偏离限制" }
     require(!needsReview) { "旧规则已停用，请编辑并保存复制组" }
     validateStored(others)
 }
@@ -134,6 +138,7 @@ internal class CopyPlan(val source: Instrument, val dest: Instrument, val rule: 
         require(!rule.paused) { "跟随账户已暂停" }
         require(rule.protection == CopyProtection.PRICE) { "旧保护方式已停用，请重新确认跟随价格" }
         require(rule.size.supported) { "旧手数方式已停用，请重新设置" }
+        require(rule.size != CopySize.RATIO || rule.value in 1.0..1e6) { "复制倍数不能小于 1" }
         require(srcTick.compareTo(dstTick) == 0 && from.pointValue > 0 && to.pointValue > 0 &&
             from.pointValue.isFinite() && to.pointValue.isFinite()) { "合约最小变动单位或乘数异常" }
         require(abs(from.pointValue / to.pointValue - 1.0) < 1e-7 &&

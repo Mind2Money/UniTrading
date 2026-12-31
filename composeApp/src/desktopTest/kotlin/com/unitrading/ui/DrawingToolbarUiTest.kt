@@ -87,6 +87,34 @@ class DrawingToolbarUiTest {
         compose.runOnIdle { assertEquals("A", drawings.drawings.single().text) }
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun aSingleRepeatButtonKeepsThePlotClearUntilDrawingEnds() {
+        show()
+        compose.onAllNodesWithTag("drawing-keep", useUnmergedTree = true).assertCountEquals(1)
+        val toggle = compose.onNodeWithTag("drawing-keep")
+        toggle.assertIsNotSelected().performScrollTo().performClick()
+        toggle.assertIsSelected()
+        compose.onNodeWithTag("drawing-group-TREND").performScrollTo().performClick()
+        repeat(2) {
+            clickChart(.26f, .6f - it * .09f)
+            clickChart(.59f, .36f - it * .09f)
+            compose.onNodeWithTag("drawing-bar").assertDoesNotExist()
+            assertEquals(it + 1, drawings.drawings.size)
+            assertEquals(DrawingTool.TREND_LINE, drawings.tool)
+        }
+        compose.onNodeWithTag("trading-chart").performKeyInput { pressKey(Key.Escape) }
+        compose.waitForIdle()
+        assertNull(drawings.tool)
+        toggle.assertIsSelected().performScrollTo().performClick()
+        toggle.assertIsNotSelected()
+        compose.onNodeWithTag("drawing-group-TREND").performScrollTo().performClick()
+        clickChart(.30f, .62f)
+        clickChart(.60f, .40f)
+        assertNull(drawings.tool)
+        assertEquals(3, drawings.drawings.size)
+        compose.onNodeWithTag("drawing-bar").assertExists()
+    }
+
     @Test fun drawsATrendLineFromTheToolbarAndRemovesIt() {
         show()
         compose.onNodeWithTag("drawing-group-TREND").performClick()

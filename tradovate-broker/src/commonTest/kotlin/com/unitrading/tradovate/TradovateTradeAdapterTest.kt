@@ -87,9 +87,9 @@ class TradovateTradeAdapterTest {
         }
     }
 
-    private suspend fun TestScope.broker(wire: TapeWire): TradovateBroker {
+    private suspend fun TestScope.broker(wire: TapeWire, now: () -> Long = { clock }): TradovateBroker {
         val session = TradovateSession(TradovateEnvironment.DEMO, "test-access-token-1234567890", null, 42, "test", 4_102_444_800_000)
-        return TradovateBroker(session, wire, backgroundScope, now = { clock },
+        return TradovateBroker(session, wire, backgroundScope, now = now,
             budgets = TradovateRequestBudgets(testScheduler.timeSource)).also { it.connect() }
     }
 
@@ -259,6 +259,83 @@ class TradovateTradeAdapterTest {
         assertEquals(72L, data.last().analysis.totalVolume)
         assertFalse(data.last().gap)
         assertEquals(listOf("22"), wire.cancels)
+    }
+
+    @Test fun historyTimeoutRetriesOnlyTheMissingCursorOnceAndKeepsTheSameLiveChannel() = runTest {
+        for (recover in listOf(true, false)) {
+            val wire = TapeWire { request ->
+                when (request) {
+                    1 -> {
+                        push(packet(recent, "12") + """,{"id":12,"eoh":true}""")
+                        """{"historicalId":12,"realtimeId":13}"""
+                    }
+                    2 -> """{"historicalId":22}"""
+                    else -> {
+                        if (recover) push(packet(opening, "32") + """,{"id":32,"eoh":true}""")
+                        """{"historicalId":32}"""
+                    }
+                }
+            }
+            val broker = broker(wire)
+            val source = broker.marketData as SharedTradeFeed
+            val data = mutableListOf<OrderFlowFrame>()
+            val sub = backgroundScope.launch { source.orderFlow("MESZ6").toList(data) }
+            advanceTimeBy(85_000)
+            assertEquals(3, wire.starts.size)
+            assertEquals(wire.starts[1]["timeRange"], wire.starts[2]["timeRange"])
+            assertTrue(source.diagnosticLog().contains("automatic retry after=TIMEOUT"))
+            assertFalse(source.diagnosticLog().contains("test-access-token"))
+            assertEquals(if (recover) TapeReplayStatus.FINISHED else TapeReplayStatus.TIMEOUT,
+                source.current("MESZ6")!!.replayStatus.value)
+            wire.push(packet(live, "13"))
+            advanceTimeBy(200)
+            assertEquals(if (recover) 72L else 55L, data.last().analysis.totalVolume)
+            assertEquals(!recover, data.last().gap)
+            assertTrue(wire.mock.requests.none { it.path.startsWith("order/") })
+            sub.cancelAndJoin()
+        }
+    }
+
+    @Test fun reopeningAfterAnEmptyReplyReusesTheVerifiedRecentPageOnly() = runTest {
+        val wire = TapeWire { request ->
+            when (request) {
+                1 -> {
+                    push(packet(recent, "12") + """,{"id":12,"eoh":true}""")
+                    """{"historicalId":12,"realtimeId":13}"""
+                }
+                2 -> {
+                    push("""{"id":22,"eoh":true}""")
+                    """{"historicalId":22}"""
+                }
+                3 -> {
+                    val next = live.replace("\"t\":0", "\"t\":1000")
+                    push(packet("$recent,$next", "32") + """,{"id":32,"eoh":true}""")
+                    """{"historicalId":32,"realtimeId":33}"""
+                }
+                else -> {
+                    push(packet("$opening,$recent", "42") + """,{"id":42,"eoh":true}""")
+                    """{"historicalId":42}"""
+                }
+            }
+        }
+        var at = clock
+        val source = broker(wire) { at }.marketData as SharedTradeFeed
+        val frames = mutableListOf<TradeBatch>()
+        val first = backgroundScope.launch { source.chartTrades("MESZ6").toList(frames) }
+        advanceTimeBy(5_000)
+        assertEquals(TapeReplayStatus.EMPTY, source.current("MESZ6")!!.replayStatus.value)
+        assertEquals(2, wire.starts.size)
+        first.cancelAndJoin()
+        advanceTimeBy(2_500)
+        at += 2_500
+        backgroundScope.launch { source.chartTrades("MESZ6").toList(frames) }
+        advanceTimeBy(6_000)
+        assertEquals(4, wire.starts.size)
+        assertEquals(wire.starts[1]["timeRange"], wire.starts[3]["timeRange"])
+        assertTrue(wire.starts[0]["timeRange"] != wire.starts[2]["timeRange"])
+        assertEquals(TapeReplayStatus.FINISHED, source.current("MESZ6")!!.replayStatus.value)
+        assertEquals(listOf(17L, 22L, 33L), frames.last().added.map { it.trade.size })
+        assertFalse(frames.last().gap)
     }
 
     @Test fun denialLeavesQuotesTradingAndAccountSessionIntact() = runTest {

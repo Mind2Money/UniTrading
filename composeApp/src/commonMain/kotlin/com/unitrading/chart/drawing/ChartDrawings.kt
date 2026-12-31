@@ -276,9 +276,12 @@ class ChartDrawings internal constructor(
     var magnetIndicators: Boolean
         get() = prefs.magnetIndicators
         set(value) { updatePrefs { it.copy(magnetIndicators = value) } }
+    // A single armed tool can travel between cells. Do not persist the originating
+    // cell's repeat option to the drawing library of the destination.
+    private var armedRepeat by mutableStateOf<Boolean?>(null)
     var keepDrawing: Boolean
-        get() = prefs.keepDrawing
-        set(value) { updatePrefs { it.copy(keepDrawing = value) } }
+        get() = armedRepeat ?: prefs.keepDrawing
+        set(value) { armedRepeat = null; updatePrefs { it.copy(keepDrawing = value) } }
     var valuesTooltip: Boolean
         get() = prefs.valuesTooltip
         set(value) { updatePrefs { it.copy(valuesTooltip = value) } }
@@ -380,13 +383,36 @@ class ChartDrawings internal constructor(
     /** Arms [value]; choosing the armed tool again disarms it. */
     fun chooseTool(value: DrawingTool, glyph: String? = null) {
         val same = tool == value && (glyph == null || glyph == iconGlyph)
+        val repeatOverride = armedRepeat
         cancelPlacement()
         zooming = false
         if (glyph != null) iconGlyph = glyph
         if (same) return
+        // Switching the drawing tool keeps the mode brought from the previous cell.
+        armedRepeat = repeatOverride
         multiMode = false; extraIds = emptySet(); overlapIds = emptyList()
         tool = value
         ToolGroup.entries.firstOrNull { value in it.tools }?.let { group -> updatePrefs { it.copy(recent = it.recent + (group.name to value)) } }
+    }
+
+    /** Move only an unstarted tool. A second anchor always belongs to the original chart. */
+    internal val transferableTool: DrawingTool?
+        get() = tool?.takeIf {
+            draft == null && inlineText == null && pendingImage == null && dragOriginal == null && settingsId == null
+        }
+
+    internal fun acceptToolFrom(source: ChartDrawings) {
+        if (source === this || placementActive || dragOriginal != null || inlineText != null ||
+            zooming || settingsId != null || pendingImage != null) return
+        val requested = source.transferableTool ?: return
+        val repeat = source.keepDrawing
+        cancelTool()
+        extraIds = emptySet()
+        overlapIds = emptyList()
+        if (requested == DrawingTool.ICON) iconGlyph = source.iconGlyph
+        armedRepeat = repeat.takeIf { it != prefs.keepDrawing }
+        tool = requested
+        source.cancelTool()
     }
 
     fun toggleZoom() { multiMode = false; cancelPlacement(); zooming = !zooming }
@@ -408,6 +434,7 @@ class ChartDrawings internal constructor(
     private var textSeed: Drawing? = null
     /** The result of the last measurement, shown until the next click. */
     internal var measured by mutableStateOf<Drawing?>(null); private set
+    private var shiftMeasure = false
     internal var zoomBox by mutableStateOf<Rect?>(null); private set
     internal var demoStrokes by mutableStateOf<List<DemoStroke>>(emptyList()); private set
     var menuAt by mutableStateOf<Offset?>(null); private set
@@ -423,7 +450,9 @@ class ChartDrawings internal constructor(
     private var textTap: TextTap? = null
     internal fun cancelTextTap() { textTap = null }
     var settingsId by mutableStateOf<String?>(null); private set
-    var pendingImageId by mutableStateOf<String?>(null); private set
+    // Keep an unconfirmed image out of the saved drawings and undo history.
+    private var pendingImage by mutableStateOf<Drawing?>(null)
+    val pendingImageId: String? get() = pendingImage?.id
     internal var tooltipAt by mutableStateOf<Offset?>(null); private set
     internal val images get() = scopedLibraries().fold(emptyMap<String, ImageBitmap>()) { result, layer -> result + layer.images }
 
@@ -546,10 +575,14 @@ class ChartDrawings internal constructor(
         clearLineLock()
         pasting = emptyList(); pastePoint = null; snapHint = null; captionHint = null
         draft = null
+        if (tool == DrawingTool.MEASURE) measured = null
+        shiftMeasure = false
+        pendingImage = null
         textSeed = null
         placed = 0
         freehand = false
         tool = null
+        armedRepeat = null
         zoomBox = null
     }
 
@@ -780,8 +813,7 @@ class ChartDrawings internal constructor(
         if (text == null || (text.isBlank() && (edit.isNew || source.tool.isTextBlock))) return
         if (edit.isNew) {
             if (drawings.size >= MAX_DRAWINGS_PER_SYMBOL) { notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"; return }
-            commit(drawings + edit.resized(source).copy(text = text))
-            select(source.id)
+            commitPlacement(edit.resized(source).copy(text = text))
             return
         }
         if (lockDrawings || text == edit.initialText && edit.resizedWidth == null) return
@@ -830,21 +862,18 @@ class ChartDrawings internal constructor(
 
     /** Stores a picked picture for the IMAGE drawing waiting for one; [encoded] is the file's bytes. */
     fun finishImage(drawingId: String, encoded: ByteArray?) {
-        pendingImageId = null
-        if (encoded == null) { remove(drawingId); return }
-        val bitmap = runCatching { decodeDrawingImage(encoded) }.getOrNull()
-        if (bitmap == null) { remove(drawingId); return }
-        val drawing = drawings.firstOrNull { it.id == drawingId } ?: return
+        val drawing = pendingImage?.takeIf { it.id == drawingId } ?: return
+        pendingImage = null
+        if (encoded == null || encoded.size !in 1..MAX_DRAWING_IMAGE_BYTES || !roomFor(1)) return
+        val bitmap = runCatching { decodeDrawingImage(encoded) }.getOrNull() ?: return
         val owner = libraryFor(drawing.syncScope)
         val imageId = newId()
         owner.images[imageId] = bitmap
         val text = encodeDrawingImage(encoded)
         owner.imageWrites += owner.scope.launch { runCatching { owner.store.write(IMAGE_KEY_PREFIX + imageId, text) } }
-        drawings.firstOrNull { it.id == drawingId }?.let { d ->
-            val width = 200.0
-            val height = width * bitmap.height / bitmap.width.coerceAtLeast(1)
-            update(d.copy(imageId = imageId, params = d.params + ("width" to width) + ("height" to height)))
-        }
+        val width = 200.0
+        val height = width * bitmap.height / bitmap.width.coerceAtLeast(1)
+        commitPlacement(drawing.copy(imageId = imageId, params = drawing.params + ("width" to width) + ("height" to height)))
     }
 
     private fun loadImages(list: List<Drawing>) {
@@ -963,16 +992,25 @@ class ChartDrawings internal constructor(
         draft = null
         placed = 0
         freehand = false
-        if (finished.tool == DrawingTool.MEASURE) { measured = finished; tool = null; return }
-        if (drawings.size >= MAX_DRAWINGS_PER_SYMBOL) { tool = null; notice = "每个品种最多 $MAX_DRAWINGS_PER_SYMBOL 个绘图。"; return }
-        if (!keepDrawing) tool = null
-        if (finished.tool.promptsForText) {
-            inlineText = TextEdit(finished, isNew = true)
-            return
+        // The ruler button follows the repeat option. Shift on the chart stays one-shot.
+        if (!keepDrawing || shiftMeasure) {
+            tool = null
+            armedRepeat = null
         }
-        commit(drawings + finished)
-        select(finished.id)
-        if (finished.tool == DrawingTool.IMAGE) pendingImageId = finished.id
+        shiftMeasure = false
+        when {
+            finished.tool == DrawingTool.MEASURE -> measured = finished
+            !roomFor(1) -> cancelPlacement()
+            finished.tool.promptsForText -> inlineText = TextEdit(finished, isNew = true)
+            finished.tool == DrawingTool.IMAGE -> pendingImage = finished
+            else -> commitPlacement(finished)
+        }
+    }
+
+    private fun commitPlacement(drawing: Drawing) {
+        commit(drawings + drawing)
+        // Don't put a new floating editor over the next stroke in every pane.
+        select(if (tool != null && keepDrawing) null else drawing.id)
     }
 
     private fun updateRubberBand(point: DrawingPoint) {
@@ -1020,6 +1058,7 @@ class ChartDrawings internal constructor(
         touchCandidate = null
         val point = info.position
         if (!ctx.coords.plot.contains(point)) return false
+        if (pendingImage != null) return true
         captionHint = null
         pointerShape = null
         if (pasting.isNotEmpty()) {
@@ -1089,6 +1128,7 @@ class ChartDrawings internal constructor(
         val lineHandle = hit is DrawingHit.Grab && hit.drawing.tool.supportsAngleLock && !hit.drawing.locked && !lockDrawings
         if (info.shift && !info.touch && !lineHandle) {
             select(null)
+            shiftMeasure = true
             tool = DrawingTool.MEASURE
             startDraft(DrawingTool.MEASURE, anchorAt(point, ctx, info, indicatorValues), ctx)
             downAt = point

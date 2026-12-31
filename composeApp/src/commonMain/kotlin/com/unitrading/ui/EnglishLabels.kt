@@ -125,10 +125,12 @@ private fun populate(addLabels: (String) -> Unit) {
 没有匹配的动作|No matching actions
 快捷键已占用|Already assigned
 不支持此按键|Unsupported key
+保存后，已更改或清除的组合键将无法重新绑定。|After saving, you cannot reassign combinations that you changed or cleared.
+新快捷键不能包含 Shift、Alt、Win 或 Ctrl，请按单键。|Use a single key without Shift, Alt, Win or Ctrl for new shortcuts.
 图表快捷键|Chart shortcut
 绘图快捷键|Drawing shortcut
 系统或编辑快捷键|System or editing shortcut
-按下组合键，Esc 取消，Backspace 清除。|Press a shortcut. Esc cancels and Backspace clears it.
+按下单个按键，Esc 取消，Backspace 清除。|Press one key. Esc cancels and Backspace clears it.
 预设数量必须大于零，最多两位小数。|Enter a positive quantity with up to two decimal places.
 键盘下单已关闭。回放快进可单独开启。|Trading hotkeys are off. Replay fast-forward can be enabled separately.
 回放 · 按住快进|Replay · Hold to fast-forward

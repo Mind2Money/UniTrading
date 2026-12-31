@@ -129,6 +129,99 @@ class MockTradovateWire : TradovateWire {
 }
 
 class TradovateTests {
+    @Test fun copySettlesCancelledEntryFromMatchingExecutionReportOnly() = runTest {
+        val (broker, wire) = ready(copyReports = true)
+        assertContains(wire.account.bodies.getValue("user/syncrequest"), "\"executionReport\"")
+        val orders = broker.openSession("100").state
+        suspend fun terminal() = broker.copyTerminalLots("100", "MESZ6", "700")
+        suspend fun report(id: Int, account: Int = 100, contract: Int = 200, order: Int = 700,
+                           status: String = "Canceled", total: Int = 0) {
+            wire.account.entity("executionReport", obj("""{"id":$id,"accountId":$account,"contractId":$contract,
+                "orderId":$order,"action":"Buy","execType":"$status","ordStatus":"$status","cumQty":$total}"""))
+            runCurrent()
+        }
+        wire.account.entity("order", obj("""{"id":700,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working"}"""))
+        wire.account.entity("orderVersion", obj("""{"id":800,"orderId":700,"orderQty":2,"orderType":"Limit","price":5490}"""))
+        runCurrent()
+        assertEquals("700", orders.value.orders.single().id)
+        wire.account.entity("order", obj("""{"id":700,"ordStatus":"PendingCancel"}"""))
+        report(900, status = "PendingCancel")
+        assertNull(terminal())
+        wire.account.entity("order", obj("""{"id":700,"ordStatus":"Canceled"}"""))
+        runCurrent()
+        assertTrue(orders.value.orders.isEmpty())
+        assertNull(terminal(), "a missing cumulative field is not a zero fill")
+        val before = wire.requests.size
+        report(901, account = 101)
+        report(902, contract = 201)
+        report(903, order = 701)
+        assertNull(terminal())
+        report(904)
+        assertEquals(0L, terminal())
+        assertNull(broker.copyTerminalLots("101", "MESZ6", "700"))
+        assertNull(broker.copyTerminalLots("100", "MESH7", "700"))
+        assertEquals(before, wire.requests.size)
+        assertEquals(listOf("authorize", "user/syncrequest"), wire.account.sent)
+        wire.account.entity("order", obj("""{"id":700,"ordStatus":"Working"}"""))
+        wire.account.entity("order", obj("""{"id":700,"ordStatus":"Canceled"}"""))
+        runCurrent()
+        assertNull(terminal(), "a previous terminal report must not survive a return to Working")
+    }
+
+    @Test fun copyCancelReportCannotSettleWhileOrderIsWorkingOrPartialFillIsMissing() = runTest {
+        val (broker, wire) = ready(copyReports = true)
+        suspend fun terminal() = broker.copyTerminalLots("100", "MESZ6", "700")
+        wire.account.entity("order", obj("""{"id":700,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working"}"""))
+        wire.account.entity("orderVersion", obj("""{"id":800,"orderId":700,"orderQty":2,"orderType":"Limit","price":5490}"""))
+        wire.account.entity("executionReport", obj("""{"id":900,"accountId":100,"contractId":200,
+            "orderId":700,"action":"Buy","execType":"Canceled","ordStatus":"Canceled","cumQty":1}"""))
+        runCurrent()
+        assertNull(terminal())
+        wire.account.entity("order", obj("""{"id":700,"ordStatus":"Canceled"}"""))
+        runCurrent()
+        assertNull(terminal())
+        wire.account.entity("fill", obj("""{"id":910,"orderId":700,"contractId":200,"action":"Buy",
+            "qty":1,"price":5490,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        assertNull(terminal(), "the partial fill has not reached the position yet")
+        wire.account.entity("position", obj("""{"id":920,"accountId":100,"contractId":200,"netPos":1,"netPrice":5490}"""))
+        runCurrent()
+        assertEquals(100L, terminal())
+        wire.account.entity("order", obj("""{"id":700,"ordStatus":"Canceled","cumQty":0}"""))
+        runCurrent()
+        assertNull(terminal())
+    }
+
+    @Test fun copySyncAcceptsAnExplicitCancellationButNeverAMissingOrderOrStaleSnapshot() = runTest {
+        val (broker, wire) = ready(copyReports = true)
+        suspend fun terminal() = broker.copyTerminalLots("100", "MESZ6", "700")
+        val canceled = obj("""{"id":700,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Canceled","cumQty":null}""")
+        val version = obj("""{"id":800,"orderId":700,"orderQty":2,"orderType":"Limit","price":5490}""")
+        wire.account.entity("orderVersion", version)
+        wire.account.entity("order", canceled)
+        val noTotal = obj("""{"id":899,"accountId":100,"contractId":200,
+            "orderId":700,"action":"Buy","execType":"Canceled","cumQty":null}""")
+        wire.account.entity("executionReport", noTotal)
+        runCurrent()
+        assertNull(terminal())
+        wire.snapshot = JsonObject(wire.snapshot + mapOf("orders" to JsonArray(listOf(canceled)),
+            "orderVersions" to JsonArray(listOf(version)), "executionReports" to JsonArray(listOf(noTotal))))
+        broker.resynchronize()
+        assertEquals(0L, terminal())
+        wire.account.entity("order", obj("""{"id":700,"ordStatus":"Working"}"""))
+        wire.account.entity("order", canceled)
+        runCurrent()
+        assertNull(terminal())
+        val report = obj("""{"id":900,"accountId":100,"contractId":200,
+            "orderId":700,"action":"Buy","execType":"Canceled","ordStatus":"Canceled","cumQty":1}""")
+        wire.snapshot = JsonObject(wire.snapshot + ("executionReports" to JsonArray(listOf(report))))
+        broker.resynchronize()
+        assertNull(terminal(), "reported fill is missing from the synchronized book")
+        wire.snapshot = JsonObject(wire.snapshot + ("orders" to JsonArray(emptyList())))
+        broker.resynchronize()
+        assertNull(terminal())
+    }
+
     @Test fun optionalCopyEntryUsesPlainMarketOrOnlyTheRequestedTarget() = runTest {
         for (tp in listOf(null, 5_510_000_000L)) {
             val (broker, wire) = ready()
@@ -249,6 +342,82 @@ class TradovateTests {
         assertEquals(Side.SELL, account.state.value.executions.single().side)
         assertEquals(100L, account.state.value.executions.single().lotsHundredths)
         assertEquals(1, wire.requests.count { it.path == "order/liquidateposition" })
+    }
+
+    @Test fun lateCopyStopShrinksAndDoesNotBlockAConfirmedExit() = runTest {
+        val (broker, wire) = ready()
+        val session = broker.openSession("100")
+        wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":-1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        wire.account.entity("order", obj("""{"id":701,"accountId":100,"contractId":200,"action":"Buy","ordStatus":"Working","timestamp":"$TEST_INSTANT"}"""))
+        wire.account.entity("orderVersion", obj("""{"id":2001,"orderId":701,"orderQty":3,"orderType":"Stop","stopPrice":5510,"text":"UT-P-single"}"""))
+        runCurrent()
+        val frame = session.state.value
+        val p = frame.positions.single()
+        assertTrue(frame.orders.single().isProtection)
+        assertFalse(broker.shrinkCopyProtection("100", p, CopyWriteFence { false }))
+        assertTrue(broker.shrinkCopyProtection("100", p, CopyWriteFence { true }))
+        advanceTimeBy(1500)
+        runCurrent()
+        assertEquals(1L, wire.requests.single { it.path == "order/modifyorder" }.body!!.long("orderQty"))
+        val exit = CopyLiquidation("100", p, frame.orders)
+        assertFalse(broker.market.value.tradingReady)
+        assertFalse(broker.copyReady("100"))
+        assertTrue(broker.copyReady("100", exit))
+        assertFalse(session.closePosition("normal", p.id).accepted)
+        withContext(CopyOrderOrigin + exit + CopyWriteFence { true }) {
+            val result = session.closePosition("copy", p.id)
+            assertTrue(result.accepted, result.message)
+            assertFalse(session.closePosition("again", p.id).accepted)
+        }
+        assertEquals(1, wire.requests.count { it.path == "order/liquidateposition" })
+    }
+
+    @Test fun sameLoginCapacityCheckUsesTheCopyAccountWithoutUnblockingManualOrders() = runTest {
+        val (broker, wire) = ready()
+        wire.account.entity("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        val a = broker.openSession("100")
+        val b = broker.openSession("101")
+        wire.failWrite = true
+        assertEquals(CommandOutcome.UNKNOWN, a.closePosition("first", a.state.value.positions.single().id).outcome)
+        wire.failWrite = false
+        wire.capacityCheck = { body ->
+            val qty = body.array("orders").single().long("orderQty")!!
+            obj(if (qty <= 5) """{"rejectReason":"Success"}""" else """{"rejectReason":"MaxPosLimitReached"}""")
+        }
+        val request = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
+        assertNull(b.orderCapacity(request, 500).maximumLotsHundredths)
+        withContext(CopyOrderOrigin) {
+            assertNull(a.orderCapacity(request, 500).maximumLotsHundredths)
+            assertEquals(500L, b.orderCapacity(request, 500).maximumLotsHundredths)
+        }
+        assertFalse(broker.market.value.tradingReady)
+        assertNull(b.orderCapacity(request, 500).maximumLotsHundredths)
+    }
+
+    @Test fun sameLoginUnknownCopyExitDoesNotBlockOtherAccount() = runTest {
+        val (broker, wire) = ready()
+        for (account in 100..101) wire.account.entity("position",
+            obj("""{"id":${800 + account},"accountId":$account,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"$TEST_INSTANT"}"""))
+        runCurrent()
+        val first = broker.openSession("100")
+        val second = broker.openSession("101")
+        val p = first.state.value.positions.single()
+        val q = second.state.value.positions.single()
+        wire.failWrite = true
+        withContext(CopyOrderOrigin + CopyWriteFence { true }) {
+            assertEquals(CommandOutcome.UNKNOWN, first.closePosition("first", p.id).outcome)
+        }
+        wire.failWrite = false
+        assertFalse(broker.market.value.tradingReady)
+        assertFalse(second.closePosition("normal", q.id).accepted)
+        withContext(CopyOrderOrigin + CopyWriteFence { true }) {
+            assertFalse(first.closePosition("duplicate", p.id).accepted)
+            val result = second.closePosition("other", q.id)
+            assertTrue(result.accepted, result.message)
+        }
+        assertEquals(listOf(100L, 101L), wire.requests.filter { it.path == "order/liquidateposition" }.map { it.body!!.long("accountId") })
     }
 
     @Test fun copyLiquidationIsAutomated() = runTest {
@@ -529,9 +698,9 @@ class TradovateTests {
     }
 
     private fun session() = TradovateSession(TradovateEnvironment.DEMO, fakeToken(), fakeToken(), 42, "test", 4_102_444_800_000)
-    private suspend fun TestScope.ready(wire: MockTradovateWire = MockTradovateWire()): Pair<TradovateBroker, MockTradovateWire> {
+    private suspend fun TestScope.ready(wire: MockTradovateWire = MockTradovateWire(), copyReports: Boolean = false): Pair<TradovateBroker, MockTradovateWire> {
         val broker = TradovateBroker(session(), wire, backgroundScope, now = { TEST_TIME },
-            budgets = TradovateRequestBudgets(testScheduler.timeSource))
+            budgets = TradovateRequestBudgets(testScheduler.timeSource), copyExecutionReports = copyReports)
         broker.connect()
         broker.watch("MESZ6", Timeframe.M5)
         runCurrent()
@@ -541,6 +710,7 @@ class TradovateTests {
 
     @Test fun accountSocketDoesNotMeasureLatencyOnConnectOrDisconnect() = runTest {
         val (broker, wire) = ready()
+        assertFalse("executionReport" in wire.account.bodies.getValue("user/syncrequest"))
         assertNull(broker.market.value.connectionLatencyMs)
         assertEquals(listOf("authorize", "user/syncrequest"), wire.account.sent)
         assertTrue(wire.requests.none { it.path.startsWith("order/") })

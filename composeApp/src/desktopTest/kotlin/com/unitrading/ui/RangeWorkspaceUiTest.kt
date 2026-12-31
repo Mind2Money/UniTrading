@@ -227,11 +227,16 @@ class RangeWorkspaceUiTest {
         waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("main") == ChartSession.REGULAR }
         onNodeWithTag("chart-layout-menu").performScrollTo().performClick()
         onNodeWithTag("chart-layout-TWO_COLUMNS").performClick()
-        val other = onNode(hasTestTag("trading-chart") and hasAnyAncestor(hasTestTag("split-cell-split1")))
+        // The new cell inherits RTH. This fixture only has out-of-session bars, so the
+        // empty cell must be selectable even when there is no trading-chart canvas.
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodesWithTag("split-cell-split1").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(ChartSession.REGULAR, runtime.chartPreferences.preferences.value.sessionForChart("split1"))
+        val other = onNodeWithTag("split-cell-split1")
         val size = other.fetchSemanticsNode().size
         other.performMouseInput { click(Offset(size.width * .65f, size.height * .65f)) }
-        chooseRth()
-        waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("split1") == ChartSession.REGULAR }
+        onNodeWithTag("chart-session-menu").performScrollTo().assertTextContains("RTH")
         onNodeWithTag("range-inline-menu").performScrollTo().performClick()
         onNodeWithTag("range-option-10").performScrollTo().performClick()
         waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.sessionForChart("split1") == ChartSession.ELECTRONIC }

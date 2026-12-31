@@ -30,6 +30,15 @@ class CopySafetyTest {
             child.state.first { s -> s.positions.any { it.symbol == rith.symbol } }
             state.first { it.status[child.key]?.contains("同步 · 1 张") == true }
         }
+        // Exercise explicit recovery with a real ledger error. A known child
+        // stop alone no longer requires a manual restart.
+        fun requireReview(code: String = tdv.symbol) {
+            val before = leader.state.value
+            val original = before.executions.last { it.symbol == code }
+            leader.state.value = before.copy(executions = before.executions.map {
+                if (it.id == original.id) it.copy(timeMs = it.timeMs + 1) else it
+            })
+        }
         fun addOrder(symbol: String, id: String) {
             val entry = PendingOrder(id, OrderRequest(symbol, Side.BUY, OrderKind.LIMIT, 100, leader.price), 0)
             leader.state.value = leader.state.value.let { it.copy(orders = it.orders + entry) }
@@ -58,6 +67,63 @@ class CopySafetyTest {
         } catch (e: TimeoutCancellationException) {
             fail("Timeout. ${team.state.value.status} ${team.state.value.logs.take(6)}")
         } finally { team.close() }
+    }
+
+    @Test fun lateLeaderCancelClearsOnlyTheStaleWarningAndNeverRestartsCopy() = scenario {
+        start()
+        val policy = runtime.accountRisk.copyPolicy.value as DesktopCopyPolicy
+        val order = OrderRequest(tdv.symbol, Side.BUY, OrderKind.LIMIT, 100, leader.price)
+        assertNotNull(policy.reserve(leader, leader, RiskCheck.Place(order)))
+            .finish(TradeResult(true, "accepted", "entry"))
+        leader.rest(leader.price)
+        controller.pause(group.id)
+        state.first { group.id !in it.active && it.message.contains("已暂停") }
+        leader.cancelOrder("cancel", "entry")
+        controller.start(group.id, setup)
+        val blocked = state.first { it.message.startsWith("操作未完成") }
+        assertContains(blocked.message, "NQH7 · entry · 1 张")
+        assertContains(blocked.message, "同步账户")
+        assertTrue(blocked.active.isEmpty())
+        assertEquals(100L, policy.reservations.outstanding(leader.key, leader.state.value))
+        assertTrue(child.sent.isEmpty())
+
+        policy.reservations.reconcileTerminal(leader.key, leader.state.value) { _, id ->
+            assertEquals("entry", id)
+            0L
+        }
+        val resolved = withTimeoutOrNull(4500) { state.first { it.message != blocked.message } }
+        assertNotNull(resolved, "settled cancellation left the old in-flight warning on screen")
+        assertEquals("", resolved.message)
+        assertTrue(resolved.active.isEmpty())
+        assertTrue(blocked.logs.first() in resolved.logs)
+        assertEquals(0, resolved.limits.getValue(group.id).pending)
+        start()
+        assertTrue(child.sent.isEmpty())
+        assertEquals(1, leader.probes.size)
+    }
+
+    @Test fun settlingOneOrderKeepsTheOtherIdAndDoesNotDismissANewerMessage() = scenario {
+        start()
+        val ledger = (runtime.accountRisk.copyPolicy.value as DesktopCopyPolicy).reservations
+        val order = OrderRequest(tdv.symbol, Side.BUY, OrderKind.LIMIT, 100, leader.price)
+        for (id in listOf("first", "second")) ledger.submitted(leader.key, id, order, 0L)
+        controller.pause(group.id)
+        state.first { group.id !in it.active && it.message.contains("已暂停") }
+        controller.start(group.id, setup)
+        val blocked = state.first { "first" in it.message && "second" in it.message }
+        ledger.reconcileTerminal(leader.key, leader.state.value) { _, id -> if (id == "first") 0L else null }
+        val partial = state.first { "first" !in it.message && "second" in it.message }
+        assertEquals(100L, ledger.outstanding(leader.key, leader.state.value))
+        assertTrue(blocked.logs.first() in partial.logs)
+        controller.preferences(partial.preferences)
+        val newer = state.first { it.message.contains("设置已保存") }
+        ledger.reconcileTerminal(leader.key, leader.state.value) { _, _ -> 0L }
+        val updated = leader.state.value.balanceMicros + 1L
+        leader.state.value = leader.state.value.copy(balanceMicros = updated)
+        val refreshed = state.first { view -> view.accounts.any { it.account == leader.key && it.balanceMicros == updated } }
+        assertEquals(newer.message, refreshed.message)
+        assertTrue(refreshed.active.isEmpty())
+        assertTrue(child.sent.isEmpty())
     }
 
     @Test fun flattenKeepsBothLeaderEntriesThenCopiesSubsequentFills() = scenario {
@@ -103,6 +169,11 @@ class CopySafetyTest {
         assertEquals(100L, leader.net)
         assertEquals(100L, child.net)
         assertTrue(group.id in state.value.active)
+        leader.afterClose = {}
+        controller.flatten(group.id, true)
+        child.state.first { it.positions.isEmpty() }
+        assertEquals(0L, leader.net)
+        assertEquals(2, child.state.value.executions.count { it.orderId == "liquidate" })
     }
 
     @Test fun onlyAnUnfilledLeaderOrderSurvivesGroupFlatten() = scenario {
@@ -113,6 +184,79 @@ class CopySafetyTest {
         assertTrue(child.sent.isEmpty())
         leader.fill(100, id = "waiting", symbol = "MNQH7")
         child.state.first { it.positions.singleOrNull()?.symbol == "MNQH27" }
+    }
+
+    @Test fun partialStopKeepsManagingResidualUntilLeaderFlatAndContinues() = scenario {
+        start()
+        leader.fill(200)
+        state.first { it.status[child.key]?.contains("同步 · 2 张") == true }
+        child.fill(100, "sl")
+        state.first { it.routes[key]?.mode == CopyRouteMode.MANAGE }
+        assertEquals(100L, child.net)
+        val trials = leader.probes.size + child.probes.size
+        addOrder(tdv.symbol, "keep-me")
+        leader.fill(0)
+        state.first { it.routes[key]?.mode == CopyRouteMode.READY && child.net == 0L }
+        assertEquals(1, child.state.value.executions.count { it.orderId == "liquidate" })
+        assertEquals("keep-me", leader.state.value.orders.single().id)
+        leader.fill(-100, "keep-me")
+        child.state.first { child.net == -100L }
+        assertFalse(state.value.groups.single().followers.single().paused)
+        assertEquals(trials, leader.probes.size + child.probes.size)
+    }
+
+    @Test fun thirdPartyTradesBeforeAndDuringCopyUseOnlyVerifiedSurplusAndNeverPause() = scenario {
+        start()
+        val trials = leader.probes.size + child.probes.size
+        child.closeOrderId = "liquidate"
+        repeat(5) { n ->
+            child.fill(if (n % 2 == 0) 100 else -100, "outside-$n")
+            child.state.first { it.positions.isEmpty() }
+        }
+        leader.fill(200)
+        state.first { it.status[child.key]?.contains("同步 · 2 张") == true }
+        child.fill(300, "website")
+        child.state.first { child.net == 200L }
+        assertEquals(100L, child.sent.last().lotsHundredths)
+        assertEquals(Side.SELL, child.sent.last().side)
+        leader.fill(0)
+        child.state.first { it.positions.isEmpty() }
+        assertEquals(6, child.state.value.executions.count { it.orderId == "liquidate" })
+        assertEquals(setOf(child.key), state.value.runningFollowers[group.id])
+        assertEquals(trials, leader.probes.size + child.probes.size)
+    }
+
+    @Test fun exitInSameFrameAsFirstFillDoesNotReopenOrDisableNextCycle() = scenario {
+        start()
+        child.onSend = { _, id ->
+            child.fill(100, id)
+            child.fill(0, "sl")
+            TradeResult(true, "ok", id)
+        }
+        leader.fill(100)
+        state.first { key in it.waitingRoutes }
+        assertEquals(0L, child.net)
+        child.onSend = null
+        leader.fill(0)
+        leader.fill(-100)
+        child.state.first { child.net == -100L }
+        assertEquals(2, child.sent.size)
+        assertEquals(setOf(child.key), state.value.runningFollowers[group.id])
+    }
+
+    @Test fun accountRestrictionStillBlocksGrowthOnAllDeliveriesAfterFlat() = scenario {
+        start()
+        child.result = TradeResult(false, "HTTP 429", outcome = CommandOutcome.REJECTED)
+        leader.fill(100)
+        state.first { it.routes[key]?.mode == CopyRouteMode.MANAGE }
+        leader.fill(0)
+        val restricted = state.first { it.logs.any { line -> "已核对空仓" in line } && it.limits[group.id]?.remaining == 0 }
+        assertEquals(CopyRouteMode.MANAGE, restricted.routes[key]?.mode)
+        assertTrue(restricted.alerts.any { it.key == key })
+        for (code in listOf(tdv.symbol, "MNQH7"))
+            assertNotNull(runtime.accountRisk.copyRefusal(leader, leader,
+                RiskCheck.Place(OrderRequest(code, Side.BUY, OrderKind.MARKET, 100))))
+        assertEquals(1, child.sent.size)
     }
 
     @Test fun leaderClosesOneSpecWhileOtherSpecKeepsRunning() = scenario {
@@ -133,6 +277,7 @@ class CopySafetyTest {
         start()
         open()
         child.fill(0, id = "sl")
+        requireReview()
         state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
         controller.checkGroup(group.id).join()
         assertEquals(CopyRouteMode.READY, state.value.routes[key]?.mode)
@@ -140,7 +285,7 @@ class CopySafetyTest {
         assertFalse("A 已核对" in state.value.message)
         leader.fill(200)
         leader.fill(100)
-        state.first { it.status[child.key]?.contains("已恢复 · 等待主账户") == true }
+        state.first { it.status[child.key]?.contains("等待主账户平仓") == true }
         controller.checkGroup(group.id).join()
         assertEquals(0L, child.net)
         assertEquals(1, child.sent.size)
@@ -160,6 +305,7 @@ class CopySafetyTest {
         leader.fill(100, symbol = "MNQH7")
         child.state.first { it.positions.size == 2 }
         child.fill(0, id = "sl")
+        requireReview()
         state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
         leader.fill(0)
         child.state.value = child.state.value.copy(holdingsComplete = false)
@@ -186,6 +332,7 @@ class CopySafetyTest {
         open()
         val protection = child.state.value.orders
         child.fill(0, id = "sl")
+        requireReview()
         state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
         child.state.value = child.state.value.copy(orders = protection)
         controller.checkGroup(group.id).join()
@@ -204,6 +351,7 @@ class CopySafetyTest {
         open()
         val healthy = state.value
         child.fill(0, id = "sl")
+        requireReview()
         val failure = state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
         controller.checkGroup(group.id, healthy).join()
         assertEquals(CopyRouteMode.STOPPED, state.value.routes[key]?.mode)
@@ -212,6 +360,7 @@ class CopySafetyTest {
         assertEquals(CopyRouteMode.READY, state.value.routes[key]?.mode)
         open()
         child.fill(0, id = "sl")
+        requireReview()
         state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
         controller.checkGroup(group.id, failure).join()
         assertEquals(CopyRouteMode.STOPPED, state.value.routes[key]?.mode)
@@ -226,7 +375,9 @@ class CopySafetyTest {
         child.state.first { it.positions.size == 2 }
         state.first { it.status[child.key]?.contains("MNQH7 · 同步") == true }
         child.fill(0, id = "sl")
+        requireReview()
         child.fill(0, id = "sl-MNQH27", symbol = "MNQH27")
+        requireReview("MNQH7")
         state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED && it.routes[peer]?.mode == CopyRouteMode.STOPPED }
         controller.checkGroup(group.id).join()
         assertEquals(CopyRouteMode.READY, state.value.routes[key]?.mode)
@@ -245,6 +396,7 @@ class CopySafetyTest {
         leader.fill(200, symbol = "MNQH7")
         child.state.first { it.positions.size == 2 }
         child.fill(0, id = "sl")
+        requireReview()
         val stopped = state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
         assertTrue(group.id in stopped.active)
         assertFalse(stopped.groups.single().followers.single().paused)
@@ -268,6 +420,7 @@ class CopySafetyTest {
         start()
         open()
         child.fill(0, id = "sl")
+        requireReview()
         state.first { it.routes[key]?.mode == CopyRouteMode.STOPPED }
         child.fill(100, id = "external")
         state.first { it.groups.single().followers.single().paused }

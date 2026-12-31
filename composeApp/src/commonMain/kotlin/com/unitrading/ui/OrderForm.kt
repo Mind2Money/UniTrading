@@ -92,6 +92,7 @@ internal fun OrderForm(
     showEstimates: Boolean = true,
     quoteFirst: Boolean = false,
     marketSession: MarketSessionState? = null,
+    riskBlocked: Boolean = false,
 ) {
     capacity.panels?.let { panels ->
         DisposableEffect(panels) {
@@ -331,10 +332,10 @@ internal fun OrderForm(
             Button({ focus.clearFocus(); onSubmit() }, Modifier.fillMaxWidth()
                 .then(if (landscape && LocalDensity.current.fontScale <= 1.1f) Modifier.height(42.dp) else Modifier.heightIn(min = 48.dp))
                 .testTag("review-order"),
-                enabled = preview?.valid == true && !busy,
+                enabled = !riskBlocked && preview?.valid == true && !busy,
                 shape = if (desktopPanel || landscape) MaterialTheme.shapes.small else ButtonDefaults.shape,
                 colors = ButtonDefaults.buttonColors(containerColor = sideColor, contentColor = contentOn(sideColor))) {
-                Text(if (busy) "处理中…" else (if (skipConfirmation) "" else "检查并") + (if (environment == BrokerEnvironment.LOCAL_DEMO) "模拟" else "") + draft.side.label() +
+                Text(if (riskBlocked) blockedOrderLabel() else if (busy) "处理中…" else (if (skipConfirmation) "" else "检查并") + (if (environment == BrokerEnvironment.LOCAL_DEMO) "模拟" else "") + draft.side.label() +
                     (if (editor != null && bracketOrder != null) " · ${instrument.formatQuantity(bracketOrder.lotsHundredths)} ${instrument.quantityUnit}" else ""))
             }
         }
@@ -461,3 +462,6 @@ internal fun PriceInput(label: String, value: String, onValue: (String) -> Unit,
         keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
 }
+
+@Composable
+internal fun blockedOrderLabel() = reviewText("风控已禁止下单", "Order blocked by risk controls")

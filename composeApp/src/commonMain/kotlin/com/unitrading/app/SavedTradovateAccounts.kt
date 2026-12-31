@@ -76,6 +76,7 @@ class SavedTradovateAccounts(
     tradovateHistoryScheduler: HistoryReplayScheduler = HistoryReplayScheduler(),
     verifiedFillFeeItemsHost: String? = null,
     budgetSnapshots: SnapshotStore? = null,
+    copyExecutionReports: () -> Boolean = { false },
     private val connectRithmic: suspend (RithmicCredentials, (String) -> Unit) -> BrokerPlugin = { credentials, progress ->
         val broker = RithmicBroker(credentials, chartCacheBars = chartCacheBars,
             candleCacheStore = candleCacheStore?.newSession(), chartCacheCapacity = rithmicCacheSize(),
@@ -90,7 +91,8 @@ class SavedTradovateAccounts(
         val broker = TradovateBroker(session, onSessionRenewed = renewed, candleCacheStore = shared, chartCacheBars = chartCacheBars, chartCacheCapacity = cacheSize(),
             automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = tradovateHistoryScheduler,
             verifiedFillFeeItemsHost = verifiedFillFeeItemsHost,
-            budgetStore = budgetSnapshots?.let { LocalBudgetStore(it, session) })
+            budgetStore = budgetSnapshots?.let { LocalBudgetStore(it, session) },
+            copyExecutionReports = copyExecutionReports())
         broker.preferLocalIntradayPreload()
         try { broker.connect(progress); broker }
         catch (error: Exception) { broker.disconnect(); throw error }

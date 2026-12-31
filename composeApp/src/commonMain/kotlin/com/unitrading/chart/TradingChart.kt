@@ -209,6 +209,8 @@ fun TradingChart(
     onIndicators: (() -> Unit)? = null,
     indicatorPaneFractions: Map<String, Float> = emptyMap(),
     paintPreview: List<Candle> = emptyList(),
+    initialStudyFolds: Set<String> = emptySet(),
+    onStudyFolds: (Set<String>) -> Unit = {},
     onIndicatorPaneFractions: (Map<String, Float>) -> Unit = {},
 ) {
     val colors = TradingColors
@@ -285,6 +287,7 @@ fun TradingChart(
     var lockedRangeBar by remember(accountKey, viewKey) { mutableStateOf<String?>(null) }
     /** Pointer row of the crosshair; null after keyboard moves, which keep only the vertical line. */
     var crosshairY by remember(accountKey, viewKey) { mutableStateOf<Float?>(null) }
+    var dragCursorX by remember(accountKey, viewKey, instrument.executionSymbol) { mutableStateOf<Float?>(null) }
     var drag by remember(accountKey, viewKey, instrument.executionSymbol) { mutableStateOf<LineDrag?>(null) }
     var size by remember { mutableStateOf(IntSize(900, 400)) }
     var chartMeasured by remember { mutableStateOf(false) }
@@ -570,7 +573,9 @@ fun TradingChart(
     val openPerformance: (() -> Unit)? = if (rangeBars == null && pineConfigs.isNotEmpty())
         ({ showPinePerformance = true }) else null
     val hasPineLogs = pineFrame.values.any { it.result?.logs?.isNotEmpty() == true }
-    var showPineLogs by remember { mutableStateOf(false) }
+    var showPineLogs by remember(viewKey, hasPineLogs) { mutableStateOf(false) }
+    val logsDismissed = LocalChartPineState.current?.logsDismissed ?: remember(viewKey) { mutableStateOf(false) }
+    LaunchedEffect(pineConfigs.isEmpty()) { if (pineConfigs.isEmpty()) logsDismissed.value = false }
     val pineScaleValues = remember(pineOverlays, range, slots, candles, periodMs, priceFactor, axis.chartOnly) {
         if (axis.chartOnly) emptyList() else pineOverlayScaleValues(pineOverlays, range, slots, candles, periodMs, priceFactor)
     }
@@ -578,10 +583,14 @@ fun TradingChart(
     val minimumPaneHeight = with(density) { 56.dp.toPx() }
     val canManageStudies = (nativeDesktop || chrome.tabletCompactAxis) && !chrome.phoneContextMenu
     val foldedIds = remember(tabAxis, marketDataSource, layoutId, replayRunKey) {
-        androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+        androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply {
+            initialStudyFolds.forEach { put(it, true) }
+        }
     }
     if (canManageStudies) LaunchedEffect(foldedIds, configuredIndicators) {
+        val before = foldedIds.toMap()
         foldedIds.syncStudyVisibility(configuredIndicators)
+        if (before != foldedIds) onStudyFolds(foldedIds.keys.toSet())
     }
     fun folded(id: String) = canManageStudies && focusedPane == null && foldedIds[id] == true
     val foldedHeight = with(density) { studyBarHeight().toPx() }
@@ -970,8 +979,9 @@ fun TradingChart(
      * The bar the legend and the pane titles read: the one under the crosshair, the nearest one while the crosshair stands
      * past either end of the bars, the newest without a crosshair.
      */
-    val lockedTime = chrome.lockedCrosshairTime
-    val remoteCursor = synchronization?.remoteCursor
+    val lineCursorX = dragCursorX.takeIf { drag != null }
+    val lockedTime = chrome.lockedCrosshairTime.takeIf { lineCursorX == null }
+    val remoteCursor = synchronization?.remoteCursor.takeIf { lineCursorX == null }
     val linkedSlot = remoteCursor?.slotIn(candles, periodMs, rangeBars, cursorContract)
     // A time in the other pane's empty margin can be hours past this plot on a shorter
     // interval. Keep its time and price visible without scrolling or selecting a substitute bar.
@@ -1430,6 +1440,7 @@ fun TradingChart(
                             val point = down.position
                             requestedAtLeftEdge = false
                             earlierThisDrag = currentHistoryDrag
+                            dragCursorX = null
                             pointAt(null, null)
                             mode = when {
                                 lineMenu != null || plotMenu != null -> ChartDragMode.NONE
@@ -1465,9 +1476,15 @@ fun TradingChart(
                             if (move != null) {
                                 alertGestures.drag = move.copy(price = move.scale.price(change.position.y - labelDragOffset, instrument.tickSize))
                             } else if (active != null) {
-                                drag = active.copy(price = active.scale.price(change.position.y - labelDragOffset, instrument.tickSize))
+                                val price = active.scale.price(change.position.y - labelDragOffset, instrument.tickSize)
+                                drag = active.copy(price = price)
+                                if (change.type == PointerType.Mouse) {
+                                    val x = change.position.x.coerceIn(left, right)
+                                    dragCursorX = x
+                                    pointAt(visibleIndex(x), active.scale.y(price).coerceIn(active.scale.top, active.scale.bottom))
+                                }
                             } else when (mode) {
-                                ChartDragMode.PRICE -> { manualScale = currentScale.zoom(amount.y, instrument.tickSize * 4.0); ratio[0] = Double.NaN }
+                                ChartDragMode.PRICE -> { manualScale = (manualScale ?: currentScale).zoom(amount.y, instrument.tickSize * 4.0); ratio[0] = Double.NaN }
                                 ChartDragMode.TIME -> navigateTo(viewport.zoom(amount.x, plotWidth, currentTotal))
                                 ChartDragMode.PLOT -> {
                                     panHistory(amount.x)
@@ -1497,7 +1514,11 @@ fun TradingChart(
                             }
                             drag = null
                         },
-                        onDragCancel = { drag = null; alertGestures.drag = null },
+                        onDragCancel = {
+                            if (dragCursorX != null) pointAt(null, null)
+                            drag = null
+                            alertGestures.drag = null
+                        },
                     )
                 }
                 .focusRequester(chartFocus)
@@ -1562,9 +1583,10 @@ fun TradingChart(
             val labelHeight = textMeasurer.measure("0", labelStyle).size.height.toFloat()
             val labelPadding = 3.dp.toPx()
             // Reserve the measured badge before drawing ticks, so a wider weekday never cuts a tick in half.
-            val cursorIndex = displayedCrosshair?.takeIf { it in crosshairSlots && drawingLayer?.showsCrosshair != false }
+            val cursorIndex = displayedCrosshair?.takeIf { it in crosshairSlots && (lineCursorX != null || drawingLayer?.showsCrosshair != false) }
                 ?.let { range.first + it }
             val cursorX = when {
+                lineCursorX != null -> lineCursorX
                 drawingLayer?.showsCrosshair == false -> null
                 edge < 0 -> left + 1f
                 edge > 0 -> right - 1f
@@ -1796,6 +1818,22 @@ fun TradingChart(
                 if (showBarDetails && it.priority == 2 && !it.reference && countdown != null && axis.showCountdown) lineHeight else 0f
             }
             val centers = spreadLabelCenters(tags.map { scale.y(it.price) }, firstCenter, lastCenter, tagGap, above, below)
+            val extremeMarks = if (showPricePane && axis.showExtremes) {
+                drawVisibleExtremes(paintDisplay, paintDisplay.indices, plotRect, scale, instrument, colors,
+                    textMeasurer, chinese, { y0, y1 ->
+                        val gap = 2.dp.toPx()
+                        val badge = centers.indices.any { n ->
+                            centers[n] + lineHeight / 2 + below[n] + gap > y0 &&
+                                centers[n] - lineHeight / 2 - above[n] - gap < y1
+                        }
+                        var edge = if (axis.left || badge) right else this.size.width
+                        orderTags.forEach { tag ->
+                            if (tag.bounds.bottom + gap > y0 && tag.bounds.top - gap < y1)
+                                edge = minOf(edge, tag.bounds.left - gap)
+                        }
+                        edge
+                    }) { barX((range.first + it).toDouble()) }
+            } else emptyList()
             // Place scale text after the badges are laid out so no partial digits peek out at their edges.
             val drawnPriceLabels = mutableSetOf<String>()
             if (showPricePane) for (i in 0..priceIntervals) {
@@ -1804,7 +1842,8 @@ fun TradingChart(
                     val delta = y - centers[index]
                     delta >= -lineHeight - above[index] && delta <= lineHeight + below[index]
                 }
-                if (covered) continue
+                if (covered || !axis.left && extremeMarks.any { it.right > right &&
+                    it.top < y + labelHeight / 2 && it.bottom > y - labelHeight / 2 }) continue
                 val label = axisPrice(scale.price(y, instrument.tickSize))
                 if (!drawnPriceLabels.add(label)) continue
                 val labelX = if (axis.left) (left - textMeasurer.measure(label, labelStyle).size.width - 7.dp.toPx())
@@ -1884,9 +1923,13 @@ fun TradingChart(
                         style = MaterialTheme.typography.labelSmall, color = colors.Muted)
                 }
             }
-            if (hasPineLogs && chrome.onPineInputAnchor == null) {
+            if (hasPineLogs && !logsDismissed.value && !showPineLogs && chrome.onPineInputAnchor == null) {
                 Surface(shape = MaterialTheme.shapes.small, color = colors.Surface, shadowElevation = 3.dp) {
-                    TextButton({ showPineLogs = true }, Modifier.testTag("chart-pine-logs")) { Text("Pine 日志") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton({ showPineLogs = true }, Modifier.testTag("chart-pine-logs")) { Text("Pine 日志") }
+                        ActionIcon(AppIcons.Close, "关闭", "chart-pine-logs-dismiss", Modifier.size(36.dp),
+                            iconSize = 17.dp, tint = colors.Muted) { logsDismissed.value = true }
+                    }
                 }
             }
         }
@@ -1896,7 +1939,9 @@ fun TradingChart(
             DividerLine()
         }
         if (openPerformance != null && showPinePerformance) PinePerformanceDialog(pineConfigs, activePineIds, pineFrame,
-            onEdit = chrome.onEditIndicator, onDismiss = { showPinePerformance = false })
+            onEdit = chrome.onEditIndicator,
+            onLogs = if (hasPineLogs) ({ showPinePerformance = false; showPineLogs = true }) else null,
+            onDismiss = { showPinePerformance = false })
         chrome.pineInputAnchorTitle?.let { title ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("点击图表设置 $title", Modifier.weight(1f).testTag("pine-anchor-prompt"),
@@ -1910,7 +1955,8 @@ fun TradingChart(
                     result.logs.asReversed().asSequence().map { result.title to it }
                 }.take(200).toList().sortedByDescending { it.second.timeMs }
             }
-            TradingFormDialog(onDismissRequest = { showPineLogs = false }, title = { Text("Pine 日志") },
+            val closeLogs = { showPineLogs = false; logsDismissed.value = true }
+            TradingFormDialog(onDismissRequest = closeLogs, title = { Text("Pine 日志") },
                 text = {
                     LazyColumn(Modifier.heightIn(max = 420.dp).testTag("chart-pine-log-entries")) {
                         itemsIndexed(entries) { _, (title, entry) ->
@@ -1920,7 +1966,7 @@ fun TradingChart(
                             }
                         }
                     }
-                }, confirmButton = { DialogActionButton({ showPineLogs = false }) { Text("关闭") } })
+                }, confirmButton = { DialogActionButton(closeLogs, Modifier.testTag("pine-logs-close")) { Text("关闭") } })
         }
         if (chrome.chartStyle == ChartStyle.VOLUME_CANDLES && candles.isNotEmpty() && candles.any { it.volume == null }) {
             Text("部分 K 线没有成交量，按默认宽度显示", Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -2197,6 +2243,7 @@ fun TradingChart(
                                 fold = {
                                     if (solo) maximizePane(null)
                                     if (minimized) foldedIds.remove(id) else foldedIds[id] = true
+                                    onStudyFolds(foldedIds.keys.toSet())
                                     pointAt(null, null)
                                 },
                                 maximize = {
@@ -2205,6 +2252,7 @@ fun TradingChart(
                                 remove = chrome.onIndicatorChanges?.let { change -> {
                                     if (solo) maximizePane(null)
                                     foldedIds.remove(id)
+                                    onStudyFolds(foldedIds.keys.toSet())
                                     change((chrome.allIndicators ?: indicators).filterNot { it.id == id })
                                 } })
                         }

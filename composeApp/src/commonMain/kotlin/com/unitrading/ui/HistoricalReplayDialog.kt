@@ -1620,7 +1620,12 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                         val cellDraft = if (draftSymbol == instrument.symbol) priced(instrument, cellRegular).chart else null
                         val orderSymbol = instrument.replayOrderSymbol
                         Box(cellModifier.testTag("replay-chart-$id").semantics { contentDescription = language.render("回放 ${instrument.symbol} ${frame.label}") }.pointerInput(id) {
-                            awaitPointerEventScope { while (true) { if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) activeChart = id } }
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.type == PointerEventType.Press && event.changes.none { it.isConsumed }) activeChart = id
+                                }
+                            }
                         }) {
                             TradingChart(accountKey = "local-historical-replay-$recordId-$id", instrument = instrument,
                                 quote = price?.let { Quote(it, it, replayEnd) }, candles = shown, timeframe = frame,
@@ -1700,7 +1705,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 Text("日线历史 · 仅显示已完成 K 线", Modifier.align(Alignment.BottomStart).padding(8.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                         }
-                    }, Modifier.weight(1f).fillMaxHeight(), favoriteDrawings = drawings, showFrames = !phone)
+                    }, Modifier.weight(1f).fillMaxHeight(), favoriteDrawings = drawings, showFrames = !phone,
+                        onAltSelect = if (phone || tablet) null else ({ id -> activeChart = id; true }))
                     }
 
                 }

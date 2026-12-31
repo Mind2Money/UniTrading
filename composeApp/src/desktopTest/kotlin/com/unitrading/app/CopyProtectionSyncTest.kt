@@ -235,6 +235,42 @@ class CopyProtectionSyncTest {
         assertTrue(follower.endpoint.frame().clean())
     }
 
+    @Test fun delayedOversizedStopRequestsOneRepairAndDoesNotPreventExit() = runBlocking {
+        var repairs = 0
+        val plugin = object : BrokerPlugin by follower, CopyTradingAccess {
+            override var copyReadiness = CopyReadiness.READY
+            override fun previewCopy(account: String, request: OrderRequest) = follower.preview(request)
+            override suspend fun shrinkCopyProtection(account: String, position: Position, fence: CopyWriteFence): Boolean {
+                assertTrue(fence.allowsSend())
+                assertEquals(100L, position.lotsHundredths)
+                repairs++
+                return true
+            }
+        }
+        val endpoint = CopyEndpoint(plugin, follower, rith, follower.endpoint.queue) { true }
+        val engine = CopyLink(master.endpoint, endpoint, CopyPlan(tdv, rith, CopyFollower(follower.key, rith.symbol)),
+            master.endpoint.frame(), endpoint.frame(), { true }, { notes += it }, { events += it })
+        master.fill(300)
+        repeat(2) { engine.step() }
+        val original = follower.state.value.orders.single()
+        master.fill(100)
+        engine.step()
+        val reduced = follower.state.value
+        val pending = reduced.positions.single().copy(stopLoss = null, stopLossOrderId = null, protectionEditable = false)
+        follower.state.value = reduced.copy(positions = listOf(pending), orders = emptyList())
+        engine.step()
+        assertEquals(0, repairs)
+        follower.state.value = follower.state.value.copy(orders = listOf(original))
+        repeat(5) { engine.step() }
+        assertEquals(1, repairs)
+        plugin.copyReadiness = CopyReadiness(true,
+            listOf(CopyReadiness.Wait("resize", follower.key.account, original.id)))
+        master.fill(0)
+        engine.step()
+        assertTrue(endpoint.frame().clean())
+        assertEquals(1, follower.state.value.executions.count { it.orderId == "liquidate" })
+    }
+
     @Test fun lateOriginalBracketIsNeverSubmittedTwice() = runBlocking {
         val engine = link(session = nativeSession())
         master.fill(100, tp = take)
@@ -249,7 +285,7 @@ class CopyProtectionSyncTest {
         assertEquals(1, follower.sent.size)
     }
 
-    @Test fun manualLeaderCloseWithAmbiguousReceiptWaitsForFillsAndBothExits() = runTest {
+    @Test fun ambiguousCleanupWithLinkedOrderWaitsForFillsAndBothExits() = runTest {
         var writes = 0
         val session = object : AccountSession by follower {
             override suspend fun closePosition(requestId: String, positionId: String): TradeResult {
@@ -266,7 +302,7 @@ class CopyProtectionSyncTest {
                     delay(300)
                     follower.state.value = flat
                 }
-                return TradeResult(true, "cleanup not yet confirmed", outcome = CommandOutcome.UNKNOWN)
+                return TradeResult(true, "cleanup not yet confirmed", "liquidate", CommandOutcome.UNKNOWN)
             }
         }
         val engine = link(session = session)
@@ -312,7 +348,7 @@ class CopyProtectionSyncTest {
         }
     }
 
-    @Test fun sameTdvLoginMclControllerCopiesOnceThenReconcilesAnUnknownClose() = runBlocking {
+    @Test fun sameTdvLoginMclControllerWaitsForReviewAfterUnattributedExit() = runBlocking {
         val spec = tdv.copy(symbol = "MCLH7")
         val a = Sandbox(CopyAccount("tdv", "master"), spec, BrokerEnvironment.REMOTE_DEMO)
         val b = Sandbox(CopyAccount("tdv", "follower"), spec, BrokerEnvironment.REMOTE_DEMO)
@@ -345,9 +381,14 @@ class CopyProtectionSyncTest {
                 ctl.state.first { it.logs.any { s -> "全部成交" in s } }
                 assertNull(b.sent.single().stopLoss)
                 a.fill(0)
-                val view = ctl.state.first { it.logs.any { s -> "继续复制" in s } }
-                assertEquals(CopyRouteMode.READY, view.routes[CopyRouteKey(b.key, spec.symbol)]?.mode)
+                val route = CopyRouteKey(b.key, spec.symbol)
+                val view = ctl.state.first { it.routes[route]?.mode == CopyRouteMode.STOPPED }
+                assertContains(view.routes.getValue(route).note, "来源待核对")
                 assertTrue(group.id in view.active)
+                assertEquals(1, b.sent.size)
+                assertFalse(view.logs.any { "继续复制" in it })
+                ctl.resumeRoute(group.id, route, view)
+                ctl.state.first { it.routes[route]?.mode == CopyRouteMode.READY }
                 a.fill(100, tp = take)
                 b.state.first { it.positions.isNotEmpty() }
                 assertEquals(2, b.sent.size)

@@ -117,10 +117,15 @@ class CommunityPineTest {
         fun ready(tag: String) {
             waitUntil(timeoutMillis=8000) { onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         }
-        onNodeWithTag("indicator-section-community").performClick()
+        onNodeWithTag("indicator-section-mine").assertIsSelected()
+        onNodeWithTag("indicator-section-community").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
         ready("pine-upload")
         onNodeWithTag("pine-upload").performClick()
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodes(hasTestTag("pine-source") and hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+        }
         onNodeWithTag("pine-source").performTextReplacement(script)
+        ready("pine-verify")
         onNodeWithTag("pine-verify").performClick()
         ready("pine-mode-open")
         onNodeWithTag("pine-publish").assertIsNotEnabled()

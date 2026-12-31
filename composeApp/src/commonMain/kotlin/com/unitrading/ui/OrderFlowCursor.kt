@@ -19,10 +19,11 @@ import com.unitrading.chart.cursorSlotX
 import kotlin.math.roundToLong
 
 // Normalized coordinates keep the panels aligned across different axes and DPI settings.
-internal data class FlowPointer(val origin: String, val x: Float, val y: Float, val projectedTime: Long? = null) {
+internal data class FlowPointer(val origin: String, val x: Float, val y: Float, val projectedTime: Long? = null,
+    val draggingLine: Boolean = false) {
     // An off-screen time belongs to neither the first nor the last visible candle.
     fun barIndex(axis: FlowAxis): Int? = if (projectedTime == null) axis.index(x) else null
-    fun plotX(axis: FlowAxis): Float = if (projectedTime != null) x
+    fun plotX(axis: FlowAxis): Float = if (projectedTime != null || draggingLine) x
         else cursorSlotX(axis.x(axis.slot(x)), axis.step, 0f, 1f) ?: x
     fun timeOn(axis: FlowAxis, period: Long, barTime: (Int) -> Long): Long {
         projectedTime?.let { return it }
@@ -72,12 +73,13 @@ internal fun Modifier.flowCrosshair(
     xLabel: ((FlowPointer) -> String)? = null, yLabel: ((Float) -> String)? = null,
 ): Modifier {
     if (cursor == null) return this
+    val lineGesture = if (origin == "price" || origin == "ladder" || origin == "profile") LocalFlowTrades.current.gesture else null
     val c = TradingColors
     val meter = rememberTextMeasurer(cacheSize = 24)
     val font = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 4f)) }
     DisposableEffect(cursor, origin) { onDispose { cursor.clear(origin) } }
-    return pointerInput(cursor, origin, left, right, top, bottom) {
+    return pointerInput(cursor, origin, left, right, top, bottom, lineGesture) {
         val x0 = left.toPx()
         val y0 = top.toPx()
         val end = right.toPx()
@@ -100,7 +102,16 @@ internal fun Modifier.flowCrosshair(
                 if (touch && (event.changes.size > 1 || (pos - start).getDistance() > viewConfiguration.touchSlop)) {
                     panning = true
                 }
-                if (event.type == PointerEventType.Exit || (touch && p.changedToUpIgnoreConsumed())) {
+                // The line handler runs inside the plot in Initial. Read its tick-rounded
+                // preview in Final, after it has accounted for any label-to-line offset.
+                val line = if (lineGesture != null && p.type == PointerType.Mouse && p.pressed) {
+                    awaitPointerEvent(PointerEventPass.Final)
+                    lineGesture.drag
+                } else null
+                if (line != null && w > 0 && h > 0) {
+                    cursor.point = FlowPointer(origin, ((pos.x - x0) / w).coerceIn(0f, 1f),
+                        (line.scale.y(line.price) / h).coerceIn(0f, 1f), draggingLine = true)
+                } else if (event.type == PointerEventType.Exit || (touch && p.changedToUpIgnoreConsumed())) {
                     cursor.clear(origin)
                 } else if (w <= 0f || h <= 0f || pos.x !in x0..(x0 + w) || pos.y !in y0..(y0 + h) ||
                     (touch && panning)) {

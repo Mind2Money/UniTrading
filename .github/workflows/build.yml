@@ -26,11 +26,11 @@ env:
   MOBILE_192_VERIFICATION: >-
     ${{ github.repository == 'Mind2Money/UniTrading' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'for v1.9.2 mobile verification') }}
   MAIN_VERSIONED_RELEASE: >-
-    ${{ github.event_name == 'push' && github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0')))) }}
+    ${{ github.event_name == 'push' && github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.1')))) }}
   RELEASE_200_CHECKS: >-
-    ${{ startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58) && github.repository == 'Mind2Money/UniTrading') || github.repository == 'Mind2Money/UniTrading' && github.event_name == 'push' && ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-')) || (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0')))) || github.ref == 'refs/tags/v2.0.0' || (github.ref == 'refs/tags/v2.1.0' || github.ref == 'refs/tags/v2.2.0')) }}
+    ${{ startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || startsWith(github.ref, 'refs/heads/verify/release-2.2.1-') || (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58 || github.event.pull_request.number == 60) && github.repository == 'Mind2Money/UniTrading') || github.repository == 'Mind2Money/UniTrading' && github.event_name == 'push' && ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || startsWith(github.ref, 'refs/heads/verify/release-2.2.1-')) || (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.1')))) || github.ref == 'refs/tags/v2.0.0' || (github.ref == 'refs/tags/v2.1.0' || github.ref == 'refs/tags/v2.2.0' || github.ref == 'refs/tags/v2.2.1')) }}
   BUNDLE_REPLAY_DATA: >-
-    ${{ startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58) && github.repository == 'Mind2Money/UniTrading') || github.repository == 'Mind2Money/UniTrading' && ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-')) || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, 'for v1.9.2 mobile verification') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0'))))))) }}
+    ${{ startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || startsWith(github.ref, 'refs/heads/verify/release-2.2.1-') || (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58 || github.event.pull_request.number == 60) && github.repository == 'Mind2Money/UniTrading') || github.repository == 'Mind2Money/UniTrading' && ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || startsWith(github.ref, 'refs/heads/verify/release-2.2.1-')) || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, 'for v1.9.2 mobile verification') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.1'))))))) }}
   ANDROID_191_REFRESH: ${{ github.event_name == 'push' && github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish UniTrading v1.9.1 Android refresh') }}
 
 jobs:
@@ -232,7 +232,7 @@ jobs:
             "$build_tools/apksigner" "${args[@]}" --out "$signed" "$unsigned"
             verification="$("$build_tools/apksigner" verify --print-certs "$signed")"
             printf '%s\n' "$verification" | grep -i 'SHA-256'
-            if [ "$IS_184_REPLACEMENT" = 'true' ] || [ "$ANDROID_191_REFRESH" = 'true' ] || [ "$MOBILE_192_VERIFICATION" = 'true' ] || [ "$MAIN_VERSIONED_RELEASE" = 'true' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.2' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.3' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.4' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.5' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.6' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.7' ] || [ "$GITHUB_REF" = 'refs/tags/v2.0.0' ] || [ "$GITHUB_REF" = 'refs/tags/v2.1.0' ] || [ "$GITHUB_REF" = 'refs/tags/v2.2.0' ]; then
+            if [ "$IS_184_REPLACEMENT" = 'true' ] || [ "$ANDROID_191_REFRESH" = 'true' ] || [ "$MOBILE_192_VERIFICATION" = 'true' ] || [ "$MAIN_VERSIONED_RELEASE" = 'true' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.2' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.3' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.4' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.5' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.6' ] || [ "$GITHUB_REF" = 'refs/tags/v1.9.7' ] || [ "$GITHUB_REF" = 'refs/tags/v2.0.0' ] || [ "$GITHUB_REF" = 'refs/tags/v2.1.0' ] || [ "$GITHUB_REF" = 'refs/tags/v2.2.0' ] || [ "$GITHUB_REF" = 'refs/tags/v2.2.1' ]; then
               if ! printf '%s\n' "$verification" | grep -iF 'certificate SHA-256 digest: 4a917098769ddad03b449cee55a7a27bff92bb77ada578163dea229b4861d376' >/dev/null; then
                 echo '::error::APK 签名证书与现有发布包不一致'
                 exit 1
@@ -293,11 +293,11 @@ jobs:
   build-windows:
     name: Windows 桌面包
     if: >-
-      (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58) && github.repository == 'Mind2Money/UniTrading') ||
+      (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58 || github.event.pull_request.number == 60) && github.repository == 'Mind2Money/UniTrading') ||
       github.event_name == 'push' &&
-      ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-')) ||
+      ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || startsWith(github.ref, 'refs/heads/verify/release-2.2.1-')) ||
        startsWith(github.ref, 'refs/tags/v') ||
-       (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') || startsWith(github.event.head_commit.message, 'chore: release v1.8.5') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0')))))))))
+       (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') || startsWith(github.event.head_commit.message, 'chore: release v1.8.5') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.1')))))))))
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -352,6 +352,32 @@ jobs:
           .\gradlew.bat :composeApp:desktopTest --tests 'com.unitrading.DesktopDeltaTest.verifyNativePackage*'
           if ($LASTEXITCODE -ne 0) { throw 'Windows update preflight failed' }
 
+      - name: Launch the packaged Windows app with an empty profile
+        if: env.RELEASE_200_CHECKS == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'composeApp/build/compose/binaries/main/app/UniTrading/UniTrading.exe').Path
+          $env:UNITRADING_DATA_DIR = Join-Path $env:RUNNER_TEMP 'activation-profile'
+          $app = Start-Process -FilePath $exe -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(75)
+            do {
+              Start-Sleep -Seconds 1
+              $window = Get-Process -Name UniTrading -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq $exe -and $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*UniTrading*' } |
+                Select-Object -First 1
+            } until ($window -or (Get-Date) -gt $deadline)
+            if (!$window) { throw 'Packaged Windows app did not open a window' }
+            Start-Sleep -Seconds 10
+            $window.Refresh()
+            if ($window.HasExited -or !$window.Responding -or !$window.MainWindowHandle) { throw 'Window exited or stopped responding' }
+            Write-Host 'PASS Windows packaged app startup'
+          } finally {
+            Get-Process -Name UniTrading -ErrorAction SilentlyContinue |
+              Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Check activation, order tickets, community and chart preferences
         if: env.RELEASE_200_CHECKS == 'true' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/verify/'))
         run: >-
@@ -377,11 +403,11 @@ jobs:
   build-macos:
     name: macOS 桌面包 ${{ matrix.arch }}
     if: >-
-      (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58) && github.repository == 'Mind2Money/UniTrading') ||
+      (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58 || github.event.pull_request.number == 60) && github.repository == 'Mind2Money/UniTrading') ||
       github.event_name == 'push' &&
-      ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-')) ||
+      ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || startsWith(github.ref, 'refs/heads/verify/release-2.2.1-')) ||
        startsWith(github.ref, 'refs/tags/v') ||
-       (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') || startsWith(github.event.head_commit.message, 'chore: release v1.8.5') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0')))))))))
+       (github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Prepare UniTrading v1.8.0 release') || startsWith(github.event.head_commit.message, 'Merge system proxy support for v1.8.1') || (github.repository == 'Mind2Money/UniTrading' && (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') || startsWith(github.event.head_commit.message, 'chore: release v1.8.5') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.1')))))))))
     strategy:
       fail-fast: false
       matrix:
@@ -460,6 +486,29 @@ jobs:
           python3 scripts/desktop-update-index.py "$UT_NATIVE_UPDATE_ZIP"
           ./gradlew :composeApp:desktopTest --tests 'com.unitrading.DesktopDeltaTest.verifyNativePackage*'
 
+      - name: Launch the packaged macOS app with an empty profile
+        if: env.RELEASE_200_CHECKS == 'true'
+        run: |
+          set -euo pipefail
+          export UNITRADING_DATA_DIR="$RUNNER_TEMP/activation-profile"
+          composeApp/build/compose/binaries/main/app/UniTrading.app/Contents/MacOS/UniTrading &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
+          swift - "$app_pid" <<'SWIFT'
+          import AppKit
+          let pid = pid_t(CommandLine.arguments[1])!
+          let deadline = Date().addingTimeInterval(75)
+          func ready() -> Bool {
+              guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+              return app.isFinishedLaunching && !app.isTerminated && app.bundleIdentifier == "com.unitrading.desktop"
+          }
+          while !ready() && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.5)) }
+          precondition(ready(), "Packaged macOS app did not finish launching")
+          RunLoop.current.run(until: Date().addingTimeInterval(10))
+          precondition(ready(), "Packaged macOS app exited during startup")
+          print("PASS macOS packaged app startup")
+          SWIFT
+
       - name: Check activation, order tickets, community and chart preferences
         if: env.RELEASE_200_CHECKS == 'true' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/verify/'))
         run: >-
@@ -485,13 +534,13 @@ jobs:
   build-ios:
     name: iOS unsigned IPA
     if: >-
-      (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58) && github.repository == 'Mind2Money/UniTrading') ||
+      (github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58 || github.event.pull_request.number == 60) && github.repository == 'Mind2Money/UniTrading') ||
       github.event_name == 'push' &&
-      ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-')) ||
+      ((startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || startsWith(github.ref, 'refs/heads/verify/release-2.2.1-')) ||
        github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v1.7.0' ||
        startsWith(github.ref, 'refs/tags/v'))
     # Keep the app and simulator on the same Xcode image, separate from the desktop build.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 100
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -549,7 +598,7 @@ jobs:
           path: dist/*-ios-unsigned.ipa
           if-no-files-found: error
 
-      # On PRs #54 and #58 the simulator runs in parallel in cache-ios-verification.yml.
+      # On PRs #54, #58 and #60 the simulator runs in parallel in cache-ios-verification.yml.
       - name: Check iOS startup and login window on the simulator
         if: env.MOBILE_192_VERIFICATION == 'true' || (env.RELEASE_200_CHECKS == 'true' && startsWith(github.ref, 'refs/heads/verify/'))
         env:
@@ -567,9 +616,9 @@ jobs:
     name: Verify standard APK activation and cold relaunch
     needs: [build-android, sign-android]
     if: >-
-      !cancelled() && (github.repository == 'Mind2Money/UniTrading' || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-')) &&
-      needs.build-android.result == 'success' && (needs.build-android.outputs.version_name == '2.0.0' || needs.build-android.outputs.version_name == '2.1.0' || needs.build-android.outputs.version_name == '2.2.0') &&
-      ((github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58) && github.repository == 'Mind2Money/UniTrading') || (startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-')) || needs.sign-android.result == 'success')
+      !cancelled() && (github.repository == 'Mind2Money/UniTrading' || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || startsWith(github.ref, 'refs/heads/verify/release-2.2.1-')) &&
+      needs.build-android.result == 'success' && (needs.build-android.outputs.version_name == '2.0.0' || needs.build-android.outputs.version_name == '2.1.0' || needs.build-android.outputs.version_name == '2.2.0' || needs.build-android.outputs.version_name == '2.2.1') &&
+      ((github.event_name == 'pull_request' && (github.event.pull_request.number == 54 || github.event.pull_request.number == 58 || github.event.pull_request.number == 60) && github.repository == 'Mind2Money/UniTrading') || (startsWith(github.ref, 'refs/heads/verify/release-2.0.0') || startsWith(github.ref, 'refs/heads/verify/release-2.2.0-') || startsWith(github.ref, 'refs/heads/verify/release-2.2.1-')) || needs.sign-android.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -591,7 +640,7 @@ jobs:
         run: |
           set -euo pipefail
           bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_REF" == refs/heads/verify/release-2.0.0* || "$GITHUB_REF" == refs/heads/verify/release-2.2.0-* ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_REF" == refs/heads/verify/release-2.0.0* || "$GITHUB_REF" == refs/heads/verify/release-2.2.0-* || "$GITHUB_REF" == refs/heads/verify/release-2.2.1-* ]]; then
             keytool -genkeypair -keystore "$RUNNER_TEMP/emu.jks" -alias emulator -keyalg RSA -keysize 2048 -validity 2 -dname CN=Test -storepass android -keypass android
             "$bt/apksigner" sign --ks "$RUNNER_TEMP/emu.jks" --ks-pass pass:android --out verify.apk check-apk/*-unsigned.apk
           else
@@ -603,6 +652,7 @@ jobs:
             2.0.0) expected_code=34 ;;
             2.1.0) expected_code=35 ;;
             2.2.0) expected_code=36 ;;
+            2.2.1) expected_code=37 ;;
             *) exit 1 ;;
           esac
           grep -F "package: name='com.unitrading.demo' versionCode='$expected_code' versionName='$VERSION_NAME'" package.txt
@@ -628,12 +678,12 @@ jobs:
     if: >-
       !cancelled() && needs.build-android.result == 'success' && needs.sign-android.result == 'success' &&
       needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-ios.result == 'success' &&
-      ((needs.build-android.outputs.version_name != '2.0.0' && needs.build-android.outputs.version_name != '2.1.0' && needs.build-android.outputs.version_name != '2.2.0') || needs.android-activation.result == 'success') &&
+      ((needs.build-android.outputs.version_name != '2.0.0' && needs.build-android.outputs.version_name != '2.1.0' && needs.build-android.outputs.version_name != '2.2.0' && needs.build-android.outputs.version_name != '2.2.1') || needs.android-activation.result == 'success') &&
       github.event_name == 'push' &&
       (startsWith(github.ref, 'refs/tags/v') ||
        (github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' &&
         (startsWith(github.event.head_commit.message, 'Publish UniTrading v1.8.4 replacement') ||
-         startsWith(github.event.head_commit.message, 'chore: release v1.8.5') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0')))))))
+         startsWith(github.event.head_commit.message, 'chore: release v1.8.5') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') || startsWith(github.event.head_commit.message, 'chore: release v1.9.4') || startsWith(github.event.head_commit.message, 'chore: release v1.9.5') || startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.1')))))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -676,12 +726,12 @@ jobs:
           VERSION_NAME: ${{ needs.build-android.outputs.version_name }}
         run: |
           set -euo pipefail
-          if [ "$TAG" = "v1.8.4" ] || [ "$TAG" = "v1.8.5" ] || [ "$TAG" = "v1.9.1" ] || [ "$TAG" = "v1.9.2" ] || [ "$TAG" = "v1.9.3" ] || [ "$TAG" = "v1.9.4" ] || [ "$TAG" = "v1.9.5" ] || [ "$TAG" = "v1.9.6" ] || [ "$TAG" = "v1.9.7" ] || [ "$TAG" = "v2.0.0" ] || [ "$TAG" = "v2.1.0" ] || [ "$TAG" = "v2.2.0" ]; then
+          if [ "$TAG" = "v1.8.4" ] || [ "$TAG" = "v1.8.5" ] || [ "$TAG" = "v1.9.1" ] || [ "$TAG" = "v1.9.2" ] || [ "$TAG" = "v1.9.3" ] || [ "$TAG" = "v1.9.4" ] || [ "$TAG" = "v1.9.5" ] || [ "$TAG" = "v1.9.6" ] || [ "$TAG" = "v1.9.7" ] || [ "$TAG" = "v2.0.0" ] || [ "$TAG" = "v2.1.0" ] || [ "$TAG" = "v2.2.0" ] || [ "$TAG" = "v2.2.1" ]; then
             python3 scripts/release-notes.py "$TAG" > release-notes.md
           else
             python3 scripts/release-notes.py "$TAG" --commits > release-notes.md
           fi
-          if [ "$MAIN_VERSIONED_RELEASE" = 'true' ] || [ "$TAG" = 'v1.9.3' ] || [ "$TAG" = 'v1.9.4' ] || [ "$TAG" = 'v1.9.5' ] || [ "$TAG" = 'v1.9.6' ] || [ "$TAG" = 'v1.9.7' ] || [ "$TAG" = 'v2.0.0' ] || [ "$TAG" = 'v2.1.0' ] || [ "$TAG" = 'v2.2.0' ]; then
+          if [ "$MAIN_VERSIONED_RELEASE" = 'true' ] || [ "$TAG" = 'v1.9.3' ] || [ "$TAG" = 'v1.9.4' ] || [ "$TAG" = 'v1.9.5' ] || [ "$TAG" = 'v1.9.6' ] || [ "$TAG" = 'v1.9.7' ] || [ "$TAG" = 'v2.0.0' ] || [ "$TAG" = 'v2.1.0' ] || [ "$TAG" = 'v2.2.0' ] || [ "$TAG" = 'v2.2.1' ]; then
             test "$TAG" = "v$VERSION_NAME"
             if [ "$MAIN_VERSIONED_RELEASE" = 'true' ]; then
               case "$COMMIT_TITLE" in
@@ -693,15 +743,16 @@ jobs:
                 "chore: release v2.0.0"*) test "$TAG" = 'v2.0.0' ;;
                 "chore: release v2.1.0"*) test "$TAG" = 'v2.1.0' ;;
                 "chore: release v2.2.0"*) test "$TAG" = 'v2.2.0' ;;
+                "chore: release v2.2.1"*) test "$TAG" = 'v2.2.1' ;;
                 *) exit 1 ;;
               esac
             fi
             assets=("dist/${APK_NAME}.apk"
                     "dist/UniTrading-${VERSION_NAME}-windows-x64.zip" "dist/UniTrading-${VERSION_NAME}-macos-arm64.zip"
                     "dist/UniTrading-${VERSION_NAME}-ios-unsigned.ipa")
-            if [ "$TAG" = 'v2.0.0' ] || [ "$TAG" = 'v2.1.0' ] || [ "$TAG" = 'v2.2.0' ]; then
+            if [ "$TAG" = 'v2.0.0' ] || [ "$TAG" = 'v2.1.0' ] || [ "$TAG" = 'v2.2.0' ] || [ "$TAG" = 'v2.2.1' ]; then
               platforms=(windows-x64 macos-arm64)
-              if [ "$TAG" = 'v2.2.0' ]; then
+              if [ "$TAG" = 'v2.2.0' ] || [ "$TAG" = 'v2.2.1' ]; then
                 assets+=("dist/UniTrading-${VERSION_NAME}-macos-x64.zip")
                 platforms+=(macos-x64)
               fi
@@ -807,7 +858,7 @@ jobs:
           (startsWith(github.event.head_commit.message, 'chore: release v1.9.3') ||
            startsWith(github.event.head_commit.message, 'chore: release v1.9.4') ||
            startsWith(github.event.head_commit.message, 'chore: release v1.9.5') ||
-           startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0'))))))) ||
+           startsWith(github.event.head_commit.message, 'chore: release v1.9.6') || (startsWith(github.event.head_commit.message, 'chore: release v1.9.7') || startsWith(github.event.head_commit.message, 'chore: release v2.0.0') || (startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.1'))))))) ||
        (github.repository == 'Mind2Money/UniTrading' && github.ref == 'refs/heads/main' &&
         github.event.before == '126e3af51a32b159aa202e6d500949350c507d3a' &&
         startsWith(github.event.head_commit.message, 'fix: fetch release tags for Discord v1.9.6') &&
@@ -843,12 +894,12 @@ jobs:
   notify-telegram:
     name: Telegram 通知
     needs: [build-android, sign-android, release]
-    # v1.9.6, v1.9.7, v2.1.0 and v2.2.0 are announced only on Discord after all release assets are available.
+    # v1.9.6, v1.9.7, v2.1.0, v2.2.0 and v2.2.1 are announced only on Discord after all release assets are available.
     if: >-
       !cancelled() && github.event_name == 'push' &&
       (needs.build-android.outputs.version_name != '2.0.0' || needs.release.result == 'success') &&
-      github.ref != 'refs/tags/v2.1.0' && github.ref != 'refs/tags/v2.2.0' &&
-      !(startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0')) &&
+      github.ref != 'refs/tags/v2.1.0' && github.ref != 'refs/tags/v2.2.0' && github.ref != 'refs/tags/v2.2.1' &&
+      !(startsWith(github.event.head_commit.message, 'chore: release v2.1.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.0') || startsWith(github.event.head_commit.message, 'chore: release v2.2.1')) &&
       github.ref != 'refs/tags/v1.9.6' &&
       !startsWith(github.event.head_commit.message, 'chore: release v1.9.6') &&
       needs.build-android.outputs.version_name != '1.9.6' &&

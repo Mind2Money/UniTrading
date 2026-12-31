@@ -32,6 +32,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -66,6 +67,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Only set inside a split. The source belongs to this workspace, never a different tab. */
+internal val LocalSplitDrawingSource = androidx.compose.runtime.compositionLocalOf<ChartDrawings?> { null }
+
 /** The bridge between [ChartDrawings] and one chart's current geometry. */
 internal class DrawingLayer(val controller: ChartDrawings) {
     /** Replaced on every recomposition of the chart, so input always sees the current scale. */
@@ -84,7 +88,9 @@ internal class DrawingLayer(val controller: ChartDrawings) {
         this.indicatorValuesAt = indicatorValuesAt
     }
 
-    private val placing: Boolean get() = controller.tool != null || controller.zooming
+    var splitSource: ChartDrawings? = null
+    private val placing: Boolean get() = controller.tool != null || controller.zooming ||
+        splitSource?.transferableTool != null
     val showsCrosshair: Boolean get() = placing || controller.cursor == ChartCursor.CROSS || controller.cursor == ChartCursor.DOT
     val showsCrosshairLines: Boolean get() = placing || controller.cursor == ChartCursor.CROSS
 
@@ -98,7 +104,7 @@ internal class DrawingLayer(val controller: ChartDrawings) {
 
     /** Which pointer shape the chart shows; null leaves it to the order lines. */
     val cursor: PointerIcon? get() = when {
-        controller.tool != null || controller.zooming || controller.pasting.isNotEmpty() || controller.cursor == ChartCursor.DEMONSTRATION -> PointerIcon.Crosshair
+        placing || controller.pasting.isNotEmpty() || controller.cursor == ChartCursor.DEMONSTRATION -> PointerIcon.Crosshair
         controller.cursor == ChartCursor.ERASER -> if (controller.hoveredId != null) PointerIcon.Hand else PointerIcon.Crosshair
         controller.overCaption -> PointerIcon.Text
         controller.pointerShape != null && !controller.lockDrawings -> controller.pointerShape?.let(::drawingPointer)
@@ -127,6 +133,7 @@ internal fun rememberDrawingLayer(
 ): DrawingLayer {
     DisposableEffect(symbol) { controller.bind(symbol); onDispose { } }
     val layer = remember(controller) { DrawingLayer(controller) }
+    layer.splitSource = LocalSplitDrawingSource.current?.takeUnless { it === controller }
     val density = LocalDensity.current.density
     val measurer = rememberTextMeasurer(cacheSize = 512)
     val images = controller.images
@@ -202,6 +209,10 @@ internal fun Modifier.drawingInput(layer: DrawingLayer, tablet: Boolean = false)
                                     if (controller.openMenuAt(change.position, ctx, layer.orderLineAt)) event.changes.forEach { it.consume() }
                                     continue
                                 }
+                                // Only a primary press in the plot can claim the tool. Menus,
+                                // price axes and consumed gestures (e.g. Alt-click) leave it armed.
+                                if ((touch || event.buttons.isPrimaryPressed) && ctx.coords.plot.contains(change.position))
+                                    layer.splitSource?.let(controller::acceptToolFrom)
                                 val placing = controller.tool != null || controller.zooming || controller.pasting.isNotEmpty()
                                 taken = controller.pointerDown(info(true), ctx, layer.indicatorValues(change.position.x), layer.orderLineAt)
                                 if (taken) event.changes.forEach { it.consume() }

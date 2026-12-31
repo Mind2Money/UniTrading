@@ -126,10 +126,11 @@ internal class Sandbox(val key: CopyAccount, val spec: Instrument, env: BrokerEn
         return TradeResult(true,"")
     }
     var afterClose: () -> Unit = {}
+    var closeOrderId: String? = null
     override suspend fun closePosition(requestId: String, positionId: String): TradeResult {
         fill(0, "liquidate", symbol = state.value.positions.single { it.id == positionId }.symbol)
         afterClose()
-        return TradeResult(true, "")
+        return TradeResult(true, "", closeOrderId)
     }
     override suspend fun cancelOrder(requestId: String, orderId: String): TradeResult {
         state.value = state.value.copy(orders = state.value.orders.filterNot { it.id == orderId })
@@ -450,10 +451,32 @@ class CopyEngineTest {
         }
     }
 
+    @Test fun explicitFlattenDefaultsToEnabledAccountsAndPausedOptInIsOneTime() = runBlocking {
+        withTwoFollowers { ctrl, g, c ->
+            ctrl.setFollowerPaused(g.id, to, true)
+            ctrl.state.first { it.paused(to) }
+            b.fill(100, "website", symbol = "ESH27")
+            b.fill(100, "website")
+            a.fill(100)
+            c.state.first { it.positions.isNotEmpty() }
+            val paused = b.state.value
+            ctrl.flatten(g.id, true)
+            ctrl.state.first { it.logs.any { row -> "整组核对" in row } }
+            assertEquals(paused, b.state.value)
+            assertTrue(a.state.value.positions.isEmpty() && c.state.value.positions.isEmpty())
+            val shown = ctrl.state.first { it.books[to]?.rows?.size == 2 }
+            val targets = g.members().associateWith { shown.reviewSymbols(it) }
+            ctrl.flatten(g.id, true, targets, shown.books, includePaused = true)
+            b.state.first { it.positions.singleOrNull()?.symbol == "ESH27" }
+            assertTrue(ctrl.state.value.paused(to))
+        }
+    }
+
     @Test fun groupPauseKeepsFollowerOrdersAndRestartChecksOnlyParticipatingFollowers() = runBlocking {
         withTwoFollowers { ctrl, g, c ->
-            // An order on a running account now triggers its own pause. Put
-            // the other account's working entry in place during the group pause.
+            // Only an explicit pause opts out of automatic independent exits.
+            ctrl.setFollowerPaused(g.id, to, true)
+            ctrl.state.first { it.paused(to) }
             b.rest(b.price - rith.tickSize)
             val first = b.state.value
             ctrl.state.first { it.paused(to) }
@@ -528,6 +551,7 @@ class CopyEngineTest {
         withTwoFollowers { ctrl, g, c ->
             b.rest(b.price - rith.tickSize)
             val working = b.state.value
+            ctrl.setFollowerPaused(g.id, to, true)
             ctrl.state.first { it.paused(to) }
             ctrl.expectResumeBlocked(g.id)
             assertEquals(working, b.state.value)
@@ -858,14 +882,57 @@ class CopyEngineTest {
     }
 
     @Test fun fillRoundTripNoDuplicateOrReverse() = runBlocking {
-        val engine = link(rule = same.copy(size = CopySize.RATIO, value = 0.5))
-        for ((size, expected) in listOf(100L to 0L, 200L to 100L, 400L to 200L, 300L to 100L, 0L to 0L,
-            -200L to -100L, 200L to 100L, 0L to 0L)) {
+        val engine = link(rule = same.copy(size = CopySize.RATIO, value = 1.5))
+        for ((size, expected) in listOf(100L to 100L, 200L to 300L, 400L to 600L, 300L to 400L, 0L to 0L,
+            -200L to -300L, 200L to 300L, 0L to 0L)) {
             a.fill(size)
             repeat(5) { engine.step() }
             assertEquals(expected, b.net)
         }
-        assertEquals(5, b.sent.size)
+        assertEquals(6, b.sent.size)
+    }
+
+    @Test fun externalSurplusKeepsScaledTargetOnBothSidesAndAlertsOnBadEvidence() = runBlocking {
+        val engine = link(rule = same.copy(size = CopySize.RATIO, value = 1.5))
+        for (direction in listOf(1L, -1L)) {
+            a.fill(200L * direction)
+            repeat(2) { engine.step() }
+            assertEquals(300L * direction, b.net)
+            val count = b.sent.size
+            b.fill(400L * direction, "third-party")
+            val complete = b.state.value
+            b.state.value = complete.copy(holdingsComplete = false)
+            engine.step()
+            assertEquals(count, b.sent.size)
+            b.state.value = complete
+            repeat(6) { engine.step() }
+            assertEquals(count + 1, b.sent.size)
+            assertEquals(100L, b.sent.last().lotsHundredths)
+            assertEquals(-direction, b.sent.last().side.direction)
+            assertEquals(300L * direction, b.net)
+            a.fill(0)
+            repeat(2) { engine.step() }
+            assertEquals(0L, b.net)
+        }
+        assertTrue(a.probes.isEmpty() && b.probes.isEmpty())
+    }
+
+    @Test fun partialWebsiteAddTrimsOnlyFilledExcessWhileEntryRemainsWorking() = runBlocking {
+        val engine = link()
+        a.fill(200)
+        repeat(2) { engine.step() }
+        b.fill(300, "website")
+        val external = PendingOrder("website", OrderRequest(rith.symbol, Side.BUY, OrderKind.LIMIT, 200, b.price),
+            0, filledLotsHundredths = 100)
+        b.state.value = b.state.value.let { it.copy(orders = it.orders + external) }
+        repeat(3) { engine.step() }
+        assertEquals(200L, b.net)
+        assertEquals(external, b.endpoint.frame().entries.single())
+        b.fill(300, "website")
+        repeat(3) { engine.step() }
+        assertEquals(200L, b.net)
+        assertEquals(listOf(200L, 100L, 100L), b.sent.map { it.lotsHundredths })
+        assertTrue(b.endpoint.frame().entries.isEmpty())
     }
 
     @Test fun changedMasterAtSubmissionFence() = runBlocking {
@@ -907,7 +974,9 @@ class CopyEngineTest {
         engine.step()
         assertEquals(b.price - 100, b.state.value.positions.single().stopLoss)
         b.fill(0, "protect")
-        assertFails { engine.step() }
+        repeat(4) { engine.step() }
+        assertTrue(engine.waitingForNextEntry)
+        assertEquals(0L, b.net)
         assertEquals(1, b.sent.size)
     }
 

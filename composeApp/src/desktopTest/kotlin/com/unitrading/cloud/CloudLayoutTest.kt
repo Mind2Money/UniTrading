@@ -79,6 +79,43 @@ class CloudLayoutTest {
         assertEquals(JsonPrimitive(169),reloaded.document(views)["count"])
     }
 
+    @Test fun transplantKeepsSplitModesStudiesAndTheirOwnOrderFlowTools() {
+        fun indicators(id: String) = "chart-" + "orderflow-$id-$id".encodeToByteArray().joinToString("") {
+            (it.toInt() and 255).toString(16).padStart(2, '0')
+        } + "-indicators-v1.json"
+        val source = mapOf(CloudArchive.PREF to """{
+            "selectedWorkspace":"c1","extraCharts":[{"id":"c1","symbols":{"demo":"NQ"},"timeframeSeconds":60}],
+            "workspaceCells":[{"id":"c1s1","timeframeSeconds":60},{"id":"c1s2","timeframeSeconds":60}],
+            "orderFlowWorkspaces":["c1","c3"],"workspaceLayouts":{"c1":"THREE_COLUMNS"},
+            "chartStudyPanes":{"c1s1":{"fractions":{"rsi":0.23},"folded":["rsi"]}},
+            "chartOrderFlows":{"c1":{"product":"NQ","settings":{"tab":"BUBBLES","minimum":65}},
+                "c1s2":{"product":"NQ","settings":{"tab":"FOOTPRINT"}}}
+        }""", indicators("c1s2") to """{"indicators":[]}""", indicators("c3") to "{}")
+        val packed = CloudArchive(0, source).transplant("c1","main",emptyMap(),false)
+        assertWindowsMatch(packed, Tab.transplant(source.bytes(),emptyMap(),"main"))
+        assertTrue(indicators("split2") in packed && indicators("c3") !in packed)
+        val local = mapOf(CloudArchive.PREF to """{
+            "lastSymbols":{"demo":"ES"},"orderFlowWorkspaces":["main"],
+            "chartOrderFlows":{"main":{"product":"ES","settings":{"minimum":9}}}
+        }""", indicators("main") to "{}")
+        val installed = CloudArchive(0, packed).appendTab(local,"main","c2")
+        assertWindowsMatch(installed,Tab.append(packed.bytes(),local.bytes(),"c2"))
+        val prefs = installed.document(CloudArchive.PREF)
+        assertEquals(Json.parseToJsonElement("""["main","c2"]"""), prefs["orderFlowWorkspaces"])
+        assertEquals(Json.parseToJsonElement("""{"c2s1":{"fractions":{"rsi":0.23},"folded":["rsi"]}}"""), prefs["chartStudyPanes"])
+        val flows = prefs.getValue("chartOrderFlows").jsonObject
+        assertEquals(setOf("main","c2","c2s2"), flows.keys)
+        assertEquals(local.document(CloudArchive.PREF)["chartOrderFlows"]!!.jsonObject["main"], flows["main"])
+        assertEquals(source.document(CloudArchive.PREF)["chartOrderFlows"]!!.jsonObject["c1s2"], flows["c2s2"])
+        assertEquals(source[indicators("c1s2")], installed[indicators("c2s2")])
+        assertEquals("{}",installed[indicators("main")])
+        val clear = sample.transplant("main","c2",installed,false)
+        assertWindowsMatch(clear, Tab.transplant(files.bytes(),installed.bytes(),"c2"))
+        assertEquals(Json.parseToJsonElement("""["main"]"""), clear.document(CloudArchive.PREF)["orderFlowWorkspaces"])
+        assertEquals(setOf("main"), clear.document(CloudArchive.PREF)["chartOrderFlows"]!!.jsonObject.keys)
+        assertTrue(indicators("c2s2") !in clear)
+    }
+
     @Test fun restoringMainKeepsLegacySiblingsAndIgnoresUnusableViews() {
         val local = mapOf(CloudArchive.PREF to """{
             "extraCharts":[{"id":"c1","timeframeSeconds":60},{"id":"c2","timeframeSeconds":300}],

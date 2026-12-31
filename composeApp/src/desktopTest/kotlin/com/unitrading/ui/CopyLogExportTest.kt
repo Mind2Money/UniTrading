@@ -51,11 +51,12 @@ class CopyLogExportTest {
         val dir = Files.createTempDirectory("copy-ui").toFile()
         val file = dir.resolve("out.csv")
         var events = emptyList<String>()
+        var loading by mutableStateOf(true)
         val opened = AtomicInteger()
         try {
             setContent {
                 CompositionLocalProvider(LocalLanguage provides UiLanguage.ENGLISH) {
-                    DesktopCopyExportRow({ events }) {
+                    DesktopCopyExportRow({ events }, loading = loading) {
                         check(EventQueue.isDispatchThread())
                         if (opened.incrementAndGet() == 1) null else file
                     }
@@ -67,6 +68,10 @@ class CopyLogExportTest {
                 waitUntil(timeoutMillis = 10000) { opened.get() == expected && isEnabled().matches(row.fetchSemanticsNode()) }
             }
             onNodeWithText("Export copy trading log").assertExists()
+            onNodeWithText("Loading history…").assertExists()
+            row.assertIsNotEnabled()
+            runOnIdle { loading = false }
+            row.assertIsEnabled()
             clickAndWait(0)
             onNodeWithText("No copy trading activity to export").assertExists()
             runOnIdle { events = listOf("12-26 10:00:00  已保存 · 组1") }

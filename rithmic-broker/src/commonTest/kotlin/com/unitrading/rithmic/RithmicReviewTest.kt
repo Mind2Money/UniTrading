@@ -75,7 +75,7 @@ class RithmicReviewTest {
         assertEquals(listOf(wrong.timeMs), saved().conflicts)
         assertTrue(disk.values.values.none { "2823650" in it })
         assertTrue(cache.read(key, clock).isEmpty())
-        assertEquals(1, b.reviewStatus.value.single().conflicts)
+        assertEquals(1, b.reviewStatus.value.single { it.timeframe == frame }.conflicts)
         server.replayOverride = { reply(it) }
         tick(7_000)
         val last = checks().last()
@@ -83,7 +83,7 @@ class RithmicReviewTest {
         assertEquals((wrong.timeMs + step) / 1_000, last.long(Rf.FINISH_INDEX))
         assertEquals(native, saved().rows)
         assertEquals(native, b.history(symbol, frame))
-        assertEquals(1, b.reviewStatus.value.single().repaired)
+        assertEquals(1, b.reviewStatus.value.single { it.timeframe == frame }.repaired)
         close(b)
     }
 
@@ -159,7 +159,8 @@ class RithmicReviewTest {
         val first = open()
         tick()
         close(first)
-        val journalKey = disk.values.keys.single { it.contains("checked-v3") }
+        val journalKey = disk.values.keys.filter { it.endsWith("-${frame.id}") && "v5-eth-index" !in it }
+            .maxBy { kotlinx.serialization.json.Json.decodeFromString<CloseJournal>(disk.values.getValue(it)).generation }
         disk.values[journalKey] = disk.values.getValue(journalKey).replaceFirst("2822425", "2823650")
         assertEquals(native.drop(1), saved().rows)
         assertEquals(listOf(native.first().timeMs), saved().pending)
@@ -191,7 +192,7 @@ class RithmicReviewTest {
     @Test fun partialReplyWithLastCloseCannotCertifyMiddleOrStopRetries() = runTest {
         val missing = native[5]
         val before = native.flatMap(::minutes)
-        cache.write(symbol to Timeframe.M1, before)
+        seedMinutes(disk, "check", symbol, before, clock)
         server.replayOverride = { reply(it, native - missing) }
         val first = open()
         tick()
@@ -228,6 +229,57 @@ class RithmicReviewTest {
         val last = checks().drop(reads).single()
         assertEquals(native[9].timeMs / 1000 + 1, last.long(Rf.START_INDEX))
         close(b)
+    }
+
+    @Test fun correctionFromMinuteReplayRebuildsOpenM5AndDoesNotReverifyNeighbours() = runTest {
+        val broker = open()
+        tick()
+        broker.watchAll(listOf(key, symbol to Timeframe.M1))
+        runCurrent()
+        tick()
+        // The M1 viewport in this fixture holds just 12 rows.
+        val target = native[10]
+        val revised = native.toMutableList().apply { set(10, target.copy(high = target.high - 25, volume = 3050)) }
+        val minuteRows = revised.flatMap(::minutes)
+        val count = checks().size
+        server.replayOverride = { reply(it, revised, minuteRows) }
+        broker.reviewChart(symbol, Timeframe.M1, target.timeMs, target.timeMs + step)
+        tick()
+        assertEquals(revised, broker.history(symbol, frame))
+        assertEquals(native - target, saved().rows)
+        assertEquals(listOf(target.timeMs), saved().pending)
+        tick()
+        assertEquals(revised, saved().rows)
+        assertEquals(count + 1, checks().size)
+        assertEquals(target.timeMs / 1000 + 1, checks().last().long(Rf.START_INDEX))
+        assertEquals((target.timeMs + step) / 1000, checks().last().long(Rf.FINISH_INDEX))
+        close(broker)
+    }
+
+    @Test fun bothVisibleFramesUseOneTenMinuteSweepAndNoPerMinutePoll() = runTest {
+        val broker = open()
+        tick()
+        broker.watchAll(listOf(key, symbol to Timeframe.M1, key))
+        runCurrent()
+        tick()
+        fun allMinutes() = server.requests(Rt.REQUEST_TIME_BAR_REPLAY)
+            .filter { it.int(Rf.BAR_TYPE) == RithmicEnums.BAR_MINUTE && it.int(Rf.BAR_PERIOD) == 1 }
+        fun minuteRequests() = allMinutes().filter { it.str(Rf.SYMBOL) == "MNQ" }
+        val before = minuteRequests().size
+        // Advance both clocks together, allowing the simulated heartbeat to run.
+        repeat(28) { clock += 10_000; tick(10_000) }
+        assertEquals(before, minuteRequests().size)
+        // Both charts also lack the opening seconds. A silent history plant
+        // must not be polled every five seconds by each pending chart.
+        val prefix = allMinutes().filter { it.str(Rf.SYMBOL) == "MNQH7" }
+        assertTrue(prefix.size in 1..6, "Empty prefix retries: ${prefix.size}")
+        assertTrue(prefix.all { it.long(Rf.START_INDEX) == boundary / 1000 })
+        repeat(3) { clock += 10_000; tick(10_000) }
+        val calls = minuteRequests().drop(before)
+        assertEquals(1, calls.size)
+        assertEquals(1, calls.single().int(Rf.BAR_PERIOD))
+        assertEquals((boundary - 10 * 60_000) / 1000 + 1, calls.single().long(Rf.START_INDEX))
+        close(broker)
     }
 
     @Test fun explicitRangeCannotPromoteItsOwnPartialCandle() = runTest {
@@ -271,15 +323,14 @@ class RithmicReviewTest {
     @Test fun missingVerifiedRecordIsRepairedFromItsIndexEvenOutsideStartupWindow() = runTest {
         val long = (36 downTo 1).map { bar(boundary - it * step) }
         val missing = long[6]
-        val proof = long.map { CheckedClose(it, it, clock) }.filterNot { it.native == missing }
         val index = long.map { it.timeMs }
         val writer = journal()
         writer.accept(key, long.map { CheckedClose(it, it, clock) })
         writer.save(key, writer.capture(key))
-        val name = disk.values.keys.single { "checked-v3" in it }
+        val name = disk.values.keys.single { "v5-eth-" in it && "index" !in it }
         val journal = kotlinx.serialization.json.Json.decodeFromString<CloseJournal>(disk.values.getValue(name))
         assertEquals(index, journal.opens)
-        disk.values[name] = kotlinx.serialization.json.Json.encodeToString(journal.copy(verified = proof))
+        disk.values[name] = kotlinx.serialization.json.Json.encodeToString(journal.copy(verified = journal.verified.filterNot { it.native == missing }))
         assertEquals(listOf(missing.timeMs), saved().pending)
         assertEquals(long - missing, saved().rows)
         server.replayOverride = { reply(it, long, long.flatMap(::minutes)) }

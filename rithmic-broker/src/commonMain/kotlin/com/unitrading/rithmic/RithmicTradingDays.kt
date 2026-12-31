@@ -21,6 +21,9 @@ private fun dayAt(schedule: CmeSchedule?, at: Long): TradingDay? {
     return TradingDay((session.closeMs - 1).floorDiv(dayMs) * dayMs, session.openMs, session.closeMs)
 }
 
+internal fun tradingDateMarker(symbol: String, at: Long): Long? =
+    dayAt(CmeTradingCalendars.schedule(symbol), at)?.marker
+
 private fun dayFor(schedule: CmeSchedule?, marker: Long): TradingDay? {
     if (schedule != null) {
         val index = schedule.days.binarySearchBy(marker) { it.date.toEpochDays() * dayMs }

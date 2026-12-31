@@ -5,50 +5,44 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/**
- * Verified small ranges recovered for a forming bar and native M1 closes, keyed by the dated
- * contract. These ranges can be disjoint. They never displace a chart's deep replay checkpoint.
- * Normal one-second and one-minute charts retain their own configured history depth.
- */
+/** Only seconds have their own recovery cache. A chart and its prefix read exactly
+ * the same verified M1 ledger, with no overlay from the legacy basis file. */
 internal class RithmicBasisCache(
     store: CandleCacheStore?, identity: String, capacity: Int,
     private val charts: CandleCache,
+    private val checks: RithmicCloseChecks = RithmicCloseChecks(store, identity, capacity),
 ) {
     private val seconds = CandleCache(store, "rithmic-basis-v1-$identity", 3_600)
-    private val minutes = CandleCache(store, "rithmic-basis-v1-$identity", capacity)
     private val writes = Mutex()
 
-    private fun cache(frame: Timeframe) = when (frame) {
-        ONE_SECOND -> seconds
-        Timeframe.M1 -> minutes
-        else -> error("Unsupported basis")
-    }
-
-    /** A delayed repair must not overwrite an official close received while the request was in flight. */
-    suspend fun remember(contract: String, frame: Timeframe, rows: List<Candle>, at: Long,
-                         official: Boolean = false) {
+    suspend fun remember(contract: String, frame: Timeframe, rows: List<Candle>, at: Long) {
         if (rows.isEmpty() || contract.startsWith("@")) return
         val step = frame.millis
         if (rows.any { it.timeMs % step != 0L || it.timeMs > at - step }) return
         val key = contract to frame
         try {
             writes.withLock {
-                val disk = cache(frame)
-                val accepted = if (official || frame.isSeconds) rows else {
-                    val prior = disk.history(key, at).candles
-                    rows.filterNot { row -> prior.binarySearch { it.timeMs.compareTo(row.timeMs) } >= 0 }
-                }
-                if (accepted.isNotEmpty()) disk.saveRange(key, accepted,
+                if (frame == ONE_SECOND) seconds.saveRange(key, rows,
                     CandleHistorySpan(rows.first().timeMs, rows.last().timeMs + step), at)
+                else {
+                    // Recovery is fill-only. Only the broker may replace an existing minute.
+                    require(frame == Timeframe.M1)
+                    val previous = checks.inspect(key, at).rows.mapTo(mutableSetOf()) { it.timeMs }
+                    val delta = rows.filter { it.sane() && it.timeMs !in previous }.associate {
+                        it.timeMs to CheckedClose(it, it, at, CloseSource.HISTORY, cacheRevision())
+                    }
+                    checks.pages.write(key, RithmicCloseChecks.Update(delta.keys, delta, emptyList(), emptyList()))
+                }
             }
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { /* Disposable disk state must not block live charts. */ }
+        catch (_: Exception) { /* Never block a live chart on the disk. */ }
     }
 
-    /** Load from matching symbols only. Never stitch the current dated contract into alias history. */
-    suspend fun read(key: Pair<String, Timeframe>, at: Long, chart: List<Candle>? = null): List<Candle> {
+    suspend fun read(key: ReviewKey, at: Long, chart: List<Candle>? = null): List<Candle> {
+        if (key.second == Timeframe.M1) return chart ?: checks.inspect(key, at).rows
+        require(key.second == ONE_SECOND)
         val rows = chart ?: charts.history(key, at).candles
-        val small = if (key.first.startsWith("@")) emptyList() else cache(key.second).history(key, at).candles
+        val small = if (key.first.startsWith("@")) emptyList() else seconds.history(key, at).candles
         return mergeCandleHistory(rows, small).filter { it.timeMs <= at - key.second.millis }
     }
 }

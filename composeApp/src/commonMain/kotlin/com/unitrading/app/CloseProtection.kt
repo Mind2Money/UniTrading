@@ -29,6 +29,7 @@ internal class CloseProtection(
     private val session: AccountSession,
     before: AccountSnapshot,
     private val position: Position,
+    private val exit: CopyLiquidation? = null,
 ) {
     private val accountId = before.accountId
     private val symbol = position.symbol
@@ -48,6 +49,8 @@ internal class CloseProtection(
 
     private fun PendingOrder.opposes() = request.symbol == symbol && request.side != position.side
 
+    private fun ready() = if (exit == null) broker.market.value.tradingReady else broker.copyReady(accountId, exit)
+
     private fun AccountSnapshot.sameScope() = accountId == this@CloseProtection.accountId &&
         session.account.id == accountId && broker.catalog.value.accounts.any { it.id == accountId && !it.readOnly } &&
         broker.market.value.connected
@@ -55,10 +58,19 @@ internal class CloseProtection(
     private fun AccountSnapshot.closed() = holdingsComplete && positions.none { it.id == position.id } &&
         positions.filter { it.symbol == symbol }.toSet() == others && (others.isEmpty() || broker.capabilities.hedging)
 
+    // Copy deliberately retains leader entries. A fresh fill of one of those
+    // orders can reuse a net position ID and even its exact side and quantity.
+    // Stop cleanup here. The controller still has to prove the zero crossing.
+    private val retained = if (exit == null) emptySet() else before.orders.filter {
+        it.request.symbol == symbol && it.role == OrderRole.ENTRY && it.id.isNotBlank()
+    }.mapTo(hashSetOf()) { it.id }
+    private val previousFills = if (retained.isEmpty()) emptySet() else before.executions.mapTo(hashSetOf()) { it.id }
+
     private fun AccountSnapshot.replaced() = positions.any {
         it.id == position.id && (it.symbol != symbol || it.side != position.side || it.lotsHundredths > position.lotsHundredths) ||
             it.symbol == symbol && it.id != position.id && it !in others
-    }
+    } || retained.isNotEmpty() && positions.any { it.symbol == symbol } &&
+        executions.any { it.symbol == symbol && it.orderId in retained && it.id !in previousFills }
 
     private fun PendingOrder.possibleExit() = opposes() && (positionId == null || positionId == position.id) &&
         (isProtection || role == OrderRole.UNRESOLVED || request.kind == OrderKind.STOP)
@@ -103,18 +115,21 @@ internal class CloseProtection(
         observe { state ->
             when {
                 gone != null && !state.closed() -> false
-                broker.market.value.tradingReady && state.closed() && state.orders.none { it.id == gone } -> true
+                ready() && state.closed() && state.orders.none { it.id == gone } -> true
                 else -> null
             }
         }
     } == true
 
     private fun AccountSnapshot.unchanged(old: PendingOrder, order: PendingOrder): Boolean =
-        sameScope() && closed() && broker.market.value.tradingReady && order.id !in reservedLegs() &&
+        sameScope() && closed() && ready() && order.id !in reservedLegs() &&
             positions.none { it.stopLossOrderId == order.id || it.takeProfitOrderId == order.id } &&
             (order.positionId == null || order.positionId == position.id) &&
             (order.role == old.role || order.role == OrderRole.UNRESOLVED) &&
-            order.request == old.request && order.createdAtMs == old.createdAtMs &&
+            (order.request == old.request || exit != null && order.id in exit.resizing &&
+                old.request.lotsHundredths > order.request.lotsHundredths && order.remainingLots == position.lotsHundredths &&
+                order.request == old.request.copy(lotsHundredths = order.request.lotsHundredths)) &&
+            order.createdAtMs == old.createdAtMs &&
             order.filledLotsHundredths == old.filledLotsHundredths && order.remainingLots > 0 &&
             (order.ocoGroup == null || order.ocoGroup == old.ocoGroup)
 
@@ -139,7 +154,7 @@ internal class CloseProtection(
                     !confirmed(id)) return warning(receipt, CHECK_ORDERS)
             }
             val current = session.state.value
-            if (!current.sameScope() || !current.closed() || !broker.market.value.tradingReady) return warning(receipt, CHECK_CLOSE)
+            if (!current.sameScope() || !current.closed() || !ready()) return warning(receipt, CHECK_CLOSE)
             if (current.suspectIds().isNotEmpty()) return warning(receipt, CHECK_LINKS)
             return if (legs.isEmpty() && named.isEmpty()) receipt else receipt.copy(message = "$symbol · 已确认平仓，关联止损止盈单已清除。")
         } catch (cancel: CancellationException) {
