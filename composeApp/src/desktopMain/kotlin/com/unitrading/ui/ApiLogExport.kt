@@ -2,7 +2,9 @@ package com.unitrading.ui
 
 import androidx.compose.runtime.*
 import com.unitrading.app.UiLanguage
+import com.unitrading.broker.diagnostics.ApiBroker
 import com.unitrading.broker.diagnostics.ApiLogRow
+import com.unitrading.rithmic.RithmicCacheDiagnostics
 import com.unitrading.broker.diagnostics.ApiLogSnapshot
 import com.unitrading.broker.diagnostics.ApiRequestLog
 import kotlinx.coroutines.*
@@ -110,6 +112,13 @@ internal fun writeApiArchive(stream: OutputStream, snapshot: ApiLogSnapshot) {
                 val rest = items.count { it.transport == "REST" }
                 val dry = items.count { it.route == "order/dryrun" }
                 line("${Instant.ofEpochSecond(minute * 60)},$rest,${items.size - rest},$dry,${stats(items)},$broker")
+            }
+        }
+        if (rows.any { it.broker == ApiBroker.RITHMIC }) {
+            val events = RithmicCacheDiagnostics.csvRows()
+            if (events.isNotEmpty()) csv("rithmic-candles.csv",
+                "observed_ms,series,route,period_seconds,open_ms,event,evidence,changed_fields,count") { line ->
+                events.forEach(line)
             }
         }
         val cache = snapshot.rithmicCache

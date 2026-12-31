@@ -8,15 +8,24 @@ import kotlinx.serialization.json.Json
 
 internal typealias ReviewKey = Pair<String, Timeframe>
 
-/** Prices may enter the journal only as two independently obtained, matching closes. */
+/** A native push alone never certifies a price. */
 @Serializable
-internal data class CheckedClose(val native: Candle, val minutes: Candle, val checkedAt: Long)
+internal enum class CloseSource { TAPE_AND_CLOSE, HISTORY, NATIVE_AND_MINUTES, DERIVED }
+
+@Serializable
+internal data class CheckedClose(
+    val native: Candle, val minutes: Candle, val checkedAt: Long,
+    val source: CloseSource = CloseSource.NATIVE_AND_MINUTES,
+    val revision: Long = 0, val dependencyRevision: Long = 0, val end: Long = 0,
+)
 
 @Serializable
 internal data class CloseJournal(
     val version: Int, val symbol: String, val step: Long,
     val verified: List<CheckedClose>, val pending: List<Long>, val conflicts: List<Long>,
     val opens: List<Long>,
+    val generation: Long = 0, val calendar: String = "", val exchange: String = "",
+    val invalidated: Map<Long, Long> = emptyMap(),
 )
 
 data class RithmicReviewStatus(
@@ -31,8 +40,19 @@ internal data class CloseInspection(
     val rows get() = proofs.map { it.native }
 }
 
-private fun Candle.sane() = low > 0 && high >= maxOf(open, close) && low <= minOf(open, close) &&
+internal fun Candle.sane() = low > 0 && high >= maxOf(open, close) && low <= minOf(open, close) &&
     volume?.let { it >= 0L } == true
+
+internal fun aggregateComplete(start: Long, end: Long, minutes: Map<Long, Candle>): Candle? {
+    if (start >= end || (end - start) % 60_000L != 0L) return null
+    var result: Candle? = null
+    for (t in start until end step 60_000L) {
+        val row = minutes[t]?.takeIf { it.sane() && it.timeMs == t } ?: return null
+        result = result?.addLater(row) ?: row
+        if (result.volume == null) return null
+    }
+    return result
+}
 
 /** Unknown minutes, including an empty minute without explicit evidence of no trades,
  * cannot certify a close. Never bridge an exchange break or invent a zero-volume bar. */
@@ -46,13 +66,7 @@ internal fun verifyClose(series: ReviewKey, native: Candle, minuteRows: Map<Long
     if (interval == null && schedule?.covers(start) == true) return null
     val end = minOf(start + frame.millis, interval?.closeMs ?: Long.MAX_VALUE)
     if (end <= start || end > at || end % 60_000L != 0L) return null
-    var aggregate: Candle? = null
-    for (t in start until end step 60_000L) {
-        val m = minuteRows[t]?.takeIf { it.timeMs == t && it.sane() } ?: return null
-        val prior = aggregate
-        if (prior != null && prior.volume!! > Long.MAX_VALUE - m.volume!!) return null
-        aggregate = prior?.addLater(m) ?: m
-    }
+    val aggregate = aggregateComplete(start, end, minuteRows) ?: return null
     return if (aggregate == native) CheckedClose(native, aggregate, at) else null
 }
 
@@ -61,6 +75,8 @@ internal fun verifyClose(series: ReviewKey, native: Candle, minuteRows: Map<Long
 internal class RithmicCloseChecks(private val store: CandleCacheStore?, private val identity: String, private val capacity: Int,
     private val status: MutableStateFlow<List<RithmicReviewStatus>> = MutableStateFlow(emptyList()),
 ) {
+    internal val pages = RithmicPages(store, identity, capacity)
+    private val oldMinutes = CandleCache(store, "rithmic-basis-v1-$identity", capacity)
     private val former = CandleCache(store, "rithmic-checked-v2-$identity", capacity)
     private val legacy = CandleCache(store, "rithmic-checked-v1-$identity", 30)
     private val oldChart = CandleCache(store, "rithmic-v4-$identity", capacity)
@@ -71,6 +87,7 @@ internal class RithmicCloseChecks(private val store: CandleCacheStore?, private 
     private val repaired = mutableMapOf<ReviewKey, Int>()
     private val loaded = mutableSetOf<ReviewKey>()
     private val changed = mutableMapOf<ReviewKey, MutableSet<Long>>()
+    private val newPending = mutableMapOf<ReviewKey, MutableSet<Long>>()
     private val offered = mutableMapOf<ReviewKey, Pair<Long, MutableMap<Long, Candle>>>()
 
     fun offer(series: ReviewKey, rows: List<Candle>, generation: Long) {
@@ -96,7 +113,7 @@ internal class RithmicCloseChecks(private val store: CandleCacheStore?, private 
         return "candles-v1-rithmic-$name-$identity-$symbol-${series.second.id}"
     }
 
-    private fun decode(series: ReviewKey, value: String?): CloseJournal? {
+    private fun decodeLegacy(series: ReviewKey, value: String?): CloseJournal? {
         if (value == null) return null
         return try {
             Json.decodeFromString<CloseJournal>(value).takeIf {
@@ -113,11 +130,16 @@ internal class RithmicCloseChecks(private val store: CandleCacheStore?, private 
         start >= 0L && start % series.second.millis == 0L && start <= closedThrough(series.first, series.second, at)
 
     suspend fun inspect(series: ReviewKey, at: Long): CloseInspection {
-        val journal = decode(series, read(key(series, "checked-v3")))
+        val journal = pages.read(series)
         if (journal == null) {
+            // Even a v3 proof lacks a link to the revision of its constituent minutes.
+            val prior = decodeLegacy(series, read(key(series, "checked-v3")))
             val regular = if (series.second == Timeframe.M5) oldRegular.history(series, at).candles else emptyList()
+            val basis = if (series.second == Timeframe.M1) oldMinutes.history(series, at).candles else emptyList()
             val times = (oldChart.history(series, at).candles + former.history(series, at).candles +
-                legacy.history(series, at).candles + regular).map { it.timeMs } + restorePending(series, at)
+                legacy.history(series, at).candles + regular + basis).map { it.timeMs } + restorePending(series, at) +
+                prior?.opens.orEmpty() + prior?.pending.orEmpty() + prior?.conflicts.orEmpty()
+            if (times.isNotEmpty()) RithmicCacheDiagnostics.trace(series, times.last(), ReviewEvent.LEGACY, count = times.size)
             return CloseInspection(pending = times.distinct().filter { validTime(series, it, at) }.sorted().takeLast(capacity))
         }
         val pending = journal.pending.toMutableSet()
@@ -143,9 +165,13 @@ internal class RithmicCloseChecks(private val store: CandleCacheStore?, private 
     fun restore(series: ReviewKey, snapshot: CloseInspection) {
         if (!loaded.add(series)) return
         val seen = confirmed.getOrPut(series) { mutableMapOf() }
-        for (proof in snapshot.proofs) seen[proof.native.timeMs] = proof
-        conflicts.getOrPut(series) { mutableSetOf() }.addAll(snapshot.conflicts)
-        enqueue(series, snapshot.pending)
+        for (proof in snapshot.proofs) {
+            val t = proof.native.timeMs
+            if (t !in changed[series].orEmpty() && (seen[t]?.revision ?: 0L) < proof.revision) seen[t] = proof
+        }
+        val fresh = changed[series].orEmpty()
+        conflicts.getOrPut(series) { mutableSetOf() }.addAll(snapshot.conflicts.filterNot { it in fresh })
+        enqueue(series, snapshot.pending.filterNot { it in fresh })
         publish(series)
     }
 
@@ -155,14 +181,23 @@ internal class RithmicCloseChecks(private val store: CandleCacheStore?, private 
         return chart.filter { known[it.timeMs]?.native == it }
     }
 
+    fun proof(series: ReviewKey, time: Long) = confirmed[series]?.get(time)
     fun accept(series: ReviewKey, proofs: List<CheckedClose>) {
         val seen = confirmed.getOrPut(series) { mutableMapOf() }
         val dirty = changed.getOrPut(series) { mutableSetOf() }
         for (p in proofs) {
             val t = p.native.timeMs
-            val previous = seen.put(t, p)
-            if (conflicts[series]?.remove(t) == true || previous != null && previous.native != p.native)
+            val next = if (p.revision > 0) p else p.copy(revision = cacheRevision())
+            if (!next.supersedes(seen[t])) {
+                RithmicCacheDiagnostics.trace(series, t, ReviewEvent.STALE, seen[t]?.native, p.native, next.source)
+                continue
+            }
+            val previous = seen.put(t, next)
+            if (conflicts[series]?.remove(t) == true || previous != null && previous.native != p.native) {
                 repaired[series] = (repaired[series] ?: 0) + 1
+                RithmicCacheDiagnostics.trace(series, t, if (previous == null) ReviewEvent.REBUILT else ReviewEvent.CORRECTED,
+                    previous?.native, next.native, next.source)
+            }
             dirty.add(t)
             queue[series]?.remove(t)
         }
@@ -185,71 +220,59 @@ internal class RithmicCloseChecks(private val store: CandleCacheStore?, private 
     fun enqueue(series: ReviewKey, times: Collection<Long>) {
         if (times.isEmpty()) return
         val todo = queue.getOrPut(series) { mutableSetOf() }
-        todo.addAll(times)
+        val delta = newPending.getOrPut(series) { mutableSetOf() }
+        for (t in times) if (todo.add(t)) delta.add(t)
         if (todo.size > capacity) {
             val expired = todo.sorted().take(todo.size - capacity).toSet()
             todo.removeAll(expired)
+            delta.removeAll(expired)
             conflicts[series]?.removeAll(expired)
         }
         publish(series)
     }
 
     private fun publish(series: ReviewKey) {
-        if (!series.second.composedFromMinutes()) return
+        if (!series.second.composedFromMinutes() && series.second != Timeframe.M1) return
         val n = conflicts[series]?.size ?: 0
         val state = RithmicReviewStatus(series.first, series.second, confirmed[series]?.size ?: 0,
             ((queue[series]?.size ?: 0) - n).coerceAtLeast(0), n, repaired[series] ?: 0)
         status.value = status.value.filterNot { it.symbol == series.first && it.timeframe == series.second } + state
     }
 
-    fun done(series: ReviewKey, times: Collection<Long>) { queue[series]?.removeAll(times.toSet()) }
+    fun done(series: ReviewKey, times: Collection<Long>) {
+        queue[series]?.removeAll(times.toSet())
+        publish(series)
+    }
     fun pending(series: ReviewKey) = queue[series].orEmpty().sorted()
-    fun tracked() = queue.keys.toSet() + confirmed.keys
+    fun tracked() = queue.keys.toSet() + confirmed.keys + changed.keys
     fun hasWork(series: ReviewKey) = !queue[series].isNullOrEmpty()
     fun requested(series: ReviewKey, time: Long) = queue[series]?.contains(time) == true
 
     /** Freeze the delta while holding the broker lock. Never write an old entire chart
      * over a correction made by another account sharing this data environment. */
-    data class Update(val times: Set<Long>, val values: Map<Long, CheckedClose>, val pending: List<Long>, val bad: List<Long>)
+    data class Update(
+        val times: Set<Long>, val values: Map<Long, CheckedClose>, val pending: List<Long>,
+        val bad: List<Long>, val revision: Long = cacheRevision(),
+    )
     fun capture(series: ReviewKey): Update {
         val dirty = changed.remove(series).orEmpty()
         val seen = confirmed[series].orEmpty()
+        val pending = (newPending.remove(series).orEmpty() + dirty).filter { requested(series, it) }
         return Update(dirty, dirty.mapNotNull { t -> seen[t]?.let { t to it } }.toMap(),
-            pending(series), conflicts[series].orEmpty().toList())
+            pending, pending.filter { it in conflicts[series].orEmpty() })
     }
-    fun retry(series: ReviewKey, change: Update) { changed.getOrPut(series) { mutableSetOf() }.addAll(change.times) }
+    fun retry(series: ReviewKey, change: Update) {
+        changed.getOrPut(series) { mutableSetOf() }.addAll(change.times)
+        newPending.getOrPut(series) { mutableSetOf() }.addAll(change.pending)
+    }
 
     suspend fun save(series: ReviewKey, change: Update) {
-        store?.update(key(series, "checked-v3")) { raw ->
-            val old = decode(series, raw)
-            val rows = old?.verified.orEmpty().associateByTo(mutableMapOf()) { it.native.timeMs }
-            val todo = old?.pending.orEmpty().toMutableSet()
-            val bad = old?.conflicts.orEmpty().toMutableSet()
-            for (time in change.times) {
-                val replacement = change.values[time]
-                if (replacement == null) rows.remove(time)
-                else if ((rows[time]?.checkedAt ?: 0L) <= replacement.checkedAt) rows[time] = replacement
-                todo.remove(time)
-                bad.remove(time)
-            }
-            todo.addAll(change.pending)
-            bad.addAll(change.bad)
-            for (time in bad) rows.remove(time)
-            val tasks = todo.sorted().takeLast(capacity)
-            val kept = rows.values.sortedBy { it.native.timeMs }.takeLast(capacity)
-            val next = CloseJournal(3, series.first, series.second.millis,
-                kept, tasks, tasks.filter { it in bad }, kept.map { it.native.timeMs })
-            if (old == next) null else Json.encodeToString(next)
-        }
+        pages.write(series, change)
     }
 
-    suspend fun restorePending(series: ReviewKey, at: Long): List<Long> =
+    private suspend fun restorePending(series: ReviewKey, at: Long): List<Long> =
         read(key(series, "pending-v1"))?.split(',').orEmpty().mapNotNull { it.toLongOrNull() }
             .filter { it in 0 until at && it % series.second.millis == 0L }.takeLast(capacity)
-
-    suspend fun savePending(series: ReviewKey, times: List<Long>) {
-        store?.update(key(series, "pending-v1")) { old -> times.joinToString(",").takeUnless { it == old || it.isEmpty() && old == null } }
-    }
 }
 
 /** Coalesce adjacent opens only. A completed last bar says nothing about earlier holes. */

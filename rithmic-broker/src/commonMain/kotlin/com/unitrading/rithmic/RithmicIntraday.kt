@@ -75,6 +75,30 @@ internal class RithmicIntraday(private val subscribedAt: Long) {
     val loaded = mutableSetOf<Pair<String, Timeframe>>()
     var retrySecondsAt = 0L
 
+    // Only accessed under replay. A growing end is still the same missing
+    // prefix. A different gap or a new ticker subscription starts immediately.
+    private var gapStart = Long.MIN_VALUE
+    private var retryMinuteAt = 0L
+    private var misses = 0
+    fun requestPrefix(from: Long, at: Long): Boolean = gapStart != from || at >= retryMinuteAt
+
+    fun prefixResult(from: Long, at: Long, received: Boolean) {
+        if (received || from != gapStart) misses = 0
+        gapStart = from
+        if (received) {
+            retryMinuteAt = 0L
+            return
+        }
+        val wait = when (misses++) {
+            0 -> 5_000L
+            1 -> 15_000L
+            2 -> 30_000L
+            3 -> 60_000L
+            else -> 120_000L
+        }
+        retryMinuteAt = at + wait
+    }
+
     fun trade(tick: MarketTrade) {
         if (tick.timeMs < lastTrade) return
         lastTrade = tick.timeMs
@@ -143,6 +167,18 @@ internal class RithmicIntraday(private val subscribedAt: Long) {
         if (bar.timeMs == firstMinute) minutePreview = null
         official.put(bar)
         minutes.put(bar)
+    }
+
+    /** Build the witness solely from seconds. Neither the minute ring nor a
+     * native close is an independent observation of its own OHLCV. */
+    fun observedMinute(start: Long): Candle? {
+        if (start < secondsFrom || start < seconds.oldest) return null
+        var result: Candle? = null
+        for (t in start until start + 60_000L step 1_000L) {
+            val print = seconds[t] ?: continue
+            result = result?.addLater(print) ?: print.copy(timeMs = start)
+        }
+        return result
     }
 
     fun officialMinute(start: Long): Candle? = official[start]

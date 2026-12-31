@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- Rithmic 分钟 K 线在收线后核对价格和成交量，断线或数据不全时只保留待核对时间。升级后自动复核旧缓存，分钟数据修正后同步更新受影响的大周期和常规时段图表。
+- 同一 Rithmic 连接的分屏合并重叠复核请求，连续空回报时逐步延长重试间隔。导出 API 日志时，若有 K 线诊断事件，压缩包会包含脱敏的 `rithmic-candles.csv`。
 - Rithmic 普通同向市价加仓后，UniTrading 会在成交记录和净仓一致时，按实际持仓量调整原先足额覆盖的止损和止盈，保留原价格。分批成交时按已成交数量调整。保护单只覆盖部分仓位或归属不清时不会自动扩大。
 - 桌面复制交易在主账户平仓后会持续核对持仓与成交。跟随账户的保护单晚到时，会核对归属，将已确认超出净仓的保护单缩至实际剩余数量。平仓回执不明时不会重复提交。
 - 同一登录下按账户核对复制指令。已受理的关联保护单改量不会单独阻塞该持仓的复制平仓。断线后短时间内原连接恢复时，只有主账户平仓成交明确、跟随仓位和成交记录未变化才自动平掉原复制残仓。主动暂停的账户不参与，恢复复制仍需手动确认。
@@ -34,6 +36,8 @@
 
 ## English
 
+- Rithmic checks minute prices and volume after the close. Unconfirmed bars retain only a timestamp for recovery. Older caches are rechecked automatically, and minute corrections invalidate affected longer intervals and regular-session charts.
+- Charts on the same Rithmic connection share overlapping review requests and back off after empty replies. API log exports include a redacted `rithmic-candles.csv` when candle diagnostics are available.
 - After a regular Rithmic market order adds to a position, UniTrading resizes existing full-coverage stops and targets once the fills match the net position. Partial fills adjust coverage as they arrive. Prices stay unchanged. Partial or ambiguous protection is never scaled up.
 - Desktop Copy keeps checking positions and fills after a leader exits. It rechecks late protective orders and reduces verified oversized legs to the remaining position. A close with an uncertain outcome cannot be sent again while unresolved.
 - Copy checks pending commands by account within each login. An acknowledged resize of a linked protective order no longer holds up its position’s exit. After a brief disconnect, Copy can close an unchanged, verified follower position once the leader’s exit fills are confirmed. Paused followers are excluded. Resuming Copy still requires confirmation.

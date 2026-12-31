@@ -15,9 +15,11 @@ internal class RegularHistory(
     private val requestPriority: (Pair<String, Timeframe>, Boolean) -> Int = { _, _ -> 1 },
     private val auditedRead: (suspend (ReviewKey) -> CachedCandleHistory)? = null,
     private val auditedWrite: (suspend (ReviewKey, List<Candle>) -> Unit)? = null,
+    private val identity: String? = null,
     private val read: suspend (String, Timeframe, Long, Long) -> HistoricalRangeResult,
 ) {
     private var cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", cacheLimit)
+    private var regularPages = identity?.let { RithmicDerivedPages(store, it, cacheLimit, "rth") }
     private val guard = Mutex()
     private val mutable = MutableStateFlow<Map<Pair<String, Timeframe>, List<Candle>>>(emptyMap())
     val history = mutable.asStateFlow()
@@ -45,18 +47,41 @@ internal class RegularHistory(
             verified.keys.removeAll { symbols == null || it.first in symbols }
             mutable.value = mutable.value.filterKeys { symbols != null && it.first !in symbols }
             cache = CandleCache(store, "rth-chi0830-1515-v1-$namespace", cacheLimit)
+            regularPages = identity?.let { RithmicDerivedPages(store, it, cacheLimit, "rth") }
         }
         resetting = false
         reconnected()
     }
 
-    private fun audited(key: ReviewKey) = key.second == Timeframe.M5 && auditedRead != null && auditedWrite != null
-    suspend fun cached(key: ReviewKey) = if (audited(key)) auditedRead!!.invoke(key) else cache.history(key, now())
-    private suspend fun saved(key: ReviewKey) = if (audited(key)) cached(key).candles else cache.read(key, now())
+    private fun audited(key: ReviewKey) =
+        (key.second == Timeframe.M5 || key.second == Timeframe.M1 && identity != null) &&
+            auditedRead != null && auditedWrite != null
+    private fun pages(key: ReviewKey) = regularPages?.takeUnless { key.second.isSeconds }
+    suspend fun cached(key: ReviewKey) = if (audited(key)) auditedRead!!.invoke(key)
+        else pages(key)?.history(key, now()) ?: cache.history(key, now())
+    private suspend fun saved(key: ReviewKey) = if (audited(key) || pages(key) != null) cached(key).candles
+        else cache.read(key, now())
 
     suspend fun saveRange(key: ReviewKey, bars: List<Candle>, span: CandleHistorySpan) {
         if (audited(key)) auditedWrite!!.invoke(key, bars)
-        else cache.saveRange(key, bars, span, now())
+        else pages(key)?.save(key, bars, now()) ?: cache.saveRange(key, bars, span, now())
+    }
+
+    fun minutesChanged(symbol: String, changed: List<Long>, known: Map<Long, Candle>) {
+        for (key in targets.filter { it.first == symbol && !it.second.isSeconds }) {
+            val starts = changed.mapNotNull { regularChartBucket(symbol, key.second, it) }.toSet()
+            if (starts.isEmpty()) continue
+            updateJobs.remove(key)?.cancel()
+            scope.launch {
+                guard.withLock {
+                    if (key !in targets || resetting) return@withLock
+                    val corrected = starts.mapNotNull { aggregateComplete(it, regularBucketEnd(it, key.second), known) }
+                    verified[key] = verified[key].orEmpty().filterNot { it.timeMs in starts }
+                    mutable.value = mutable.value + (key to merge(
+                        mutable.value[key].orEmpty().filterNot { it.timeMs in starts }, corrected))
+                }
+            }
+        }
     }
 
     fun verifiedCloses(key: ReviewKey, rows: List<Candle>) {
@@ -138,6 +163,7 @@ internal class RegularHistory(
         var needOverlap = cached.isNotEmpty()
         var empty = 0
         while (start < end && key in targets) {
+            val ticket = cacheRevision()
             val response = withContext(HistoryRequestContext { requestPriority(key, key !in visibleTargets) }) {
                 read(symbol, source, start, end)
             }
@@ -157,8 +183,19 @@ internal class RegularHistory(
                     val merged = merge(fresh, mutable.value[key].orEmpty().filter { regularBucketEnd(it.timeMs, frame) > now() })
                     mutable.value = mutable.value + (key to merged)
                     if (!audited(key)) {
-                        verified[key] = fresh
-                        cache.saveChart(key, fresh, now())
+                        val durable = pages(key)
+                        if (durable == null) {
+                            verified[key] = fresh
+                            cache.saveChart(key, fresh, now())
+                        } else {
+                            val basis = response.candles.associateBy { it.timeMs }
+                            val complete = closed.filter { bar ->
+                                regularChartBucket(symbol, frame, bar.timeMs) == bar.timeMs &&
+                                    aggregateComplete(bar.timeMs, regularBucketEnd(bar.timeMs, frame), basis) == bar
+                            }
+                            verified[key] = merge(verified[key].orEmpty(), complete)
+                            durable.save(key, complete, now(), ticket)
+                        }
                     }
                 }
                 if (audited(key)) auditedWrite!!.invoke(key, closed.takeLast(capacity))

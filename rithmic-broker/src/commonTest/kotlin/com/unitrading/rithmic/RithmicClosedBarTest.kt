@@ -144,8 +144,7 @@ class RithmicClosedBarTest {
         clock = end + frame.millis + 180_000L
         val minutes = (0 until 50).map { minute(it - 40) }
         val next = exact.copy(timeMs = end, open = 2824625, close = 2824300)
-        val cache = CandleCache(store, "rithmic-v4-fixture", 120)
-        cache.write(symbol to Timeframe.M1, minutes)
+        seedMinutes(store, "fixture", symbol, minutes, clock)
         server.replayOverride = { request ->
             when (request.int(Rf.BAR_PERIOD)) {
                 1 -> listOf(exact, next).flatMap(::consistentMinutes)
@@ -158,7 +157,8 @@ class RithmicClosedBarTest {
         broker.watch(symbol, frame)
         runCurrent()
         assertEquals(before, replays(), "the chart should open from the minute cache immediately")
-        assertEquals(aggregate, broker.history(symbol, frame).single { it.timeMs == start })
+        // The M1 foreground request already corrected the previous hour before switching.
+        assertEquals(exact, broker.history(symbol, frame).single { it.timeMs == start })
         advanceTimeBy(4_000L); runCurrent()
         assertEquals(listOf(exact, next), broker.history(symbol, frame).takeLast(2))
         assertEquals(listOf(exact, next), broker.cachedHistory(symbol, frame).candles.takeLast(2))

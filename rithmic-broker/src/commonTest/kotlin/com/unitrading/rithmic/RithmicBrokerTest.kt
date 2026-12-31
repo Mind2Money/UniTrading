@@ -1872,7 +1872,7 @@ class RithmicBrokerTest {
         // The shown series stays the chart's; a continuous one replays its alias, as it does on the chart.
         assertEquals(listOf("MES" to 5, "MES" to 15, "MESZ6" to 60), server.requests(Rt.REQUEST_TIME_BAR_REPLAY).map { it.str(Rf.SYMBOL) to it.int(Rf.BAR_PERIOD) }.distinct())
         assertEquals(1, server.requests(Rt.REQUEST_TIME_BAR_UPDATE).size)
-        assertEquals(3, store.values.keys.count { it.startsWith("candles-v1-rithmic-checked-v3-") })
+        assertEquals(3, store.values.keys.count { it.startsWith("candles-v1-rithmic-v5-eth-index-") })
         assertTrue(store.values.keys.none { it.startsWith("candles-v1-rithmic-v4-") })
         // Inspect this in-memory store on the test dispatcher. A switch to Dispatchers.Default
         // can advance virtual time through the 3-second audit before the server has its 1m rows.
