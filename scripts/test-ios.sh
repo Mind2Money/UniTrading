@@ -3,10 +3,14 @@
 set -euo pipefail
 artifacts="${IOS_ARTIFACT_DIR:?IOS_ARTIFACT_DIR is required}"
 mkdir -p "$artifacts"
+# Multiple runtimes can share a runner. Prefer the SDK selected by DEVELOPER_DIR.
+export IOS_TEST_SDK="$(xcrun --sdk iphonesimulator --show-sdk-version)"
 device=$(xcrun simctl list devices available -j | python3 -c '
-import json,sys
+import json,os,sys
 devices=json.load(sys.stdin)["devices"]
 versions=sorted((k for k in devices if ".iOS-" in k), key=lambda k: tuple(map(int, k.split(".iOS-")[1].split("-"))), reverse=True)
+preferred=".iOS-"+os.environ["IOS_TEST_SDK"].replace(".", "-")
+versions.sort(key=lambda k: not k.endswith(preferred))
 runtime,phone=next((k,x) for k in versions for x in devices[k] if "iPhone" in x["name"])
 print(runtime,phone["name"],file=sys.stderr)
 print(phone["udid"])')

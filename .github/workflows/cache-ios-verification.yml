@@ -11,7 +11,7 @@ jobs:
       (github.repository != 'Mind2Money/UniTrading' || github.event.pull_request.number != 55) &&
       (github.repository != 'Mind2Money/UniTrading' || github.event.pull_request.head.repo.full_name != 'ltt202326/UniTrading' || github.head_ref != 'feature/orderflow-sources-p1-p6') &&
       github.head_ref != 'feature/separate-replay-history-cache' && github.head_ref != 'feature/pine-conditional-support'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
