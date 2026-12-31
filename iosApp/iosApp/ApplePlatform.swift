@@ -87,19 +87,55 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
         }
     }
 
-    // In a clean simulator the license field is the only editor on launch. Use
-    // UIKit's input connection, without reading, submitting or logging a key.
-    private func focusedEditor(in view: UIView) -> UIKeyInput? {
-        if view.isFirstResponder, let editor = view as? UIKeyInput { return editor }
+    // The first key responder can appear before Compose attaches the field.
+    // Wait for a live text selection, then check document lengths only.
+    private func focusedEditor(in view: UIView) -> UITextInput? {
+        if view.isFirstResponder, let editor = view as? UITextInput, editor.selectedTextRange != nil {
+            return editor
+        }
         for child in view.subviews {
             if let editor = focusedEditor(in: child) { return editor }
         }
         return nil
     }
 
-    private var launchEditor: UIKeyInput? {
-        guard let window = presentingController?.viewIfLoaded?.window else { return nil }
-        return focusedEditor(in: window)
+    private var launchEditor: UITextInput? {
+        guard let root = presentingController?.viewIfLoaded else { return nil }
+        return focusedEditor(in: root)
+    }
+
+    private var inputLength: Int? {
+        guard let editor = launchEditor else { return nil }
+        return editor.offset(from: editor.beginningOfDocument, to: editor.endOfDocument)
+    }
+
+    private func checkActivationInput(step: Int = 0) {
+        // Opening the keyboard can replace the initial field with the compact layout.
+        // Allow it to settle, then reacquire the live editor for each operation.
+        let expected = [0, 3, 2, 3][step]
+        waitForUI("Activation field failed at step \(step)", until: { self.inputLength == expected }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (step == 0 ? 1.5 : 0.4)) {
+                guard let editor = self.launchEditor, self.inputLength == expected else {
+                    preconditionFailure("Activation editor lost state at step \(step)")
+                }
+                switch step {
+                case 0:
+                    self.reportUI("activation editor ready")
+                    editor.insertText("221")
+                case 1:
+                    self.reportUI("activation input received")
+                    editor.deleteBackward()
+                case 2:
+                    self.reportUI("activation character deleted")
+                    editor.insertText("0")
+                default:
+                    self.reportUI("activation input edited")
+                    self.checkLoginWindow()
+                    return
+                }
+                self.checkActivationInput(step: step + 1)
+            }
+        }
     }
 
     func runUISelfTest() {
@@ -110,18 +146,7 @@ final class ApplePlatform: NSObject, NativeLoginPresenter, NativeCredentialStora
                 root.transitionCoordinator == nil && !window.isHidden
         }) {
             self.reportUI("foreground scene ready")
-            self.waitForUI("Activation input was not focused", until: { self.launchEditor != nil }) {
-                self.launchEditor?.insertText("221")
-                self.waitForUI("Activation input remained empty", until: { self.launchEditor?.hasText == true }) {
-                    self.launchEditor?.deleteBackward()
-                    self.launchEditor?.insertText("0")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                        precondition(self.launchEditor?.hasText == true, "Lost activation input")
-                        self.reportUI("activation input edited")
-                        self.checkLoginWindow()
-                    }
-                }
-            }
+            self.checkActivationInput()
         }
     }
 
