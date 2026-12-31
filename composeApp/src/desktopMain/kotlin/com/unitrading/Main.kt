@@ -229,6 +229,8 @@ private fun desktopApplication(args: Array<String>) = application {
             )
             if (failure == null) {
                 runtime.registry.plugins.forEach { it.disconnect() }
+                // Keep the process alive until the last Copy page is durable and its lock released.
+                copyController?.closeAsync()?.join()
                 exitApplication()
             } else { inTray = false; exitError = failure; closing = false }
         }
@@ -293,7 +295,7 @@ private fun desktopApplication(args: Array<String>) = application {
                         copyController = copy
                         onDispose {
                             copyController = null
-                            copy.close()
+                            copy.closeAsync()
                         }
                     }
                     CopyAlarmEffect(copy) { message ->
@@ -314,7 +316,11 @@ private fun desktopApplication(args: Array<String>) = application {
                         com.unitrading.ui.LocalTicketRole provides { broker, account ->
                             com.unitrading.ui.ticketRole(copy, broker, account)
                         },
-                        com.unitrading.ui.LocalCopyExportRow provides { com.unitrading.ui.DesktopCopyExportRow({ copy.state.value.logs }, archive = { copy.state.value.events }) },
+                        com.unitrading.ui.LocalCopyExportRow provides {
+                            val view by copy.state.collectAsState()
+                            com.unitrading.ui.DesktopCopyExportRow({ view.logs }, archive = { view.events },
+                                loading = view.archiveLoading)
+                        },
                         com.unitrading.ui.LocalApiExportRow provides { com.unitrading.ui.DesktopApiExportRow() }) {
                         TradingScreen(runtime, login, updates = updates)
                     }

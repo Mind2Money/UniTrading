@@ -18,8 +18,10 @@ import kotlinx.coroutines.*
 
 @Composable
 internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> List<CopyEvent>)? = null,
-                                  compact: Boolean = false, choose: (String) -> File? = ::chooseCopyLog) {
+                                  compact: Boolean = false, loading: Boolean = false,
+                                  choose: (String) -> File? = ::chooseCopyLog) {
     val english = LocalLanguage.current == UiLanguage.ENGLISH
+    val loadingText = if (english) "Loading history…" else "加载历史日志中…"
     val title = if (english) "Export copy trading log" else "导出复制日志"
     val hint = if (english) "CSV · Retained local events · Includes account and order IDs"
         else "CSV · 本机保留记录 · 含账户和订单编号"
@@ -27,7 +29,7 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> 
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun export() {
-        if (busy) return
+        if (busy || loading) return
         busy = true
         scope.launch {
             try {
@@ -56,15 +58,16 @@ internal fun DesktopCopyExportRow(snapshot: () -> List<String>, archive: (() -> 
         }
     }
     if (compact) {
-        CopyButton(if (english) "Export CSV" else "导出 CSV", CopyGlyph.Download, "copy-group-export",
-            enabled = !busy, padding = 5.dp, onClick = ::export)
+        CopyButton(if (loading) loadingText else if (english) "Export CSV" else "导出 CSV", CopyGlyph.Download, "copy-group-export",
+            enabled = !busy && !loading, padding = 5.dp, onClick = ::export)
         status?.let { result ->
             TradingFormDialog(onDismissRequest = { status = null }, title = { Text(title) },
                 text = { Text(result) }, confirmButton = {
                     DialogActionButton({ status = null }) { Text(if (english) "Close" else "关闭") }
                 })
         }
-    } else SettingsRow(title, status ?: hint, AppIcons.Download, COPY_EXPORT_TAG, ::export, enabled = !busy)
+    } else SettingsRow(title, if (loading) loadingText else status ?: hint, AppIcons.Download,
+        COPY_EXPORT_TAG, ::export, enabled = !busy && !loading)
 }
 
 private fun chooseCopyLog(title: String): File? {

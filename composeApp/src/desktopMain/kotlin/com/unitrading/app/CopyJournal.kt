@@ -57,6 +57,8 @@ internal fun legacyCopyEvent(line: String, now: Long): CopyEvent {
 @Serializable
 internal data class CopyWriteTrace(val requestId: String, val event: CopyEvent)
 
+internal const val COPY_PREVIEW_LIMIT = 250
+
 /** Producers never touch disk. There is a single IO consumer. Only the head and tail
  * pages change on a normal flush. SnapshotStore replaces a page atomically. */
 internal class CopyJournal(private val store: SnapshotStore) {
@@ -65,6 +67,8 @@ internal class CopyJournal(private val store: SnapshotStore) {
     private var pages = sortedMapOf<Long, List<CopyEvent>>()
     private var persisted = emptyMap<Long, List<CopyEvent>>()
     private val pending = ArrayDeque<CopyEvent>()
+    private var loaded = false
+    private var ownsArchive = false
     private var changed = false
     private var nextPage = 1L
     private var lastSweep = 0L
@@ -76,12 +80,34 @@ internal class CopyJournal(private val store: SnapshotStore) {
         pending.addLast(event)
     }
 
-    fun latest(): List<String> {
-        val key = store.keys().filter { it.startsWith(prefix) }
-            .maxByOrNull { it.removePrefix(prefix).toLongOrNull() ?: 0L } ?: return emptyList()
-        return Json.decodeFromString<List<CopyEvent>>(store.read(key) ?: return emptyList())
-            .asReversed().map { it.line }
+    /** Read just the newest page for the first frame. Full history loads on IO. */
+    fun latest(now: Long = System.currentTimeMillis()): List<CopyEvent> {
+        val last = store.keys().asSequence().filter { it.startsWith(prefix) }
+            .mapNotNull { it.removePrefix(prefix).toLongOrNull() }.maxOrNull() ?: return emptyList()
+        return Json.decodeFromString<List<CopyEvent>>(store.read("$prefix$last") ?: return emptyList())
+            .asReversed().filter { it.at >= cutoff(now) }
     }
+
+    /** One consumer at a time. A failed flush has already moved pending events
+     * into the dirty pages. Retrying must never reload over those changes. */
+    fun sync(locked: Boolean, legacy: List<String>, limit: Int): Boolean {
+        val reload = !loaded || locked && !ownsArchive
+        if (reload) {
+            load(legacy, limit)
+            loaded = true
+            ownsArchive = locked
+        }
+        if (locked) flush(limit)
+        return reload
+    }
+
+    /** Include anything queued while the archive was loading on the IO dispatcher. */
+    fun preview(): List<String> {
+        val fresh = synchronized(pending) { pending.takeLast(COPY_PREVIEW_LIMIT).asReversed() }
+        return (fresh + snapshot.take(COPY_PREVIEW_LIMIT - fresh.size)).map { it.line }
+    }
+
+    private fun cutoff(now: Long) = now - 30L * 86_400_000L
 
     fun load(legacy: List<String>, limit: Int, now: Long = System.currentTimeMillis()) {
         val rows = sortedMapOf<Long, List<CopyEvent>>()
@@ -113,7 +139,7 @@ internal class CopyJournal(private val store: SnapshotStore) {
 
     private fun prune(limit: Int, now: Long) {
         var remaining = limit
-        val cutoff = now - 30L * 86_400_000L
+        val cutoff = cutoff(now)
         for (id in pages.keys.toList().asReversed()) {
             val old = pages.getValue(id)
             val events = old.filter { it.at >= cutoff }.takeLast(remaining)

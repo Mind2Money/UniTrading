@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- 桌面端正常退出时会等待最后一批复制日志写入。重新启动后先显示最新一页，再在后台加载历史记录，加载完成后即可导出 CSV。写入短暂失败时会保留待保存的记录并重试。
 - Rithmic 分钟 K 线在收线后核对价格和成交量，断线或数据不全时只保留待核对时间。升级后自动复核旧缓存，分钟数据修正后同步更新受影响的大周期和常规时段图表。
 - 同一 Rithmic 连接的分屏合并重叠复核请求，连续空回报时逐步延长重试间隔。导出 API 日志时，若有 K 线诊断事件，压缩包会包含脱敏的 `rithmic-candles.csv`。
 - Rithmic 普通同向市价加仓后，UniTrading 会在成交记录和净仓一致时，按实际持仓量调整原先足额覆盖的止损和止盈，保留原价格。分批成交时按已成交数量调整。保护单只覆盖部分仓位或归属不清时不会自动扩大。
@@ -36,6 +37,7 @@
 
 ## English
 
+- The desktop app waits for the last batch of Copy logs on normal exit. On restart, the newest page appears while older entries load in the background. CSV export becomes available once all pages have loaded. Pending entries survive transient write failures and are retried.
 - Rithmic checks minute prices and volume after the close. Unconfirmed bars retain only a timestamp for recovery. Older caches are rechecked automatically, and minute corrections invalidate affected longer intervals and regular-session charts.
 - Charts on the same Rithmic connection share overlapping review requests and back off after empty replies. API log exports include a redacted `rithmic-candles.csv` when candle diagnostics are available.
 - After a regular Rithmic market order adds to a position, UniTrading resizes existing full-coverage stops and targets once the fills match the net position. Partial fills adjust coverage as they arrive. Prices stay unchanged. Partial or ambiguous protection is never scaled up.

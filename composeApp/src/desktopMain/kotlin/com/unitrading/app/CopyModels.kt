@@ -177,4 +177,5 @@ internal data class CopyView(
     val preparing: Set<String> = emptySet(),
     val positionPrices: Map<CopyRouteKey, CopyPositionPrices> = emptyMap(),
     val startedGroups: Set<String> = emptySet(), // session only, never auto-resume
+    val archiveLoading: Boolean = false, // preview only until full history is available for export
 )

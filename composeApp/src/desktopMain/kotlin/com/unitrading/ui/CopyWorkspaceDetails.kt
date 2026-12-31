@@ -90,7 +90,7 @@ internal fun CopyHistory(
                     select(if (it < 4) it else 0, members.getOrNull(it - 4))
                 }
                 Spacer(Modifier.width(6.dp))
-                DesktopCopyExportRow({ emptyList() }, { rows }, compact = true)
+                DesktopCopyExportRow({ emptyList() }, { rows }, compact = true, loading = view.archiveLoading)
             } else TextButton({ advanced = !advanced }, Modifier.testTag("copy-more-data"), contentPadding = PaddingValues(horizontal = 6.dp)) {
                 Text(if (advanced) t("返回列表", "List") else if (tab == 1) t("委托与保护详情", "Orders & protection")
                     else t("执行质量详情", "Execution details"), color = c.Muted, fontSize = 12.sp)

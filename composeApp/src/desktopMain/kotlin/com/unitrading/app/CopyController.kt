@@ -40,7 +40,7 @@ internal class CopyController(
     private val runtime: TradingRuntime,
     private val store: SnapshotStore,
     private val lockPath: Path = Path.of(System.getProperty("user.home"), ".unitrading-local-copy.lock")
-) {
+) : AutoCloseable {
     // Accessed only on the controller dispatcher. Each follower owns its own discovery,
     // connection monitors and all contract workers, so siblings never need to restart.
     private val jobs = mutableMapOf<String, MutableMap<CopyAccount, Job>>()
@@ -67,8 +67,6 @@ internal class CopyController(
     private val limitsKey = "desktop-copy-limits-v2"
     private val journal = CopyJournal(store)
     private var recent = emptyList<String>()
-    private var archiveLoaded = false
-    private var ownsArchive = false
     private val signalFilter = CopySignalFilter()
     private val lastConnected = mutableMapOf<CopyAccount, AccountSnapshot>()
     private class PendingNotice(val key: CopyAccount, orders: List<String>) {
@@ -109,16 +107,12 @@ internal class CopyController(
             val settings = disk.preferences
             val legacy = disk.logs
             try {
-                val reload = !archiveLoaded || (locked && !ownsArchive)
-                withContext(Dispatchers.IO) {
-                    if (reload) journal.load(legacy, settings.eventLimit)
-                    if (locked) journal.flush(settings.eventLimit)
+                val reload = withContext(Dispatchers.IO) {
+                    journal.sync(locked, legacy, settings.eventLimit)
                 }
-                if (reload) {
-                    archiveLoaded = true
-                    ownsArchive = locked
-                }
-                mutable.update { it.copy(events = journal.snapshot, archiveError = false) }
+                if (reload || state.value.archiveError) recent = journal.preview()
+                mutable.update { it.copy(logs = recent, events = journal.snapshot,
+                    archiveError = false, archiveLoading = false) }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { mutable.update { it.copy(archiveError = true) } }
             delay(if (locked) 250 else 1000)
@@ -135,10 +129,13 @@ internal class CopyController(
         // Restore bindings before another desktop window can submit its first command.
         try {
             disk = readFile()
-            recent = disk.logs.ifEmpty { runCatching { journal.latest() }.getOrDefault(emptyList()) }
             require(disk.groups.distinctBy { it.id }.size == disk.groups.size)
             disk.groups.forEach { it.validateStored(disk.groups) }
             require(disk.limits.distinctBy { Triple(it.key, it.environment, it.contract) }.size == disk.limits.size)
+            val preview = runCatching { journal.latest() }
+            val latest = preview.getOrDefault(emptyList())
+            recent = if (latest.isEmpty()) disk.logs.take(COPY_PREVIEW_LIMIT) else latest.map { it.line }
+            mutable.update { it.copy(events = latest, archiveError = preview.isFailure, archiveLoading = true) }
             loaded = true
             publish(when {
                 limitsDamaged -> "额度缓存读取失败，已保留复制组及风控互斥。请核对手动上限，重新试算或确认额度。"
@@ -152,14 +149,6 @@ internal class CopyController(
         }
         runtime.accountRisk.copyPolicy.value = policy
         runtime.accountRisk.copyBindingChanged()
-        scope.coroutineContext.job.invokeOnCompletion {
-            // All producers and the IO consumer have finished. Drain before releasing the local lock.
-            if (channel != null) try {
-                if (!ownsArchive) journal.load(disk.logs, disk.preferences.eventLimit)
-                journal.flush(disk.preferences.eventLimit)
-            } catch (_: Exception) { /* Never keep the process lock on an IO error. */ }
-            finally { channel?.close() }
-        }
         if (loaded) scope.launch { collectJournal() }
         scope.launch {
             while (isActive) {
@@ -375,7 +364,7 @@ internal class CopyController(
             saveFailed = true
         }
         disk = if (saveFailed) next.copy(separateLimits = disk.separateLimits) else next
-        recent = (listOf(row.line) + recent).take(250)
+        recent = (listOf(row.line) + recent).take(COPY_PREVIEW_LIMIT)
         journal.add(row)
         if (persist) publish(if (saveFailed) "$text · 复制记录写入失败，请核对" else text)
         else mutable.update { it.copy(logs = recent, message = if (notify) text else it.message) }
@@ -1819,9 +1808,31 @@ internal class CopyController(
         record("${g.name} · 整组核对 · $mode · ${summary.joinToString(" / ")}")
     }
 
-    fun close() {
+    // Cancel exactly once. Join producers and the periodic writer before the last
+    // flush, then release the file lock. Repeated disposal shares the same job.
+    private val shutdown: Job by lazy {
         scope.cancel()
-        runtime.accountRisk.copyPolicy.compareAndSet(policy, null)
-        runtime.accountRisk.copyBindingChanged()
+        if (runtime.accountRisk.copyPolicy.compareAndSet(policy, null)) runtime.accountRisk.copyBindingChanged()
+        CoroutineScope(Dispatchers.IO).launch {
+            scope.coroutineContext.job.join()
+            val owner = channel ?: return@launch
+            try {
+                journal.sync(true, disk.logs, disk.preferences.eventLimit)
+            } catch (_: Exception) {
+                // Retry the same dirty pages once, including a transient file replacement failure.
+                try { journal.sync(true, disk.logs, disk.preferences.eventLimit) }
+                catch (_: Exception) { mutable.update { it.copy(archiveError = true) } }
+            } finally {
+                runCatching { owner.close() }
+            }
+        }
+    }
+
+    fun closeAsync(): Job = shutdown
+
+    /** Non-UI owners can safely reopen the same store as soon as close returns. */
+    override fun close() {
+        val done = closeAsync()
+        if (!done.isCompleted) runBlocking { done.join() }
     }
 }
