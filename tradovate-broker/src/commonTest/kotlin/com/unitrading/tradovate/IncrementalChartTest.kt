@@ -18,6 +18,220 @@ private const val NAMESPACE = "v2-demo-42"
 @OptIn(ExperimentalCoroutinesApi::class)
 class IncrementalChartTest {
 
+    private val seconds = "MESZ6" to Timeframe.ofSeconds(1)
+    private suspend fun secondsStore(age: Int, depth: Int, capacity: Int = depth): Store {
+        val store = Store()
+        val bars = List(depth) { i -> Candle(CACHE_NOW - (age + depth - 1 - i) * 1000L,
+            5_500_000_000, 5_502_000_000, 5_499_000_000, 5_500_250_000, 5) }
+        CandleCache(store, NAMESPACE, capacity).write(seconds, bars)
+        return store
+    }
+
+    @Test fun secondsSnapshotRequiresEveryNativeTimestampAndAnEndMarker() = runTest {
+        val expected = (0..3).map { CACHE_NOW - (3 - it) * 1000L }
+        for (mode in listOf("joined", "shared", "ambiguous", "hole", "duplicate", "late", "noAnchor")) {
+            val wire = Wire().apply { automatic = false; sameId = mode == "shared" || mode == "ambiguous" }
+            val broker = ready(wire, secondsStore(3, 12), cacheBars = 12)
+            try {
+                broker.watchIntraday(List(4) { seconds }, emptySet(), setOf(seconds), emptySet())
+                runCurrent()
+                assertEquals(4L, lastRange(wire).long("asMuchAsElements"))
+                val live = wire.liveId
+                val initial = wire.liveHistoricalId
+                val sample = when (mode) {
+                    "duplicate" -> expected.toMutableList().also { it[2] = it[1] }
+                    "hole" -> expected - expected[1]
+                    "noAnchor" -> expected.drop(1)
+                    else -> expected
+                }
+                wire.bars(live, CACHE_NOW, "5501.50", "s")
+                sample.reversed().forEach { wire.bars(initial, it, source = if (mode == "ambiguous") null else "db") }
+                runCurrent()
+                // An unmarked shared packet cannot prove a join, even before EOH.
+                assertEquals(if (mode == "ambiguous") 2 else 1, wire.charts.size, mode)
+                if (mode == "late") advanceTimeBy(CHART_JOIN_HOLD_MS + 1) else wire.eoh(initial)
+                runCurrent()
+                val matched = mode in listOf("joined", "shared")
+                assertEquals(if (matched) 1 else 2, wire.charts.size, mode)
+                if (!matched) {
+                    val gap = wire.historicalId
+                    assertEquals(Instant.fromEpochMilliseconds(expected.first()).toString(), lastRange(wire).str("asFarAsTimestamp"))
+                    wire.page(gap, expected)
+                    wire.eoh(gap)
+                    wire.bars(initial, expected.first(), "5501.75", "db")
+                    wire.eoh(initial)
+                    runCurrent()
+                }
+                repeat(12) {
+                    broker.watchIntraday(List(2) { seconds }, emptySet(), if (it % 2 == 0) setOf(seconds) else emptySet(), emptySet())
+                    runCurrent()
+                }
+                assertEquals(if (matched) 1 else 2, wire.charts.size, mode)
+                assertFalse(live.toString() in wire.cancelled)
+                val bars = broker.history(seconds.first, seconds.second)
+                assertEquals(expected, bars.takeLast(4).map { it.timeMs })
+                assertEquals(5_501_500_000L, bars.last().close)
+                assertEquals(5_500_250_000L, bars.takeLast(4).first().close)
+            } finally { broker.disconnect(); runCurrent() }
+        }
+    }
+
+    @Test fun fullSecondsWindowStaysLiveWithoutSavingOrRepeatingTheOldGap() = runTest {
+        val store = secondsStore(3000, 1, 12)
+        val disk = CandleCache(store, NAMESPACE, 12)
+        val old = disk.read(seconds, CACHE_NOW)
+        val wire = Wire().apply {
+            serverBars = (0..16).map { CACHE_NOW - 1000L * it }
+            pageLimit = 4
+        }
+        val broker = ready(wire, store, cacheBars = 8, capacity = 12, automaticLimit = 8) { CACHE_NOW + currentTime }
+        try {
+            broker.watchAll(listOf(seconds, seconds)); runCurrent()
+            val live = wire.liveId
+            assertEquals(4, wire.charts.size, "one live request and three gap pages")
+            repeat(20) {
+                advanceTimeBy(25_000)
+                wire.bars(live, CACHE_NOW + currentTime, "5501.25")
+                runCurrent()
+                broker.watchWithPine(listOf(seconds, seconds), emptySet(), setOf(seconds))
+                runCurrent()
+            }
+            assertEquals(4, wire.charts.size)
+            assertEquals(1, wire.liveSubscriptions.size)
+            assertFalse(live.toString() in wire.cancelled)
+            val shown = broker.history(seconds.first, seconds.second)
+            assertEquals(8, shown.size)
+            assertTrue(shown.all { it.timeMs > old.last().timeMs })
+            assertEquals(CACHE_NOW + currentTime, shown.last().timeMs)
+            assertEquals(old, disk.read(seconds, CACHE_NOW + currentTime))
+            broker.watchAll(emptyList()); runCurrent()
+            assertEquals(1, wire.cancelled.count { it == live.toString() })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun secondPagePenaltyResumesTheExactCursorAndNeverReplaysARemovedChart() = runTest {
+        for (remove in listOf(false, true)) {
+            val wire = Wire().apply {
+                serverBars = (0..9).map { CACHE_NOW - it * 1000L }
+                pageLimit = 4
+                penalize = setOf(3, 4)
+            }
+            val broker = ready(wire, secondsStore(9, 1, 20), cacheBars = 20,
+                budgets = TradovateRequestBudgets(testScheduler.timeSource)) { CACHE_NOW + currentTime }
+            try {
+                broker.watchAll(listOf(seconds, seconds)); runCurrent()
+                assertEquals(3, wire.charts.size)
+                val live = wire.liveId
+                wire.bars(live, CACHE_NOW, "5501.25")
+                runCurrent()
+                advanceTimeBy(999); runCurrent()
+                assertEquals(3, wire.charts.size)
+                advanceTimeBy(2); runCurrent()
+                assertEquals(4, wire.charts.size)
+                assertNotNull(wire.charts[3]["p-ticket"])
+                if (remove) broker.watchAll(emptyList()) else repeat(5) { broker.watchAll(listOf(seconds)) }
+                runCurrent()
+                advanceTimeBy(900); runCurrent()
+                assertEquals(4, wire.charts.size)
+                advanceTimeBy(4000); runCurrent()
+                if (remove) {
+                    assertEquals(4, wire.charts.size)
+                    assertTrue(live.toString() in wire.cancelled)
+                } else {
+                    assertEquals(6, wire.charts.size)
+                    assertEquals(wire.charts[2], wire.charts[4], "resume only the rejected page without an old ticket")
+                    assertEquals(1, wire.charts.count { it == wire.charts[1] })
+                    assertFalse(live.toString() in wire.cancelled)
+                    val bars = broker.history(seconds.first, seconds.second)
+                    assertEquals(wire.serverBars!!.sorted(), bars.map { it.timeMs })
+                    assertEquals(5_501_250_000L, bars.last().close)
+                }
+            } finally { broker.disconnect(); runCurrent() }
+        }
+    }
+
+    @Test fun missingGapEndRetiresOnlyTheTimedOutHistoryAndIgnoresLateData() = runTest {
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire, secondsStore(3, 1, 20), cacheBars = 20) { CACHE_NOW + currentTime }
+        try {
+            broker.watchAll(listOf(seconds)); runCurrent()
+            val live = wire.liveId
+            val gap = wire.historicalId
+            wire.bars(gap, CACHE_NOW - 2000)
+            runCurrent()
+            advanceTimeBy(25_000)
+            wire.bars(live, CACHE_NOW + currentTime, "5501.75")
+            runCurrent()
+            assertEquals(2, wire.charts.size)
+            advanceTimeBy(7000); runCurrent()
+            assertEquals(3, wire.charts.size)
+            assertEquals(1, wire.liveSubscriptions.size)
+            assertTrue(gap.toString() in wire.cancelled)
+            assertFalse(live.toString() in wire.cancelled)
+            wire.bars(gap, CACHE_NOW - 2000, "5501.50")
+            wire.eoh(gap)
+            wire.page(wire.historicalId, listOf(CACHE_NOW - 3000, CACHE_NOW))
+            wire.eoh()
+            runCurrent()
+            val bars = broker.history(seconds.first, seconds.second)
+            assertTrue(bars.none { it.timeMs == CACHE_NOW - 2000 })
+            assertEquals(5_501_750_000L, bars.last().close)
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun silentVenueDoesNotCauseEndlessSecondsReconnectsOrSaveAPartialPage() = runTest {
+        val store = secondsStore(4, 1, 20)
+        val cache = CandleCache(store, NAMESPACE, 20)
+        val old = cache.read(seconds, CACHE_NOW)
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire, store, cacheBars = 20) { CACHE_NOW + currentTime }
+        try {
+            broker.watchAll(listOf(seconds)); runCurrent()
+            val live = wire.liveId
+            val gap = wire.historicalId
+            wire.bars(gap, CACHE_NOW - 1000)
+            runCurrent()
+            advanceTimeBy(600_000); runCurrent()
+            assertEquals(2, wire.charts.size)
+            assertTrue(gap.toString() in wire.cancelled)
+            assertFalse(live.toString() in wire.cancelled)
+            assertEquals(old, cache.read(seconds, CACHE_NOW + currentTime))
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun secondsTailWaiterSurvivesImmediatePanelReattachment() = runTest {
+        val wire = Wire().apply { automatic = false }
+        val broker = ready(wire, secondsStore(3, 12), cacheBars = 12)
+        try {
+            broker.watchAll(listOf(seconds)); runCurrent()
+            val live = wire.liveId
+            broker.watchAll(emptyList())
+            broker.watchAll(listOf(seconds))
+            runCurrent()
+            advanceTimeBy(CHART_JOIN_HOLD_MS + 1); runCurrent()
+            assertEquals(2, wire.charts.size)
+            assertNotNull(lastRange(wire).str("asFarAsTimestamp"))
+            assertFalse(live.toString() in wire.cancelled)
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
+    @Test fun closedPineSecondsCanJoinALargerNativeReadAfterTheFirstCallerLeaves() = runTest {
+        val times = List(20) { CACHE_NOW - (30L - it) * 1000 }
+        val wire = Wire().apply { serverBars = times; replyGate = CompletableDeferred() }
+        val broker = ready(wire)
+        try {
+            val owner = async { broker.historicalRange(seconds.first, seconds.second, times.first(), times.last() + 1000) }
+            runCurrent()
+            val peers = List(4) { async { broker.pineHistory(seconds.first, seconds.second, times[2], times[19]) } }
+            runCurrent()
+            owner.cancel()
+            wire.replyGate!!.complete(Unit)
+            val results = peers.awaitAll()
+            assertEquals(1, wire.charts.size)
+            assertTrue(results.all { it.cacheable && it.candles.map(Candle::timeMs) == times.subList(2, 19) })
+        } finally { broker.disconnect(); runCurrent() }
+    }
+
     @Test fun failedSecondsGapRetainsLiveIdAndRepairsOnlyTheMissingHistory() = runTest {
         var clock = CACHE_NOW
         val key = "MESZ6" to Timeframe.ofSeconds(1)
@@ -97,6 +311,7 @@ class IncrementalChartTest {
         var automatic = true
         var replyGate: CompletableDeferred<Unit>? = null
         var cancelGate: CompletableDeferred<Unit>? = null
+        var penalize = emptySet<Int>()
         var dropChartAck = false
         var dropCancelAck = false
         var earlyPackets = 0
@@ -136,6 +351,10 @@ class IncrementalChartTest {
                     charts += body
                     replyGate?.await()
                     if (dropChartAck) return
+                    if (charts.size in penalize) {
+                        delegate.market.queue.send("""a[{"i":$requestId,"s":200,"d":{"p-ticket":"test","p-time":1}}]""")
+                        return
+                    }
                     val range = body.getValue("timeRange").jsonObject
                     if (range["asFarAsTimestamp"] != null && ++backfillRequests > (failBackfillAfter ?: Int.MAX_VALUE)) {
                         delegate.market.queue.send("""a[{"i":$requestId,"s":500,"d":{}}]""")
@@ -181,11 +400,12 @@ class IncrementalChartTest {
     }
 
     private suspend fun TestScope.ready(wire: Wire, store: Store = Store(), cacheBars: Int = CHART_BARS,
-        capacity: Int = cacheBars, automaticLimit: Int = Int.MAX_VALUE, now: () -> Long = { CACHE_NOW }): TradovateBroker {
+        capacity: Int = cacheBars, automaticLimit: Int = Int.MAX_VALUE,
+        budgets: TradovateRequestBudgets = TradovateRequestBudgets.shared, now: () -> Long = { CACHE_NOW }): TradovateBroker {
         val session = TradovateSession(TradovateEnvironment.DEMO, "synthetic-cache-test-token-123456", null, 42, "test", 4_102_444_800_000)
         val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
         return TradovateBroker(session, wire, scope, now = now, candleCacheStore = store,
-            chartCacheBars = cacheBars, chartCacheCapacity = capacity, automaticHistoryLimit = automaticLimit).also { it.connect() }
+            chartCacheBars = cacheBars, chartCacheCapacity = capacity, automaticHistoryLimit = automaticLimit, budgets = budgets).also { it.connect() }
     }
 
     private fun lastRange(wire: Wire) = wire.charts.last().getValue("timeRange").jsonObject

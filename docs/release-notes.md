@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Tradovate 秒线在双屏和指标间复用同一合约、同一周期的订阅。近期缺口可由带历史结束标记的完整原生数据补齐。历史分页受限后，已确认的页面无需重读。达到自动回补上限时保留实时行情和旧缓存，分别显示近期数据与未接上缓存的提示。
 - Tradovate 按空仓和持仓分别记住试算起点。加减仓后优先核对附近的可开手数，仍需券商确认上限。连续修改已关联的止损止盈价格时，面板合并后台试算，交易指令和手动刷新不等待这段合并时间。
 - Tradovate 下单、平仓、撤单与保护单修改优先于后台读取。补齐止损止盈时，手续费、交易统计和试算让出发送机会。支持净持仓先减少、保护单部分成交回报后到的数量核对。
 - 双屏切回已试算的合约时，账户和订单条件未变即可读取内存记录，满 15 秒后仅显示历史参考。手动刷新仍会重新试算。秒线持续推送期间，历史补取失败后保留实时订阅并间隔重试。
@@ -9,6 +10,7 @@
 
 ## English
 
+- Tradovate seconds charts and indicators share subscriptions for the same symbol and interval. A complete native snapshot with an end marker can cover a short gap. After a page refusal, the reader can resume at that page. If the automatic history limit is reached before the saved bars overlap, the live window stays visible and the old checkpoint is preserved.
 - Tradovate remembers separate starting points for flat and open positions and checks nearby quantities after a size change. The broker still confirms the limit. Repeated price edits on linked stops and targets share one background check. Trade commands and manual refreshes bypass this delay.
 - Tradovate gives entries, exits, cancellations and protection changes priority over background reads. Fee lookups, analytics and quantity probes yield during bracket replacement. The adapter reconciles remaining coverage when a partial exit fill arrives after the net position drops.
 - Returning to a contract reuses the in-memory result when account and order conditions still match. After 15 seconds it is shown only as a historical reference. Manual refresh still requests a new check. A failed history join can retry with backoff while a healthy seconds feed stays connected.

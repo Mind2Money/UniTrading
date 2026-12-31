@@ -280,13 +280,15 @@ class TradovateBroker(
     private class ChartPage(val series: Pair<String, Timeframe>, var load: ChartLoad, val startedAt: Long,
         val liveOnly: Boolean, val historyOnly: Boolean, var ended: Boolean = false,
         val sourceSymbol: String = series.first) {
+        var lastHistoryAt = startedAt
         var lastLiveAt: Long? = null
         var nextRepairAt = 0L
         var repairCount = 0
-        var pineTail: PineTail? = null
-        var pineSnapshotRetired = false
+        var nativeTail: NativeChartTail? = null
+        var snapshotRetired = false
         var confirmedColdStart: Long? = null
         fun regularMinutes(): List<Candle> {
+            if (series.second.isSeconds && load.detachedWindow) return load.visibleCandles()
             if (load.failed || load.extended) return emptyList()
             if (load.complete) return load.candles
             val first = confirmedColdStart ?: return emptyList()
@@ -933,9 +935,15 @@ class TradovateBroker(
                 deferredQuoteRoute = null
                 quotes = true
             }
+            val time = now()
+            expireSecondsPage(time)
             deferredChartStarts.removeAll { it !in watched }
             val next = if ("md/getChart" in holds || deferredChartStarts.isEmpty()) null else
-                watched.firstOrNull { it in deferredChartStarts && watchJobs[it]?.isActive != true }
+                watched.firstOrNull { key ->
+                    key in deferredChartStarts && watchJobs[key]?.isActive != true &&
+                        (!key.second.isSeconds || chartBackfillJobs[key]?.isActive != true &&
+                            charts.values.none { it.page.series == key && !it.page.historyOnly && it.page.nextRepairAt > time })
+                }
                     ?.also { deferredChartStarts.remove(it) }
             if (pendingMarket.value.isNotEmpty()) publishMarketWaits()
             next
@@ -2546,8 +2554,12 @@ class TradovateBroker(
         val (key, read) = lock.withLock {
             check(!isResetting(symbol) && marketReady && !stopped) { "历史行情正在切换" }
             val exact = HistoryKey(checkNotNull(marketSocket), symbol, timeframe, startMs, endMs)
+            // Indicators can also join an in-flight native seconds history read for
+            // a fully closed subrange. Never broaden or delay a user-initiated read.
+            val closedSeconds = pine && timeframe.isSeconds && endMs <= now() - timeframe.millis
             val key = if (!pine || exact in historyReads) exact else historyReads.entries.firstOrNull { (k, r) ->
-                r.pine && !r.task.isCompleted && !r.task.isCancelled && k.socket === exact.socket &&
+                (r.pine || closedSeconds && r.source() == ApiSource.HISTORY) &&
+                    !r.task.isCompleted && !r.task.isCancelled && k.socket === exact.socket &&
                     k.symbol == symbol && k.frame == timeframe && k.start <= startMs && k.end >= endMs
             }?.key ?: exact
             val read = historyReads[key]?.takeUnless { it.task.isCompleted || it.task.isCancelled } ?: HistoryRead(pine).also { flight ->
@@ -3412,7 +3424,8 @@ class TradovateBroker(
                         val page = channel.page
                         page.series == key && page.sourceSymbol == key.first && !page.historyOnly &&
                             (!channel.historical || channel.shared) && !page.load.extended &&
-                            page.load.complete && !page.load.failed
+                            (page.load.complete && !page.load.failed ||
+                                key.second.isSeconds && page.load.detachedWindow)
                     }
                 }
             if (!retain) {
@@ -3496,19 +3509,27 @@ class TradovateBroker(
                                 chartCacheBars.coerceIn(INITIAL_VISIBLE_BARS, 10_000)
                             else -> INITIAL_VISIBLE_BARS
                         }
-                        val firstRange = chartTimeRange(cached, initialBars)
                         val live = ChartPage(series, load, now(), liveOnly = cached.isNotEmpty(), historyOnly = false, sourceSymbol = source)
-                        // The existing one-element subscription can itself prove an exact tail overlap.
-                        // A stale, partial or expanding cache must still follow the ordinary gap path.
-                        val tail = load.anchor?.takeIf { anchor ->
-                            series in pineSeries && cached.size >= chartCacheBars && load.floor == anchor &&
-                                live.startedAt - anchor in 0 until timeframe.millis
-                        }?.let(::PineTail)
-                        live.pineTail = tail
-                        requestChart(socket, live, firstRange, owner, recovery)
+                        // A short seconds gap can ride on the existing live request. Keep the
+                        // original one-bar Pine check on other frames. Never skip expansion.
+                        val tail = load.anchor?.takeIf { cached.size >= chartCacheBars && load.floor == it }?.let { anchor ->
+                            val age = live.startedAt - anchor
+                            val limit = when {
+                                timeframe.isSeconds -> minOf(INITIAL_VISIBLE_BARS, chartCacheBars)
+                                series in pineSeries -> 1
+                                else -> 0
+                            }
+                            if (age in 0 until timeframe.millis * limit)
+                                NativeChartTail(anchor, timeframe.millis, (age / timeframe.millis).toInt() + 1)
+                            else null
+                        }
+                        live.nativeTail = tail
+                        val range = if (tail == null) chartTimeRange(cached, initialBars)
+                            else chartTimeRange(emptyList(), tail.count)
+                        requestChart(socket, live, range, owner, recovery)
                         if (cached.isNotEmpty() && series in watched && !stopped) {
                             if (tail == null) requestCachedGap(socket, live, owner)
-                            else verifyPineTail(socket, live, tail, recovery)
+                            else verifyNativeChartTail(socket, live, tail, recovery)
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
@@ -3532,8 +3553,30 @@ class TradovateBroker(
         }
     }
 
-    /** Called under chartWatchLock. A failed historical join is independent of
-     * the real-time ID. Only a fresh native tick can keep that ID through recovery. */
+    /** Maintenance under the broker lock. Only retire a separate, stalled history
+     * subscription. An initial chart sharing a live ID never enters this path. */
+    private fun expireSecondsPage(time: Long) {
+        val page = charts.values.firstOrNull { channel ->
+            val p = channel.page
+            p.historyOnly && p.series.second.isSeconds && !p.load.extended && !p.ended &&
+                p.series in watched && !isResetting(p.series.first) && time - p.lastHistoryAt >= PRELOAD_PAGE_TIMEOUT_MS &&
+                chartBackfillJobs[p.series]?.isActive != true && watchJobs[p.series]?.isActive != true
+        }?.page ?: return
+        page.ended = true
+        page.load.accept(emptyList(), historical = true, endOfHistory = false, validPacket = false)
+        continueChartHistory(page) // Retire both IDs and release the history slot before retry.
+        // A silent market is not proof of a failed live ID. Do not create a
+        // resubscription loop when the venue has stopped publishing seconds bars.
+        if (charts.values.any { it.page.load === page.load && !it.page.historyOnly &&
+                it.page.lastLiveAt?.let { tick -> time - tick in 0L..30_000L } == true }) {
+            deferredChartStarts.add(page.series)
+            publishMarketWaits()
+        }
+    }
+
+    /** Called under chartWatchLock. A failed historical join is independent of the
+     * real-time ID. Allow a new subscription time to receive its first native tick.
+     * Forced stall recovery still requires evidence of a current live stream. */
     private suspend fun keepLiveSeconds(socket: TradovateSocket, series: IntradayKey, owner: Job, forced: Boolean): Boolean {
         val (live, retired) = lock.withLock {
             val time = now()
@@ -3541,9 +3584,21 @@ class TradovateBroker(
                 val page = channel.page
                 (!channel.historical || channel.shared) && page.series == series &&
                     page.sourceSymbol == series.first && !page.historyOnly && !page.load.extended &&
-                    page.lastLiveAt?.let { time - it in 0L..30_000L } == true
+                    (page.lastLiveAt?.let { time - it in 0L..30_000L } == true ||
+                        !forced && (page.load.detachedWindow || time - page.lastHistoryAt in 0L until PRELOAD_PAGE_TIMEOUT_MS))
             }?.page ?: return false
-            if (!current.load.failed) return !forced
+            if (current.load.detachedWindow || !current.load.failed) {
+                // A panel may detach and return before its release job acquired the
+                // chart lock. Reattach the cancelled EOH waiter to the same live ID.
+                if (!forced && !current.load.complete && chartBackfillJobs[series]?.isActive != true)
+                    current.nativeTail?.let { verifyNativeChartTail(socket, current, it, recovery = false) }
+                return !forced
+            }
+            if ("md/getChart" in apiUsage.value.routeWaitMs) {
+                deferredChartStarts.add(series)
+                publishMarketWaits()
+                return true
+            }
             if (time < current.nextRepairAt || chartBackfillJobs[series]?.isActive == true) return true
             if (current.load.floor == null) return false
             current to charts.values.map { it.page }.filter { it.historyOnly && it.load === current.load }.distinct()
@@ -3554,15 +3609,19 @@ class TradovateBroker(
                 if (stopped || !marketReady || marketSocket !== socket || series !in watched ||
                     charts.values.none { it.page === live } || !live.load.failed || !owner.isActive) return@withLock null
                 val end = now()
-                val load = live.load.retryHistory()
-                val from = load.anchor?.let { recentGapStart(series.second, it, end) } ?: checkNotNull(load.floor)
+                val before = live.load.resumeRejectedPage()
+                val load = if (before != null) live.load else live.load.retryHistory()
+                val from = if (before != null) checkNotNull(load.floor)
+                    else load.anchor?.let { recentGapStart(series.second, it, end) } ?: checkNotNull(load.floor)
                 live.load = load
-                live.pineTail = null
-                live.pineSnapshotRetired = true
+                live.nativeTail = null
+                live.snapshotRetired = true
                 live.confirmedColdStart = null
                 live.nextRepairAt = end + (PRELOAD_PAUSE_MS shl minOf(3, live.repairCount++))
                 load.beginPage(from)
-                ChartPage(series, load, end, liveOnly = false, historyOnly = true) to chartBackfillRange(from, end)
+                // Resuming an older page must not age the original forming bar into a closed checkpoint.
+                val asOf = if (before != null) live.startedAt else end
+                ChartPage(series, load, asOf, liveOnly = false, historyOnly = true) to chartBackfillRange(from, before ?: end)
             } ?: return@withContext
             requestChart(socket, repair.first, repair.second, owner)
         }
@@ -3579,15 +3638,15 @@ class TradovateBroker(
 
     /** Never hold the chart dispatch lock while waiting for a native historical snapshot.
      * Only this subscription can finish the join. On missing EOH use the original bounded gap read. */
-    private fun verifyPineTail(socket: TradovateSocket, live: ChartPage, tail: PineTail, recovery: Boolean) {
+    private fun verifyNativeChartTail(socket: TradovateSocket, live: ChartPage, tail: NativeChartTail, recovery: Boolean) {
         val series = live.series
         chartBackfillJobs[series] = scope.launch(HistoryRequestContext { historyPriority(series, false) }) {
             val owner = currentCoroutineContext().job
             withTimeoutOrNull(CHART_JOIN_HOLD_MS) { tail.ready.await() }
             chartWatchLock.withLock {
                 val needsGap = lock.withLock {
-                    live.pineTail = null
-                    live.pineSnapshotRetired = true
+                    live.nativeTail = null
+                    live.snapshotRetired = true
                     !live.load.complete && !live.load.failed && marketReady && marketSocket === socket &&
                         series in watched && !stopped && !isResetting(series.first) && charts.values.any { it.page === live }
                 }
@@ -3744,13 +3803,18 @@ class TradovateBroker(
                     else -> ChartPurpose.HISTORY
                 })
         } catch (error: Exception) {
-            lock.withLock { page.load.accept(emptyList(), historical = true, endOfHistory = false, validPacket = false) }
+            lock.withLock {
+                if (page.historyOnly && page.series.second.isSeconds && error is TradovateRemoteException &&
+                    error.status != 0 && !page.load.extended) page.load.rejectUnopenedPage()
+                else page.load.accept(emptyList(), historical = true, endOfHistory = false, validPacket = false)
+            }
             // An ACK arriving after request timeout cannot be correlated. Closing the socket
             // releases every server subscription, including IDs that never reached this client.
             if (error is TimeoutCancellationException || (error is TradovateRemoteException && error.status == 0)) resetChartConnection(socket)
             throw error
         }
         lock.withLock {
+            page.lastHistoryAt = now()
             if (!page.historyOnly && page.series.first in continuousRoutes) {
                 continuousChartProgress[page.series] = now()
                 continuousChartLiveBar.remove(page.series)
@@ -3833,9 +3897,17 @@ class TradovateBroker(
                             requestChart(socket, ChartPage(page.series, page.load, page.startedAt, liveOnly = false, historyOnly = true, sourceSymbol = page.sourceSymbol),
                                 chartBackfillRange(from, before), owner)
                         } catch (cancel: CancellationException) { throw cancel }
-                        catch (_: Exception) {
+                        catch (failure: Exception) {
                             lock.withLock {
-                                page.load.accept(emptyList(), historical = true, endOfHistory = false, validPacket = false)
+                                // requestChart has already classified the failure. Do not throw
+                                // away completed pages on an explicit refusal before the ACK.
+                                if (marketSocket === socket && !stopped && page.series in watched &&
+                                    page.series.second.isSeconds && failure is TradovateRemoteException &&
+                                    (failure.unsentRoute == "md/getChart" || failure.limitedRoute == "md/getChart" ||
+                                        failure.status == 429 && apiBudget.paused())) {
+                                    deferredChartStarts.add(page.series)
+                                    publishMarketWaits()
+                                }
                                 retryRegularSource(page)
                                 problem = if (page.load.anchor != null) "历史补取失败，已保留原缓存；可重新选择品种或周期重试" else "更早的历史读取失败，可重新选择品种或周期重试"
                                 publish()
@@ -3971,6 +4043,7 @@ class TradovateBroker(
     /** Called with the chart lock held, with a coherent M1 snapshot and a received replacement/append. */
     private fun retryRegularSource(page: ChartPage) {
         val key = page.series
+        if (key.second.isSeconds && page.load.detachedWindow) return
         if (key.second != Timeframe.M1 && key.second != Timeframe.ofSeconds(1) ||
             regularTargets.value.visible.none { it.first == key.first && (if (it.second.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1) == key.second } ||
             minuteRecoveryJobs[key]?.isActive == true) return
@@ -4721,10 +4794,16 @@ class TradovateBroker(
         val historical = page.historyOnly || (!page.liveOnly && eoh) ||
             if (channel.shared) chart.str("s") == "db" || (chart.str("s") !in listOf("", "s") && !page.ended) else channel.historical
         // Once the original gap path takes over, a late initial snapshot must not undo its corrections.
-        if (page.pineSnapshotRetired && historical) return
+        if (page.snapshotRetired && historical) return
         val rows = chart["bars"]
-        val joined = page.pineTail?.record(incoming, rows == null || rows is JsonArray && incoming.size == rows.size,
-            historical, eoh)
+        val validRows = rows == null || rows is JsonArray && incoming.size == rows.size
+        val joined = page.nativeTail?.let { tail ->
+            // A shared subscription ID alone cannot prove an ambiguous seconds
+            // packet was historical. Require the database marker for those bars.
+            val identified = !key.second.isSeconds || !channel.shared || !historical ||
+                incoming.isEmpty() || chart.str("s") == "db"
+            tail.record(incoming, validRows && identified, historical, eoh && (channel.historical || channel.shared))
+        }
         val endOfHistory = (!page.liveOnly && eoh) || joined != null
         if (key.second.isSeconds && !historical && chart.str("s") != "db" && incoming.isNotEmpty() &&
             rows is JsonArray && rows.size == incoming.size) {
@@ -4736,9 +4815,13 @@ class TradovateBroker(
             continuousChartProgress[key] = now()
             incoming.maxOfOrNull(Candle::timeMs)?.let { newest -> continuousChartLiveBar[key] = maxOf(continuousChartLiveBar[key] ?: newest, newest) }
         }
-        page.load.accept(incoming, historical, endOfHistory && joined == null, incoming.size == chart.array("bars").size,
-            countForBackfill = !page.liveOnly)
-        if (joined != null) page.load.accept(listOf(joined), historical = true, endOfHistory = true, validPacket = true)
+        if (page.historyOnly && key.second.isSeconds && incoming.isNotEmpty()) page.lastHistoryAt = now()
+        val valid = if (key.second.isSeconds) validRows
+            else incoming.size == chart.array("bars").size
+        // Never merge an unproven multi-bar snapshot into the fallback window.
+        if (page.nativeTail == null || !historical)
+            page.load.accept(incoming, historical, endOfHistory && joined == null, valid, countForBackfill = !page.liveOnly)
+        if (joined != null) page.load.accept(joined, historical = true, endOfHistory = true, validPacket = true)
         val bars = page.load.candles
         if (endOfHistory && !page.load.failed && !page.load.extended) {
             page.load.takeJoinedCheckpoint(key.second, page.startedAt)?.let { checkpoint ->
@@ -4750,7 +4833,8 @@ class TradovateBroker(
             }
         }
         if (page.load.failed) retryRegularSource(page)
-        if ((key.second == Timeframe.M1 || key.second == Timeframe.ofSeconds(1)) && !page.load.failed && !page.load.extended) {
+        if ((key.second == Timeframe.M1 || key.second == Timeframe.ofSeconds(1)) &&
+            (!page.load.failed || page.load.detachedWindow) && !page.load.extended) {
             if (endOfHistory && !page.historyOnly && page.load.anchor == null) page.confirmedColdStart = bars.firstOrNull()?.timeMs
             if (endOfHistory || !historical) {
                 val minutes = page.regularMinutes()
@@ -4781,7 +4865,9 @@ class TradovateBroker(
         }
         if (!page.ended && chart.bool("eoh") == true) {
             page.ended = true
-            if (page.load.failed) problem = "历史补取未接上缓存，已保留原缓存；可重新选择品种或周期重试"
+            if (page.load.failed) problem = if (key.second.isSeconds && page.load.detachedWindow)
+                "秒线已达自动回补上限，仅显示近期行情，未接入旧缓存"
+                else "历史补取未接上缓存，已保留原缓存；可重新选择品种或周期重试"
             if (page.historyOnly || !page.liveOnly && page.load.nextPageBefore != null) continueChartHistory(page)
         }
     }
