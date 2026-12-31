@@ -166,7 +166,7 @@ internal class TdvHistorySource(
                 stopped = if (feeError(reply) == null) HistoryGap.CONFLICT else HistoryGap.FAILED
                 break
             }
-            for ((id, fee) in bound) fees[id] = usdFillFees(listOf(fee), book)
+            for ((id, fee) in bound) fees[id] = endpoint.amount(fee, book)
         }
         val closed = selected()
         if (gap == HistoryGap.UNKNOWN_COVERAGE && closed.any { it.netPnlMicros == null }) gap = HistoryGap.PARTIAL

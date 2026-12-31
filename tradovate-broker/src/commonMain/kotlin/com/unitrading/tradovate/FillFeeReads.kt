@@ -20,8 +20,7 @@ internal enum class FeeEndpoint(val path: String, val size: Int) {
     }
 }
 
-/** Exact release allowlist. A registration applies only to its named API and environment.
- * Add entries only after verifying items permission and ID semantics for all logins in that scope. */
+/** Exact API host and environment. A login redirect does not inherit the original host's mapping. */
 internal data class FeeHost(val environment: TradovateEnvironment, val api: String)
 internal class FeeCapabilities(private val verified: Set<FeeHost>) {
     fun endpoint(env: TradovateEnvironment, hosts: TradovateHosts, legacyOptIn: String?): FeeEndpoint {
@@ -32,7 +31,23 @@ internal class FeeCapabilities(private val verified: Set<FeeHost>) {
     }
 }
 
-internal val releaseFeeCapabilities = FeeCapabilities(emptySet())
+// The public Demo and Live APIs specify fillFee.id == fill.id, including for sparse updates.
+// https://partner.ninjatrader.com/connect/api/rest-api-endpoints/orders/fill-fee-items
+// Individual permissions are still enforced by the server. Never probe or retry via deps on denial.
+internal val releaseFeeCapabilities = FeeCapabilities(setOf(
+    FeeHost(TradovateEnvironment.DEMO, "demo.tradovateapi.com"),
+    FeeHost(TradovateEnvironment.LIVE, "live.tradovateapi.com"),
+))
+
+/** Keep offline analytics and the live ledger consistent. Sparse zeroes are allowed, incomplete sums are not. */
+internal fun FeeEndpoint.amount(row: JsonObject, book: EntityBook): Long? {
+    if (this == FeeEndpoint.ITEMS) {
+        for ((name, unit) in feeFields) {
+            if (row[name] == JsonNull || (unit in row && name !in row)) return null
+        }
+    }
+    return usdFillFees(listOf(row), book)
+}
 
 internal data class FeeTarget(val id: Long, val order: Long, val account: Long)
 

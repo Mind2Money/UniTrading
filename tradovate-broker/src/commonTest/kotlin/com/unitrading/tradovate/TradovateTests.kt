@@ -59,6 +59,10 @@ class MockTradovateWire : TradovateWire {
         }
         if (path == "order/dryrun") return capacityCheck(requireNotNull(body))
         if (path == "fillPair/list") return snapshot["fillPairs"] ?: JsonArray(emptyList())
+        if (path.startsWith("fillFee/items?ids=")) {
+            val ids = path.substringAfter('=').split(',').map { it.toLong() }
+            return JsonArray(ids.reversed().flatMap { feeResponses[it].orEmpty() })
+        }
         if (path.startsWith("fillFee/deps")) return feeResponses[path.substringAfter("masterid=").toLong()] ?: JsonArray(emptyList())
         if (path.startsWith("fill/items") || path.startsWith("order/items")) return historyItems[path.substringBefore('/')] ?: JsonArray(emptyList())
         if (path == "auth/renewaccesstoken") return renewal

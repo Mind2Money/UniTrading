@@ -108,8 +108,8 @@ class AnalyticsTradeHistoryTest {
         wire.snapshot = JsonObject(wire.snapshot + ("fillPairs" to pairs))
         wire.historyItems["fill"] = fills
         wire.historyItems["order"] = orders
-        wire.feeResponses[1] = json("""[{"id":991,"commission":0.5,"commissionCurrencyId":1}]""").jsonArray
-        wire.feeResponses[2] = json("""[{"id":992,"commission":0.7,"commissionCurrencyId":1}]""").jsonArray
+        wire.feeResponses[1] = json("""[{"id":1,"commission":0.5,"commissionCurrencyId":1}]""").jsonArray
+        wire.feeResponses[2] = json("""[{"id":2,"commission":0.7,"commissionCurrencyId":1}]""").jsonArray
         assertEquals(HistoryGap.NO_PERMISSION, broker.analyticsHistory("999", null, origin, end).gap)
         assertEquals(start, wire.requests.size)
         val batch = broker.analyticsHistory("100", "MESZ6", origin, end)
@@ -119,8 +119,12 @@ class AnalyticsTradeHistoryTest {
         assertEquals("2026-10-29", batch.executions.single { it.id == "2" }.tradingDay)
         val sent = wire.requests.drop(start)
         assertTrue(sent.all { it.method == "GET" })
-        assertEquals(listOf("fillPair/list", "fill/items", "order/items", "fillFee/deps", "fillFee/deps"),
-            sent.map { it.path.substringBefore('?') })
+        assertEquals(listOf("fillPair/list", "fill/items", "order/items", "fillFee/items?ids=1,2"),
+            sent.map { if (it.path.startsWith("fillFee/")) it.path else it.path.substringBefore('?') })
+        wire.feeResponses[2] = json("""[{"id":2,"commission":0.7,"commissionCurrencyId":1,"exchangeCurrencyId":1}]""").jsonArray
+        val incomplete = broker.analyticsHistory("100", "MESZ6", origin, end)
+        assertEquals(HistoryGap.PARTIAL, incomplete.gap)
+        assertNull(incomplete.trades.single().netPnlMicros)
         assertEquals(before.trades, live.value.trades)
         assertEquals(before.executions, live.value.executions)
         assertEquals(before.positions, live.value.positions)

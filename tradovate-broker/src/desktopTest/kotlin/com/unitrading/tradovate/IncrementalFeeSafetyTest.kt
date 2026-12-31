@@ -9,7 +9,7 @@ import kotlin.test.*
 class IncrementalFeeSafetyTest {
     private suspend fun TestScope.fixture(n: Int = 4, items: Boolean = true, diagnostics: Boolean = true,
         block: suspend FeeFixture.() -> Unit) {
-        val f = FeeFixture(this, n, verifiedHost = if (items) TradovateEnvironment.DEMO.host else null)
+        val f = FeeFixture(this, n, organization = !items)
         if (diagnostics) ApiDiagnostics.install(ApiMeter({ currentTime }, backgroundScope) {})
         try { f.block() } finally { f.stop(); ApiDiagnostics.disable() }
     }
@@ -32,7 +32,8 @@ class IncrementalFeeSafetyTest {
         assertEquals(FeeEndpoint.DEPS, config.endpoint(live, org, org.api))
         for (env in TradovateEnvironment.entries) {
             assertEquals(FeeEndpoint.ITEMS, config.endpoint(env, env.defaultHosts, null))
-            assertEquals(FeeEndpoint.DEPS, releaseFeeCapabilities.endpoint(env, env.defaultHosts, null))
+            assertEquals(FeeEndpoint.ITEMS, releaseFeeCapabilities.endpoint(env, env.defaultHosts, null))
+            assertEquals(FeeEndpoint.DEPS, releaseFeeCapabilities.endpoint(env, org, env.host))
             assertEquals(FeeEndpoint.ITEMS, releaseFeeCapabilities.endpoint(env, env.defaultHosts, env.host))
         }
         assertEquals(FeeEndpoint.DEPS, releaseFeeCapabilities.endpoint(demo, org, org.api))
@@ -52,6 +53,62 @@ class IncrementalFeeSafetyTest {
             assertEquals(0L, fees()[1L])
             assertEquals(expectedFee(2), trades().single { it.id == "pair-1" }.feesMicros)
             assertContains(ApiDiagnostics.summary(), "feeWsApplied=2/2/2")
+        }
+    }
+
+    @Test fun sparsePushesBeforePairingOnlyReadNewFillsOnDefaultHost() = runTest {
+        fixture(n = 38) {
+            val snapshot = fake.snapshot
+            fun item(key: String, index: Int) = snapshot.getValue(key).jsonArray[index].jsonObject
+            fake.snapshot = JsonObject(snapshot + listOf("orders", "fills", "fillPairs").associateWith { JsonArray(emptyList()) })
+            connect(); settle()
+            assertTrue(sent.isEmpty())
+            for (i in 1..38) {
+                val sparse = buildJsonObject { put("id", i); put("commission", 0.1) }
+                if (i % 3 == 0) fake.account.entity("fillFee", sparse)
+                fake.account.entity("order", item("orders", i - 1))
+                fake.account.entity("fill", item("fills", i - 1))
+                if (i % 3 != 0) fake.account.entity("fillFee", sparse)
+                if (i % 2 == 0) fake.account.entity("fillPair", item("fillPairs", i / 2 - 1))
+                settle()
+                assertEquals(i / 2, sent.size)
+                if (i % 2 == 0) assertEquals("fillFee/items?ids=${i - 1},$i", sent.last().path)
+            }
+            assertEquals((1L..38L).associateWith(::expectedFee), fees())
+            assertEquals(19, trades().count { it.netPnlMicros != null })
+
+            val before = fees()
+            sent.clear()
+            priceRevision++
+            val metadata = metadataJob()
+            repeat(10) { fake.account.entity("fillFee", partial(7, 1)) }
+            settle()
+            assertSame(metadata, metadataJob(), "A fee-only correction must not trigger contract hydration")
+            assertEquals(listOf(7L), sent.single().ids)
+            assertEquals(before + (7L to expectedFee(7)), fees())
+        }
+    }
+
+    @Test fun staggeredPairsShareOneShortWindowAndUseTheLatestAmounts() = runTest {
+        fixture(n = 8) {
+            val pairs = fake.snapshot.getValue("fillPairs").jsonArray
+            fake.snapshot = JsonObject(fake.snapshot - "fillPairs")
+            connect(); settle()
+            advanceTimeBy(2_000)
+            for ((index, pair) in pairs.withIndex()) {
+                fake.account.entity("fillPair", pair.jsonObject)
+                advanceTimeBy(5)
+                fake.account.entity("fillFee", partial(2L * index + 1, 1))
+                runCurrent()
+                assertTrue(sent.isEmpty())
+            }
+            advanceTimeBy(16)
+            runCurrent()
+            assertEquals((1L..8L).toList(), sent.single().ids)
+            settle()
+            assertEquals(1, sent.size)
+            assertEquals((1L..8L).associateWith(::expectedFee), fees())
+            assertEquals(4, trades().count { it.netPnlMicros != null })
         }
     }
 

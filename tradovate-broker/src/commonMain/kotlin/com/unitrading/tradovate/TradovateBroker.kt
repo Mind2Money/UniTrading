@@ -40,7 +40,7 @@ class TradovateBroker(
     private val chartCacheCapacity: Int = chartCacheBars,
     private val automaticHistoryLimit: Int = Int.MAX_VALUE,
     private val sharedHistoryScheduler: HistoryReplayScheduler? = null,
-    // Opt in only for a verified API host. A login redirected to another host stays in masterid mode.
+    // Legacy opt-in for this environment's default API only. It cannot enable items on an organization host.
     private val verifiedFillFeeItemsHost: String? = null,
     private val budgets: TradovateRequestBudgets = TradovateRequestBudgets.shared,
     private val budgetStore: ApiBudgetStore? = null,
@@ -2204,7 +2204,14 @@ class TradovateBroker(
                     work
                 }
                 if (needsEntities) hydrateTradeEntities(generation)
-                else if (lock.withLock { feeReads.allowed(feeEndpoint(), now()) }) delay(FEE_BURST_MS)
+                // A split fill may produce several pair events a few ms apart. Give a short batch
+                // one fixed window, outside the broker lock. New events never restart the clock.
+                val collectFees = lock.withLock {
+                    val endpoint = feeEndpoint()
+                    feeReads.allowed(endpoint, now()) &&
+                        (!needsEntities || (endpoint == FeeEndpoint.ITEMS && feeLedger.missing in 1 until endpoint.size))
+                }
+                if (collectFees) delay(FEE_BURST_MS)
                 val revision = lock.withLock {
                     if (!stopped && connected && !synchronizing) {
                         if (needsEntities) feeLedger.reconcile(feeTargets())
@@ -2389,7 +2396,12 @@ class TradovateBroker(
                 val previousVersion = if (type == "orderVersion")
                     ((data["entity"] as? JsonObject)?.long("orderId") ?: old?.long("orderId"))?.let(book::orderVersion) else null
                 book.event(data)
-                if (type == "fillFee") feeEvent(data, firstRecord = old == null)
+                if (type == "fillFee") {
+                    // A fee cannot confirm an order, change exposure, or supply contract metadata.
+                    // Keep its ledger update, but skip the account-wide order scan under this lock.
+                    feeEvent(data, firstRecord = old == null)
+                    return
+                }
                 val next = if (type != null && entityId != null) book.item(type, entityId) else null
                 if (type == "order") copyCancels?.orderChanged(old, next)
                 exposureChanges.record(book, type, old, next, previousVersion)
@@ -2432,7 +2444,7 @@ class TradovateBroker(
                     deletedOrderId = deletedId.takeIf { data.str("entityType") == "order" })
                 val owner = old?.takeIf { type == "position" }?.long("accountId")?.toString()
                 val prior = owner?.let { accountFlows[it]?.value }
-                if (type != "fillFee") rebuild()
+                rebuild()
                 if (prior != null && connected && !connecting && !stopped) {
                     val contract = old.long("contractId")
                     val after = accountFlows[prior.accountId]?.value

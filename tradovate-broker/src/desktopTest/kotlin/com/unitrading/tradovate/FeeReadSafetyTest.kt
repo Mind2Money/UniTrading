@@ -9,14 +9,15 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FeeReadSafetyTest {
-    private suspend fun TestScope.checkFixture(n: Int = 101, verified: String? = TradovateEnvironment.DEMO.host,
+    private suspend fun TestScope.checkFixture(n: Int = 101, organization: Boolean = false, verified: String? = null,
         block: suspend FeeFixture.() -> Unit) {
-        val f = FeeFixture(this, n, verifiedHost = verified)
+        val f = FeeFixture(this, n, organization = organization, verifiedHost = verified)
         try { f.block() } finally { f.stop(); ApiDiagnostics.disable() }
     }
 
-    @Test fun explicitHostOnlyAndLegacyMasterIdBinding() = runTest {
-        for (host in listOf(null, TradovateEnvironment.LIVE.host, "*.tradovateapi.com")) checkFixture(2, host) {
+    @Test fun defaultOrForeignOptInCannotEnableItemsOnOrganizationHosts() = runTest {
+        val overrides = listOf(null, TradovateEnvironment.DEMO.host, TradovateEnvironment.LIVE.host, "*.tradovateapi.com")
+        for (host in overrides) checkFixture(2, organization = true, verified = host) {
             respond = { ids -> JsonArray(listOf(JsonObject(row(ids.single()) + ("id" to JsonPrimitive(990 + ids.single()))))) }
             connect(); settle()
             assertEquals(listOf("fillFee/deps?masterid=1", "fillFee/deps?masterid=2"), sent.map { it.path })
@@ -126,7 +127,7 @@ class FeeReadSafetyTest {
     }
 
     @Test fun mock429SurvivesRevisionSyncAndReconnectInBothModes() = runTest {
-        for (host in listOf(null, TradovateEnvironment.DEMO.host)) checkFixture(52, host) {
+        for (org in listOf(true, false)) checkFixture(52, organization = org) {
             ApiDiagnostics.install(ApiMeter({ currentTime }, backgroundScope) {})
             var failure = 0L
             respond = {
@@ -140,7 +141,7 @@ class FeeReadSafetyTest {
             assertTrue(fees().isEmpty())
             val log = ApiDiagnostics.recentLimits()
             assertContains(log, "HTTP_429")
-            assertContains(log, if (host == null) "fillFee/deps" else "fillFee/items")
+            assertContains(log, if (org) "fillFee/deps" else "fillFee/items")
             assertFalse("private-error" in log || "?ids=" in log)
             respond = { complete(it) }
             repeat(10) { invalidate() }
@@ -157,7 +158,7 @@ class FeeReadSafetyTest {
             advanceTimeBy(1)
             assertEquals(1, sent.size)
             invalidate(); settle()
-            assertEquals(if (host == null) 53 else 3, sent.size)
+            assertEquals(if (org) 53 else 3, sent.size)
             assertTrue(trades().all { it.netPnlMicros != null })
             replaceSockets(); advanceTimeBy(3000); settle()
             assertTrue(trades().all { it.netPnlMicros != null })
@@ -261,7 +262,7 @@ class FeeReadSafetyTest {
     }
 
     @Test fun sparseNewRecordWithExactOwnershipRechecksOnlyThatFill() = runTest {
-        checkFixture(60, null) {
+        checkFixture(60, organization = true) {
             connect(); settle()
             assertEquals(60, sent.size)
             val old = fees()
@@ -276,7 +277,7 @@ class FeeReadSafetyTest {
     }
 
     @Test fun feeRefreshCannotTakeTheReplacementOcoSlot() = runTest {
-        checkFixture(2, null) {
+        for (org in listOf(false, true)) checkFixture(2, organization = org) {
             connect(); settle()
             broker.watch("MESZ6", Timeframe.M5)
             advanceTimeBy(1000); runCurrent()

@@ -113,12 +113,11 @@ Windows 登录窗口按环境使用独立的 WebView2 配置目录，分别位�
 
 只读取已授权账户、活动成交和活动配对涉及的费用。服务端配对的毛盈亏独立展示，缺少任一侧手续费时，手续费合计和净盈亏均保持未知。费用为零需要有效记录证明。重新同步、重连或无法判断变化范围时，重新确认全部相关费用。一般修正仅使对应成交的旧金额失效。新费用记录如能通过成交、委托和账户三项信息核对归属，可只补查这一笔。字段不完整的推送不能直接用于确认费用。
 
-- 默认使用 [单笔 deps](https://partner.ninjatrader.com/connect/api/rest-api-endpoints/orders/fill-fee-dependents)，由请求里的 masterid 标识成交，适用于手续费记录 ID 独立的环境。
-- [批量 items](https://partner.ninjatrader.com/connect/api/rest-api-endpoints/orders/fill-fee-items) 要求 FillFee.id 等于 Fill.id。发布时由开发者在 FillFeeReads.kt 的 `releaseFeeCapabilities` 登记已验证的 `FeeHost(环境, 精确 API 主机)`，可登记多个。须确认该范围所有登录类型的权限和映射。当前登记为空，普通用户无需配置，未核实环境保持单笔。没有自动探测。
-- 兼容桌面 `UNITRADING_TDV_FILL_FEE_ITEMS_HOST` 和 `TradingRuntime` 的 `verifiedFillFeeItemsHost`。显式配置仅可匹配本次登录环境的官方默认 API 主机。组织专用主机必须经开发者登记。重定向后按实际主机重新判断，不会以配置指定连接地址。
+- 官方默认交易主机 `demo.tradovateapi.com` 和 `live.tradovateapi.com` 按环境启用 [批量 items](https://partner.ninjatrader.com/connect/api/rest-api-endpoints/orders/fill-fee-items)。该接口以成交 ID 标识手续费记录。仅含 ID 和部分费用的推送也可定位单笔成交。未配对时等待对应成交配对，配对后只补查待确认的 ID。相同 ID 的多条修正在发送前合并。
+- 组织专用主机继续使用 [单笔 deps](https://partner.ninjatrader.com/connect/api/rest-api-endpoints/orders/fill-fee-dependents)，由请求里的 masterid 标识成交，适用于手续费记录 ID 独立的环境。旧配置 `UNITRADING_TDV_FILL_FEE_ITEMS_HOST` 和 `verifiedFillFeeItemsHost` 仅匹配当前环境的官方默认主机。实际登录主机决定读取方式，配置不会改变连接地址。
 - 批量模式可复用 [账户同步](https://partner.ninjatrader.com/connect/overview/core-concepts/web-sockets/user-syncrequest) 中完整且唯一的原始手续费。单笔模式先通过 masterid 建立本次会话的唯一映射。实时推送要有七项金额和各自 USD 币种，归属与有效配对可核实，且变化值有可比较的新时间戳。只推送 commission、字段不明或版本不足时，针对相应成交补查。完全相同的有效记录无需再次读取。无法建立映射时会扩大核对范围。删除时撤下旧金额。
-- 只合并后台手续费补查，固定窗口 35 ms。没有推送的历史更正无法从另一笔成交的变化中推导，需要重新同步。完整同步会清除旧映射和费用版本，不会清除惩罚等待。
-- 批量模式每批最多 50 笔，串行进入现有 REST 队列。缺失的手续费可能尚未入账、无权读取或已归档。返回重复、意外或缺失主键时拒绝整批，暂停该实例的对应接口。没有按顺序猜测、自动改用其他接口或逐笔补发。确认不兼容后，应清除显式配置或由开发者撤销对应登记后重新发布。限流未解除时请勿通过切换模式、重启、重新登录或重连重试。
+- 后台手续费补查采用固定的 35 毫秒合并窗口。批量模式下，新成交配对产生的不足一批的查询也可合并。新事件不会延长窗口，交易操作不参与等待。没有推送的历史更正无法从另一笔成交的变化中推导，需要重新同步。完整同步会清除旧映射和费用版本，不会清除惩罚等待。
+- 批量模式每批最多 50 笔，串行进入现有 REST 队列。缺失的手续费可能尚未入账、无权读取或已归档。返回重复、意外或缺失主键时拒绝整批，暂停该实例的对应接口。没有按顺序猜测、自动改用其他接口或逐笔补发。无读取权限时停止对应接口的查询，已确认的其他费用保留。限流未解除时请勿通过切换模式、重启、重新登录或重连重试。
 - 两种手续费模式收到 HTTP 429 都停止剩余请求。默认主机保留原有一小时手续费保护，组织网关返回明确等待时服从对应期限。不切换接口，不自动重试。仅在等待结束后有新同步或相关新事件时重新评估。
 - 启用 `UNITRADING_TDV_DIAGNOSTICS=1` 后查看 `fillFee/items` 或 `fillFee/deps`、`TRADE_HISTORY`、`feeIssueTotals` 以及最近限流记录。查看 `feeMode`、`feeBatchSize`、`feeReadState`、当前待查和在途数量。费用计数按最近 60 秒、3600 秒及诊断会话累计排列。诊断不输出请求参数、原始回包或票据。
 

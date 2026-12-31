@@ -115,12 +115,7 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
         entry.untouched = false
         val stamp = row?.str("timestamp")?.let(::timestamp)
         val older = stamp != null && stamp < (entry.watermark ?: 0L)
-        // An explicit null or an orphaned currency in an items response cannot
-        // confirm a total. Preserve the existing sparse REST zero representation.
-        val incomplete = endpoint == FeeEndpoint.ITEMS && row != null && feeFields.any { (name, unit) ->
-            row[name] == JsonNull || (unit in row && name !in row)
-        }
-        val amount = if (older || incomplete) null else row?.let { usdFillFees(listOf(it), book) }
+        val amount = if (older) null else row?.let { endpoint.amount(it, book) }
         if (older) feeCount(FeeMetric.StaleResponses)
         if (amount == null) ApiDiagnostics.meter?.feeIssue(if (row == null) FeeIssue.MISSING else FeeIssue.INVALID_AMOUNT)
         if (endpoint == FeeEndpoint.DEPS && !older) remember(entry, row?.long("id"))

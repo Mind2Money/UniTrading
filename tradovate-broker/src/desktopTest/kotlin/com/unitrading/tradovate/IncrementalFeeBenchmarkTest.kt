@@ -18,7 +18,7 @@ class IncrementalFeeBenchmarkTest {
 
     private suspend fun TestScope.scenario(batch: Boolean, n: Int, other: String? = null) {
         ApiDiagnostics.install(ApiMeter({ currentTime }, backgroundScope) {})
-        val f = FeeFixture(this, n, multi = n == 100, verifiedHost = if (batch) TradovateEnvironment.DEMO.host else null)
+        val f = FeeFixture(this, n, multi = n == 100, organization = !batch)
         val values = (1L..n.toLong()).associateWith { f.expectedFee(it) }.toMutableMap()
         fun row(id: Long): JsonObject {
             val micros = values.getValue(id) - 600000L
