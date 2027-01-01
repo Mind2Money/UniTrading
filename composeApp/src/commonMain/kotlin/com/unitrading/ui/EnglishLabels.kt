@@ -964,6 +964,10 @@ RTH 使用自定义时段，时段外自动快进并继续撮合和风控|RTH us
 可下单上限|Available size
 可下单上限 / 步长|Max / step
 本地估算|Local estimate
+本地估算可开|Estimated room
+历史空仓上限|Previous flat-account limit
+仅供参考|reference only
+本次会话有效|This session only
 本地估算 / 步长|Local estimate / step
 可下单数量暂时无法确认|Order capacity unknown
 可下单数量未知|Capacity unknown

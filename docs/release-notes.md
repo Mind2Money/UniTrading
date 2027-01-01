@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- Rithmic 登录后可识别 LucidTrading 等自营交易公司。下单面板按子账户显示本地手数估算。只有整户空仓、无挂单且回报已核对时才保存风控限额。切换品种和月份沿用本地数据。跨交易日或读取不完整时，旧额度仅作历史参考。
 - FundedNext 的 Tradovate Demo 账户可按子账户记住空仓时核实的持仓上限。当前有任何持仓、挂单或未核对的回报时，试算不会覆盖空仓记录。切换同组品种、换月或重登后可使用本地估算，手动刷新和按风险下单的券商确认保持独立。
 - Tradovate 秒线在双屏和指标间复用同一合约、同一周期的订阅。近期缺口可由带历史结束标记的完整原生数据补齐。历史分页受限后，已确认的页面无需重读。达到自动回补上限时保留实时行情和旧缓存，分别显示近期数据与未接上缓存的提示。
 - Tradovate 按空仓和持仓分别记住试算起点。加减仓后优先核对附近的可开手数，仍需券商确认上限。连续修改已关联的止损止盈价格时，面板合并后台试算，交易指令和手动刷新不等待这段合并时间。
@@ -11,6 +12,7 @@
 
 ## English
 
+- Rithmic tickets show local size estimates for recognized prop firms including LucidTrading. Limits are saved separately for each reconciled subaccount with no positions or working orders. Switching instruments or expiries uses local data. Previous limits are labeled as historical after a session change or an incomplete risk refresh.
 - FundedNext Tradovate Demo accounts can reuse verified flat position limits per subaccount across eligible symbols, contract rolls and restarts. Open positions, working orders and unsettled reports prevent learning. The local estimate is separate from manual refresh and broker verification for risk-sized orders.
 - Tradovate seconds charts and indicators share subscriptions for the same symbol and interval. A complete native snapshot with an end marker can cover a short gap. After a page refusal, the reader can resume at that page. If the automatic history limit is reached before the saved bars overlap, the live window stays visible and the old checkpoint is preserved.
 - Tradovate remembers separate starting points for flat and open positions and checks nearby quantities after a size change. The broker still confirms the limit. Repeated price edits on linked stops and targets share one background check. Trade commands and manual refreshes bypass this delay.
