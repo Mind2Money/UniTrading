@@ -185,7 +185,7 @@ private fun TicketPaint.sizing(editor: TicketEditor, spec: Instrument, draft: Or
         } else {
             Label(if (cap.reducible == null) "手数" else "减仓数量",18,grey)
             for (up in listOf(false,true)) {
-                val limit = listOfNotNull(cap.checkedMaximum,cap.reducible,spec.maxLotsHundredths).minOrNull()
+                val limit = listOfNotNull(cap.pickerMaximum,cap.reducible,spec.maxLotsHundredths).minOrNull()
                 val next = draft.steppedQuantity(spec,up,limit)
                 Box(Modifier.size(if (touch) 41.dp else 29.dp).clip(RoundedCornerShape(8.dp))
                     .testTag(if (up) "quantity-increase" else "quantity-decrease")
@@ -209,7 +209,7 @@ private fun TicketPaint.sizing(editor: TicketEditor, spec: Instrument, draft: Or
         Row(Modifier.height(if (touch) 58.dp else presetHeight).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             for (n in choices) {
                 val selected = spec.parseQuantity(draft.quantity) == n
-                val enabled = !busy && n <= (cap.checkedMaximum ?: Long.MAX_VALUE) && n <= (cap.reducible ?: Long.MAX_VALUE)
+                val enabled = !busy && n <= (cap.pickerMaximum ?: Long.MAX_VALUE) && n <= (cap.reducible ?: Long.MAX_VALUE)
                 Box(Modifier.weight(1f).fillMaxHeight().panel(if (selected) blue.copy(alpha = .09f) else paper,21,if (selected) blue else line)
                     .testTag("order-quantity-preset-$n").selectable(selected,enabled) { change(draft.copy(quantity = spec.formatQuantity(n))) },
                     contentAlignment = Alignment.Center) {
@@ -624,12 +624,13 @@ internal fun DesktopTicket(
                         val checked = cap.checkedMaximum
                         val maximum = checked ?: cap.maximum
                         val maximumLabel = when {
+                            cap.localMaximum != null -> "本地估算"
                             checked == null && maximum != null -> "历史参考"
                             env == BrokerEnvironment.LOCAL_DEMO -> "模拟上限"
                             else -> "当前最多"
                         }
                         Row(Modifier.fillMaxWidth().height(if (touch) 43.dp else maxOf(32.dp,field)),verticalAlignment = Alignment.CenterVertically) {
-                            if (risk && env.remote && maximum != null && !narrow) Label("券商",15,grey,Modifier.padding(end = 4.dp))
+                            if (risk && env.remote && maximum != null && cap.localMaximum == null && !narrow) Label("券商",15,grey,Modifier.padding(end = 4.dp))
                             if (risk && maximum == null) Spacer(Modifier.weight(1f))
                             else Label("$maximumLabel ${maximum?.let(spec::formatQuantity) ?: "—"} ${spec.quantityUnit}",15,grey,
                                 Modifier.weight(1f).testTag("capacity-confirm-status"))
@@ -713,7 +714,8 @@ internal fun DesktopTicket(
                             }
                             Column(Modifier.testTag("order-estimates").bringIntoViewRequester(estimates)
                                 .padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                EstimateRow("可下单上限 / 步长", "${cap.checkedMaximum?.let(spec::formatQuantity) ?: "未知"} / ${spec.formatQuantity(spec.lotStepHundredths)} ${spec.quantityUnit}")
+                                EstimateRow(if (cap.localMaximum != null) "本地估算 / 步长" else "可下单上限 / 步长",
+                                    "${cap.pickerMaximum?.let(spec::formatQuantity) ?: "未知"} / ${spec.formatQuantity(spec.lotStepHundredths)} ${spec.quantityUnit}")
                                 EstimateRow("预计保证金",preview?.takeIf { it.marginKnown }?.let { money(it.marginMicros) + " " + spec.currency } ?: "未知 / 服务器校验")
                                 EstimateRow("双边手续费",preview?.takeIf { it.feesKnown }?.let { money(it.feesMicros) + " " + spec.currency } ?: "未知")
                                 val loss = preview?.stopLossPnlMicros

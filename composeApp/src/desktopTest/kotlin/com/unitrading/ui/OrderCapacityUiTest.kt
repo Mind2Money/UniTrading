@@ -18,6 +18,7 @@ import com.unitrading.app.hyperpropOrderCapacity
 import com.unitrading.broker.*
 import com.unitrading.tradovate.dryrunHourlyLimitResult
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -62,6 +63,71 @@ class OrderCapacityUiTest {
     private fun awaitChecks(count: Int) {
         compose.waitUntil(5_000) { session.lastKnown.size >= count }
         compose.waitForIdle()
+    }
+
+    @Test fun fundedNextLocalRoomGuidesThePickerButOnlyManualConfirmationCanApproveRisk() {
+        val metadata = MutableStateFlow(CapacityReference("FUNDEDNEXT_PENDING", "读取中"))
+        var searches = 0
+        val tdv = object : AccountSession by session {
+            override val quantityChecks = object : QuantityChecks {
+                override fun reference(order: OrderRequest) = metadata
+                override suspend fun firstDeniedCheck(order: OrderRequest, hint: Long?) = error("unexpected fallback")
+                override suspend fun preflight(order: OrderRequest, hint: Long?): OrderCapacity {
+                    searches++
+                    return OrderCapacity(300)
+                }
+                override suspend fun check(check: QuantityCheck) = error("unexpected single check")
+                override fun remainingMs(order: OrderRequest, proof: OrderCapacity) = 15_000L
+                override fun remainingMs(order: OrderRequest, result: QuantityCheckResult) = 0L
+            }
+        }
+        val broker = "tradovate-demo-test"
+        val key = OrderCapacityCache.key(broker, "A1", mes.symbol, Side.BUY)
+        runBlocking { cache.put(key, CachedCapacity(9900)) }
+        compose.setContent {
+            val (current, reload) = rememberQuantityCapacity(cache, broker, tdv, mes, draft, account,
+                ready = true, localDemo = false, requirePanel = true)
+            state = current
+            TradingTheme { Box(Modifier.requiredSize(420.dp, 760.dp)) {
+                OrderForm(mes, null, BrokerCapabilities(), draft, { draft = it }, OrderPreview(1), false, {},
+                    capacity = current, onRefreshCapacity = reload)
+            } }
+        }
+        compose.mainClock.advanceTimeBy(700)
+        compose.runOnIdle {
+            assertNull(state.maximum)
+            metadata.value = CapacityReference("FUNDEDNEXT_LOCAL", "FundedNext", 2)
+        }
+        compose.waitUntil(5000) { state.localMaximum == 200L }
+        compose.onNodeWithTag("capacity-confirm-status").assertTextContains("本地估算 2 张", substring = true)
+        compose.onNodeWithTag("quantity-increase").performClick().assertIsNotEnabled()
+        val request = OrderRequest(mes.symbol, Side.BUY, OrderKind.MARKET, 100)
+        assertNull(state.checkedMaximum)
+        assertNull(state.forOrder(request))
+        assertFalse(runBlocking { state.submitConfirmed(request) { error("estimate must never submit") } }.accepted)
+        assertTrue(OrderPreview(1).withCapacity(request.copy(lotsHundredths = 300), state).valid)
+        assertEquals(0, searches)
+        compose.onNodeWithTag("capacity-refresh").assertIsEnabled().performClick()
+        compose.waitUntil(5000) { state.checkedMaximum == 500L }
+        assertEquals(1, session.requests.size)
+        assertNull(session.lastKnown.single())
+        assertNull(state.localMaximum)
+        compose.mainClock.advanceTimeBy(15_100)
+        compose.runOnIdle {
+            assertNull(state.checkedMaximum)
+            assertEquals(200L, state.localMaximum)
+            metadata.value = CapacityReference("FUNDEDNEXT_PENDING", "更新中")
+            account = account.copy(positions = listOf(Position("p", "CLZ6", Side.BUY, 100, 100, 0, marginMicros = 0)))
+        }
+        compose.mainClock.advanceTimeBy(700)
+        compose.runOnIdle {
+            assertNull(state.maximum)
+            assertEquals(0, searches)
+            metadata.value = CapacityReference("FUNDEDNEXT_COLD", "未学习")
+        }
+        compose.waitUntil(5000) { state.checkedMaximum == 300L }
+        assertEquals(1, searches)
+        assertEquals(9900L, OrderCapacityCache(store).entries.value[key]?.maximum)
     }
 
     @Test fun theLastLimitStaysUntilTheServerAnswersDifferently() {

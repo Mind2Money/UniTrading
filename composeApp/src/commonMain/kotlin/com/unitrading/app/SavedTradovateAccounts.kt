@@ -55,6 +55,15 @@ private class LocalBudgetStore(private val store: SnapshotStore, session: Tradov
     override suspend fun write(value: String) = store.write(key, value)
 }
 
+/** Scope the broker's subaccount keys to this login. Keep identifiers out of file names. */
+internal class LocalFundedNextStore(private val store: SnapshotStore, session: TradovateSession) : FundedNextStore {
+    private val namespace = "tdv-fundednext/v1/${session.environment.wire}/${session.userId}/"
+    private fun file(key: String) = "tdv-fundednext-v1-" + Sha256.digest((namespace + key).encodeToByteArray())
+        .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    override suspend fun read(key: String) = withContext(Dispatchers.Default) { store.read(file(key)) }
+    override suspend fun write(key: String, value: String) = withContext(Dispatchers.Default) { store.write(file(key), value) }
+}
+
 /** Keep file names short and distinct even when two login names have the same display slug. */
 internal fun rithmicChartIdentity(credentials: RithmicCredentials): String {
     val system = credentials.systemName.trim()
@@ -92,6 +101,7 @@ class SavedTradovateAccounts(
             automaticHistoryLimit = automaticHistoryLimit, sharedHistoryScheduler = tradovateHistoryScheduler,
             verifiedFillFeeItemsHost = verifiedFillFeeItemsHost,
             budgetStore = budgetSnapshots?.let { LocalBudgetStore(it, session) },
+            fundedNextStore = budgetSnapshots?.let { LocalFundedNextStore(it, session) },
             copyExecutionReports = copyExecutionReports())
         broker.preferLocalIntradayPreload()
         try { broker.connect(progress); broker }

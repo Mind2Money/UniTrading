@@ -25,12 +25,15 @@ internal data class QuantityCapacityState(
     val onDemand: Boolean = false, val panels: TicketPanels? = null, val available: Boolean = true,
     val reference: CapacityReference? = null,
     val referenceOnly: Boolean = false, val verification: CapacityVerification? = null,
+    /** A current local projection can scale the quantity picker. It cannot authorize a trade. */
+    val localMaximum: Long? = null,
 ) {
     val checkedMaximum: Long? get() = when {
         referenceOnly -> null
         verification != null -> forOrder(verification.input)
         else -> maximum
     }
+    val pickerMaximum: Long? get() = checkedMaximum ?: localMaximum?.takeIf { reducible == null }
     fun forOrder(order: OrderRequest): Long? = maximum?.takeIf { !referenceOnly && verification?.matches(order) != false }
 }
 

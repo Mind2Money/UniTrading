@@ -2,6 +2,8 @@ package com.unitrading.ui
 
 import com.unitrading.app.*
 import com.unitrading.broker.*
+import com.unitrading.tradovate.TradovateEnvironment
+import com.unitrading.tradovate.TradovateSession
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import java.util.concurrent.CountDownLatch
@@ -11,6 +13,19 @@ import kotlin.test.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class CapacityPersistenceTest {
     private val key = OrderCapacityCache.key("tradovate-demo-test","fake","MESZ6",Side.BUY)
+
+    @Test fun fundedNextFilesAreIsolatedAcrossLoginsEnvironmentsAndSubaccounts() = runTest {
+        val memory = MemorySnapshotStore()
+        fun login(id: Long, env: TradovateEnvironment = TradovateEnvironment.DEMO) =
+            LocalFundedNextStore(memory, TradovateSession(env, "synthetic-ticket-test", null, id, "test", null))
+        login(42).write("sub-account-a", "baseline")
+        assertEquals("baseline", login(42).read("sub-account-a"))
+        assertNull(login(42).read("sub-account-b"))
+        assertNull(login(43).read("sub-account-a"))
+        assertNull(login(42, TradovateEnvironment.LIVE).read("sub-account-a"))
+        assertTrue(memory.keys().single().matches(Regex("tdv-fundednext-v1-[a-f0-9]{64}")))
+        assertTrue(OrderCapacityCache(memory).entries.value.isEmpty())
+    }
 
     @Test fun cancelledOlderWriteCannotOverwriteNewerValue() = runTest {
         val started = CompletableDeferred<Unit>()

@@ -45,6 +45,7 @@ class TradovateBroker(
     private val budgets: TradovateRequestBudgets = TradovateRequestBudgets.shared,
     private val budgetStore: ApiBudgetStore? = null,
     copyExecutionReports: Boolean = false,
+    fundedNextStore: FundedNextStore? = null,
 ) : BrokerPlugin, CopyTradingAccess, RegularChartHistory, SessionRangeChartFeed, ContinuousContractBinding, AnalyticsHistoryProvider {
     override val descriptor = BrokerDescriptor("tradovate-${credentials.environment.wire}-${credentials.userId}",
         "Tradovate ${credentials.environment.wire.replaceFirstChar(Char::uppercaseChar)}", "服务器行情与净额期货账户", credentials.environment == TradovateEnvironment.DEMO,
@@ -417,6 +418,13 @@ class TradovateBroker(
             (authorizedAccounts - discoveredIds).forEach(::retireBalance)
             quotaProfiles.keys.removeAll { it.account !in discoveredIds || it != owner(it.account) }
             authorizedAccounts = discoveredIds
+            // Once per authenticated Demo session. This optional read competes only as
+            // background work and neither connect nor order dispatch awaits it.
+            if (discoveredIds.isNotEmpty()) fundedNext?.start(identify = {
+                val me = rest("GET", "auth/me", source = ApiSource.RISK_CONFIG,
+                    eligible = { !stopped && apiBudget.pressure == ApiPressure.NORMAL }) as? JsonObject
+                me != null && fundedNextIdentity(me, credentials.userId)
+            }, onVerified = { if (!synchronizing && connected) balanceAccounts().forEach(::bindFundedNext) })
         }
         onProgress("服务器已返回 ${discoveredIds.size} 个授权账户，正在连接账户流…")
         apiBudget.checkRoute("authorize")
@@ -572,7 +580,7 @@ class TradovateBroker(
             put("splitResponses", false)
             putJsonArray("entityTypes") {
                 listOf("currency", "account", "cashBalance", "order", "orderVersion", "position", "fill", "fillPair", "fillFee", "contract", "orderStrategy", "orderStrategyLink", "accountRiskStatus", "userAccountAutoLiq").forEach { add(it) }
-                if (copyCancels != null) add("executionReport")
+                if (copyCancels != null || fundedNext?.verified == true) add("executionReport")
             }
         })
         if (listOf("accounts", "orders", "orderVersions", "positions", "fills").any { snapshot[it] !is JsonArray }) {
@@ -601,6 +609,7 @@ class TradovateBroker(
                 val type = event.str("entityType")
                 if (type == "executionReport") {
                     copyCancels?.event(event)
+                    fundedNextRejection(event)
                     return@forEach
                 }
                 val id = (event["entity"] as? JsonObject)?.long("id")
@@ -611,6 +620,8 @@ class TradovateBroker(
                 val next = if (type != null && id != null) book.item(type, id) else null
                 if (type == "order") copyCancels?.orderChanged(old, next)
                 exposureChanges.record(book, type, old, next, previousVersion)
+                if (fundedNext != null && (type == LIMITS || type == PARAMETERS))
+                    riskChanged(type, old, next, id)
             }
             val feeChanges = queuedEvents.filter { it.str("entityType") == "fillFee" }
             queuedEvents.clear()
@@ -624,6 +635,7 @@ class TradovateBroker(
             accountFlows.keys.mapNotNull { it.toLongOrNull() }.filterNot(::eligibleBalance).forEach(::retireBalance)
             rebuild()
             scheduleHistoryDetails()
+            if (fundedNext?.verified == true) balanceAccounts().forEach(::bindFundedNext)
             if (source == ApiSource.RESYNC) riskReader.ready(balanceAccounts())
             balanceCount(BalanceMetric.FullRefresh, source)
             balancePlan(balanceAccounts(), source)
@@ -640,7 +652,14 @@ class TradovateBroker(
                     }
                     copyCancels?.clear()
                     if (accountSocket === account && !stopped) queuedEvents.forEach {
-                        if (it.str("entityType") != "executionReport") book.event(it)
+                        when (it.str("entityType")) {
+                            "executionReport" -> fundedNextRejection(it)
+                            LIMITS, PARAMETERS -> {
+                                if (fundedNext != null) authorizedAccounts.forEach(fundedNext::invalidate)
+                                book.event(it)
+                            }
+                            else -> book.event(it)
+                        }
                     }
                     exposureChanges.unverified()
                     queuedEvents.clear()
@@ -810,6 +829,7 @@ class TradovateBroker(
                 tapePages.clear()
                 tapeCharts.clear()
                 riskReader.beginSync(true)
+                fundedNext?.close()
                 capacityFlights.values.forEach { it.task.cancel() }
                 capacityFlights.clear()
                 singleFlights.values.forEach { it.task.cancel() }
@@ -831,7 +851,9 @@ class TradovateBroker(
             cacheSaveJob?.cancelAndJoin()
             saveCandleCache()
             withContext(NonCancellable) { apiBudget.save(budgetStore,force = true) }
-            wire.close(); scope.cancel()
+            wire.close()
+            fundedNext?.drain()
+            scope.cancel()
         }
     }
 
@@ -2395,8 +2417,9 @@ class TradovateBroker(
             } else {
                 val type = data.str("entityType")
                 if (type == "executionReport") {
-                    // Local Copy evidence only. No rebuild, balance invalidation or metadata requests.
+                    // No rebuild, balance invalidation or metadata requests.
                     copyCancels?.event(data)
+                    fundedNextRejection(data)
                     return
                 }
                 val entityId = (data["entity"] as? JsonObject)?.long("id")
@@ -5326,6 +5349,8 @@ class TradovateBroker(
 
     private val capacityChanges = MutableStateFlow(0L)
     private fun capacityChanged() { capacityChanges.update { it + 1 } }
+    private val fundedNext = fundedNextStore?.takeIf { credentials.environment == TradovateEnvironment.DEMO }
+        ?.let { FundedNextLimits(scope, lock, it, ::capacityChanged) }
     private val exposureChanges = ExposureChanges()
     private val capacityHints = CapacityHints()
     private val evidence = MutableStateFlow<Map<Pair<Long, OrderRequest>, CapacityEvidence>>(emptyMap())
@@ -5367,8 +5392,13 @@ class TradovateBroker(
     private fun riskChanged(type: String?, old: JsonObject?, next: JsonObject?, id: Long?) {
         if (type == "account" && old != next && id != null) {
             retireCapacity(id)
+            val newPlan = fundedNext != null && fundedNext.verified != false && accountIdentity(old, null) != accountIdentity(next, null)
+            if (newPlan) {
+                fundedNext.invalidate(id)
+                bindFundedNext(id)
+            }
             if (!authorizedForCapacity(id)) quotaProfiles.remove(owner(id))
-            if (listOf("closed","readonly","restricted","futuresDisabled","userId").any { old?.get(it) != next?.get(it) } ||
+            if (newPlan || listOf("closed","readonly","restricted","futuresDisabled","userId").any { old?.get(it) != next?.get(it) } ||
                 (old == null) != (next == null)) riskReader.invalidate(id, authorizationChanged = true)
         }
         if (type == LIMITS || type == PARAMETERS) {
@@ -5379,20 +5409,101 @@ class TradovateBroker(
             val cachedOwner = if (type == LIMITS) riskReader.ownerOf(id) else riskReader.parameterOwner(id)
             if (cachedOwner != null) subjects.add(cachedOwner)
             if (subjects.isEmpty() || null in subjects) {
-                authorizedAccounts.forEach { retireCapacity(it) }
+                authorizedAccounts.forEach { retireCapacity(it); fundedNext?.invalidate(it) }
                 riskReader.invalidate(null)
-            } else subjects.filterNotNull().forEach { retireCapacity(it); riskReader.invalidate(it) }
+            } else subjects.filterNotNull().forEach { retireCapacity(it); fundedNext?.invalidate(it); riskReader.invalidate(it) }
         }
         if (type in DRAWDOWN_ENTITY_TYPES && old != next) {
             if (id != null) retireCapacity(id)
-            if (type == "accountRiskStatus" && old?.get("riskCategoryId") != next?.get("riskCategoryId")) riskReader.invalidate(id)
+            if (type == "accountRiskStatus" && old?.get("riskCategoryId") != next?.get("riskCategoryId")) {
+                if (id != null) {
+                    fundedNext?.invalidate(id)
+                    bindFundedNext(id)
+                }
+                riskReader.invalidate(id)
+            }
         }
         if (old == next || type !in setOf("order","orderVersion","position","fill","cashBalance")) return
+        // An early sync may predate the optional organization lookup. A rejection in the
+        // ordinary order stream must still retire stale local data even without report access.
+        if (fundedNext != null && type == "order" && next?.str("ordStatus") == "Rejected" &&
+            old?.str("ordStatus") != "Rejected") next.long("accountId")?.let(fundedNext::invalidate)
         val ids = listOfNotNull(old, next).map {
             it.long("accountId") ?: it.long("orderId")?.let { order -> book.item("order",order)?.long("accountId") }
         }
         if (ids.any { it == null }) authorizedAccounts.forEach { retireCapacity(it) }
         else ids.filterNotNull().distinct().forEach { retireCapacity(it) }
+    }
+
+    private fun bindFundedNext(id: Long) {
+        if (fundedNext?.verified == true && authorizedForCapacity(id)) fundedNext.bind(owner(id),
+            accountIdentity(book.item("account", id), book.item("accountRiskStatus", id)))
+    }
+
+    private fun fundedNextRejection(event: JsonObject) {
+        if (fundedNext == null || fundedNext.verified == false) return
+        val report = event["entity"] as? JsonObject ?: return
+        if (!positionRefusal(report.str("rejectReason")) && report.str("rejectReason") != "MaxOrderQtyLimitReached") return
+        val id = report.long("accountId") ?: report.long("orderId")?.let { book.item("order", it)?.long("accountId") }
+        if (id == null) authorizedAccounts.forEach { fundedNext.invalidate(it); retireCapacity(it) }
+        else if (id in authorizedAccounts) { fundedNext.invalidate(id); retireCapacity(id) }
+    }
+
+    // Pending orders already hold the manual trading barrier until WS reconciliation. Do
+    // not show free capacity during that interval or deduct a reservation a second time.
+    private fun settledFundedNext(id: Long): AccountSnapshot? {
+        if (!market.value.tradingReady || queuedWrite != null || awaiting.isNotEmpty() ||
+            unknownCommands.isNotEmpty() || id.toString() in incompleteAccounts) return null
+        return accountFlows[id.toString()]?.value?.takeIf {
+            it.holdingsComplete && exposureChanges.accountSettled(id, it.orders)
+        }
+    }
+
+    private fun flatFundedNext(c: CapacityContext): FundedNextLimits.Slot? {
+        val id = c.owner.account
+        val slot = fundedNext?.slot(id)?.takeUnless { it.loading } ?: return null
+        val snapshot = settledFundedNext(id) ?: return null
+        val config = riskReader.snapshot(id) ?: return null
+        if (!FundedNextRules.usable(config)) return null
+        if (FundedNextRules.groupFor(c.contractId, book, contractSpecs) == null) return null
+        return slot.takeIf { FundedNextRules.flat(id, snapshot, book) }
+    }
+
+    // No synthetic OrderCapacity, timestamp or reviewed permission can come from disk.
+    private fun fundedNextReference(config: RiskConfiguration, contract: Long, product: Long,
+        order: OrderRequest): CapacityReference? {
+        val limits = fundedNext ?: return null
+        fun waiting() = CapacityReference("FUNDEDNEXT_PENDING", "FundedNext · 额度等待账户同步")
+        if (limits.verified == null) return CapacityReference("FUNDEDNEXT_PENDING", "正在核对账户组织")
+        if (limits.verified != true) return null
+        val id = config.owner.account
+        val slot = limits.slot(id)
+        if (slot == null || slot.loading || config.state == RuleState.LOADING) return waiting()
+        val snapshot = settledFundedNext(id) ?: return waiting()
+        if (snapshot.positions.any { it.symbol == order.symbol && it.side != order.side })
+            return CapacityReference("FUNDEDNEXT_PENDING", "减仓或反手请单独确认，不套用开仓额度")
+        val root = book.quotaProduct(contract, contractSpecs[contract])?.code ?: return null
+        val group = FundedNextRules.group(root) ?: return null
+        if (root !in slot.values && group !in slot.values) return null
+        val quantity = slot.projection(capacityChanges.value, book.revision, contract, order.side) {
+            FundedNextRules.room(config, contract, product, order, snapshot, book, contractSpecs, slot.values)
+        } ?: return CapacityReference("FUNDEDNEXT_PENDING", "FundedNext · 当前持仓或规则无法换算，请手动校验")
+        val warning = if (slot.writeFailed) " · 未写入硬盘" else ""
+        return CapacityReference("FUNDEDNEXT_LOCAL", "FundedNext · 本地额度仅供参考$warning", quantity)
+    }
+
+    private fun invalidateIfExceeded(c: CapacityContext, rejected: Long) {
+        val config = riskReader.snapshot(c.owner.account) ?: return
+        val product = productOf(c.contractId) ?: return
+        val room = fundedNextReference(config, c.contractId, product, c.input)?.remainingNative ?: return
+        if (rejected in 1..room) fundedNext?.invalidate(c.owner.account)
+    }
+
+    private fun skipFundedNextSearch(c: CapacityContext): Boolean {
+        if (fundedNext == null || fundedNext.verified == false) return false
+        val config = riskReader.snapshot(c.owner.account) ?: return true
+        val product = productOf(c.contractId) ?: return true
+        return fundedNextReference(config, c.contractId, product, c.input) != null
     }
 
     private fun productOf(contract: Long) = book.item("contract",contract)?.long("contractMaturityId")
@@ -5455,6 +5566,7 @@ class TradovateBroker(
                 return OrderCapacity(message = e.message)
             }
             val existing = capacityFlights[c]?.takeIf { it.usable(c) }
+            if (automatic && !copying && existing == null && skipFundedNextSearch(c)) return null
             val key = FirstUse(c.owner, c.contractId)
             if (automatic && (accountFlows[id.toString()]?.value?.positions?.any {
                     it.symbol == input.symbol && it.side != input.side && it.lotsHundredths > 0
@@ -5556,19 +5668,30 @@ class TradovateBroker(
         // A cancelled last waiter removes this identity before cancelling its task.
         // A new group with equal input must not receive the old group's dispatch or commit.
         fun activeRead() = capacityFlights[c]?.context === c && currentCapacity(c, copying = copying)
+        var original: FundedNextLimits.Slot? = null
         val (fallback, start) = lock.withLock {
             if (!activeRead()) return@search changedCapacity()
+            // A second screen may have been queued for ES while the first was learning NQ.
+            if (!copying && capacityFlights[c]?.automatic?.value == true && skipFundedNextSearch(c))
+                return@search OrderCapacity(message = "可用本地额度，未重复试算")
+            if (!copying) original = flatFundedNext(c)
             riskReader.refused(id, c.contractId, productOf(c.contractId)) to
                 if (copying) null else capacityHints.start(c, accountFlows[id.toString()]?.value)
         }
         if (fallback) trace?.event(Measure.CONFIG_FALLBACK)
         var sent = 0
         var locked = false
+        var boundary = 0L
+        var reason: String? = null
+        var clean = true
         trace?.begin()
         val result = try {
             discoverOrderCapacity(hint, trace, start) { quantity ->
                 sendDryrun(c, quantity, trace, ::activeRead) { sent++ }.also {
-                    locked = it.str("rejectReason") in blockedRejections
+                    reason = it.str("rejectReason")
+                    locked = reason in blockedRejections
+                    boundary = quantity
+                    if (original != null && !it.flatRiskObservation()) clean = false
                 }
             }
         } catch (timeout: TimeoutCancellationException) {
@@ -5589,8 +5712,27 @@ class TradovateBroker(
                 val records = evidence.value.toMutableMap()
                 if (records.size >= 128 && key !in records) records.remove(records.keys.first())
                 records[key] = CapacityEvidence(c, now(), result, outcome, fallback, sent)
-                if (!copying && outcome == CapacityOutcome.CONFIRMED)
-                    capacityHints.remember(c, accountFlows[id.toString()]?.value, checkNotNull(result.maximumLotsHundredths))
+                if (!copying && outcome == CapacityOutcome.CONFIRMED) {
+                    val maximum = checkNotNull(result.maximumLotsHundredths)
+                    // An open-account search is valid only for its exact, short-lived review.
+                    // Never retain a reduced result as a search hint or a flat baseline.
+                    if (fundedNext == null || fundedNext.verified == false || original != null && clean)
+                        capacityHints.remember(c, accountFlows[id.toString()]?.value, maximum)
+                    val slot = original
+                    if (slot != null && clean && boundary == maximum / 100 + 1 && positionRefusal(reason) &&
+                        flatFundedNext(c) === slot) {
+                        val root = book.quotaProduct(c.contractId, contractSpecs[c.contractId])?.code
+                        if (root != null) fundedNext?.learn(id, slot, root, maximum / 100, reason)
+                    }
+                }
+                // A tighter order-only boundary cannot become a shared position limit.
+                // Remove contradictory *flat* observations, never save a held-account result.
+                if (original != null && clean && (outcome == CapacityOutcome.REJECTED ||
+                        outcome == CapacityOutcome.CONFIRMED && reason == "MaxOrderQtyLimitReached") &&
+                    (positionRefusal(reason) || reason == "MaxOrderQtyLimitReached") &&
+                    boundary == (result.maximumLotsHundredths ?: -100) / 100 + 1) {
+                    invalidateIfExceeded(c, boundary)
+                }
                 evidence.value = records
                 capacityChanged()
                 result
@@ -5621,6 +5763,7 @@ class TradovateBroker(
                         declared = key
                         riskReader.demand(id, contract, product)
                     }
+                    fundedNextReference(config,contract,product,order)?.let { return@withLock it.copy(revision = signal) }
                     val snapshot = accountFlows[accountKey]?.value
                     val relevant = config.rules.filter { riskReader.relevant(it, contract, product) }
                     val canUse = market.value.tradingReady && accountKey !in incompleteAccounts &&
@@ -5630,7 +5773,11 @@ class TradovateBroker(
                     if (riskReader.paused() && (local.status == "LOADING" || local.explicitDenial))
                         CapacityReference("COOLDOWN", "配置读取暂停，稍后请手动确认", revision = signal)
                     else try {
-                        accountReference(config,relevant,contract,product,order,snapshot,canUse,local).copy(revision = signal)
+                        val ref = accountReference(config,relevant,contract,product,order,snapshot,canUse,local)
+                        if (fundedNext?.verified == true && ref.status !in setOf("LOADING","COOLDOWN","THROTTLED",
+                                "PENALTY","CAPTCHA","LOCKED","UNAUTHORIZED","UNAVAILABLE"))
+                            ref.copy(status = "FUNDEDNEXT_COLD", revision = signal)
+                        else ref.copy(revision = signal)
                     } catch (_: IllegalArgumentException) {
                         CapacityReference("UNVERIFIED","额度换算超出范围，请手动校验",revision = signal)
                     }
@@ -5650,7 +5797,9 @@ class TradovateBroker(
             if ((id to input) !in evidence.value) return@withLock null
             val c = try { capacityContext(id, input) } catch (_: IllegalArgumentException) { return@withLock null }
             if (capacityFlights[c]?.usable(c) == true) return@withLock null
-            matchingMaximum(c)?.result
+            val prior = matchingMaximum(c) ?: return@withLock null
+            if (fundedNext?.verified == true && !prior.fresh(now())) return@withLock null
+            prior.result
         }
 
         override suspend fun preflight(order: OrderRequest, hint: Long?) =
@@ -5723,10 +5872,12 @@ class TradovateBroker(
         if (!lock.withLock { active() }) return@withLock notSent(input, "账户状态已变化，未发送")
         trace?.event(Measure.SINGLE_CHECK)
         var sent = false
+        var rejectedLimit = false
         fun failed(text: String) = if (!sent) notSent(input, text) else QuantityCheckResult(QuantityDecision.UNKNOWN, qty, text)
         val result = try {
             val reply = sendDryrun(c, qty / 100, trace, ::active) { sent = true }
             val reason = reply.str("rejectReason")
+            rejectedLimit = positionRefusal(reason) || reason == "MaxOrderQtyLimitReached"
             when {
                 !reply.str("errorText").isNullOrBlank() || "errorCode" in reply ||
                     reply.str("failureReason")?.let { it != "Success" } == true -> failed("券商未确认该数量")
@@ -5753,6 +5904,9 @@ class TradovateBroker(
         lock.withLock {
             if (!active()) failed("账户状态已变化，校验已失效")
             else {
+                if (result.decision == QuantityDecision.REJECTED && rejectedLimit && fundedNext?.verified == true) {
+                    invalidateIfExceeded(c, qty / 100)
+                }
                 if (result.decision !in setOf(QuantityDecision.NOT_SENT, QuantityDecision.UNKNOWN)) {
                     val next = singleEvidence.value.toMutableMap()
                     if (next.size >= 128) next.remove(next.keys.first())
@@ -6370,6 +6524,11 @@ class TradovateBroker(
                 execution?.issue = FlattenIssue.REJECTED
                 lock.withLock {
                     discardUnaccepted()
+                    if (kind == "place" && fundedNext?.verified == true &&
+                        (positionRefusal(reason) || reason == "MaxOrderQtyLimitReached")) {
+                        fundedNext.invalidate(account.toLong())
+                        retireCapacity(account.toLong())
+                    }
                 }
                 if (execution != null) TradeResult(false, "券商拒绝指令")
                 else TradeResult(false, "Tradovate 拒绝：${safeMessage(response.str("failureText") ?: reason)}")

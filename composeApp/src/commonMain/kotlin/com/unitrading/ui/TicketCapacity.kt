@@ -17,6 +17,11 @@ internal class TicketPanels {
 
 private const val PROTECTION_SETTLE_MS = 2_000L
 
+// Only this resolved projection is in whole contracts. Other risk rows can use different native units.
+private val CapacityReference?.fundedNext: Boolean get() = this?.status?.startsWith("FUNDEDNEXT_") == true
+private val CapacityReference?.localLots: Long? get() =
+    this?.takeIf { it.status == "FUNDEDNEXT_LOCAL" }?.remainingNative?.takeIf { it in 0L..Long.MAX_VALUE / 100L }?.times(100L)
+
 // Used only to choose the delay before an automatic search. Never use this key to validate
 // a proof. An unpaired, partially filled or ambiguous exit follows the ordinary update path.
 private fun AccountSnapshot.searchOrders(): List<PendingOrder> = orders.map { order ->
@@ -106,9 +111,11 @@ internal fun rememberTicketCapacity(
     }
 
     val reduction = account.positions.any { it.symbol == symbol && it.side != draft.side && it.lotsHundredths > 0 }
+    val flat = account.holdingsComplete && account.positions.isEmpty()
     // Non-panel callers keep their one-time rule-denial fallback only.
     val initialReduction = remember(context, visible) { reduction }
-    val fallback = !mounted && manual == 0 && reference?.explicitDenial == true && !initialReduction
+    val fallback = !mounted && manual == 0 && reference?.explicitDenial == true && !initialReduction &&
+        reference?.status != "FUNDEDNEXT_PENDING" && reference.localLots == null
     val latestVersion by rememberUpdatedState(version)
     val automatic = manual == 0
     LaunchedEffect(context, visible, mounted, manual, fallback, if (mounted) version else null) {
@@ -125,7 +132,7 @@ internal fun rememberTicketCapacity(
                 val maximum = saved?.maximumLotsHundredths
                 if (saved != null && maximum != null) {
                     if (latestVersion !== basis) return@LaunchedEffect
-                    previous = CachedCapacity(maximum, saved.message)
+                    if (flat && !reference.fundedNext) previous = CachedCapacity(maximum, saved.message)
                     if (checks.remainingMs(input, saved) > 0) {
                         verifiedOn = basis
                         proof = CapacityVerification(session, input, saved)
@@ -143,8 +150,9 @@ internal fun rememberTicketCapacity(
                 // Wait for initial risk metadata so it cannot invalidate an in-flight search.
                 // Later rule, quote and proof-expiry notifications do not restart this effect.
                 val metadata = kotlinx.coroutines.withTimeoutOrNull(5000) {
-                    snapshotFlow { reference }.first { it != null && it.status != "LOADING" }
+                    snapshotFlow { reference }.first { it != null && it.status != "LOADING" && it.status != "FUNDEDNEXT_PENDING" }
                 }
+                if (metadata.localLots != null || reference?.status == "FUNDEDNEXT_PENDING") return@LaunchedEffect
                 if (metadata == null || metadata.status in setOf("COOLDOWN", "THROTTLED", "PENALTY", "CAPTCHA", "LOCKED",
                         "UNAUTHORIZED", "UNAVAILABLE", "ROUTE", "METADATA")) {
                     error = "暂未确认上限，请稍后刷新"
@@ -152,13 +160,13 @@ internal fun rememberTicketCapacity(
                 }
             }
             if (latestVersion !== basis) return@LaunchedEffect
-            val hint = cache.hint(brokerId, session.account.id, input.symbol, draft.side)
+            val hint = if (reference.fundedNext) null else cache.hint(brokerId, session.account.id, input.symbol, draft.side)
             val result = when {
                 !automatic -> session.orderCapacity(input, hint)
                 fallback -> checks.firstDeniedCheck(input, hint)
                 else -> checks.preflight(input, hint)
             } ?: run {
-                if (mounted) error = "自动核对暂停，请稍后刷新"
+                if (mounted && reference.localLots == null) error = "自动核对暂停，请稍后刷新"
                 return@LaunchedEffect
             }
             if (latestVersion !== basis) return@LaunchedEffect
@@ -166,8 +174,12 @@ internal fun rememberTicketCapacity(
             val maximum = result.maximumLotsHundredths
             if (maximum != null) {
                 val cached = CachedCapacity(maximum, result.message)
-                writeFailed = !cache.put(key, cached)
-                previous = cached
+                // An open position in ANY product can reduce the result. Never save that as a flat
+                // limit. The broker alone persists eligible FundedNext baselines, scoped by subaccount.
+                if (flat && reference != null && !reference.fundedNext) {
+                    writeFailed = !cache.put(key, cached)
+                    previous = cached
+                }
                 error = null
                 if (basis === latestVersion && checks.remainingMs(input, result) > 0) {
                     verifiedOn = basis
@@ -190,23 +202,26 @@ internal fun rememberTicketCapacity(
         }
     }
     val live = verified?.takeIf { it.matches(it.input) && checks.remainingMs(it.input, it.result) > 0 }
-    val cached = previous
+    val local = reference.localLots?.takeIf { valid && !reduction && account.holdingsComplete && live == null }
+    val cached = previous?.takeUnless { reference.fundedNext || !flat }
+    val busy = loading && !(automatic && (local != null || reference?.status == "FUNDEDNEXT_PENDING"))
     val message = when {
         !ready -> "账户或行情尚未就绪"
         session.account.readOnly -> "当前账户只读"
         symbol == null -> "执行合约待确认"
         !valid -> "请先输入有效的订单价格"
-        loading -> "正在核对券商上限"
-        error != null -> error
+        busy -> "正在核对券商上限"
+        error != null && (!automatic || local == null) -> error
         reduction && live == null -> "减仓不套用开仓上限"
+        local != null || (live == null && reference?.status == "FUNDEDNEXT_PENDING") -> null
         live == null && cached != null -> "上限仅供参考，可刷新"
         live == null -> "尚未确认最大数量"
         writeFailed -> "缓存写入失败，仅本次会话可用"
         else -> live.result.message
     }
     return QuantityCapacityState(
-        maximum = live?.result?.maximumLotsHundredths ?: cached?.maximum, message = message,
-        loading = loading, referenceOnly = live == null, verification = live,
+        maximum = live?.result?.maximumLotsHundredths ?: local ?: cached?.maximum, message = message,
+        loading = busy, referenceOnly = live == null, verification = live, localMaximum = local,
         onDemand = true, panels = panels, available = valid,
         reference = reference, countdown = timer,
     ) to { if (valid) manual++ }

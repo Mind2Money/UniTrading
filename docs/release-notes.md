@@ -2,6 +2,7 @@
 
 ## 简体中文
 
+- FundedNext 的 Tradovate Demo 账户可按子账户记住空仓时核实的持仓上限。当前有任何持仓、挂单或未核对的回报时，试算不会覆盖空仓记录。切换同组品种、换月或重登后可使用本地估算，手动刷新和按风险下单的券商确认保持独立。
 - Tradovate 秒线在双屏和指标间复用同一合约、同一周期的订阅。近期缺口可由带历史结束标记的完整原生数据补齐。历史分页受限后，已确认的页面无需重读。达到自动回补上限时保留实时行情和旧缓存，分别显示近期数据与未接上缓存的提示。
 - Tradovate 按空仓和持仓分别记住试算起点。加减仓后优先核对附近的可开手数，仍需券商确认上限。连续修改已关联的止损止盈价格时，面板合并后台试算，交易指令和手动刷新不等待这段合并时间。
 - Tradovate 下单、平仓、撤单与保护单修改优先于后台读取。补齐止损止盈时，手续费、交易统计和试算让出发送机会。支持净持仓先减少、保护单部分成交回报后到的数量核对。
@@ -10,6 +11,7 @@
 
 ## English
 
+- FundedNext Tradovate Demo accounts can reuse verified flat position limits per subaccount across eligible symbols, contract rolls and restarts. Open positions, working orders and unsettled reports prevent learning. The local estimate is separate from manual refresh and broker verification for risk-sized orders.
 - Tradovate seconds charts and indicators share subscriptions for the same symbol and interval. A complete native snapshot with an end marker can cover a short gap. After a page refusal, the reader can resume at that page. If the automatic history limit is reached before the saved bars overlap, the live window stays visible and the old checkpoint is preserved.
 - Tradovate remembers separate starting points for flat and open positions and checks nearby quantities after a size change. The broker still confirms the limit. Repeated price edits on linked stops and targets share one background check. Trade commands and manual refreshes bypass this delay.
 - Tradovate gives entries, exits, cancellations and protection changes priority over background reads. Fee lookups, analytics and quantity probes yield during bracket replacement. The adapter reconciles remaining coverage when a partial exit fill arrives after the net position drops.

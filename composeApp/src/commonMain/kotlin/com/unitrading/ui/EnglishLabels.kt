@@ -963,6 +963,8 @@ RTH 使用自定义时段，时段外自动快进并继续撮合和风控|RTH us
 只锁定|Lock only
 可下单上限|Available size
 可下单上限 / 步长|Max / step
+本地估算|Local estimate
+本地估算 / 步长|Local estimate / step
 可下单数量暂时无法确认|Order capacity unknown
 可下单数量未知|Capacity unknown
 可下数量不足最小手数|Capacity below minimum lot
