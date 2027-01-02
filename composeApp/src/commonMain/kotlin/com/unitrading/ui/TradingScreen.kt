@@ -682,7 +682,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
         var settingsChart by remember { mutableStateOf("main") }
         var showActivity by remember(accountKey) { mutableStateOf(false) }
         var priceSettingsChart by remember { mutableStateOf("main") }
-        fun openChartSettings(id: String, priceId: String = id) {
+        var appearanceRequested by remember { mutableStateOf(false) }
+        fun openChartSettings(id: String, priceId: String = id, fromPlot: Boolean = false) {
+            appearanceRequested = fromPlot
             priceSettingsChart = priceId
             settingsWorkspace = workspaceOf(id)
             settingsChart = id
@@ -2599,7 +2601,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 }
                             }
                         },
-                        settings = { openChartSettings(tab.chart, tab.id) },
+                        settings = { openChartSettings(tab.chart, tab.id, fromPlot = true) },
                         alert = { price, item ->
                             alertEntry = AlertEntry(chartSourceId, tab.toolsId, flowSpec, tab.controls.period ?: timeframe,
                                 flowQuote, price, drawing = item)
@@ -3040,7 +3042,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                     if (frames.isEmpty()) pineSecurityRequests.remove(chartId) else pineSecurityRequests[chartId] = frames
                                 }
                             },
-                            onOpenSettings = { openChartSettings(chartId) },
+                            onOpenSettings = { openChartSettings(chartId, fromPlot = true) },
                             priceAxis = chartPreferences.axisForLayout(chartId, priceAxis),
                             onPriceAxis = { value -> changeAxis(chartId,value) },
                             margins = chartPreferences.marginsFor(chartId),
@@ -4837,7 +4839,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 }
                 if (desktop && showSettings) {
                     val hostLinks = androidx.compose.ui.platform.LocalUriHandler.current
-                    val navigation = remember { SettingsNavigation() }
+                    val navigation = remember { SettingsNavigation().apply { startOnAppearance = appearanceRequested } }
                     Dialog(onDismissRequest = {
                         when {
                             showActivity -> showActivity = false

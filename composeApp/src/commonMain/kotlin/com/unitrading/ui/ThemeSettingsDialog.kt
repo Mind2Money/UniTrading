@@ -230,7 +230,8 @@ private fun ThemePresets(preset: ThemePreset, enabled: Boolean, modifier: Modifi
 private val samplePrices = listOf(29, 39, 31, 45, 57, 50, 68, 61, 46, 53, 40, 32, 50, 64, 57, 70, 79, 62, 69, 82)
 
 @Composable
-private fun ThemePreview(palette: TradingPalette, compact: Boolean, modifier: Modifier = Modifier, focus: ThemeColor? = null) {
+internal fun ThemePreview(palette: TradingPalette, compact: Boolean, modifier: Modifier = Modifier, focus: ThemeColor? = null,
+    chartHeight: androidx.compose.ui.unit.Dp = if (compact) 74.dp else 154.dp) {
     val type = MaterialTheme.typography
     Column(modifier.fillMaxWidth().background(palette.Shell, MaterialTheme.shapes.medium)
         .border(1.dp, TradingColors.Border, MaterialTheme.shapes.medium).padding(8.dp).testTag("theme-preview"),
@@ -245,7 +246,7 @@ private fun ThemePreview(palette: TradingPalette, compact: Boolean, modifier: Mo
             Text("+128.50", color = palette.Profit, style = type.labelMedium)
             Text("−64.25", color = palette.Loss, style = type.labelMedium)
         }
-        Canvas(Modifier.fillMaxWidth().height(if (compact) 74.dp else 154.dp).clip(MaterialTheme.shapes.small)
+        Canvas(Modifier.fillMaxWidth().height(chartHeight).clip(MaterialTheme.shapes.small)
             .background(palette.Chart)) {
             fun y(price: Int) = size.height * (1f - price / 100f)
             for (i in 1..4) {

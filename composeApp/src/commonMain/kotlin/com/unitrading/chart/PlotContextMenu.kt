@@ -166,7 +166,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                     add("移除 ${desktopActions.indicatorCount} 个指标" to null)
                 }
                 add("移除 ${desktopActions.drawingCount} 个绘图" to null)
-                if (!phone && desktopActions.settings != null) add("设置" to null)
+                if (!phone && desktopActions.settings != null) add("图表设置" to null)
             }
         }
         val widest = rows.maxOfOrNull { (label, key) ->
@@ -249,7 +249,7 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
                     onClick = { onDismiss(); desktopActions.removeDrawings?.invoke() }, modifier = itemSize.testTag("plot-remove-drawings"))
                 desktopActions.settings?.takeUnless { phone }?.let { settings ->
                     OrderDivider(compactVisual)
-                    OrderAction(compactVisual, text = { Text("设置", style = itemText) }, leadingIcon = { PlotMenuIcon(AppIcons.Settings, "settings", phone = compactVisual) },
+                    OrderAction(compactVisual, text = { Text("图表设置", style = itemText) }, leadingIcon = { PlotMenuIcon(AppIcons.Settings, "settings", phone = compactVisual) },
                         onClick = { onDismiss(); settings() }, modifier = itemSize.testTag("plot-settings"))
                 }
 
