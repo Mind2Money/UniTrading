@@ -119,7 +119,7 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
         return mergeCandles(cachedSnapshot.filter { it.timeMs <= lastClosed },
             history.filter { it.timeMs <= lastClosed }, maxBars).takeIf { it.isNotEmpty() }
     }
-    fun visibleCandles(): List<Candle> = if (!historyJoined && (history.isNotEmpty() || realtime.isNotEmpty()))
+    fun visibleCandles(): List<Candle> = if (!historyJoined && !detachedWindow && (history.isNotEmpty() || realtime.isNotEmpty()))
         mergeCandles(history, realtime, maxBars) else candles
     var complete = false
         private set
@@ -127,6 +127,11 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
         private set
     var failed = false
         private set
+    // A full native window can be displayed independently. It must never certify
+    // the old cache, even when the number of retained bars matches the target.
+    private var atRetentionLimit = false
+    val detachedWindow get() = atRetentionLimit && !invalidPacket
+    private var rejectedBefore: Long? = null
     // Only this load's historical bars can establish a complete checkpoint.
     private var history = emptyList<Candle>()
     private var realtime = emptyList<Candle>()
@@ -141,6 +146,34 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
     private var previousPageOldest: Long? = null
     private var freshPages = 0
     private var expansionStarted = false
+
+    // Only an explicit refusal before a page acquired an ID can preserve the
+    // previous EOH boundary. A timeout, malformed packet or partial page cannot.
+    fun rejectUnopenedPage() {
+        if (!failed && !extended && !complete && pageOldest == null && !pageEnded) {
+            rejectedBefore = previousPageOldest
+        }
+        failed = true
+        nextPageBefore = null
+    }
+
+    fun resumeRejectedPage(): Long? {
+        val before = rejectedBefore ?: return null
+        rejectedBefore = null
+        if (!failed || invalidPacket || pageOldest != null || pageEnded) return null
+        failed = false
+        return before
+    }
+
+    // Retry with a clean history accumulator. Never promote a partial page to a
+    // checkpoint or discard ticks already received on the live subscription.
+    fun retryHistory(): ChartLoad {
+        check(failed && !extended)
+        return ChartLoad(cachedSnapshot, floor, maxFreshPages = maxFreshPages,
+            targetBars = targetBars, gapCapacity = maxBars).also {
+            it.accept(realtime, historical = false, endOfHistory = false, validPacket = true)
+        }
+    }
 
     fun beginPage(from: Long? = null) {
         pageOldest = null
@@ -180,6 +213,8 @@ internal class ChartLoad(cached: List<Candle>, freshFloor: Long? = null, val ext
         val enough = if (anchor != null) joinedAnchor && (!expandingCache || candles.size >= targetBars) else history.size >= targetBars
         if (!joinedAnchor && history.size >= maxBars) {
             // Reaching the retention limit is not proof that a stale cache was joined.
+            candles = mergeCandles(history, realtime, maxBars)
+            atRetentionLimit = true
             failed = true
             nextPageBefore = null
             return

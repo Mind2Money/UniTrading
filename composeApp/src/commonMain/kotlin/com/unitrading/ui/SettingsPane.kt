@@ -25,6 +25,14 @@ internal enum class SettingsDetail { SHORTCUTS, RISK, LIMITS, COOLDOWN, THEME, C
 
 /** Escape, system back and the back arrow all return to the same scroll position. */
 internal class SettingsNavigation(private val onExit: (() -> Unit)? = null) {
+    var startOnAppearance = false
+    // Activity replaces SettingsPage inside the same window. Retain only that window's
+    // draft, never carry it over to a different chart, workspace or dialog.
+    private var appearance: Pair<Triple<String, String, String>, AppearanceForm>? = null
+    fun appearanceFor(id: Triple<String, String, String>, create: () -> AppearanceForm): AppearanceForm {
+        appearance?.takeIf { it.first == id }?.let { return it.second }
+        return create().also { appearance = id to it }
+    }
     var detail by mutableStateOf<SettingsDetail?>(null)
     var canGoBack = true
     fun back() { if (canGoBack) finish() }

@@ -30,6 +30,9 @@ class FlattenQueueTest {
         }
         fake.snapshot = JsonObject(fake.snapshot + ("positions" to JsonArray(listOf(position(1)))))
         val gate = CompletableDeferred<Unit>()
+        // Fee reads leave two of eight REST slots for trade traffic.
+        val feeReads = items || scenario in setOf("fees", "cancel")
+        val readLimit = if (feeReads) 6 else 8
         val saturated = CompletableDeferred<Unit>()
         val configs = mutableListOf<Long>()
         val traffic = mutableListOf<Pair<Long,String>>()
@@ -38,7 +41,7 @@ class FlattenQueueTest {
                 if (path.startsWith("userAccountPositionLimit/")) configs += currentTime
                 if (path.contains("queueTest")) {
                     traffic.add(currentTime to "bg")
-                    if (traffic.size == 8) saturated.complete(Unit)
+                    if (traffic.size == readLimit) saturated.complete(Unit)
                     gate.await()
                     return JsonArray(emptyList())
                 }
@@ -95,14 +98,13 @@ class FlattenQueueTest {
             val initial = when(scenario) { "idle" -> 0; "eight","dryrun","during" -> 8; else -> 108 }
             submit(initial)
             if (initial > 0) {
-                // Trigger flatten at the eighth actual start. Do not run a
-                // partially occupied queue just because the old 800 ms elapsed.
+                // Trigger flatten only after the appropriate read pool is saturated.
                 val interval = if (path.startsWith("contract/")) 100L else 300L
-                withTimeout(8 * interval + 1) { saturated.await() }
-                assertEquals(List(8) { it * interval }, traffic.map { it.first - traffic.first().first })
+                withTimeout(readLimit * interval + 1) { saturated.await() }
+                assertEquals(List(readLimit) { it * interval }, traffic.map { it.first - traffic.first().first })
             } else advanceTimeBy(800)
             runCurrent()
-            assertEquals(minOf(initial,8),traffic.size)
+            assertEquals(minOf(initial, readLimit), traffic.size)
             if (scenario=="dryrun") {
                 repeat(6) { jobs += launch { session.orderCapacity(OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)) } }
                 runCurrent()
@@ -117,10 +119,14 @@ class FlattenQueueTest {
                 runCurrent()
             }
             if (scenario=="during") submit(100)
-            advanceTimeBy(200)
-            gate.complete(Unit)
-            val outcome = task.await()
+            // Slow fee reads stay in flight through both the cancel and the confirmed close.
+            if (!feeReads) {
+                advanceTimeBy(200)
+                gate.complete(Unit)
+            }
+            val outcome = withTimeout(1_500) { task.await() }
             val end = currentTime
+            if (feeReads) gate.complete(Unit)
             val active = traffic.drop(atStart).filter { it.first in start until end }
             val close = active.single { it.second == "order/liquidateposition" }.first
             val cancel = active.filter { it.second == "order/cancelorder" }
@@ -142,6 +148,8 @@ class FlattenQueueTest {
                 assertTrue(traffic.single { it.second == "order/dryrun" }.first >= end)
             }
             if (riskUpdate) {
+                // The risk worker is in backgroundScope, outside jobs. Allow it one paced turn.
+                advanceTimeBy(301)
                 assertEquals(2, configs.size)
                 assertTrue(configs.last() >= end)
             }

@@ -107,7 +107,7 @@ internal fun AxisColorEditor(initial: AxisColors, navigation: SettingsNavigation
             @Composable fun pick(label: String, tag: String, hex: String?, fallback: Color, change: (String) -> Unit) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    ChartColorButton(label, hex ?: colorHex(fallback), "axis-color-" + tag, !busy, showHex = true, onChange = change)
+                    ChartColorButton(label, hex ?: colorHex(fallback), "axis-color-" + tag, !busy, showHex = navigation == null || !workspaceDialogs, onChange = change)
                 }
             }
             @Composable fun pattern(label: String, tag: String, current: IndicatorLinePattern, change: (IndicatorLinePattern) -> Unit) {

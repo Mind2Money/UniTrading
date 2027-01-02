@@ -21,18 +21,31 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unitrading.app.UiLanguage
+import com.unitrading.broker.CapacityReference
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Side
 import com.unitrading.rithmic.RithmicBroker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+
+/** Display only. Replacing the source drops the previous account's number even before the first emission. */
+@Composable
+internal fun RithmicPfReference(source: Flow<CapacityReference?>) {
+    val reference by key(source) { source.collectAsState(null) }
+    val value = reference ?: return
+    if (value.status != "RITHMIC_PF_LOCAL" && value.status != "RITHMIC_PF_HISTORY") return
+    LocalizedText(value.message, Modifier.fillMaxWidth().testTag("rithmic-pf-reference"),
+        color = TradingColors.Muted, fontSize = 13.sp, lineHeight = 18.sp)
+}
 
 /** An inline editor in the current ticket. No changes to the order draft or to any other account. */
 @Composable
 internal fun RithmicRatioControl(editor: TicketEditor, instrument: Instrument, side: Side, busy: Boolean) {
     val broker = editor.plugin as? RithmicBroker ?: return
     val id = editor.account.id
-    val symbol = instrument.executionSymbol ?: instrument.symbol
+    val execution = instrument.executionSymbol
+    val symbol = execution ?: instrument.symbol
     val product = instrument.futures?.productCode
     val source = remember(broker, id, symbol, product, side) { broker.ratioInfo(id, symbol, product, side) }
     val current by key(source) { source.collectAsState(null) }
@@ -71,6 +84,10 @@ internal fun RithmicRatioControl(editor: TicketEditor, instrument: Instrument, s
                 Text(t("Mini / Micro 换算", "Mini / Micro ratio"), Modifier.weight(1f), color = colors.Muted, fontSize = 14.sp)
                 Text(status, Modifier.testTag("rithmic-ratio-status"), color = colors.Accent, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                 Text(if (expanded) "  ▴" else "  ▾", color = colors.Accent, fontSize = 14.sp)
+            }
+            if (execution != null) {
+                val projection = remember(broker, id, execution, side) { broker.pfReference(id, execution, side) }
+                RithmicPfReference(projection)
             }
             if (expanded) Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {

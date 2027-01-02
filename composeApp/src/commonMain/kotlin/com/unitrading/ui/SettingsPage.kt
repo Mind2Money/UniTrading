@@ -57,6 +57,7 @@ import com.unitrading.app.AppUpdates
 import com.unitrading.app.InterfaceGuide
 import com.unitrading.app.CandleCacheProvider
 import com.unitrading.app.CandleCacheSettings
+import com.unitrading.app.ChartAppearance
 import com.unitrading.app.ChartPreferencesController
 import com.unitrading.app.chartWorkspaceId
 import com.unitrading.app.ChartSession
@@ -76,16 +77,14 @@ private val LocalOptionHeight = staticCompositionLocalOf { 34.dp }
 /** Only the available window height can resize this surface. Each page scrolls inside it. */
 @Composable
 internal fun SettingsDialogSurface(tablet: Boolean, windowHeight: Dp, content: @Composable () -> Unit) {
-    TabletLargeContent(tablet, width = 784.dp, height = 864.dp) {
-        val width = if (tablet) 760.dp else 836.dp
-        val height = minOf(if (tablet) 864.dp else 780.dp, windowHeight * .9f)
-        val safe = if (tablet) Modifier.padding(12.dp) else Modifier
-        Surface(safe.widthIn(max = width).fillMaxWidth().height(height).testTag("settings-window"),
+    val width = 836.dp
+    val height = minOf(780.dp, windowHeight * .9f)
+    // Use the host viewport once. Neither the selected category nor its intrinsic content
+    // participates in the dialog's size. TabletLargeContent applies the 80% density once.
+    TabletLargeContent(tablet, width = width, height = height) {
+        Surface(Modifier.size(width, height).testTag("settings-window"),
             shape = RoundedCornerShape(14.dp), color = TradingColors.Surface,
-            border = BorderStroke(1.dp, TradingColors.Border)) {
-            if (tablet) CompositionLocalProvider(LocalOptionHeight provides 54.dp, content = content)
-            else content()
-        }
+            border = BorderStroke(1.dp, TradingColors.Border), content = content)
     }
 }
 
@@ -149,6 +148,54 @@ internal fun SettingsPage(
     val savingTradingPreferences by runtime.tradingPreferences.saving.collectAsState()
     val tradingPreferencesError by runtime.tradingPreferences.error.collectAsState()
     val preferenceScope = rememberCoroutineScope()
+    val splitAppearance = !phone && onClose != null && (desktopPanel || LocalTabletWorkspace.current)
+    val currentLook = ChartAppearance(appearance, layoutAxis.bidAskLines, layoutAxis.showExtremes, chartPreferences.marginsFor(activeChartId))
+    val form = remember(navigation, workspace, activeChartId, priceChartId) {
+        navigation.appearanceFor(Triple(workspace, activeChartId, priceChartId)) { AppearanceForm(currentLook, historyVisible) }
+    }
+    LaunchedEffect(currentLook, historyVisible) { form.updateFromSaved(currentLook, historyVisible) }
+    LaunchedEffect(form.draft, form.history) { form.message = null }
+    LaunchedEffect(navigation.detail) {
+        if (navigation.detail == null) form.editDetail = false
+    }
+    val applyingAll = reviewText("已应用到全部打开的布局", "Applied to all open layouts")
+    val historyApplied = reviewText("历史成交标记已应用全局", "Trade markers applied globally")
+    val saveFailed = reviewText("保存失败，请重试。", "Could not save. Try again.")
+    fun saveLook(all: Boolean = false, historyOnly: Boolean = false) {
+        if (form.saving) return
+        form.saving = true
+        form.message = null
+        val value = form.draft
+        val history = if (historyOnly || (!all && form.history != form.originalHistory)) form.history else null
+        preferenceScope.launch {
+            try {
+                val saved = runtime.chartPreferences.saveAppearance(
+                    if (historyOnly) emptySet() else if (all) openWorkspaces + workspace else setOf(workspace),
+                    if (historyOnly) emptySet() else if (all) openChartIds + activeChartId else setOf(activeChartId),
+                    if (historyOnly) emptySet() else if (all) openPriceCharts + priceChartId else setOf(priceChartId),
+                    value, if (all) null else form.original, history)
+                form.failed = !saved
+                if (!saved) form.message = runtime.chartPreferences.error.value ?: saveFailed
+                else {
+                    if (!historyOnly) form.original = value
+                    if (history != null) form.originalHistory = history
+                    if (historyOnly) form.message = historyApplied
+                    else if (all) form.message = applyingAll
+                    else onClose?.invoke()
+                }
+            } finally { form.saving = false }
+        }
+    }
+    if (form.editingMargin) {
+        ChartMarginsDialog(form.draft.margins, { form.editingMargin = false }) { value, all ->
+            val ok = !all || runtime.chartPreferences.setChartMargins(openChartIds, value)
+            if (ok) {
+                form.draft = form.draft.copy(margins = value)
+                if (all) form.original = form.original.copy(margins = value)
+            }
+            ok
+        }
+    }
     var showFillAudio by remember { mutableStateOf(false) }
     if (showFillAudio) FillAudioSettings(runtime.tradingPreferences, tradingPreferences, savingTradingPreferences) {
         showFillAudio = false
@@ -276,13 +323,14 @@ internal fun SettingsPage(
                     feature("settings-prefer-chart", "优先保证图表宽度 图表优先 面板 chart width panels")
                 }
                 if (samplingAvailable) feature("settings-chart-sampling", "图表超采样 画质 清晰度 DPI supersampling")
-                feature("settings-chart-history", "历史成交标记 买卖位置 连线 trade history fills")
+                if (!splitAppearance) feature("settings-chart-history", "历史成交标记 买卖位置 连线 trade history fills")
                 if (showDesktopExitSetting) feature("settings-save-workspace-on-exit", "退出时保存布局 自动保存 save layout")
             }
             group(layoutTitle, "图表显示 应用到全部 apply to all") {
+                if (splitAppearance) feature("settings-chart-history", "历史成交标记 价格与标记 买卖位置 连线 应用全局 trade history fills")
                 if (showChartSessionControls) feature("settings-chart-session", "图表交易时段 ETH RTH session")
                 feature("settings-chart-timezone", "图表时区 时间 timezone time zone")
-                feature("settings-candle-colors", "K线颜色 K线配色 影线 实体 边框 蜡烛图 candle colors")
+                feature("settings-candle-colors", "K线颜色 K线配色 经典配色 黑白配色 TradingV 影线 实体 边框 蜡烛图 candle colors")
                 feature("settings-axis-colors", "标签与线条样式 颜色 坐标轴 axis labels lines")
                 feature("settings-bid-ask", "显示 Bid / Ask Bid/Ask BidAsk 买价 卖价 买一 卖一 盘口 K线最新价 价格线 last price")
                 feature("settings-extremes", "高低点标记 最高价 最低价 high and low markers visible extremes")
@@ -424,7 +472,8 @@ internal fun SettingsPage(
         com.unitrading.chart.desktopSampling?.let { sampling ->
             ChartSamplingRow(sampling) { mode -> preferenceScope.launch { sampling.select(mode) } }
         }
-        if (showFeature("settings-chart-history")) PreferenceRow(
+        if ((!splitAppearance || LocalGuideAnchors.current?.activeTarget != null) &&
+            showFeature("settings-chart-history")) PreferenceRow(
             headlineContent = { Text("历史成交标记") },
             supportingContent = { Text(reviewText("显示买卖位置和连线", "Show fills and connecting lines")) },
             leadingContent = { Icon(SettingsGlyph.history, contentDescription = null) },
@@ -438,7 +487,7 @@ internal fun SettingsPage(
     }
     val home = rememberSaveableStateHolder()
     val categories: @Composable () -> Unit = {
-        Column(Modifier.background(colors.Surface).testTag("settings-page")) {
+        Column((if (onClose != null) Modifier.fillMaxSize() else Modifier).background(colors.Surface).testTag("settings-page")) {
             if (!LocalPhoneWide.current) PageTopBar("设置", panel = desktopPanel || LocalTabletWorkspace.current, actions = {
                 barActions()
                 if (!phone && (desktopPanel || LocalTabletWorkspace.current)) ModalHelpButton("11-01", "help-settings", "设置与显示帮助")
@@ -465,7 +514,16 @@ internal fun SettingsPage(
                 Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("trading-preferences-error"),
                     color = colors.Loss, style = MaterialTheme.typography.bodySmall)
             }
-            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f), findFeatures) {
+            SettingsLayout(settingsGuideSteps, onClose != null, Modifier.weight(1f), findFeatures,
+                startOnAppearance = navigation.startOnAppearance, splitAppearance = splitAppearance,
+                revealAppearance = { tag -> form.tab = AppearanceTab.LAYOUT; form.reveal = tag },
+                appearancePanel = { panel, other ->
+                    AppearancePanel(panel, form, theme, marketTime, toolsTitle,
+                        open = { form.editDetail = true; navigation.detail = it },
+                        applyHistory = { saveLook(historyOnly = true) }, session = chartSession, other = other)
+                },
+                appearanceFooter = { AppearanceFooter(form, { onClose?.invoke() }) { all -> saveLook(all) } },
+            ) {
                 SettingsSection("账户与连接", GuideTarget.SETTINGS_ACCOUNT) {
                     val ready = market.connected && market.tradingReady
                     val status = if (localDemo) { if (paused) "模拟已暂停" else "模拟运行中" }
@@ -647,8 +705,10 @@ internal fun SettingsPage(
                     }
                 }
 
+                val splitPage = splitAppearance && LocalSettingsPage.current == GuideTarget.SETTINGS_APPEARANCE &&
+                    LocalGuideAnchors.current?.activeTarget == null
                 val appearanceGroup: @Composable () -> Unit = {
-                    SettingsSection(globalTitle, GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
+                    val general: @Composable ColumnScope.() -> Unit = {
                         if(phone) WidePreference(reviewText("横屏惯用手","Landscape controls")) {
                             CompactOptions(listOf(reviewText("左手模式","Left"),reviewText("右手模式","Right")),
                                 if(tradingPreferences.landscapeLeft) 0 else 1,"landscape-mode") { i ->
@@ -672,6 +732,8 @@ internal fun SettingsPage(
                                 "settings-font", !savingTradingPreferences, label = { "${it.percent}%" },
                                 onSelect = { size -> preferenceScope.launch { runtime.tradingPreferences.setFontSize(size) } })
                         }
+                    }
+                    val desktopOptions: @Composable ColumnScope.() -> Unit = {
                         if (desktopAppearance) {
                             val prefs = runtime.tradingPreferences
                             val ui by prefs.desktopAppearance.collectAsState()
@@ -712,17 +774,30 @@ internal fun SettingsPage(
                         sharedChartOptions()
                         saveLayout()
                     }
+                    SettingsSection(globalTitle, GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-appearance-section")) {
+                        general()
+                        if (!splitPage || !desktopAppearance) desktopOptions()
+                    }
+                    if (splitPage && desktopAppearance) SettingsSection(reviewText("桌面显示", "Desktop display"),
+                        GuideTarget.SETTINGS_APPEARANCE, anchor = false, content = desktopOptions)
                 }
                 val chartGroup: @Composable () -> Unit = {
                     SettingsSection(layoutTitle, GuideTarget.SETTINGS_APPEARANCE, Modifier.testTag("settings-chart-section"), anchor = false) {
                         chartSession()
-                        chartDisplay()
+                        val jump = LocalFeatureMatches.current?.openAppearance
+                        if (jump == null) chartDisplay() else AppearanceSearchResults(jump)
                     }
                 }
                 val cacheGroup: @Composable () -> Unit = {
                     SettingsSection(toolsTitle, GuideTarget.SETTINGS_APPEARANCE, anchor = false) { caches() }
                 }
-                if (LocalSettingsPage.current == GuideTarget.SETTINGS_APPEARANCE) {
+                if (splitPage) {
+                    when (form.tab) {
+                        AppearanceTab.LAYOUT -> Unit // Handled by AppearancePanel.
+                        AppearanceTab.GLOBAL -> appearanceGroup()
+                        AppearanceTab.CACHE -> cacheGroup()
+                    }
+                } else if (LocalSettingsPage.current == GuideTarget.SETTINGS_APPEARANCE) {
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val gap = Arrangement.spacedBy(16.dp)
                         if (!phone && maxWidth >= 600.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) {
@@ -828,14 +903,21 @@ internal fun SettingsPage(
                 }
                 SettingsDetail.THEME -> ThemeEditor(runtime.theme, navigation)
                 SettingsDetail.CANDLE_COLORS -> key(workspace) { ThemeEditor(runtime.theme, navigation, runtime.chartPreferences, workspace, openWorkspaces) }
-                SettingsDetail.AXIS_COLORS -> AxisColorEditor(appearance.axisColors, navigation, bidAsk = layoutAxis.bidAskLines,
+                SettingsDetail.AXIS_COLORS -> if (form.editDetail) AxisColorEditor(form.display.axisColors, navigation,
+                    bidAsk = form.draft.bidAsk, save = { form.display = form.display.copy(axisColors = it); true }, close = navigation::finish)
+                else AxisColorEditor(appearance.axisColors, navigation, bidAsk = layoutAxis.bidAskLines,
                     save = { value -> runtime.chartPreferences.updateDisplay(workspace) { it.copy(axisColors = value) } },
                     saveAll = { value -> runtime.chartPreferences.updateDisplays(openWorkspaces) { it.copy(axisColors = value) } },
                     close = navigation::finish)
-                SettingsDetail.DIVIDER -> TradingDayDividerEditor(runtime.chartPreferences, navigation, workspace, openWorkspaces)
-                SettingsDetail.TIME_ZONE -> ChartTimeZoneDialog("图表时区", appearance.chartTimeZone, marketTime,
+                SettingsDetail.DIVIDER -> TradingDayDividerEditor(runtime.chartPreferences, navigation, workspace, openWorkspaces,
+                    form.takeIf { it.editDetail })
+                SettingsDetail.TIME_ZONE -> ChartTimeZoneDialog("图表时区",
+                    if (form.editDetail) form.display.chartTimeZone else appearance.chartTimeZone, marketTime,
                     "settings-timezone", onDismiss = navigation::finish, navigation = navigation,
-                    onSelect = { zone -> runtime.chartPreferences.updateDisplay(workspace) { it.copy(chartTimeZone = zone) } })
+                    onSelect = { zone ->
+                        if (form.editDetail) { form.display = form.display.copy(chartTimeZone = zone); true }
+                        else runtime.chartPreferences.updateDisplay(workspace) { it.copy(chartTimeZone = zone) }
+                    })
                 SettingsDetail.REPLAY_CACHE -> ReplayCacheEditor(runtime.replayHistory, navigation)
                 SettingsDetail.GUIDES -> SettingsPane("新手引导", navigation) {
                     if (onWorkspaceGuide != null) SettingsRow("主界面导览", "自选、修改绑定合约、图表工具和工作区", AppIcons.ViewQuilt,
@@ -1090,9 +1172,9 @@ private fun ApplyCurrentSetting(tag: String, current: Any, apply: suspend () -> 
 
 @Composable
 private fun TradingDayDividerEditor(controller: ChartPreferencesController, navigation: SettingsNavigation, workspace: String,
-    openWorkspaces: Set<String>) {
+    openWorkspaces: Set<String>, form: AppearanceForm?) {
     val saved by controller.preferences.collectAsState()
-    var draft by remember(workspace) { mutableStateOf(saved.displayFor(workspace).tradingDayDivider) }
+    var draft by remember(workspace) { mutableStateOf((form?.display ?: saved.displayFor(workspace)).tradingDayDivider) }
     var saving by remember { mutableStateOf(false) }
     val error by controller.error.collectAsState()
     val scope = rememberCoroutineScope()
@@ -1101,13 +1183,18 @@ private fun TradingDayDividerEditor(controller: ChartPreferencesController, navi
     val valid = runCatching { draft.validate() }.isSuccess
     fun commit(ids: Set<String>) {
         if (!valid || saving) return
+        if (form != null) {
+            form.display = form.display.copy(tradingDayDivider = draft)
+            navigation.finish()
+            return
+        }
         saving = true
         scope.launch {
             try { if (controller.updateDisplays(ids) { it.copy(tradingDayDivider = draft) }) navigation.finish() }
             finally { saving = false }
         }
     }
-    SettingsPane("交易日分割线", navigation, !saving, applyToAll = { commit(openWorkspaces) }, applyEnabled = valid && !saving,
+    SettingsPane("交易日分割线", navigation, !saving, applyToAll = if (form == null) ({ commit(openWorkspaces) }) else null, applyEnabled = valid && !saving,
         saveAction = { SettingsSave("trading-day-divider-save", valid && !saving) { commit(setOf(workspace)) } }) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().align(Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1166,7 +1253,8 @@ internal fun PreferenceRow(
     val colors = TradingColors
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
-    val compact = LocalSettingsPage.current == GuideTarget.SETTINGS_TRADING && desktopReview && !LocalTabletWorkspace.current
+    val compact = (LocalSettingsPage.current == GuideTarget.SETTINGS_TRADING ||
+        LocalSettingsPage.current == GuideTarget.SETTINGS_APPEARANCE) && desktopReview && !LocalTabletWorkspace.current
     val divider = if (compact) Modifier.drawBehind {
         drawLine(colors.Border.copy(alpha = .6f), Offset(14.dp.toPx(), size.height), Offset(size.width - 14.dp.toPx(), size.height))
     } else Modifier
@@ -1275,6 +1363,7 @@ private class FeatureMatches(input: String, private val language: UiLanguage) {
     val tags = mutableSetOf<String>()
     private var current = ""
     private var groupAliases = ""
+    var openAppearance: ((String) -> Unit)? = null
 
     fun group(title: String, aliases: String = "", features: FeatureMatches.() -> Unit) {
         current = title
@@ -1299,11 +1388,19 @@ private val LocalSettingsPage = staticCompositionLocalOf<GuideTarget?> { null }
 @Composable
 private fun SettingsLayout(
     steps: List<GuideStep>, dialog: Boolean, modifier: Modifier, findFeatures: (String) -> FeatureMatches,
-    content: @Composable ColumnScope.() -> Unit,
+    startOnAppearance: Boolean, splitAppearance: Boolean, revealAppearance: (String) -> Unit,
+    appearancePanel: @Composable (Modifier, @Composable ColumnScope.() -> Unit) -> Unit,
+    appearanceFooter: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = TradingColors
     val landscape = LocalPhoneWide.current
-    var selected by rememberSaveable(landscape) { mutableStateOf(if(landscape) GuideTarget.SETTINGS_TRADING else GuideTarget.SETTINGS_ACCOUNT) }
+    var selected by rememberSaveable(landscape) {
+        mutableStateOf(when {
+            landscape -> GuideTarget.SETTINGS_TRADING
+            startOnAppearance -> GuideTarget.SETTINGS_APPEARANCE
+            else -> GuideTarget.SETTINGS_ACCOUNT
+        })
+    }
     val guidePage = LocalGuideAnchors.current?.activeTarget?.settingsPage
     LaunchedEffect(guidePage) { if (guidePage != null) selected = guidePage }
     BoxWithConstraints(modifier.fillMaxWidth()) {
@@ -1316,12 +1413,18 @@ private fun SettingsLayout(
         val search = (landscape || desktopReview || tablet) && guidePage == null
         val words = if (search) query.trim() else ""
         val matches = if (words.isEmpty()) null else findFeatures(words)
+        if (splitAppearance && matches != null) matches.openAppearance = { tag ->
+            selected = GuideTarget.SETTINGS_APPEARANCE
+            query = ""
+            revealAppearance(tag)
+        }
         val desktopRisk = desktopReview && !tablet && !LocalTabletWorkspace.current && LocalRiskMembership.current != null
         // The guide and search still target the risk section within Trading & risk.
         val choices = steps.filter { it.targets.first() == it.targets.first().settingsPage }
         val active = if (!paged || matches != null) null else guidePage ?: selected.takeIf { target ->
             choices.any { it.targets.first() == target }
         } ?: GuideTarget.SETTINGS_ACCOUNT
+        val usePanel = splitAppearance && active == GuideTarget.SETTINGS_APPEARANCE && guidePage == null
         val tabs: @Composable () -> Unit = {
             choices.forEach { step ->
                 val target = step.targets.first()
@@ -1387,12 +1490,14 @@ private fun SettingsLayout(
                     Text(reviewText("没有匹配的设置","No matching settings"), color = colors.Muted)
                 } else CompositionLocalProvider(LocalSettingsPage provides active, LocalFeatureMatches provides matches) {
                     key(active, words) {
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
+                        if (usePanel) appearancePanel(Modifier.weight(1f), content)
+                        else Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
                             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(if(landscape) 10.dp else 20.dp), content = content)
                     }
                 }
             }
+            if (usePanel) appearanceFooter()
         }
     }
 }

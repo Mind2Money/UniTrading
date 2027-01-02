@@ -12,7 +12,7 @@ class Phase4BTest {
             "orderId" to JsonPrimitive(id), "accountId" to JsonPrimitive(100), "timestamp" to JsonPrimitive(timestamp)))
 
     @Test fun explicitLegacyLinksSkipDepsAndRevisionsArePerFill() = runTest {
-        val f = FeeFixture(this, 4, verifiedHost = null)
+        val f = FeeFixture(this, 4, organization = true)
         try {
             f.fake.snapshot = JsonObject(f.fake.snapshot + ("fillFees" to JsonArray((1L..4L).map { f.bound(it) })))
             f.connect(); f.settle()
@@ -34,7 +34,7 @@ class Phase4BTest {
     }
 
     @Test fun ambiguousPartialNonUsdAndConflictingLinksCannotSeedAmounts() = runTest {
-        val f = FeeFixture(this, 6, verifiedHost = null)
+        val f = FeeFixture(this, 6, organization = true)
         try {
             val first = f.bound(1)
             val rows = listOf(first, JsonObject(f.bound(2) + ("id" to first.getValue("id"))),

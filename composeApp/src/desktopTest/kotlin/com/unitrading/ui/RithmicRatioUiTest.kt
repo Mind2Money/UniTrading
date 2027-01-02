@@ -10,10 +10,64 @@ import com.unitrading.broker.*
 import com.unitrading.rithmic.RmsTicketFixture
 import java.nio.file.Files
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
 class RithmicRatioUiTest {
+    @Test fun pfFilesUseAnIndependentNamespaceAndPreserveExactAccountIdentity() {
+        val directory = Files.createTempDirectory("rms-pf")
+        try {
+            runBlocking {
+                val disk = DesktopSnapshotStore(directory)
+                val pf = LocalRithmicPfStore(disk)
+                val first = "paper/LucidTrading/example.user/fcm/ib/ACC1"
+                val other = "paper/LucidTrading/example-user/fcm/ib/ACC1"
+                pf.write(first, "first")
+                pf.write(other, "second")
+                val restored = LocalRithmicPfStore(DesktopSnapshotStore(directory))
+                assertEquals("first", restored.read(first))
+                assertEquals("second", restored.read(other))
+                assertNull(restored.read(first.replace("ACC1", "ACC2")))
+                assertNull(restored.read(first.replace("paper", "live")))
+                assertNull(restored.read(first.replace("ib/", "ib2/")))
+                assertEquals(2, disk.keys().size)
+                assertTrue(disk.keys().all { it.matches(Regex("rithmic-pf-v1-[a-f0-9]{64}")) })
+                assertNull(LocalRithmicRatios(disk).read(first, "ACC1"))
+                assertTrue(OrderCapacityCache(disk).entries.value.isEmpty())
+            }
+        } finally { directory.toFile().deleteRecursively() }
+    }
+
+    @Test fun pfReferenceClearsOnSwitchAndLabelsHistorySeparately() = runDesktopComposeUiTest(width = 380, height = 180) {
+        val first = MutableSharedFlow<CapacityReference?>(replay = 1)
+        val second = MutableSharedFlow<CapacityReference?>(replay = 1)
+        val estimate = CapacityReference("RITHMIC_PF_LOCAL", "LucidTrading · 本地估算可开 17 张", 17)
+        val historical = CapacityReference("RITHMIC_PF_HISTORY", "LucidTrading · 历史空仓上限 1 张，仅供参考")
+        first.tryEmit(estimate)
+        var source by mutableStateOf(first)
+        var language by mutableStateOf(UiLanguage.CHINESE)
+        setContent {
+            TradingTheme {
+                CompositionLocalProvider(LocalLanguage provides language) { RithmicPfReference(source) }
+            }
+        }
+        fun row() = onNodeWithTag("rithmic-pf-reference")
+        row().assertTextEquals(estimate.message)
+        runOnIdle { source = second }
+        row().assertDoesNotExist()
+        runOnIdle { first.tryEmit(estimate.copy(remainingNative = 22)) }
+        row().assertDoesNotExist()
+        runOnIdle { second.tryEmit(historical) }
+        row().assertTextEquals(historical.message)
+        runOnIdle { language = UiLanguage.ENGLISH }
+        row().assertTextEquals("LucidTrading · Previous flat-account limit 1 contract, reference only")
+        runOnIdle { second.tryEmit(estimate.copy(message = estimate.message + " · 本次会话有效")) }
+        row().assertTextEquals("LucidTrading · Estimated room 17 contracts · This session only")
+        runOnIdle { second.tryEmit(null) }
+        row().assertDoesNotExist()
+    }
+
     @Test fun perLoginAndAccountChoiceSurvivesReopeningDesktopStorage() {
         val directory = Files.createTempDirectory("rms-accounts")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
@@ -89,6 +143,7 @@ class RithmicRatioUiTest {
             }
             fun click(tag: String) { onNodeWithTag(tag).performClick() }
             expect(20)
+            onNodeWithTag("rithmic-pf-reference").assertDoesNotExist()
             val calls = fixture.accountRequests to fixture.productRequests
             onNodeWithTag("rithmic-ratio-status", useUnmergedTree = true).assertTextContains("10", substring = true)
             click("rithmic-ratio")

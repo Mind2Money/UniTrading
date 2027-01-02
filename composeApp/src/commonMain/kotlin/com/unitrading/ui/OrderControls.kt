@@ -21,7 +21,7 @@ import com.unitrading.broker.Quote
 internal fun OrderQuantitySlider(instrument: Instrument, draft: OrderDraft, onDraft: (OrderDraft) -> Unit, enabled: Boolean,
     capacity: QuantityCapacityState = QuantityCapacityState(instrument.maxLotsHundredths), onRefresh: (() -> Unit)? = null) {
     val language = LocalLanguage.current
-    val scale = QuantitySliderScale.from(instrument, capacity.checkedMaximum)
+    val scale = QuantitySliderScale.from(instrument, capacity.pickerMaximum)
     val focus = LocalFocusManager.current
     Column {
         if (onRefresh != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

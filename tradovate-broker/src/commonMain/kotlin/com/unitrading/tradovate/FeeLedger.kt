@@ -115,12 +115,7 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
         entry.untouched = false
         val stamp = row?.str("timestamp")?.let(::timestamp)
         val older = stamp != null && stamp < (entry.watermark ?: 0L)
-        // An explicit null or an orphaned currency in an items response cannot
-        // confirm a total. Preserve the existing sparse REST zero representation.
-        val incomplete = endpoint == FeeEndpoint.ITEMS && row != null && feeFields.any { (name, unit) ->
-            row[name] == JsonNull || (unit in row && name !in row)
-        }
-        val amount = if (older || incomplete) null else row?.let { usdFillFees(listOf(it), book) }
+        val amount = if (older) null else row?.let { endpoint.amount(it, book) }
         if (older) feeCount(FeeMetric.StaleResponses)
         if (amount == null) ApiDiagnostics.meter?.feeIssue(if (row == null) FeeIssue.MISSING else FeeIssue.INVALID_AMOUNT)
         if (endpoint == FeeEndpoint.DEPS && !older) remember(entry, row?.long("id"))
@@ -193,6 +188,24 @@ internal class FeeLedger(private val amounts: MutableMap<Long, Long?>, private v
         val key = raw.long("id")?.takeIf { it > 0 } ?: return Change.UNKNOWN
         val deleted = data.str("eventType").equals("Deleted", true)
         val binding = endpoint == FeeEndpoint.DEPS && key !in legacy
+        // A fee push may precede its pair or omit the revision timestamp. Exact
+        // live ownership can narrow invalidation, but cannot authenticate an amount.
+        if (binding && !conflict && !deleted) {
+            val fill = raw.long("fillId")
+            val order = raw.long("orderId")
+            val owner = raw.long("accountId")
+            if (fill != null && order != null && owner != null &&
+                book.item("fill", fill)?.long("orderId") == order &&
+                book.item("order", order)?.long("accountId") == owner) {
+                val entry = entries[fill] ?: return Change.NONE // reconcile on pairing
+                if (entry.target.order == order && entry.target.account == owner &&
+                    (entry.record != null || explicitOwner(raw) == null)) {
+                    if (amounts[fill] != null) hide(owner, entry.pairs)
+                    invalidate(entry, fill in amounts || flight?.targets?.any { it === entry.target } == true)
+                    return Change.REFRESH
+                }
+            }
+        }
         val id = when {
             endpoint == FeeEndpoint.ITEMS -> key
             binding -> explicitOwner(raw)?.takeIf { it.record == null && !deleted }?.target?.id ?: return Change.UNKNOWN

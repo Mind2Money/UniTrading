@@ -12,7 +12,9 @@ internal fun quotaRow(text: String) = Json.parseToJsonElement(text).jsonObject
 /** Count actual calls at the mock wire, including the risk reads and both authorized sockets. */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class QuotaWire(val clock: TestScope, val denied: Boolean = false, val accounts: Int = 1,
-    products: List<Pair<String, String>> = listOf("MES" to "5", "NQ" to "20")) : TradovateWire {
+    products: List<Pair<String, String>> = listOf("MES" to "5", "NQ" to "20"),
+    store: FundedNextStore? = null, val me: (suspend () -> JsonObject)? = null) : TradovateWire {
+    var allowMockTrade = false
     var fake = MockTradovateWire()
     val paths = mutableListOf<String>()
     var limits = (0 until accounts).map { i ->
@@ -27,7 +29,7 @@ internal class QuotaWire(val clock: TestScope, val denied: Boolean = false, val 
     val broker = TradovateBroker(TradovateSession(TradovateEnvironment.DEMO, "synthetic-capacity-test-token",
         null,42,"test",4102444800000),this,CoroutineScope(clock.backgroundScope.coroutineContext +
         SupervisorJob(clock.backgroundScope.coroutineContext.job)),now = { 1798589000000 + clock.currentTime },
-            budgets = TradovateRequestBudgets(clock.testScheduler.timeSource))
+            budgets = TradovateRequestBudgets(clock.testScheduler.timeSource), fundedNextStore = store)
     val account get() = broker.openSession("100")
     val checks get() = account.quantityChecks!!
     val input = OrderRequest("MESZ6",Side.BUY,OrderKind.MARKET,100)
@@ -51,11 +53,13 @@ internal class QuotaWire(val clock: TestScope, val denied: Boolean = false, val 
     }
     override suspend fun request(hosts: TradovateHosts, token: String, method: String, path: String, body: JsonObject?): JsonElement {
         paths += path.substringBefore('?')
+        if (path == "auth/me") return checkNotNull(me).invoke()
         if (!denied && path.startsWith(LIMITS)) return JsonArray(limits)
         if (denyChildren && path.startsWith(PARAMETERS)) throw checkNotNull(riskFailure(403,
             quotaRow("""{"errorText":"Permission denied: $PARAMETERS"}"""),path))
         if (!denied && path.startsWith(PARAMETERS)) return JsonArray(parameters)
-        check(!path.startsWith("order/") || path == "order/dryrun")
+        check(!path.startsWith("order/") || path == "order/dryrun" || allowMockTrade && path in setOf(
+            "order/placeorder", "order/liquidateposition", "order/cancelorder", "order/modifyorder"))
         return fake.request(hosts,token,method,path,body)
     }
     private var beats = 0

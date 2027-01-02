@@ -27,7 +27,8 @@ internal fun JsonObject.hasRiskEvaluation(): Boolean {
  * Other failures cannot establish a quantity bound (e.g. NoQuote/Unauthorized/timeout).
  * Recheck both sides of the boundary to catch risk/margin changes during the search.
  */
-internal suspend fun discoverOrderCapacity(lastKnown: Long? = null, trace: CapacityTrace? = null, check: suspend (Long) -> JsonObject): OrderCapacity {
+internal suspend fun discoverOrderCapacity(lastKnown: Long? = null, trace: CapacityTrace? = null,
+    start: CapacityHints.Start? = null, check: suspend (Long) -> JsonObject): OrderCapacity {
     var acceptedAny = false
     var lastRejection: String? = null
     val ceiling = Int.MAX_VALUE.toLong()
@@ -47,10 +48,23 @@ internal suspend fun discoverOrderCapacity(lastKnown: Long? = null, trace: Capac
     }
     return try {
         // The limit last found is usually still right: two checks prove it where a search takes about a dozen, a second each.
-        val known = lastKnown?.div(100)?.takeIf { it in 1 until ceiling }
-        if (known != null && accepts(known) && !accepts(known + 1)) {
-            trace?.event(Measure.FAST_CONFIRMED)
-            return OrderCapacity(known * 100)
+        val known = (start?.known ?: lastKnown?.div(100))?.takeIf { it in 1 until ceiling }
+        if (known != null) {
+            val accepted = accepts(known)
+            if (accepted && !accepts(known + 1)) {
+                trace?.event(Measure.FAST_CONFIRMED)
+                return OrderCapacity(known * 100)
+            }
+            // Only a same-session sample can project a position delta. A persisted hint may
+            // belong to another side or product. Confirm both sides again at the new boundary.
+            if (start != null) {
+                val candidate = if (accepted) start.projected.takeIf { it > known } ?: (known + 1)
+                    else start.projected.takeIf { it < known } ?: (known - 1)
+                if (candidate in 1 until ceiling && accepts(candidate) && !accepts(candidate + 1)) {
+                    trace?.event(Measure.FAST_CONFIRMED)
+                    return OrderCapacity(candidate * 100)
+                }
+            }
         }
         trace?.event(Measure.FULL)
         if (!accepts(1)) return OrderCapacity(0, "券商试算拒绝 1 张（${lastRejection ?: "未知原因"}）")

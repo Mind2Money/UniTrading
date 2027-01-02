@@ -60,6 +60,7 @@ class RithmicBroker(
     private val ratioStore: RithmicRatioStore? = null,
     private val cacheIdentity: String = credentials.brokerId,
     private val onDemandHistory: Boolean = false,
+    private val pfStore: RithmicPfStore? = null,
 ) : BrokerPlugin, CopyTradingAccess, RegularChartHistory, SessionRangeChartFeed, ChartHistoryRecovery, AnalyticsHistoryProvider, BrokerExchangeClock {
     private val reportedTime = MutableStateFlow<Long?>(null)
     override val exchangeTimeMs = reportedTime.asStateFlow()
@@ -149,6 +150,8 @@ class RithmicBroker(
     private val financials = mutableMapOf<String, RithmicFinancials>()
     private var risks = emptyMap<String, RithmicRisk>()
     private val rmsBooks = MutableStateFlow<Map<String, RmsBook>>(emptyMap())
+    private val pf = pfStore?.takeUnless { credentials.environment == RithmicEnvironment.TEST }
+        ?.let { RithmicPfLimits(scope, lock, it) }
     private val rmsRefreshLock = Mutex()
     private val ratioWriteLock = Mutex()
     private var rmsRevision = 0L
@@ -299,6 +302,7 @@ class RithmicBroker(
                 order.login(credentials, RithmicEnums.INFRA_ORDER)
                 loadLoginInfo(order)
                 loadAccounts(order)
+                val loginStamps = lock.withLock { accountInfos.associate { it.id to pf?.stamp(it.id) } }
                 onProgress("服务器已返回 ${accountInfos.size} 个账户，正在读取交易路由、订单和成交…")
                 loadTradeRoutes(order)
                 lock.withLock { synchronizing = true; protectionResizer.reset(); marketAdds.reset(); copiedBaskets.clear(); orders.clear(); confirmedCopyTotals.clear(); fills.clear(); brackets.clear() }
@@ -330,6 +334,9 @@ class RithmicBroker(
                     tape.connected(connection)
                     problem = if (accountInfos.isEmpty()) "当前登录没有可访问的交易账户" else "已连接 · ${descriptor.name} · 净额持仓"
                     rebuild()
+                    // The initial RMS replies precede the P&L snapshot. The empty
+                    // placeholder created by loadAccounts is never proof of flatness.
+                    for ((id, stamp) in loginStamps) acceptPf(id, stamp)
                 }
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
@@ -418,6 +425,7 @@ class RithmicBroker(
             risks = lines
             rmsBooks.value = emptyMap()
             accountInfos = mapped
+            pf?.bind(credentials, fcmId, ibId, mapped)
             accountFlows = mapped.associate { it.id to (accountFlows[it.id] ?: MutableStateFlow(AccountSnapshot(it.id, 0, balanceKnown = false, equityKnown = false, marginKnown = false))) }
         }
     }
@@ -443,8 +451,10 @@ class RithmicBroker(
     }
 
     /** Only connect, explicit refresh and account resync read 304/306. Never poll on every price or lot edit. */
-    private suspend fun reloadRms(order: RithmicPlant, accountId: String, initial: Boolean = false) = rmsRefreshLock.withLock {
+    private suspend fun reloadRms(order: RithmicPlant, accountId: String, initial: Boolean = false,
+        explicit: Boolean = false) = rmsRefreshLock.withLock {
         if (orderPlant !== order) return@withLock
+        val before = if (explicit && pf != null) lock.withLock { pfStamp(accountId) } else null
         fun ProtoWriter.account() { string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, accountId) }
         suspend fun read(template: Int): List<ProtoMessage>? = try {
             order.request(template, if (initial) 30_000 else 10_000) {
@@ -480,7 +490,47 @@ class RithmicBroker(
             rmsBooks.value = rmsBooks.value + (accountId to next)
             if (rows != null) parseRiskSettings(rows, accountId, risks[accountId])?.let { risks = risks + (accountId to it) }
             if (!initial) rebuild()
+            if (explicit) acceptPf(accountId, before)
         }
+    }
+
+    private fun pfFlat(id: String): Boolean {
+        val slot = pf?.get(id) ?: return false
+        val snapshot = accountFlows[id]?.value ?: return false
+        if (stopped || !market.value.tradingReady || !slot.settled || !snapshot.holdingsComplete ||
+            snapshot.positions.isNotEmpty() || snapshot.orders.isNotEmpty() ||
+            positions.values.any { it.accountId == id && it.net != 0L } ||
+            orders.values.any { it.accountId == id && it.active } ||
+            awaiting.values.any { it.account == id } || unknownCommands.isNotEmpty()) return false
+        return true
+    }
+
+    private fun pfStamp(id: String): RithmicPfLimits.Stamp? = pf?.stamp(id)?.let {
+        if (pfFlat(id)) it else it.copy(version = -1)
+    }
+
+    private fun acceptPf(id: String, before: RithmicPfLimits.Stamp?) {
+        val pf = pf ?: return
+        val book = rmsBooks.value[id] ?: return
+        pf.accept(id, book, before ?: return, pfFlat(id), now())
+    }
+
+    /** A separate display stream. Never substitutes for the live order or risk-sizing check. */
+    fun pfReference(accountId: String, symbol: String, side: Side): Flow<CapacityReference?> {
+        val limits = pf ?: return flowOf(null)
+        return limits.changes.map {
+            val input = lock.withLock {
+                val slot = limits.get(accountId) ?: return@withLock null
+                if (slot.invalid || !slot.settled || stopped || !market.value.tradingReady) return@withLock null
+                val snapshot = accountFlows[accountId]?.value?.takeIf { it.holdingsComplete } ?: return@withLock null
+                val rms = rmsBooks.value[accountId] ?: return@withLock null
+                val spec = specs[symbol] ?: return@withLock null
+                if (spec.instrument.isContinuous || spec.productCode?.uppercase() != rmsRoot(null, symbol) ||
+                    cmeFuturesProduct(symbol) != null && cmeFuturesProduct(spec.instrument) == null) return@withLock null
+                PfReferenceInput(slot.firm, symbol, side, snapshot, rms, slot.live, slot.historicalBook, slot.writeFailed)
+            }
+            input?.project()
+        }.distinctUntilChanged()
     }
 
     fun ratioInfo(accountId: String, symbol: String, product: String?, side: Side): Flow<RithmicRatioInfo> {
@@ -496,7 +546,12 @@ class RithmicBroker(
             ratioStore?.write(descriptor.id, accountId, ratio)
             lock.withLock save@{
                 val before = rmsBooks.value[accountId] ?: return@save
-                rmsBooks.value = rmsBooks.value + (accountId to before.copy(manual = ratio, revision = ++rmsRevision))
+                val next = before.copy(manual = ratio, revision = ++rmsRevision)
+                rmsBooks.value = rmsBooks.value + (accountId to next)
+                pf?.get(accountId)?.takeIf { it.live != null && !it.invalid }?.let {
+                    it.live = next.pfProjection(it.firm, it.environment)
+                    pf.changed()
+                }
                 rebuild()
             }
         }
@@ -645,6 +700,7 @@ class RithmicBroker(
                 delay(1_000)
                 api.tick()
                 val recover = lock.withLock {
+                    pf?.checkSession(now())
                     // A calendar can arrive during a holiday. Rebuild from received bars even
                     // when there are no new ticks to wake the chart. Never resubscribe here.
                     val snapshot = CmeTradingCalendars.snapshots.value
@@ -675,6 +731,7 @@ class RithmicBroker(
         val order = orderPlant; val pnl = pnlPlant
         check(!stopped && connected && order != null && pnl != null) { "账户连接已断开，请先恢复连接" }
         lock.withLock { protectionResizer.reset(); marketAdds.reset(); copiedBaskets.clear(); problem = "正在重新读取账户状态；不会重发交易指令"; publish() }
+        val stamps = lock.withLock { accountInfos.associate { it.id to pfStamp(it.id) } }
         for (account in accountInfos) {
             order.request(Rt.REQUEST_SHOW_ORDERS, 30_000) { string(Rf.FCM_ID, fcmId); string(Rf.IB_ID, ibId); string(Rf.ACCOUNT_ID, account.id) }
             refreshBrackets(order, account.id)
@@ -684,7 +741,18 @@ class RithmicBroker(
         val wanted = lock.withLock { (orders.values.filter { it.active }.map { it.symbol to it.exchange } + positions.values.filter { it.net != 0L }.map { it.symbol to it.exchange }).distinct() }
         hydrateSpecs(wanted)
         watching?.first?.takeIf { it in continuousRoutes }?.let { refreshContinuous(it) }
-        lock.withLock { reconcile(fullSnapshot = true); problem = "账户状态已重新同步"; rebuild() }
+        lock.withLock {
+            reconcile(fullSnapshot = true)
+            problem = "账户状态已重新同步"
+            rebuild()
+            for ((id, before) in stamps) {
+                pf?.get(id)?.let { slot ->
+                    slot.unmatched.clear()
+                    slot.uncertain = false
+                }
+                acceptPf(id, before)
+            }
+        }
     }
 
     override fun disconnect() {
@@ -693,6 +761,7 @@ class RithmicBroker(
             lock.withLock {
                 marketGeneration++
                 connected = false; marketReady = false; problem = "已断开"
+                pf?.close()
                 resetChartStreams()
                 resetRangeCharts(); resetOrderFlow("已断开，逐笔窗口已清空"); publish()
             }
@@ -701,7 +770,9 @@ class RithmicBroker(
             lock.withLock { preloadJob }?.cancel()
             closePlants(logout = true)
             saveCandleCache()
-            wire.close(); scope.cancel()
+            wire.close()
+            pf?.drain()
+            scope.cancel()
         }
     }
 
@@ -715,6 +786,21 @@ class RithmicBroker(
                 val next = parseOrderNotification(message, previous, now()) ?: return@withLock
                 if (previous != null && previous.sequence != null && next.sequence != null && next.sequence < previous.sequence && next.timeMs < previous.timeMs) return@withLock
                 orders[basket] = next
+                if (previous != next) pf?.get(next.accountId)?.let { slot ->
+                    val snapshot = message.bool(Rf.IS_SNAPSHOT) == true
+                    if (!snapshot || next.active) pf.touch(next.accountId)
+                    val delta = next.filled - (previous?.filled ?: 0L)
+                    if (!snapshot && message.templateId == Rt.EXCHANGE_ORDER_NOTIFICATION &&
+                        message.int(Rf.NOTIFY_TYPE) == RithmicEnums.NOTIFY_FILL &&
+                        message.size(Rf.TOTAL_FILL_SIZE_64, Rf.TOTAL_FILL_SIZE) == null) slot.uncertain = true
+                    if (!snapshot && connected && !connecting && !synchronizing && delta != 0L) {
+                        when (next.side) {
+                            Side.BUY -> slot.match(next.symbol, delta)
+                            Side.SELL -> slot.match(next.symbol, -delta)
+                            null -> slot.uncertain = true
+                        }
+                    }
+                }
                 if (!next.active && !message.str(Rf.STATUS).isNullOrBlank() &&
                     message.size(Rf.TOTAL_FILL_SIZE_64, Rf.TOTAL_FILL_SIZE) == next.filled)
                     confirmedCopyTotals.add(basket)
@@ -722,6 +808,7 @@ class RithmicBroker(
                 val rejected = message.int(Rf.NOTIFY_TYPE) == RithmicEnums.NOTIFY_REJECT && message.templateId == Rt.EXCHANGE_ORDER_NOTIFICATION ||
                     next.status.trim().equals("rejected", ignoreCase = true) && !previous?.status.equals("rejected", ignoreCase = true)
                 if (rejected && !synchronizing && message.bool(Rf.IS_SNAPSHOT) != true) {
+                    pf?.invalidate(next.accountId)
                     val reason = listOfNotNull(message.str(Rf.REPORT_TEXT), message.str(Rf.TEXT)).firstOrNull { it.isNotBlank() } ?: "服务器拒绝"
                     localEvents[next.accountId] = ((localEvents[next.accountId] ?: emptyList()) +
                         ActivityEvent(now(), "订单 ${next.basketId}（${next.symbol}）被拒绝：${safeRithmicMessage(reason)}")).takeLast(200)
@@ -778,6 +865,8 @@ class RithmicBroker(
                 val account = message.str(Rf.ACCOUNT_ID)?.trim() ?: return@withLock
                 if (account !in risks) return@withLock
                 risks = risks + (account to parseRiskUpdate(message, risks[account]))
+                if (message.has(Rf.BUY_LIMIT) || message.has(Rf.SELL_LIMIT) || message.has(Rf.MAX_ORDER_QUANTITY))
+                    pf?.invalidate(account)
                 rebuild()
             }
             Rt.FORCED_LOGOUT -> lock.withLock { problem = "Rithmic 服务器强制登出了订单连接"; publish() }
@@ -797,6 +886,11 @@ class RithmicBroker(
                     val next = parsePosition(message, previous, now()) ?: return
                     val old = accountFlows[account]?.value
                     positions[account to symbol] = next
+                    if ((previous?.net ?: 0L) != next.net) {
+                        pf?.touch(account)
+                        if (message.bool(Rf.IS_SNAPSHOT) != true && connected && !connecting && !synchronizing)
+                            pf?.get(account)?.match(symbol, (previous?.net ?: 0L) - next.net)
+                    }
                     reconcile()
                     rebuild()
                     val current = accountFlows[account]?.value
@@ -3855,6 +3949,7 @@ class RithmicBroker(
                 orderCapacityRevision = rmsBooks.value[aid]?.revision?.toString(),
                 holdingsComplete = mappedPositions.size == rawPositions.size && pending.size == accountOrders.size,
                 balanceConfirmed = money?.balanceMicros != null)
+            if (old?.holdingsComplete != snapshot.holdingsComplete && pf?.get(aid) != null) pf.changed()
             nextFlows.getOrPut(aid) { MutableStateFlow(snapshot) }.value = snapshot
         }
         accountFlows = nextFlows.toMap()
@@ -3906,8 +4001,10 @@ class RithmicBroker(
             else -> problem
         }
         alertQuotes.connected(connected && marketReady)
+        val ready = connected && marketReady && !connecting && !synchronizing && !unresolved && !pending
+        if (ready != mutableMarket.value.tradingReady) pf?.changed()
         mutableMarket.value = MarketSnapshot(quotes, now(), mutableMarket.value.revision + 1, connected, statusMessage = message,
-            tradingReady = connected && marketReady && !connecting && !synchronizing && !unresolved && !pending)
+            tradingReady = ready)
     }
 
     private fun fresh(quote: Quote?): Boolean = quote != null && now() - quote.timeMs in -5_000..QUOTE_FRESH_MS
@@ -3968,7 +4065,7 @@ class RithmicBroker(
             override suspend fun refreshOrderCapacity(request: OrderRequest, lastKnown: Long?): OrderCapacity {
                 val plant = lock.withLock { orderPlant?.takeIf { market.value.tradingReady } }
                     ?: return OrderCapacity(message = "账户或行情尚未就绪，无法确认可下单数量")
-                reloadRms(plant, accountId)
+                reloadRms(plant, accountId, explicit = true)
                 return orderCapacity(request, null)
             }
             override fun previewOrderModification(orderId: String, entryPrice: Long): OrderPreview {
@@ -4396,6 +4493,7 @@ class RithmicBroker(
         val plant = orderPlant ?: return TradeResult(false, "订单连接不可用")
         val key = "$account/$requestId"
         var add = lock.withLock {
+            pf?.touch(account)
             awaiting[key] = Awaiting(account, kind, entity, label, now(), expectedPrice, baselineSequence, symbol, resize?.total ?: entrySize)
             publish()
             if (!copied && template == Rt.REQUEST_NEW_ORDER && entry?.kind == OrderKind.MARKET)
@@ -4464,6 +4562,7 @@ class RithmicBroker(
             }
             val certainRejection = error.code !in setOf("closed", "empty", "basket", "timeout")
             val confirmed = lock.withLock {
+                if (certainRejection && kind == "place") pf?.invalidate(account)
                 if (certainRejection) awaiting.remove(key) else if (key in awaiting) unknownCommands.add(key)
                 publish()
                 !certainRejection && key !in awaiting

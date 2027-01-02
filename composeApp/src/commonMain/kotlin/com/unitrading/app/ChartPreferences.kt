@@ -366,6 +366,47 @@ class ChartPreferencesController(private val store: SnapshotStore) {
     fun selectHistoryVisible(visible: Boolean) { historyVisible.value = visible }
 
     val priceAxis = MutableStateFlow(preferences.value.priceAxis)
+    /** Commit the appearance form in one write. Other cells keep their own scale, order
+     * overlays, sessions and studies. A null original means an explicit "apply to all". */
+    internal suspend fun saveAppearance(
+        layouts: Set<String>, charts: Set<String>, priceCharts: Set<String>,
+        form: ChartAppearance, original: ChartAppearance?, history: Boolean?,
+    ): Boolean = saveMutex.withLock {
+        val current = preferences.value
+        var next = current
+        val before = original?.display
+        val edited = form.display
+        for (id in layouts) {
+            val old = current.displayFor(id)
+            val display = if (before == null) edited else old.copy(
+                candleColors = if (edited.candleColors != before.candleColors) edited.candleColors else old.candleColors,
+                showChartWatermark = if (edited.showChartWatermark != before.showChartWatermark) edited.showChartWatermark else old.showChartWatermark,
+                chartTimeZone = if (edited.chartTimeZone != before.chartTimeZone) edited.chartTimeZone else old.chartTimeZone,
+                tradingDayDivider = if (edited.tradingDayDivider != before.tradingDayDivider) edited.tradingDayDivider else old.tradingDayDivider,
+                axisColors = if (edited.axisColors != before.axisColors) edited.axisColors else old.axisColors,
+            )
+            if (old != display) next = next.withDisplay(id, display)
+        }
+        for (id in priceCharts) {
+            val axis = current.axisForLayout(id)
+            val changed = axis.copy(
+                bidAskLines = if (original?.bidAsk != form.bidAsk) form.bidAsk else axis.bidAskLines,
+                showExtremes = if (original?.extremes != form.extremes) form.extremes else axis.showExtremes,
+            )
+            if (changed != axis) next = next.withLayoutAxis(id, changed)
+        }
+        if (original == null || original.margins != form.margins) {
+            val margins = if (form.margins == current.defaultMargins) current.chartMargins - charts
+                else current.chartMargins + charts.associateWith { form.margins }
+            next = next.copy(chartMargins = margins)
+        }
+        if (history != null) next = next.copy(showHistory = history)
+        if (next != current && !persist(next)) return@withLock false
+        if (next.priceAxis != current.priceAxis) priceAxis.compareAndSet(current.priceAxis, next.priceAxis)
+        if (history != null) historyVisible.value = history
+        true
+    }
+
     /** Only update the cells in the current split layouts. Preserve parked cells and legacy defaults. */
     internal suspend fun setChartMargins(chartIds: Set<String>, value: ChartMargins): Boolean = saveMutex.withLock {
         val current = preferences.value
@@ -620,3 +661,11 @@ class ChartPreferencesController(private val store: SnapshotStore) {
         persist(current.copy(lastSymbols = symbols).withLastTimeframe(timeframe))
     }
 }
+
+/** Transient editor state. The stored chart-v1 format stays unchanged. */
+internal data class ChartAppearance(
+    val display: LayoutDisplay = LayoutDisplay(),
+    val bidAsk: Boolean = false,
+    val extremes: Boolean = false,
+    val margins: ChartMargins? = null,
+)

@@ -136,9 +136,9 @@ internal fun OrderForm(
             }
             @Composable fun RowScope.quantity(compact: Boolean) {
                 val less = draft.steppedQuantity(instrument, false)
-                // Only a limit the server has given stops the plus button: the broker still checks every order.
+                // A current local estimate can guide the picker. A historic hint cannot.
                 val more = draft.steppedQuantity(instrument, true,
-                    listOfNotNull(capacity.checkedMaximum?.takeIf { it > 0 }, reducible).minOrNull() ?: instrument.maxLotsHundredths)
+                    listOfNotNull(capacity.pickerMaximum?.takeIf { it > 0 || capacity.localMaximum != null }, reducible).minOrNull() ?: instrument.maxLotsHundredths)
                 val label = "${if (reducible != null) "减仓数量" else "数量"}（${instrument.quantityUnit}）"
                 val change = { value: String -> onDraft(draft.copy(quantity = value)) }
                 QuantityStep(false, !busy && less != null) { less?.let { onDraft(draft.copy(quantity = it)) } }
@@ -213,6 +213,7 @@ internal fun OrderForm(
                 val confirmed = capacity.checkedMaximum
                 val status = listOfNotNull(
                     confirmed?.let { "当前最多 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" }
+                        ?: capacity.localMaximum?.let { "本地估算 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" }
                         ?: capacity.maximum?.let { "历史参考 ${instrument.formatQuantity(it)} ${instrument.quantityUnit}" },
                     capacity.message, capacity.countdown?.text()
                 ).joinToString(" · ")
@@ -297,7 +298,8 @@ internal fun OrderForm(
                     }
                     if (details) Column(Modifier.testTag("order-estimates"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val currency = instrument.currency
-                        EstimateRow("可下单上限 / 步长", "${capacity.checkedMaximum?.let(instrument::formatQuantity) ?: "未知"} / ${instrument.formatQuantity(instrument.lotStepHundredths)} ${instrument.quantityUnit}")
+                        EstimateRow(if (capacity.localMaximum != null) "本地估算 / 步长" else "可下单上限 / 步长",
+                            "${capacity.pickerMaximum?.let(instrument::formatQuantity) ?: "未知"} / ${instrument.formatQuantity(instrument.lotStepHundredths)} ${instrument.quantityUnit}")
                         protection.Estimates(stopPrice, targetPrice,
                             preview?.stopLossPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置",
                             preview?.takeProfitPnlMicros?.let { "${money(it, true)} $currency" } ?: "未设置")

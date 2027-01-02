@@ -26,6 +26,9 @@ interface QuantityChecks {
     fun reference(order: OrderRequest): Flow<CapacityReference>
     /** null means no automatic attempt is due. Explicit confirmation is always a separate user action. */
     suspend fun firstDeniedCheck(order: OrderRequest, hint: Long?): OrderCapacity?
+    /** A session-local result for this exact input and account state. Never sends a probe.
+     * After remainingMs reaches zero this is a display hint only, even on a newly mounted ticket. */
+    suspend fun cachedMaximum(order: OrderRequest): OrderCapacity? = null
     /** A visible ticket changed. Shares the normal search but observes background budgets. */
     suspend fun preflight(order: OrderRequest, hint: Long?): OrderCapacity?
     suspend fun check(check: QuantityCheck): QuantityCheckResult

@@ -21,6 +21,7 @@ class ProtectionResizer(
     private val linked: (String, List<PendingOrder>) -> Boolean,
     private val modify: suspend (ProtectionShrink) -> TradeResult,
     private val warn: (String, String) -> Unit,
+    private val allowLateExitFills: Boolean = false,
 ) {
     private class Plan(
         val account: String,
@@ -135,6 +136,14 @@ class ProtectionResizer(
         return true
     }
 
+    // A net reduction may reach us before the matching exit fill. Keep the same
+    // linked bracket, and only shrink excess. Never grow a partially filled leg.
+    private fun lateReduction(plan: Plan, leg: PendingOrder, baseline: PendingOrder): Boolean =
+        allowLateExitFills && !plan.increasing && plan.fence == null &&
+            leg.filledLotsHundredths > baseline.filledLotsHundredths &&
+            leg.request.lotsHundredths <= baseline.request.lotsHundredths &&
+            leg.remaining >= plan.position.lotsHundredths
+
     private fun current(plan: Plan): List<PendingOrder>? {
         val state = snapshot(plan.account) ?: return null
         if (!state.holdingsComplete || state.accountId != plan.account) return null
@@ -152,7 +161,7 @@ class ProtectionResizer(
         if (orders.any { leg ->
             val baseline = plan.legs[leg.id]
             baseline == null || !sameLeg(baseline, leg) ||
-                (if (plan.trackCoverage) {
+                (if (plan.trackCoverage && !lateReduction(plan, leg, baseline)) {
                     leg.filledLotsHundredths != 0L || leg.remaining <= 0 ||
                         (leg.remaining != baseline.remaining && leg.remaining != p.lotsHundredths &&
                             leg.remaining != plan.priorCoverage && leg.remaining != plan.dispatched[leg.id])

@@ -19,7 +19,8 @@ class TradeHistoryIntegrationTest {
             feeResponses[1] = array("""[{"id":991,"commission":0.5,"commissionCurrencyId":1}]""")
             feeResponses[2] = array("""[{"id":992,"commission":0.7,"commissionCurrencyId":1}]""")
         }
-        val session = TradovateSession(TradovateEnvironment.DEMO, "synthetic-history-test-token-123456", null, 42, "test", 4_102_444_800_000)
+        val session = TradovateSession(TradovateEnvironment.DEMO, "synthetic-history-test-token-123456", null, 42, "test", 4_102_444_800_000,
+            hosts = TradovateEnvironment.DEMO.defaultHosts.copy(api = "org.ninjatrader.com"))
         val broker = TradovateBroker(session, wire, backgroundScope)
         broker.connect()
         advanceTimeBy(15_000); runCurrent()

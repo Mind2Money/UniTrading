@@ -373,7 +373,8 @@ class CapacityBurstTest {
                 "high" -> "8,1,2,4,8,6,5,5,6"
                 "low" -> "2,3,1,2,4,8,6,5,5,6"
                 "cold" -> "1,2,4,8,6,5,5,6"
-                "drop" -> "5,6,5,1,2,4,3,2,3"
+                // Only a completed prior search can probe the adjacent quantity before falling back.
+                "drop" -> "5,6,5,4,1,2,4,3,2,3"
                 "wsDrop" -> "5,5,1,2,4,3,2,3"
                 "lockedBurst", "zeroBurst" -> "1,1,2,4,8,6,5,5,6"
                 "duringContract", "duringAccount", "duringSide", "reconnect", "failBurst", "wsDuring", "wireReconnect" -> "5,5,6"

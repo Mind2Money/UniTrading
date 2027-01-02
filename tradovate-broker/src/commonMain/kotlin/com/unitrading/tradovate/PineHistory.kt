@@ -6,23 +6,25 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** Proof supplied by the ordinary one-element live subscription, never by a tick.
- * Confined to the broker lock. No additional probe is sent. */
-internal class PineTail(private val anchor: Long) {
+/** Only an EOH on the original subscription can prove an overlap. For a short
+ * seconds gap require every native bar from the saved anchor through the current
+ * interval. A hole, duplicate, stale snapshot or live tick cannot satisfy it. */
+internal class NativeChartTail(private val anchor: Long, private val step: Long, val count: Int) {
     val ready = CompletableDeferred<Boolean>()
-    private var snapshot: Candle? = null
+    private val snapshot = mutableListOf<Candle>()
 
-    fun record(bars: List<Candle>, valid: Boolean, historical: Boolean, eoh: Boolean): Candle? {
+    fun record(bars: List<Candle>, valid: Boolean, historical: Boolean, eoh: Boolean): List<Candle>? {
         if (ready.isCompleted) return null
-        if (!valid || historical && bars.isNotEmpty() &&
-            (snapshot != null || bars.singleOrNull()?.timeMs != anchor)) {
+        if (!valid || historical && bars.size > count - snapshot.size) {
             ready.complete(false)
             return null
         }
-        if (historical && bars.isNotEmpty()) snapshot = bars.single()
+        if (historical) snapshot.addAll(bars)
         if (!eoh) return null
-        ready.complete(snapshot != null)
-        return snapshot
+        snapshot.sortBy { it.timeMs }
+        val matches = snapshot.size == count && snapshot.indices.all { snapshot[it].timeMs == anchor + step * it }
+        ready.complete(matches)
+        return snapshot.takeIf { matches }
     }
 }
 

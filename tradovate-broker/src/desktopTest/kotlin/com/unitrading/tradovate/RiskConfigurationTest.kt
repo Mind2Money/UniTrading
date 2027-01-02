@@ -9,6 +9,61 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RiskConfigurationTest {
+
+    @Test fun sessionLookupIsReadOnlyAndExpiredResultsCannotAuthorizeAnOrder() = runTest {
+        use(2) {
+            load()
+            val checks = account.quantityChecks!!
+            assertNull(checks.cachedMaximum(request))
+            val proof = account.orderCapacity(request, 700)
+            val n = probes.size
+            assertSame(proof, checks.cachedMaximum(request.copy(lotsHundredths = 300)))
+            assertNull(checks.cachedMaximum(request.copy(side = Side.SELL)))
+            assertNull(checks.cachedMaximum(request.copy(kind = OrderKind.LIMIT, entryPrice = 5_500_000_000)))
+            assertNull(broker.openSession("101").quantityChecks!!.cachedMaximum(request))
+            tick(CAPACITY_FRESH_MS - 1)
+            assertEquals(1L, checks.remainingMs(request, assertNotNull(checks.cachedMaximum(request))))
+            tick(1)
+            repeat(20) {
+                val old = assertNotNull(checks.cachedMaximum(request))
+                assertSame(proof, old)
+                assertEquals(0L, checks.remainingMs(request, old))
+                assertFalse(account.capacityCurrent(request, old))
+            }
+            assertEquals(n, probes.size)
+            push("cashBalance",obj("""{"id":1,"accountId":100,"amount":20000}"""))
+            assertNull(checks.cachedMaximum(request))
+            assertEquals(n, probes.size)
+            val updated = assertNotNull(checks.preflight(request, 700))
+            assertNotSame(proof, updated)
+            assertTrue(probes.size > n)
+            push("position",obj("""{"id":900,"contractId":200,"netPos":3,"accountId":100,"netPrice":5500}"""))
+            assertNull(checks.cachedMaximum(request))
+        }
+    }
+
+    @Test fun exactAutomaticPreflightSharesFreshProofButCannotRenewIt() = runTest {
+        use {
+            load()
+            val checks = account.quantityChecks!!
+            val first = assertNotNull(checks.preflight(request, 700))
+            assertEquals(700L, first.maximumLotsHundredths)
+            val count = probes.size
+            repeat(20) {
+                assertSame(first, checks.preflight(request.copy(lotsHundredths = 500), 700))
+            }
+            assertEquals(count, probes.size)
+            tick(CAPACITY_FRESH_MS)
+            val second = assertNotNull(checks.preflight(request, 700))
+            assertNotSame(first, second)
+            assertTrue(probes.size > count)
+            push("position", obj("""{"id":900,"contractId":200,"netPos":3,"accountId":100,"netPrice":5500}"""))
+            val third = assertNotNull(checks.preflight(request, 700))
+            assertNotSame(second, third)
+            assertNotSame(third, account.orderCapacity(request, 700))
+        }
+    }
+
     private val request = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100)
     private fun obj(s: String) = Json.parseToJsonElement(s).jsonObject
     private fun rule(id: Int = 90, account: Int = 100) =
@@ -67,6 +122,78 @@ class RiskConfigurationTest {
     private suspend fun TestScope.use(count: Int = 1, block: suspend Fixture.() -> Unit) {
         val f = Fixture(this, count)
         try { f.block() } finally { f.broker.disconnect(); runCurrent(); ApiDiagnostics.disable() }
+    }
+
+    @Test fun positionChangesUseFreshBoundsAndKeepFlatAndOpenSamplesSeparate() = runTest {
+        use(2) {
+            load()
+            val checks = account.quantityChecks!!
+            suspend fun change(size: Int) {
+                val old = assertNotNull(checks.cachedMaximum(request))
+                push("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":$size,"netPrice":5500,"timestamp":"2026-10-28T12:35:00Z"}"""))
+                assertNull(checks.cachedMaximum(request))
+                assertEquals(0L, checks.remainingMs(request, old))
+                tick(2000)
+                limit = 30L - size
+            }
+            suspend fun search(hint: Long, vararg expected: Long) {
+                probes.clear()
+                val proof = assertNotNull(checks.preflight(request, hint * 100))
+                assertEquals(limit * 100, proof.maximumLotsHundredths)
+                assertEquals(expected.toList(), probes)
+            }
+            limit = 30
+            search(30, 30, 31)
+            change(1)
+            search(30, 30, 29, 30)
+            change(0)
+            search(29, 30, 31)
+            change(10)
+            search(30, 29, 20, 21)
+            change(2)
+            search(20, 20, 21, 28, 29)
+
+            // No hint from this side or account may override another ticket's starting point.
+            probes.clear()
+            assertEquals(2800L, account.orderCapacity(request.copy(side = Side.SELL), 2800).maximumLotsHundredths)
+            assertEquals(listOf(28L, 29L), probes)
+            probes.clear()
+            limit = 7
+            assertEquals(700L, broker.openSession("101").orderCapacity(request, 700).maximumLotsHundredths)
+            assertEquals(listOf(7L, 8L), probes)
+            broker.resynchronize()
+            tick(2000)
+            search(7, 7, 8)
+        }
+    }
+
+    @Test fun projectedSearchDoesNotHoldTheWriteQueueBetweenProbes() = runTest {
+        for ((offset, expectedWait) in listOf(950L to 0L, 1050L to 250L, 3050L to 0L)) use {
+            load()
+            allowMockPlace = true
+            broker.watch("MESZ6", Timeframe.M5)
+            tick(1000)
+            val session = account
+            limit = 30
+            assertEquals(3000L, session.orderCapacity(request, 3000).maximumLotsHundredths)
+            probes.clear()
+            push("position", obj("""{"id":900,"accountId":100,"contractId":200,"netPos":1,"netPrice":5500,"timestamp":"2026-10-28T12:35:00Z"}"""))
+            tick(3300)
+            fake.market.quote(time = 1798589000000 + currentTime)
+            tick()
+            limit = 29
+            val check = async { session.quantityChecks!!.preflight(request, 3000) }
+            tick(offset)
+            assertEquals(listOf(30L, 29L, 30L).take((offset / 1000).toInt() + 1), probes)
+            val sent = mutableListOf<Long>()
+            fake.onOrder = { _, _ -> sent += currentTime }
+            val before = currentTime
+            val reply = session.placeOrder("add-during-preflight", request)
+            assertTrue(reply.accepted, reply.message)
+            // Only the remaining part of the existing 300 ms start interval can delay this order.
+            assertEquals(expectedWait, sent.single() - before)
+            check.cancelAndJoin()
+        }
     }
 
     @Test fun malformedAndConflictingRowsAreNeverBoundByOrder() {

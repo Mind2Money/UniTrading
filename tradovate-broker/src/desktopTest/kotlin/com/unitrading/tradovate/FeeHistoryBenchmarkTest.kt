@@ -85,7 +85,7 @@ class FeeHistoryBenchmarkTest {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class FeeFixture(val test: TestScope, n: Int, multi: Boolean = false,
-    verifiedHost: String? = TradovateEnvironment.DEMO.host) {
+    organization: Boolean = false, verifiedHost: String? = null) {
     data class Sent(val at: Long, val path: String, val ids: List<Long>)
     val sent = mutableListOf<Sent>()
     var fake = MockTradovateWire()
@@ -109,7 +109,9 @@ internal class FeeFixture(val test: TestScope, n: Int, multi: Boolean = false,
         }
     }
     val broker = TradovateBroker(TradovateSession(TradovateEnvironment.DEMO, "synthetic-fee-history-token", null,
-        42, "test", 4102444800000), wire, worker, now = { 1798589000000L + test.currentTime }, verifiedFillFeeItemsHost = verifiedHost,
+        42, "test", 4102444800000, hosts = TradovateEnvironment.DEMO.defaultHosts.let {
+            if (organization) it.copy(api = "org.ninjatrader.com") else it
+        }), wire, worker, now = { 1798589000000L + test.currentTime }, verifiedFillFeeItemsHost = verifiedHost,
             budgets = TradovateRequestBudgets(test.testScheduler.timeSource))
     private fun field(name: String) = broker.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(broker)
     init {
@@ -146,6 +148,7 @@ internal class FeeFixture(val test: TestScope, n: Int, multi: Boolean = false,
         }
         fake.snapshot = JsonObject(fake.snapshot + mapOf("fills" to JsonArray(fills), "orders" to JsonArray(orders), "fillPairs" to JsonArray(pairs)))
     }
+    fun metadataJob() = field("metadataJob") as Job?
     fun expectedFee(id: Long) = 700000L + id + priceRevision
     fun row(id: Long) = buildJsonObject {
         put("id", id)
